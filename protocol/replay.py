@@ -95,9 +95,11 @@ def check_message(sender, msg):
             need_id()
             need_doc()
         elif t == 'method':
-            fields(msg, ('id', 'name', 'kind', 'key', 'params', 'version'))
+            fields(msg, ('id', 'req', 'name', 'kind', 'key', 'params', 'version'))
             need_id()
             need_doc()
+            if not is_str(msg['req']):
+                fail('shape', 'method lacks a req')
             if not is_str(msg['name']):
                 fail('shape', 'method lacks a name')
             if not is_obj(msg['params']):
@@ -135,6 +137,9 @@ def check_message(sender, msg):
                 check_version(msg['version'], 'ready version')
             if 'unchanged' in msg and msg['unchanged'] is not True:
                 fail('shape', 'unchanged is true or absent')
+        elif t == 'ack':
+            fields(msg, ('id',))
+            need_id()
         elif t == 'nosub':
             fields(msg, ('id', 'error'))
             need_id()
@@ -256,7 +261,7 @@ def replay(fixture):
     open_ = {}  # id → request record, in send order
     used = set()
     resync = set()
-    resend, lost = [], []
+    resend = []
     state = {'reload': False, 'actor': None}
 
     def conn_of(step):
@@ -286,10 +291,8 @@ def replay(fixture):
         if msg['id'] in used:
             fail('duplicate_id', f"id {msg['id']} was used before")
         used.add(msg['id'])
-        params = msg.get('params')
         open_[msg['id']] = {'type': msg['type'], 'doc': doc_id(msg['kind'], msg['key']), 'conn': c,
-                            'version': msg.get('version'), 'seen': False,
-                            'dry_run': msg['type'] == 'method' and is_obj(params) and params.get('dry_run') is True}
+                            'version': msg.get('version'), 'seen': False, 'acked': False}
 
     def answer(c, msg):
         o = open_.get(msg['id'])
@@ -320,6 +323,19 @@ def replay(fixture):
         if t == 'tx':
             apply_tx(c, msg)
             return
+        if t == 'ack':
+            o = open_.get(msg['id'])
+            if o is None or o['type'] != 'method':
+                fail('ack_not_method', f"ack for id {msg['id']}, which is not an open method")
+            if o['conn'] is not c:
+                fail('wrong_connection', f"id {msg['id']} is acked on another connection than it was sent on")
+            if o['acked']:
+                fail('double_ack', f"id {msg['id']} was acked before")
+            o['acked'] = True
+            return
+        pending = open_.get(msg['id'])
+        if pending is not None and pending['type'] == 'method' and pending['conn'] is c and not pending['acked']:
+            fail('result_before_ack', f"result for id {msg['id']} came before its ack")
         o = answer(c, msg)
         d = docs.get(o['doc'])
         if t == 'nosub':
@@ -411,7 +427,7 @@ def replay(fixture):
             if o['conn'] is not c:
                 continue
             del open_[i]
-            (lost if o['type'] == 'method' and not o['dry_run'] else resend).append(i)
+            resend.append(i)
         for i in c.subs:
             if not subscribed(i) and not pending_sub(i) and i in docs:
                 docs[i]['cached'] = True
@@ -438,7 +454,7 @@ def replay(fixture):
     except Violation as e:
         return {'violation': {'code': e.code, 'step': step_no, 'why': str(e)}}
     return {'violation': None, 'actor': state['actor'], 'reload': state['reload'], 'docs': docs,
-            'open': sorted(open_), 'resync': sorted(resync), 'resend': sorted(resend), 'lost': sorted(lost)}
+            'open': sorted(open_), 'resync': sorted(resync), 'resend': sorted(resend)}
 
 
 def compare(expect, got):

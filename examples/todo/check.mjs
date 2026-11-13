@@ -1,0 +1,228 @@
+// The TODO demo's automated checks: each kept idea as one scenario on a world
+// of its own (world.mjs), drawn by the example's element in a real browser.
+// Each scenario returns {ok, ...what it saw}; the page posts them all to
+// /smoke-ctl/result (scripts/smoke.mjs demos).
+import { configure, track, settled } from '../../gad/track.mjs';
+import { UPDATING_AFTER_MS } from '../../gad/doc.mjs';
+import { make_world } from './world.mjs';
+import './der.mjs';
+
+const reported = [];
+configure({ development: true, report: (error, handle) => reported.push(`${handle?.name}: ${error.message}`) });
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+async function until(pred, what, ms = 5000) {
+  const t0 = performance.now();
+  while (!pred()) {
+    if (performance.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
+    await sleep(5);
+  }
+  return Math.round(performance.now() - t0);
+}
+
+const stage = document.getElementById('tabs');
+function mount(tab) {
+  const el = document.createElement('example-todo-der');
+  el.id = tab.name;
+  el.store = tab.store;
+  stage.append(el);
+  return el;
+}
+const li = (el, key) => el.querySelector(`li[data-key="${key}"]`);
+const names = (el) => [...el.querySelectorAll('li .name')].map((s) => s.textContent);
+const percents = (el) => [...el.querySelectorAll('.percent')].map((p) => p.textContent);
+const drawn = (el) => el.querySelectorAll('li').length === 4;
+
+// A world with two tabs, ann and bo, both drawn.
+async function pair() {
+  const world = make_world();
+  const ann = world.tab('ann');
+  const bo = world.tab('bo');
+  const a = mount(ann);
+  const b = mount(bo);
+  await until(() => drawn(a) && drawn(b), 'both tabs drawn');
+  return { world, ann, bo, a, b };
+}
+
+function done({ world, a, b }) {
+  for (const tab of world.tabs) tab.link.stop();
+  a?.remove();
+  b?.remove();
+}
+
+const scenarios = {
+  // Tracking: both tabs draw the hub's state, a source commit redraws both,
+  // and a view that read only another todo is not drawn again.
+  async tracking() {
+    const w = await pair();
+    const badge = document.createElement('div');
+    const t2 = track(badge, () => { badge.textContent = w.ann.store.doc('todo', 't2').data?.name ?? ''; }, { name: 'badge' });
+    stage.append(badge);
+    await settled();
+    const before = { a: w.a.handle.draws, b: w.b.handle.draws, badge: t2.draws };
+    w.world.source.commit([{ kind: 'todo', key: 't3', patch: { done: true } }]);
+    await until(() => percents(w.a)[1] === '50% done' && percents(w.b)[1] === '50% done', 'the commit in both tabs');
+    await settled();
+    const draws = { a: w.a.handle.draws - before.a, b: w.b.handle.draws - before.b, badge: t2.draws - before.badge };
+    t2.disconnect();
+    badge.remove();
+    const out = { names: names(w.a), same: names(w.a).join() === names(w.b).join(), percents: percents(w.a), draws };
+    done(w);
+    return { ok: out.same && draws.a === 1 && draws.b === 1 && draws.badge === 0, ...out };
+  },
+
+  // Loading: on a slow hub the host shows nothing for the one delay, then
+  // data-state=loading with aria-busy, then the data.
+  async loading() {
+    const world = make_world();
+    world.slow(800);
+    const tab = world.tab('ann');
+    const el = mount(tab);
+    const seen = [];
+    const t0 = performance.now();
+    let last;
+    while (!drawn(el) && performance.now() - t0 < 8000) {
+      const now = `${el.getAttribute('data-state') ?? ''}|${el.getAttribute('aria-busy') ?? ''}`;
+      if (now !== last) seen.push({ at: Math.round(performance.now() - t0), state: now });
+      last = now;
+      await sleep(20);
+    }
+    const loading = seen.find((s) => s.state === 'loading|true');
+    const out = { seen, rows: el.querySelectorAll('li').length, state_after: el.getAttribute('data-state') };
+    done({ world, a: el });
+    return { ok: seen[0].state === '|' && !!loading && loading.at >= UPDATING_AFTER_MS && out.rows === 4 && out.state_after === null, ...out };
+  },
+
+  // Acknowledgement: bo's change is a surprise in ann's tab, shown beside
+  // doc_old until ann acknowledges it; in bo's own tab it is expected.
+  async acknowledgement() {
+    const w = await pair();
+    await w.bo.store.doc('todo', 't1').action('set', { name: 'Buy oat milk' });
+    await until(() => li(w.a, 't1')?.getAttribute('data-state') === 'changed', 'the surprise in ann\'s tab');
+    const shown = { ann: li(w.a, 't1').querySelector('.was')?.textContent, bo: li(w.b, 't1').getAttribute('data-state'),
+      old: w.ann.store.doc('todo', 't1').doc_old.name, db: w.ann.store.doc('todo', 't1').data.name };
+    li(w.a, 't1').querySelector('button.ack').click();
+    await until(() => li(w.a, 't1').getAttribute('data-state') === 'normal', 'acknowledged');
+    const after = li(w.a, 't1').querySelector('.was');
+    done(w);
+    return { ok: shown.ann?.startsWith('was "Buy milk"') && shown.bo === 'normal' && shown.old === 'Buy milk' && shown.db === 'Buy oat milk' && after === null, ...shown };
+  },
+
+  // Flux: bo says it is editing a todo's name; ann's row shows it, and stops when bo does.
+  async flux() {
+    const w = await pair();
+    const t1 = w.bo.store.doc('todo', 't1');
+    await w.bo.link.flux(t1, 'name', 'Buy m');
+    await until(() => li(w.a, 't1')?.getAttribute('data-state') === 'flux', 'flux in ann\'s tab');
+    const shown = li(w.a, 't1').querySelector('.flux')?.textContent;
+    await w.bo.link.unflux(t1, 'name');
+    await until(() => li(w.a, 't1')?.getAttribute('data-state') === 'normal', 'flux gone');
+    done(w);
+    return { ok: shown === '✎ name by user:bo', shown };
+  },
+
+  // Failure per value: t4's label throws; its row shows the error, its
+  // siblings and the other tab still draw, and explain gives the provenance.
+  async failure_per_value() {
+    const w = await pair();
+    const failed = li(w.a, 't4');
+    const explain = w.ann.store.doc('todo', 't4').explain('label');
+    const out = { failed: failed?.className, text: failed?.textContent, siblings: names(w.a), host_state: w.a.getAttribute('data-state'),
+      other_tab: names(w.b).length, provenance: explain.provenance, reported: reported.some((r) => r.includes('no label')) };
+    done(w);
+    return { ok: out.failed === 'failed' && out.siblings.length === 3 && out.host_state === null && out.other_tab === 3
+      && out.provenance.includes('todo#t4.label') && out.reported, ...out };
+  },
+
+  // Local and derived docs: ann's filter is a local doc only ann's tab
+  // reads; the groups are derived docs, never subscribed.
+  async local_and_derived() {
+    const w = await pair();
+    w.a.querySelector('.open-only').click();
+    await until(() => !li(w.a, 't2'), 'done todos hidden in ann\'s tab');
+    const subscribed = [...w.ann.link.wants.keys()];
+    const stats = w.ann.store.stats();
+    const out = { ann: names(w.a), bo: names(w.b).length, subscribed, locals: stats.locals, groups: stats.kinds.todo_group?.docs };
+    done(w);
+    return { ok: out.ann.length === 2 && out.bo === 3 && !subscribed.some((id) => id.includes('todo_group') || id.includes('filter'))
+      && out.locals >= 1 && out.groups === 2, ...out };
+  },
+
+  // Actions and their jobs: a click shows the job in the first frame after
+  // it, then the job clears with the answer and the other tab shows the change.
+  async actions_and_jobs() {
+    const w = await pair();
+    w.world.slow(50);
+    const f0 = await frame();
+    const refresh = (await frame()) - f0;
+    const t0 = performance.now();
+    li(w.a, 't3').querySelector('input[type=checkbox]').click();
+    const t_frame = await frame();
+    const in_frame = li(w.a, 't3').getAttribute('data-state');
+    const job_ms = Math.round(t_frame - t0);
+    const cleared = await until(() => li(w.a, 't3').getAttribute('data-state') === 'normal', 'the job cleared');
+    await until(() => li(w.b, 't3').querySelector('input').checked, 'the change in bo\'s tab');
+    const out = { in_frame, click_to_job_ms: job_ms, display_refresh_ms: Math.round(refresh), cleared_ms: cleared, checked: li(w.a, 't3').querySelector('input').checked };
+    done(w);
+    return { ok: in_frame === 'updating' && out.checked && job_ms <= Math.max(refresh, 17) + 1, ...out };
+  },
+
+  // An upgrade with requests in flight: ann's slow action is acked by the old
+  // hub, ann and bo each have one in transit as it stops, and ann sends one
+  // after. Every action is answered once and ran once, nothing is abandoned,
+  // and neither tab shows a disconnect.
+  async upgrade_in_flight() {
+    const w = await pair();
+    const net = { ann: new Set(), bo: new Set() };
+    let watching = true;
+    (async () => { while (watching) { net.ann.add(w.ann.store.net.link); net.bo.add(w.bo.store.net.link); await sleep(1); } })();
+    const doc = (tab, key) => tab.store.doc('todo', key);
+    const answers = [];
+    const answer = (what, p) => p.then((result) => answers.push({ what, result }), (error) => answers.push({ what, error: error.why ?? error.message }));
+    const hold = answer('ann hold t3', doc(w.ann, 't3').action('hold', {}));
+    await until(() => w.world.held.has('t3'), 'the hold running in the source');
+    w.world.slow(30);
+    const transit = [answer('bo set t2', doc(w.bo, 't2').action('set', { done: false })), answer('ann set t1', doc(w.ann, 't1').action('set', { done: true }))];
+    const stopped = w.world.upgrade();
+    await sleep(100);
+    const after = answer('ann set t1 name', doc(w.ann, 't1').action('set', { name: 'Buy milk now' }));
+    await sleep(100);
+    w.world.release();
+    await Promise.all([hold, ...transit, after]);
+    const report = await stopped;
+    watching = false;
+    const want = { t1: 'Buy milk now|true', t2: 'Write the quarterly report|false', t3: 'Call mom|true' };
+    const shown = (tab) => Object.fromEntries(Object.keys(want).map((k) => [k, `${doc(tab, k).data.name}|${doc(tab, k).data.done}`]));
+    await until(() => JSON.stringify(shown(w.ann)) === JSON.stringify(want) && JSON.stringify(shown(w.bo)) === JSON.stringify(want), 'both tabs at the source\'s state');
+    const out = { answers, runs: { ...w.world.runs }, forced: report.forced, resent: { ann: w.ann.link.resent, bo: w.bo.link.resent },
+      net: { ann: [...net.ann], bo: [...net.bo] }, hubs: w.world.hub().ver_base };
+    done(w);
+    return { ok: answers.length === 4 && answers.every((a) => !a.error) && out.runs.hold === 1 && out.runs.set === 3 && out.forced.length === 0
+      && out.net.ann.join() === 'up' && out.net.bo.join() === 'up', ...out };
+  },
+
+  // The developer's view: stats, why each host drew, and why a value is what it is.
+  async tooling() {
+    const w = await pair();
+    w.world.source.commit([{ kind: 'todo', key: 't1', patch: { done: true } }]);
+    await until(() => li(w.a, 't1')?.querySelector('input').checked, 'the commit drawn');
+    const stats = w.ann.store.stats();
+    const explain = w.ann.store.doc('todo_group', 'main/short').explain('percent_done');
+    const out = { reasons: w.a.handle.reasons, draws: w.a.handle.draws, explain, docs: stats.kinds.todo?.docs, observed: stats.observed,
+      hits: Object.keys(stats.hits).length, computed: Object.keys(stats.computed) };
+    done(w);
+    return { ok: out.reasons.includes('connect') && out.reasons.includes('change') && out.docs === 4 && out.observed > 0 && out.hits > 0
+      && typeof explain.value === 'number' && explain.inputs.some((i) => i.startsWith('todo#')) && out.computed.includes('todo_group.percent_done'), ...out };
+  },
+};
+
+const results = {};
+for (const [name, run] of Object.entries(scenarios)) {
+  try { results[name] = await run(); } catch (error) { results[name] = { ok: false, error: `${error.message}\n${error.stack}` }; }
+}
+const pass = Object.values(results).every((r) => r.ok);
+document.body.dataset.smoke = pass ? 'pass' : 'fail';
+const text = JSON.stringify(results, null, 1);
+document.getElementById('result').textContent = text;
+await fetch('/smoke-ctl/result', { method: 'POST', body: `<body data-smoke="${pass ? 'pass' : 'fail'}"><pre id="result">${text}</pre>` }).catch(() => {});

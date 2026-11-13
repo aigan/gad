@@ -19,6 +19,7 @@
     "smoke:collection": "node scripts/smoke.mjs collection",
     "smoke:ws": "node scripts/smoke.mjs ws",
     "smoke:cache": "node scripts/smoke.mjs cache",
+    "smoke:demos": "node scripts/smoke.mjs demos",
     "measure:tabs": "node scripts/tabs.mjs"
   }
 }

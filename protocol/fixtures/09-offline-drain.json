@@ -1,6 +1,6 @@
 {
   "name": "09-offline-drain",
-  "about": "offline: new requests go to a new connection, open ids are still answered on the old one, which then closes with nothing lost.",
+  "about": "offline: new requests go to a new connection, open ids are still answered on the old one, which then closes once they are answered.",
   "steps": [
     {
       "event": "connect"
@@ -58,6 +58,7 @@
       "msg": {
         "type": "method",
         "id": 2,
+        "req": "t1.1",
         "name": "set",
         "kind": "board",
         "key": "b1",
@@ -68,6 +69,13 @@
           "ver_base": "r1-a",
           "ver_g": 4
         }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ack",
+        "id": 2
       }
     },
     {
@@ -174,7 +182,6 @@
   ],
   "expect": {
     "open": [],
-    "lost": [],
     "resend": [],
     "resync": [],
     "docs": {
@@ -216,12 +223,12 @@
       }
     ],
     "events": {
-      "6": [
+      "7": [
         {
           "op": "stop"
         }
       ],
-      "7": [
+      "8": [
         {
           "op": "hub",
           "ver_base": "hub-2"

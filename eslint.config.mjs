@@ -6,7 +6,7 @@
 const node = Object.fromEntries(['AbortController', 'process', 'console', 'URL', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'TextEncoder', 'TextDecoder', 'btoa', 'atob', 'Buffer', 'WebSocket', 'fetch', 'queueMicrotask', 'structuredClone', 'globalThis']
   .map((name) => [name, 'readonly']));
 const browser = Object.fromEntries(['AbortController', 'document', 'window', 'Worker', 'HTMLElement', 'customElements', 'postMessage', 'self', 'console', 'URL', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'TextEncoder', 'TextDecoder', 'btoa', 'atob', 'WebSocket', 'fetch', 'location', 'queueMicrotask', 'globalThis',
-  'indexedDB', 'sessionStorage', 'URLSearchParams', 'performance', 'EventSource']
+  'indexedDB', 'sessionStorage', 'URLSearchParams', 'performance', 'EventSource', 'requestAnimationFrame']
   .map((name) => [name, 'readonly']));
 
 export default [
@@ -33,5 +33,5 @@ export default [
       'no-fallthrough': 'error',
     },
   },
-  { files: ['smoke/**', 'gad/**'], languageOptions: { globals: browser } },
+  { files: ['smoke/**', 'gad/**', 'examples/**'], languageOptions: { globals: browser } },
 ];

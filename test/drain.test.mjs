@@ -1,7 +1,8 @@
 // The drain and the request accounting through real sockets (gad/hub-ws.mjs
 // over gad/hub.mjs): `offline` with requests still in flight, the connection
 // closing when its jobs are empty or at the deadline one second inside the
-// bridge's own, and every id answered exactly once or reported abandoned.
+// bridge's own, every method acked on receipt, and every id answered exactly
+// once or reported abandoned.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Refusal } from '../gad/hub.mjs';
@@ -46,8 +47,9 @@ describe('the drain', () => {
 
     assert.equal(closed.code, 1001);
     assert.deepEqual(report, { forced: [], destroyed: 0 });
-    const answers = a.got.filter((m) => 'id' in m).map((m) => [m.id, m.type, m.error?.class ?? null]);
+    const answers = a.got.filter((m) => 'id' in m && m.type !== 'ack').map((m) => [m.id, m.type, m.error?.class ?? null]);
     assert.deepEqual(answers, [[1, 'ready', null], [2, 'result', null], [3, 'result', 'transient']]);
+    assert.deepEqual(a.got.filter((m) => m.type === 'ack').map((m) => m.id), [2, 3], 'each method acked on receipt, the late one too');
     const types = a.got.map((m) => m.type);
     assert.ok(types.indexOf('offline') < types.lastIndexOf('tx'), 'the held action committed after offline');
     assert.equal(s.source.docs.get('board/b').data.n, 0, 'the late request never ran');
@@ -72,7 +74,7 @@ describe('the drain', () => {
     assert.ok(took >= 290 && took < 1300, `the hub level ended at ${took} ms, about 300`);
     h.held.resolve();
     await ms(10);
-    assert.deepEqual(a.got.filter((m) => 'id' in m), [], 'nothing answered after the forced close');
+    assert.deepEqual(a.got.filter((m) => 'id' in m && m.type !== 'ack'), [], 'nothing answered after the forced close');
     await s.end();
   });
 
@@ -106,9 +108,9 @@ describe('request accounting', () => {
     for (const m of sent) a.send(m);
     await a.until((g) => g.some((m) => m.id === 10));
     await ms(10);
-    const ids = a.got.filter((m) => 'id' in m).map((m) => m.id);
+    const ids = a.got.filter((m) => 'id' in m && m.type !== 'ack').map((m) => m.id);
     assert.deepEqual(ids, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'each id once, in order');
-    const err = (id) => a.got.find((m) => m.id === id).error?.class;
+    const err = (id) => a.got.find((m) => m.id === id && m.type !== 'ack').error?.class;
     assert.deepEqual([2, 3, 4, 5, 6, 8].map(err), ['not_found', 'denied', 'internal', 'not_found', 'denied', 'not_found']);
     const conn = [...s.hub.conns][0];
     assert.equal(conn.jobs.size, 0);

@@ -6,7 +6,8 @@
 // with every frame the server sends split and joined at byte boundaries.
 // `cache` loads smoke/cache.html against one hub whose source the page
 // changes through /smoke-ctl/commit (cache_hub below): IndexedDB in a real
-// browser, across a real reload.
+// browser, across a real reload. `demos` loads examples/todo/check.html: the
+// TODO demo's kept ideas against the in-memory hub inside the page.
 //
 //   node scripts/smoke.mjs [page]   $CHROME names the browser (default: google-chrome)
 import { execFile } from 'node:child_process';
@@ -123,9 +124,9 @@ const chrome = process.env.CHROME || 'google-chrome';
 let handle;
 let posted = null;
 const server = await serve(0, { handle: (req, res) => handle?.(req, res) });
-if (process.argv[2] === 'ws' || process.argv[2] === 'cache') {
+if (['ws', 'cache', 'demos'].includes(process.argv[2])) {
   posted = Promise.withResolvers();
-  const hubs = process.argv[2] === 'ws' ? ws_hubs(server) : cache_hub(server);
+  const hubs = { ws: ws_hubs, cache: cache_hub, demos: () => async () => false }[process.argv[2]](server);
   handle = async (req, res) => {
     if (req.url !== '/smoke-ctl/result') return hubs(req, res);
     let body = '';
@@ -135,8 +136,8 @@ if (process.argv[2] === 'ws' || process.argv[2] === 'cache') {
     return true;
   };
 }
-const page = process.argv[2] ? `${process.argv[2]}.html` : '';
-const url = `http://127.0.0.1:${server.address().port}/smoke/${page}`;
+const page = { '': 'smoke/', demos: 'examples/todo/check.html' }[process.argv[2] ?? ''] ?? `smoke/${process.argv[2]}.html`;
+const url = `http://127.0.0.1:${server.address().port}/${page}`;
 // Chrome puts a Unix socket in $TMPDIR, and a socket path over 107 bytes is
 // fatal, so a long $TMPDIR (a sandbox's) is replaced by /tmp for it.
 const tmp = os.tmpdir().length > 60 && fs.existsSync('/tmp') ? '/tmp' : os.tmpdir();
@@ -146,13 +147,16 @@ let dom = '';
 try {
   if (posted) {
     // Virtual time does not wait for WebSocket traffic, so the ws and cache
-    // pages run in real time and post their outcome, and the browser is ended
-    // after it.
-    const child = execFile(chrome, [...flags, url], { env: { ...process.env, TMPDIR: tmp } }, () => {});
+    // pages, and the demos, which time display frames, run in real time and
+    // post their outcome, and the browser is ended after it.
+    const exited = Promise.withResolvers();
+    const child = execFile(chrome, [...flags, url], { env: { ...process.env, TMPDIR: tmp } }, () => exited.resolve());
     const timer = setTimeout(() => posted.resolve('<body data-smoke="timeout"><pre id="result">no result in 60 s</pre>'), 60_000);
     dom = await posted.promise;
     clearTimeout(timer);
     child.kill();
+    // The profile is removed once Chrome has exited, not while it still writes there.
+    await exited.promise;
   } else {
     // Asynchronous: a blocking call would stall this process's server too.
     dom = await new Promise((resolve, reject) => {

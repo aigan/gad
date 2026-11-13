@@ -58,6 +58,7 @@
       "msg": {
         "type": "method",
         "id": 2,
+        "req": "t1.1",
         "name": "set",
         "kind": "board",
         "key": "b1",
@@ -68,6 +69,13 @@
           "ver_base": "r1-a",
           "ver_g": 3
         }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ack",
+        "id": 2
       }
     },
     {

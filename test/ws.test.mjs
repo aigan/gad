@@ -104,7 +104,7 @@ describe('the bridge with a real client', () => {
     c.send({ type: 'sub', id: 1, kind: 'board', key: 'b' });
     c.send({ type: 'method', id: 2, name: 'set', kind: 'board', key: 'b', params: { n: 1 }, version: null });
     await c.until((g) => g.some((m) => m.type === 'result'));
-    assert.deepEqual(c.got.map((m) => m.type), ['welcome', 'tx', 'ready', 'tx', 'result']);
+    assert.deepEqual(c.got.map((m) => m.type), ['welcome', 'ack', 'tx', 'ready', 'tx', 'result'], 'the method acked on receipt');
     c.ws.close(1000);
     assert.equal((await c.closed).code, 1000);
     await s.end();
@@ -162,7 +162,7 @@ describe('the bridge with a real client', () => {
     assert.equal((await Promise.race([c.closed, still_open])).code, 1008);
     held.resolve();
     await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(c.got.map((m) => m.type), ['welcome'], 'no answer for either');
+    assert.deepEqual(c.got.map((m) => m.type), ['welcome', 'ack'], 'the first acked on receipt, no answer for either');
     assert.equal(s.source.docs.get('board/b').data.n, 0, 'the duplicate never ran');
     await s.end();
   });

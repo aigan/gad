@@ -50,11 +50,14 @@ count them the same way.
 |---|---|
 | `{type: "sub", id, kind, key, version?}` | `tx` carrying the doc, then `ready {id, version}`; or `ready {id, version, unchanged: true}`; or `nosub {id, error}` |
 | `{type: "unsub", id, kind, key}` | `ready {id}` |
-| `{type: "method", id, name, kind, key, params, version}` | `result {id, result?, versions}` or `result {id, error}` |
+| `{type: "method", id, req, name, kind, key, params, version}` | `ack {id}` at once, then `result {id, result?, versions}` or `result {id, error}` |
 | `{type: "flux", id, kind, key, field, value}` | `result {id}` |
 | `{type: "unflux", id, kind, key, field}` | `result {id}` |
 | `{type: "viewed", kind, key}`, `{type: "leaving", kind, key}` | nothing: presence is one-way and carries no `id` |
 
+- `method.req` is a non-empty string naming the action, unique for the tab and never reused:
+  the link sends `<tab>.<n>`, with `tab` random for each page load. A resend of the action
+  keeps its `req` and takes a new `id` (rule 16).
 - `method.params` is an object; `method.version` is the doc's version the action was decided
   against, or `null` when the tab holds none. A method whose `params.dry_run` is `true` changes
   nothing and may be sent again.
@@ -69,6 +72,7 @@ count them the same way.
 | `{type: "tx", owner, ver_base, ver_g, changes}` | One owner's transaction. The tab applies all its changes at once, in one cascade `transaction` |
 | `{type: "ready", id, version?, unchanged?}` | Answers `sub` (with `version`) and `unsub` (without) |
 | `{type: "nosub", id, error}` | Answers a `sub` the hub cannot serve |
+| `{type: "ack", id}` | The hub has received `method` `id`. It answers nothing: the `result` still follows |
 | `{type: "result", id, result?, error?, versions?}` | Answers `method` (`versions` required unless `error`), `flux` and `unflux` (no `versions`) |
 | `{type: "offline"}` | The hub is stopping; see *Offline and drain* |
 
@@ -135,7 +139,12 @@ A change with no body changes only the doc's fields below. Optional fields, each
 
 9. Each id is answered exactly once (`double_answer`, `unknown_id`), by the message its request
    type names (`wrong_answer`), on its own connection (`wrong_connection`). A reused id is an
-   error (`duplicate_id`). Presence with an `id` is an error (`presence_with_id`).
+   error (`duplicate_id`). Presence with an `id` is an error (`presence_with_id`). The hub
+   sends `ack {id}` for each `method` as soon as it receives it, before the `result`
+   (`result_before_ack`), and once (`double_ack`); an `ack` for an id that is not an open
+   `method` is an error (`ack_not_method`). A missing `ack` is how a tab notices a
+   half-open connection early: a method not acked within `max(1 s, 2 × the measured ack
+   time)` closes the connection as dead, and rule 14 applies.
 10. A method's `result` lists in `versions` `{owner, ver_base, ver_g}` for every owner the action
     changed; an empty list says it changed nothing. The hub sends that `result` after every
     `tx` of those owners up to those `ver_g` that touches this connection's subscriptions, so
@@ -150,13 +159,25 @@ A change with no body changes only the doc's fields below. Optional fields, each
     `welcome`, resumes every held doc there with its `version`, and sends every new message
     there; sending on the old connection after `offline` is an error (`send_on_offline`). The
     old hub still answers every open id on the old connection, and closes it when the
-    connection has no jobs left, or at its timeout. A request that reaches the hub after its
+    connection has no jobs left, or at its timeout. A request still in transit when the hub
+    closes an idle connection is never run, and rule 14 sends it again. A request that reaches the hub after its
     `offline` is not run: it is answered `{class: "transient", why: "offline"}` (`nosub` for a
     `sub`); an `unsub` still runs.
-14. When a connection closes with ids still open, the tab sends again the idempotent ones (`sub`,
-    `unsub`, `flux`, `unflux`, a method with `params.dry_run: true`), each with a new id, and
-    reports each other method as lost: it may or may not have run. Every doc subscribed only on
-    that connection becomes `cached` and is resumed on the next connection.
+14. When a connection closes with ids still open, the tab sends every one of them again on the
+    next connection, each with a new id; a method keeps its `req`, so it runs at most once
+    (rule 16). Nothing is reported lost, and the tab never guesses whether an action ran. Every
+    doc subscribed only on that connection becomes `cached` and is resumed on the next
+    connection.
+
+### Request keys
+
+16. The source that runs a method records its `req`, scoped to the actor, together with the
+    action's answer, in the same commit as the action's effect, and keeps it longer than any
+    tab takes to reconnect. A `method` whose `req` the source has recorded is not run again: it
+    is answered with the recorded `result` and `versions`. One still running is answered when
+    that run ends. A refused method and a dry run record nothing, since they changed nothing.
+    The record lives with the source's committed state, not in a hub, so a resend reaching
+    another hub process after a restart finds it.
 
 ### Cache
 
@@ -180,7 +201,7 @@ Each file in `fixtures/` is one conversation, from the tab's side:
     {"event": "close", "conn": 1}
   ],
   "expect": {"docs": {"board/b1": {"version": {}, "data": {}, "cached": false}},
-             "open": [], "resync": ["board/b1"], "resend": [], "lost": [], "reload": false}
+             "open": [], "resync": ["board/b1"], "resend": [], "reload": false}
 }
 ```
 
@@ -191,14 +212,14 @@ Each file in `fixtures/` is one conversation, from the tab's side:
 - `expect` lists only what the fixture is about. `docs` maps `kind/key` to fields of the
   replayer's doc model (`owner`, `version`, `data`, `cached`, `gone`, `members`, `flux`,
   `viewers`, `lock`, `not_live`, `by`, `error`); `open` is the ids still unanswered; `resync`
-  the docs the tab must resume; `resend` and `lost` the ids rule 14 sorts; `reload` whether
+  the docs the tab must resume; `resend` the ids rule 14 sends again; `reload` whether
   `welcome` named another build; `actor` the tab's actor. A fixture of a refused conversation
   expects `{"violation": {"code", "step"}}`, with `step` the zero-based index of the step the
   replayer refuses.
 
 The fault matrix: `20`–`21` a dropped `tx`, `22` reordered `tx` of one owner, `23` `tx` of two
 owners in either order, `24` a duplicate `ver_g`, `25` a `ver_base` change, `26`–`27` a hub
-restart with requests open, `28`–`29` a cache from an old `ver_base`. Fixtures `40` and up are
+restart with requests open (`14` an action in transit when the hub closes), `28`–`29` a cache from an old `ver_base`. Fixtures `40` and up are
 conversations a replayer must refuse.
 
 A link client's tests feed it the server steps and compare its state and its outgoing messages
