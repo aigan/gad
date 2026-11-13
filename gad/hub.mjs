@@ -1,0 +1,645 @@
+// The in-memory hub: Gad's test double for the server half of the wire
+// protocol (protocol/wire.md). `Source` is an in-memory owner: it holds docs,
+// numbers its transactions, runs the kinds' actions and keeps presence and
+// flux. `Hub` is what a tab talks to: connections that are answered and fed the
+// sources' transactions, filtered to what each connection holds. The real hub
+// is the consumer's (the nexus's); this one exists so client and source
+// behaviour can be proven, and examples run, without it. Design: gux-test's
+// finding *A simplified Gad good enough for the nexus* §§ 3.1, 3.2, 3.9;
+// concept docs/concepts/memory-hub.md.
+//
+// @tt-about memory-hub
+import { merge_patch } from './doc.mjs';
+
+/** The doc fields a source sets, each replaced whole and cleared by `null` (wire § A change). */
+export const DOC_FIELDS = Object.freeze(['flux', 'viewers', 'lock', 'not_live']);
+
+const id_of = (kind, key) => `${kind}/${key}`;
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// A deep-frozen copy, so a source never shares state with its caller.
+const freeze = (value) => deep_freeze(structuredClone(value));
+function deep_freeze(v) {
+  if (v !== null && typeof v === 'object') { for (const x of Object.values(v)) deep_freeze(x); Object.freeze(v); }
+  return v;
+}
+
+/** An action's refusal, answered as `{class, why}` (`not_found`, `denied`, `transient` or `internal`). */
+export class Refusal extends Error {
+  constructor(error_class, why) {
+    super(why);
+    this.class = error_class;
+    this.why = why;
+  }
+}
+
+// What an action changes: created, set, re-membered and removed docs, collected
+// and committed as one transaction only once the action returns.
+class Tx {
+  #source;
+  #work = new Map();
+
+  constructor(source) { this.#source = source; }
+
+  /** The doc's current state in this transaction: `{kind, key, data, members}`, or undefined. */
+  get(ref) {
+    const id = id_of(ref.kind, ref.key);
+    if (this.#work.has(id)) return this.#work.get(id).removed ? undefined : this.#work.get(id);
+    const d = this.#source.docs.get(id);
+    return d && { kind: d.kind, key: d.key, data: d.data, members: d.members };
+  }
+
+  /** A new doc of `kind` with `data`; the key is the source's next unless given. Returns `{kind, key}`. */
+  create(kind, data, key = this.#source.new_key(kind)) {
+    if (this.get({ kind, key })) throw new Refusal('denied', `${kind} ${key} exists`);
+    this.#work.set(id_of(kind, key), { kind, key, data: freeze(data), members: null });
+    return { kind, key };
+  }
+
+  /** Merges `patch` into the doc's data (RFC 7396: `null` deletes a key). */
+  set(ref, patch) {
+    const cur = this.#must(ref);
+    this.#work.set(id_of(cur.kind, cur.key), { ...cur, data: merge_patch(cur.data, patch) });
+  }
+
+  /** Replaces a collection's members, `[{kind, key}, …]`. */
+  members(ref, list) {
+    const cur = this.#must(ref);
+    this.#work.set(id_of(cur.kind, cur.key), { ...cur, members: freeze(list.map(({ kind, key }) => ({ kind, key }))) });
+  }
+
+  /** Removes the doc; tabs holding it get it `gone`. */
+  remove(ref) {
+    const cur = this.#must(ref);
+    this.#work.set(id_of(cur.kind, cur.key), { kind: cur.kind, key: cur.key, removed: true });
+  }
+
+  #must(ref) {
+    const cur = this.get(ref);
+    if (!cur) throw new Refusal('not_found', `no ${ref.kind} ${ref.key}`);
+    return cur;
+  }
+
+  // The wire changes this transaction makes, each attributed to `by`.
+  changes(by) {
+    const out = [];
+    for (const [id, w] of this.#work) {
+      const d = this.#source.docs.get(id);
+      if (w.removed) { if (d) out.push({ kind: w.kind, key: w.key, gone: true, by }); continue; }
+      const c = { kind: w.kind, key: w.key };
+      if (!d || !same(d.data, w.data)) c.data = w.data;
+      if (w.members !== (d?.members ?? null) && !same(w.members, d?.members ?? null)) c.members = w.members;
+      if (Object.keys(c).length > 2) out.push({ ...c, by });
+    }
+    return out;
+  }
+}
+
+const BUILTIN = Object.freeze({
+  /** Every kind's `set`: merges the params into the data. */
+  set(params, tx) { tx.set(this, params); },
+});
+
+/**
+ * An in-memory owner. `docs` are `{kind, key, data, members?, ver_g?, …fields}`;
+ * `actions` are `{kind: {name(params, tx)}}`, called with a frozen view of the
+ * doc as `this`; `authorize({actor, kind, key, name, params, doc})` returns a
+ * reason to refuse, or nothing.
+ */
+export class Source {
+  constructor({ owner, ver_base, ver_g = 0, kinds = [], docs = [], actions = {}, authorize } = {}) {
+    if (typeof owner !== 'string' || typeof ver_base !== 'string') throw new TypeError('a source needs an owner and a ver_base');
+    Object.assign(this, { owner, ver_base, ver_g, actions, authorize });
+    this.kinds = new Set(kinds);
+    this.docs = new Map();
+    this.hubs = new Set();
+    this.keys = 0;
+    this.viewing = new Map(); // doc id → Map(actor → count)
+    this.fluxes = new Map(); // doc id → {field: {by, value}}
+    this.pending = new Set(); // doc ids whose presence or flux changed since the last commit
+    for (const d of docs) {
+      const fields = Object.fromEntries(DOC_FIELDS.filter((f) => f in d).map((f) => [f, freeze(d[f])]));
+      this.docs.set(id_of(d.kind, d.key), { kind: d.kind, key: d.key, data: freeze(d.data), members: freeze(d.members ?? null),
+        fields, ver_g: d.ver_g ?? ver_g });
+      this.kinds.add(d.kind);
+    }
+  }
+
+  /** The next generated key for `kind`. */
+  new_key(kind) { return `${kind}-${++this.keys}`; }
+
+  /** The doc's frozen view: `{kind, key, data, members, version}`. */
+  view(kind, key) {
+    const d = this.docs.get(id_of(kind, key));
+    return d && Object.freeze({ kind, key, data: d.data, members: d.members, version: Object.freeze({ ver_base: this.ver_base, ver_g: d.ver_g }) });
+  }
+
+  /**
+   * Commits one transaction of wire-form changes (`data`, `patch` or `gone`, and
+   * the fields), with any pending presence and flux, and publishes it to every
+   * attached hub. Returns its `{owner, ver_base, ver_g}`, or null when there was
+   * nothing to commit.
+   */
+  commit(changes = [], { ver_g } = {}) {
+    changes = this.#with_pending(changes);
+    if (!changes.length) return null;
+    const g = ver_g ?? this.ver_g + 1;
+    if (!(g > this.ver_g)) throw new RangeError(`${this.owner} commits ver_g ${g} after ${this.ver_g}`);
+    this.ver_g = g;
+    const out = changes.map((ch) => this.#apply(ch, g));
+    const tx = { type: 'tx', owner: this.owner, ver_base: this.ver_base, ver_g: g, changes: out };
+    for (const hub of this.hubs) hub.relay(this, tx);
+    return { owner: this.owner, ver_base: this.ver_base, ver_g: g };
+  }
+
+  #apply(ch, g) {
+    const id = id_of(ch.kind, ch.key);
+    let d = this.docs.get(id);
+    const c = { kind: ch.kind, key: ch.key };
+    if (ch.gone) {
+      if (!d) throw new Error(`${this.owner} removes ${id}, which it does not have`);
+      this.docs.delete(id);
+      c.gone = true;
+    } else {
+      if (!d) {
+        if (!('data' in ch)) throw new Error(`${this.owner} changes ${id}, which it does not have, without data`);
+        d = { kind: ch.kind, key: ch.key, data: undefined, members: null, fields: {}, ver_g: g };
+        this.docs.set(id, d);
+        this.kinds.add(ch.kind);
+      }
+      if ('data' in ch) c.data = d.data = freeze(ch.data);
+      else if ('patch' in ch) {
+        c.patch = freeze(ch.patch);
+        c.base = d.ver_g;
+        d.data = merge_patch(d.data, ch.patch);
+      }
+      if ('members' in ch) c.members = d.members = freeze(ch.members);
+      for (const f of DOC_FIELDS) if (f in ch) c[f] = d.fields[f] = freeze(ch[f]);
+      d.ver_g = g;
+    }
+    if ('by' in ch) c.by = ch.by;
+    return c;
+  }
+
+  // Presence and flux ride on the next commit, one change per doc.
+  #with_pending(changes) {
+    if (!this.pending.size) return changes;
+    const out = changes.map((c) => ({ ...c }));
+    for (const id of this.pending) {
+      const d = this.docs.get(id);
+      if (!d) continue;
+      const now = { viewers: this.#viewers(id), flux: this.fluxes.get(id) ?? null };
+      const fields = Object.fromEntries(Object.entries(now).filter(([f, v]) => !same(v, d.fields[f] ?? null)));
+      if (!Object.keys(fields).length) continue;
+      const c = out.find((x) => id_of(x.kind, x.key) === id);
+      if (c) { for (const [f, v] of Object.entries(fields)) if (!(f in c)) c[f] = v; } else out.push({ kind: d.kind, key: d.key, ...fields });
+    }
+    this.pending.clear();
+    return out;
+  }
+
+  #viewers(id) {
+    const actors = [...(this.viewing.get(id) ?? new Map()).entries()].filter(([, n]) => n > 0).map(([a]) => a).sort();
+    return actors.length ? actors : null;
+  }
+
+  /** Commits pending presence and flux, if any changed a doc. */
+  commit_pending() { return this.pending.size ? this.commit([]) : null; }
+
+  /** `actor` starts (`on`) or stops looking at a doc; published with the next commit. */
+  presence(kind, key, actor, on) {
+    const id = id_of(kind, key);
+    const m = this.viewing.get(id) ?? new Map();
+    m.set(actor, Math.max(0, (m.get(actor) ?? 0) + (on ? 1 : -1)));
+    this.viewing.set(id, m);
+    this.pending.add(id);
+  }
+
+  /** `actor` is about to change `field` to `value`, or (`value` undefined) takes that back. */
+  flux(kind, key, field, value, actor) {
+    const id = id_of(kind, key);
+    if (!this.docs.has(id)) throw new Refusal('not_found', `no ${kind} ${key}`);
+    const map = { ...(this.fluxes.get(id) ?? {}) };
+    if (value === undefined) delete map[field]; else map[field] = { by: actor, value };
+    if (Object.keys(map).length) this.fluxes.set(id, map); else this.fluxes.delete(id);
+    this.pending.add(id);
+  }
+
+  /** The owner starts again under `ver_base`: every doc is published anew in its first transaction. */
+  restart(ver_base) {
+    this.ver_base = ver_base;
+    this.ver_g = 0;
+    const all = [...this.docs.values()].map((d) => ({ kind: d.kind, key: d.key, data: d.data,
+      ...(d.members ? { members: d.members } : {}), ...d.fields }));
+    return this.commit(all);
+  }
+
+  /**
+   * Runs action `name` on a doc for `actor`, decided against `version`.
+   * Refuses a doc it does not have (`not_found`), an older version (`denied`)
+   * and what `authorize` refuses (`denied`). A dry run, and an action that
+   * changes nothing, commit nothing. Resolves with `{result, versions}`.
+   */
+  async run(name, kind, key, params = {}, { actor, version = null } = {}) {
+    const doc = this.view(kind, key);
+    if (!doc) throw new Refusal('not_found', `no ${kind} ${key}`);
+    if (version && (version.ver_base !== this.ver_base || version.ver_g < doc.version.ver_g)) throw new Refusal('denied', 'stale version');
+    const why = this.authorize?.({ actor, kind, key, name, params, doc });
+    if (why) throw new Refusal('denied', why);
+    const fn = (Object.hasOwn(this.actions, kind) && Object.hasOwn(this.actions[kind], name) ? this.actions[kind][name] : undefined)
+      ?? (Object.hasOwn(BUILTIN, name) ? BUILTIN[name] : undefined);
+    if (!fn) throw new Refusal('not_found', `no action ${kind}.${name}`);
+    const tx = new Tx(this);
+    const result = await fn.call(doc, params, tx);
+    const changes = params.dry_run === true ? [] : tx.changes(actor);
+    const version_out = changes.length ? this.commit(changes) : null;
+    return { result, versions: version_out ? [version_out] : [] };
+  }
+}
+
+const REQUESTS = new Set(['sub', 'unsub', 'method', 'flux', 'unflux']);
+
+/** One tab's connection to a hub. Messages it sends land in `out`, or go to `send` when given. */
+class Connection {
+  constructor(hub, actor, send, on_close) {
+    Object.assign(this, { hub, actor, send_fn: send, on_close });
+    this.out = [];
+    this.subs = new Set(); // doc ids subscribed, pushed ones included
+    this.held = new Map(); // doc id → the {ver_base, ver_g} this connection was sent it at
+    this.jobs = new Set(); // ids received and not yet answered
+    this.viewing = new Map(); // doc id → count of viewed without leaving
+    this.faults = [];
+    this.later = null; // a tx held back by a reorder fault
+    this.offline = false;
+    this.closed = false;
+    this.abandoned = []; // the ids still open when the connection closed
+  }
+
+  /** Receives one message from the tab. */
+  receive(msg) { this.hub.receive(this, msg); }
+
+  /** Closes the connection; what the hub has not processed from it is dropped. */
+  close(how) { this.hub.close(this, how); }
+
+  /** Applies a transport fault to the next `tx`: `drop`, `duplicate` or `reorder` (sent after the one after it). */
+  fault(kind) {
+    if (!['drop', 'duplicate', 'reorder'].includes(kind)) throw new TypeError(`no fault ${kind}`);
+    this.faults.push(kind);
+  }
+
+  /** A `tx` arrives as it is, a fault upstream of the hub's accounting. */
+  inject(tx) { this.#write({ type: 'tx', ...tx }); }
+
+  /** Takes and returns the messages sent so far. */
+  take() { return this.out.splice(0); }
+
+  deliver(msg) {
+    if (this.closed) return;
+    if (msg.type === 'tx' && this.faults.length) {
+      const f = this.faults.shift();
+      if (f === 'drop') return;
+      if (f === 'duplicate') this.#write(msg);
+      if (f === 'reorder') { this.later = msg; return; }
+    }
+    this.#write(msg);
+    if (msg.type === 'tx' && this.later) { const l = this.later; this.later = null; this.#write(l); }
+  }
+
+  #write(msg) {
+    const wire = JSON.parse(JSON.stringify(msg));
+    if (this.send_fn) this.send_fn(wire); else this.out.push(wire);
+  }
+}
+
+/**
+ * The hub over in-memory `sources`. `relations` are the kinds' relation
+ * declarations, `{kind: {field: {kind, many, push}}}` (`relations_of(Kind)`
+ * gives a kind's); `auto` processes what arrives on a macrotask, for live use,
+ * where tests call `flush()` themselves.
+ */
+export class Hub {
+  constructor({ ver_base, build = 'dev', sources = [], relations = {}, auto = false } = {}) {
+    if (typeof ver_base !== 'string') throw new TypeError('a hub needs a ver_base');
+    Object.assign(this, { ver_base, build, sources, relations, auto });
+    for (const s of sources) s.hubs.add(this);
+    this.conns = new Set();
+    this.queue = [];
+    this.stopping = false;
+    this.running = null;
+    this.timer = null;
+    this.stopped = null; // {promise, resolve, forced} once stop() ran
+  }
+
+  /** Opens a connection for `actor`; its first message is `welcome`. */
+  connect({ actor, send, on_close } = {}) {
+    if (this.stopping) throw new Error('the hub is stopping');
+    const conn = new Connection(this, actor, send, on_close);
+    this.conns.add(conn);
+    conn.deliver({ type: 'welcome', ver_base: this.ver_base, build: this.build, actor });
+    return conn;
+  }
+
+  /**
+   * Takes one message from a connection. A request's id becomes a job until its
+   * one answer; an id already open, or a type the hub does not take, closes the
+   * connection (1008), since no answer could be told apart. A request after
+   * `offline` is answered `transient` without running (wire rule 13).
+   */
+  receive(conn, msg) {
+    if (conn.closed) return;
+    if (REQUESTS.has(msg.type)) {
+      if (conn.jobs.has(msg.id)) return this.close(conn, { code: 1008, why: `id ${msg.id} is already open` });
+      conn.jobs.add(msg.id);
+    } else if (msg.type !== 'viewed' && msg.type !== 'leaving') {
+      return this.close(conn, { code: 1008, why: `the hub receives no ${msg.type}` });
+    }
+    this.queue.push([conn, msg, conn.offline]);
+    if (this.auto && !this.timer) this.timer = setTimeout(() => { this.timer = null; this.flush(); }, 0);
+  }
+
+  /** Processes everything received, in order, then commits pending presence and closes drained connections. */
+  flush() {
+    this.running ??= (async () => {
+      try {
+        while (this.queue.length) {
+          const [conn, msg, late] = this.queue.shift();
+          if (conn.closed) continue;
+          try {
+            if (late && msg.type !== 'unsub' && REQUESTS.has(msg.type)) this.#refuse(conn, msg, { class: 'transient', why: 'offline' });
+            else await this.#handle(conn, msg);
+          } catch (e) {
+            // A request that fails unexpectedly is still answered once; a
+            // failed presence message has nothing to answer.
+            if (msg.id !== undefined && conn.jobs.has(msg.id)) this.#refuse(conn, msg, error_of(e));
+            else console.error('gad hub:', e);
+          }
+        }
+        for (const s of this.sources) s.commit_pending();
+        this.#drain();
+      } finally { this.running = null; }
+    })();
+    return this.running;
+  }
+
+  /**
+   * Says `offline` on every connection and closes each once its jobs are
+   * answered, or at `timeout` ms. Resolves, once no connection is left, to
+   * `{forced: [{actor, jobs}]}`: the ids each connection the deadline closed
+   * still had open, which the tabs report as lost (wire rule 14).
+   */
+  stop({ timeout } = {}) {
+    if (this.stopped) return this.stopped.promise;
+    this.stopping = true;
+    let resolve;
+    const promise = new Promise((r) => { resolve = r; });
+    this.stopped = { promise, resolve, forced: [] };
+    for (const c of this.conns) { c.deliver({ type: 'offline' }); c.offline = true; }
+    this.#drain();
+    if (timeout !== undefined && this.conns.size) {
+      const t = setTimeout(() => {
+        for (const c of [...this.conns]) {
+          this.stopped.forced.push({ actor: c.actor, jobs: [...c.jobs] });
+          this.close(c, { code: 1001, why: 'stop deadline' });
+        }
+      }, timeout);
+      t.unref?.();
+      this.stopped.timer = t;
+    }
+    this.#settled();
+    return promise;
+  }
+
+  #settled() {
+    if (!this.stopped || this.conns.size) return;
+    clearTimeout(this.stopped.timer);
+    this.stopped.resolve({ forced: this.stopped.forced });
+  }
+
+  /** Closes a connection: `how` is `{code, why}` for the transport. Open ids become `abandoned`. */
+  close(conn, how = {}) {
+    if (conn.closed) return;
+    conn.closed = true;
+    this.queue = this.queue.filter(([c]) => c !== conn);
+    conn.abandoned = [...conn.jobs];
+    conn.jobs.clear();
+    for (const [id, n] of conn.viewing) {
+      const [kind, key] = split(id);
+      for (let i = 0; i < n; i++) this.#source_of(kind)?.presence(kind, key, conn.actor, false);
+    }
+    this.conns.delete(conn);
+    conn.on_close?.(how.code ?? (this.stopping ? 1001 : 1000), how.why ?? '');
+    this.#settled();
+  }
+
+  /** Detaches from the sources, as a hub process that ends. */
+  detach() { for (const s of this.sources) s.hubs.delete(this); }
+
+  #drain() {
+    if (!this.stopping) return;
+    for (const c of [...this.conns]) if (!c.jobs.size && !this.queue.some(([q]) => q === c)) this.close(c);
+  }
+
+  #source_of(kind, key) {
+    if (key !== undefined) for (const s of this.sources) if (s.docs.has(id_of(kind, key))) return s;
+    return this.sources.find((s) => s.kinds.has(kind));
+  }
+
+  // The one answer to a job. A second answer is a hub bug and throws; a closed
+  // connection's ids were accounted for as abandoned when it closed.
+  #answer(conn, msg) {
+    if (conn.closed) return;
+    if (!conn.jobs.delete(msg.id)) throw new Error(`id ${msg.id} answered twice or never asked`);
+    conn.deliver(msg);
+  }
+
+  #refuse(conn, msg, error) {
+    this.#answer(conn, msg.type === 'sub' ? { type: 'nosub', id: msg.id, error } : { type: 'result', id: msg.id, error });
+  }
+
+  async #handle(conn, msg) {
+    const { kind, key } = msg;
+    const id = id_of(kind, key);
+    if (msg.type === 'viewed' || msg.type === 'leaving') {
+      const on = msg.type === 'viewed';
+      const n = conn.viewing.get(id) ?? 0;
+      if (!on && !n) return;
+      conn.viewing.set(id, n + (on ? 1 : -1));
+      this.#source_of(kind, key)?.presence(kind, key, conn.actor, on);
+      return;
+    }
+    if (msg.type === 'sub') return this.#sub(conn, msg);
+    if (msg.type === 'unsub') {
+      conn.subs.delete(id);
+      this.#prune(conn);
+      return this.#answer(conn, { type: 'ready', id: msg.id });
+    }
+    const source = this.#source_of(kind, key);
+    if (msg.type === 'flux' || msg.type === 'unflux') {
+      try {
+        if (!source) throw new Refusal('not_found', `no ${kind} ${key}`);
+        source.flux(kind, key, msg.field, msg.type === 'flux' ? msg.value : undefined, conn.actor);
+        source.commit_pending();
+        return this.#answer(conn, { type: 'result', id: msg.id });
+      } catch (e) { return this.#answer(conn, { type: 'result', id: msg.id, error: error_of(e) }); }
+    }
+    if (msg.type === 'method') {
+      try {
+        if (!source) throw new Refusal('not_found', `no ${kind} ${key}`);
+        const { result, versions } = await source.run(msg.name, kind, key, msg.params, { actor: conn.actor, version: msg.version });
+        return this.#answer(conn, { type: 'result', id: msg.id, ...(result === undefined ? {} : { result }), versions });
+      } catch (e) { return this.#answer(conn, { type: 'result', id: msg.id, error: error_of(e) }); }
+    }
+    throw new Error(`the hub receives no ${msg.type}`);
+  }
+
+  #sub(conn, msg) {
+    const { kind, key, version } = msg;
+    const id = id_of(kind, key);
+    const source = this.#source_of(kind, key);
+    if (!source) return this.#answer(conn, { type: 'nosub', id: msg.id, error: { class: 'not_found', why: `no ${kind} ${key}` } });
+    const d = source.docs.get(id);
+    if (!d) {
+      if (!version) return this.#answer(conn, { type: 'nosub', id: msg.id, error: { class: 'not_found', why: `no ${kind} ${key}` } });
+      // A resume of a doc the source no longer has: gone, then ready.
+      if (source.ver_g < 1) source.ver_g = 1;
+      conn.deliver({ type: 'tx', owner: source.owner, ver_base: source.ver_base, ver_g: source.ver_g, changes: [{ kind, key, gone: true }] });
+      conn.subs.delete(id);
+      conn.held.delete(id);
+      return this.#answer(conn, { type: 'ready', id: msg.id });
+    }
+    if (version && this.#unchanged(source, d, version)) {
+      conn.subs.add(id);
+      conn.held.set(id, { ver_base: version.ver_base, ver_g: version.ver_g });
+      for (const m of d.members ?? []) conn.held.set(id_of(m.kind, m.key), { ver_base: version.ver_base, ver_g: version.ver_g });
+      return this.#answer(conn, { type: 'ready', id: msg.id, version: { ver_base: version.ver_base, ver_g: version.ver_g }, unchanged: true });
+    }
+    conn.subs.add(id);
+    const groups = new Map([[source, []]]);
+    this.#gather(conn, id, groups, 'sub', new Set());
+    this.#send_groups(conn, groups);
+    return this.#answer(conn, { type: 'ready', id: msg.id, version: { ver_base: source.ver_base, ver_g: source.ver_g } });
+  }
+
+  // Unchanged only for exactly a version of this run at or after the doc's
+  // last change, and its members' (rule 7, rule 15).
+  #unchanged(source, d, version) {
+    if (version.ver_base !== source.ver_base || version.ver_g > source.ver_g || version.ver_g < d.ver_g) return false;
+    return (d.members ?? []).every((m) => {
+      const md = this.#source_of(m.kind, m.key)?.docs.get(id_of(m.kind, m.key));
+      return md && md.ver_g <= version.ver_g;
+    });
+  }
+
+  // The changes that bring a doc to this connection: its data, its members'
+  // data, and the referents of its pushed relations, grouped by owner.
+  #gather(conn, id, groups, how, seen) {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const [kind, key] = split(id);
+    const source = this.#source_of(kind, key);
+    const d = source?.docs.get(id);
+    if (!d) return;
+    const c = { kind, key, data: d.data };
+    if (d.members) c.members = d.members;
+    for (const f of DOC_FIELDS) if (d.fields[f] != null) c[f] = d.fields[f];
+    if (how === 'pushed') { c.pushed = true; conn.subs.add(id); }
+    if (!groups.has(source)) groups.set(source, []);
+    groups.get(source).push(c);
+    for (const m of d.members ?? []) this.#gather(conn, id_of(m.kind, m.key), groups, 'member', seen);
+    this.#push(conn, d, groups, seen);
+  }
+
+  // The referents of a doc's pushed relations that the connection does not hold yet.
+  #push(conn, d, groups, seen) {
+    for (const [field, spec] of Object.entries(this.relations[d.kind] ?? {})) {
+      if (spec.push === false) continue;
+      const keys = d.data?.[field];
+      if (keys === undefined || keys === null) continue;
+      for (const k of spec.many ? keys : [keys]) {
+        const rid = id_of(spec.kind, k);
+        if (!conn.held.has(rid) && !conn.subs.has(rid)) this.#gather(conn, rid, groups, 'pushed', seen);
+      }
+    }
+  }
+
+  #send_groups(conn, groups) {
+    for (const [s, changes] of groups) {
+      if (!changes.length) continue;
+      const tx = { type: 'tx', owner: s.owner, ver_base: s.ver_base, ver_g: s.ver_g, changes };
+      this.#sent(conn, tx);
+      conn.deliver(tx);
+    }
+  }
+
+  #sent(conn, tx) {
+    for (const c of tx.changes) {
+      const id = id_of(c.kind, c.key);
+      if (c.gone) { conn.held.delete(id); conn.subs.delete(id); } else conn.held.set(id, { ver_base: tx.ver_base, ver_g: tx.ver_g });
+    }
+  }
+
+  // Whether the connection holds a doc: subscribed (pushed included), or a
+  // member of a subscribed collection.
+  #holds(conn, id) {
+    if (conn.subs.has(id)) return true;
+    for (const sid of conn.subs) {
+      const [kind, key] = split(sid);
+      const d = this.#source_of(kind, key)?.docs.get(sid);
+      if (d?.members?.some((m) => id_of(m.kind, m.key) === id)) return true;
+    }
+    return false;
+  }
+
+  #prune(conn) {
+    for (const id of [...conn.held.keys()]) if (!this.#holds(conn, id)) conn.held.delete(id);
+  }
+
+  /** Sends a source's committed transaction to every connection that holds a doc it changes. */
+  relay(source, tx) {
+    for (const conn of [...this.conns]) {
+      if (conn.closed) continue;
+      const changes = [];
+      const seen = new Set();
+      for (const ch of tx.changes) {
+        const id = id_of(ch.kind, ch.key);
+        const before = conn.held.has(id);
+        if (!before && !this.#holds(conn, id)) continue;
+        const c = { ...ch };
+        const h = conn.held.get(id);
+        if ('patch' in c && h && h.ver_base === tx.ver_base && h.ver_g >= c.base) c.base = h.ver_g;
+        else if ('patch' in c) { delete c.patch; delete c.base; c.data = source.docs.get(id).data; }
+        else if (!before && !c.gone && !('data' in c)) c.data = source.docs.get(id).data;
+        changes.push(c);
+        seen.add(id);
+      }
+      if (!changes.length) continue;
+      // Rule 6: a member added later has its data in the same tx; pushed
+      // referents of what changed come with it, other owners' in their own tx.
+      const groups = new Map([[source, []]]);
+      for (const c of changes) {
+        if (c.gone) continue;
+        const d = source.docs.get(id_of(c.kind, c.key));
+        for (const m of c.members ?? []) {
+          const mid = id_of(m.kind, m.key);
+          if (!conn.held.has(mid) && !seen.has(mid)) this.#gather(conn, mid, groups, 'member', seen);
+        }
+        if (d) this.#push(conn, d, groups, seen);
+      }
+      const out = { ...tx, changes: [...changes, ...groups.get(source)] };
+      groups.delete(source);
+      this.#sent(conn, out);
+      conn.deliver(out);
+      this.#send_groups(conn, groups);
+      this.#prune(conn);
+    }
+  }
+}
+
+function split(id) {
+  const i = id.indexOf('/');
+  return [id.slice(0, i), id.slice(i + 1)];
+}
+
+function error_of(e) {
+  if (e instanceof Refusal) return { class: e.class, why: e.why };
+  return { class: 'internal', why: String(e?.message ?? e) };
+}
