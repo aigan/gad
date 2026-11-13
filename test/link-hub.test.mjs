@@ -8,7 +8,7 @@ import { afterEach, describe, it } from 'node:test';
 import { Doc, Store } from '../gad/doc.mjs';
 import { Hub, Source } from '../gad/hub.mjs';
 import { attach } from '../gad/hub-ws.mjs';
-import { Link, UNCERTAIN, websocket_transport } from '../gad/link.mjs';
+import { Link, websocket_transport } from '../gad/link.mjs';
 import { in_memory, until } from './support/link.mjs';
 
 class Board extends Doc { static kind = 'board'; }
@@ -65,7 +65,7 @@ describe('links on the in-memory hub', () => {
     commit(6);
     await until(n_is(t.b, 6), 'later commits still apply');
     assert.deepEqual(t.link.resync, []);
-    assert.deepEqual([t.link.lost, t.link.resent], [[], []]);
+    assert.deepEqual(t.link.resent, []);
   });
 
   it('takes a source restart: docs it re-sends apply under the new ver_base', async () => {
@@ -79,10 +79,11 @@ describe('links on the in-memory hub', () => {
     await until(n_is(t.c, 7), 'a patch under the new ver_base');
   });
 
-  it('survives a hub restart: resumes what it held, resends a read, reports an action lost', async () => {
+  it('survives a hub restart: resumes what it held and resends every request, running an action once', async () => {
     let release;
+    let runs = 0;
     const gate = new Promise((r) => { release = r; });
-    const w = world_of({ actions: { board: { async slow(_, tx) { await gate; tx.set(this, { n: 9 }); } } } });
+    const w = world_of({ actions: { board: { async slow(_, tx) { runs++; await gate; tx.set(this, { n: 9 }); return 'slow'; } } } });
     const t = tab(in_memory(w.hub).transport);
     await until(() => live(t.b), 'subscribed');
     const slow = t.b.action('slow', {});
@@ -92,11 +93,29 @@ describe('links on the in-memory hub', () => {
     const old = w.hub();
     w.swap('H2');
     for (const c of [...old.conns]) old.close(c, { code: 1006 });
-    await assert.rejects(slow, (e) => e.class === 'internal' && e.why === UNCERTAIN.why);
-    assert.equal((await dry).versions.length, 0, 'the dry run answered on the new hub');
     await until(() => live(t.b), 'resumed on the new hub');
     release();
-    assert.deepEqual([t.link.lost.length, t.link.resent.length], [1, 1]);
+    assert.equal(await slow, 'slow', 'the resent action waited for the run already going');
+    assert.equal((await dry).versions.length, 0, 'the dry run answered on the new hub');
+    assert.equal(runs, 1, 'its req kept it from running twice');
+    await until(n_is(t.b, 9), 'its effect');
+    assert.equal(t.link.resent.length, 2);
+  });
+
+  it('resends an action still in transit when the hub stops, and it runs once on the new hub', async () => {
+    let runs = 0;
+    const w = world_of({ actions: { board: { set(params, tx) { runs++; tx.set(this, params); return 'set'; } } } });
+    const t = tab(in_memory(w.hub).transport);
+    await until(() => live(t.b), 'subscribed');
+    const set = t.link.method(t.b, 'set', { n: 5 }, { version: null }); // on the wire, not yet at the hub
+    const old = w.hub();
+    w.swap('H2');
+    const stopped = old.stop({ timeout: 2000 }); // the idle connection closes at once
+    assert.deepEqual(await stopped, { forced: [] });
+    assert.deepEqual(await set, { result: 'set', versions: [{ owner: 'r1', ver_base: 'A', ver_g: 2 }] });
+    assert.equal(runs, 1);
+    await until(n_is(t.b, 5), 'its effect');
+    assert.equal(t.link.resent.length, 1, 'sent again, never reported uncertain');
   });
 
   it('replaces a cache from an old ver_base with fresh data, never confirming it unchanged', async () => {
@@ -125,7 +144,7 @@ describe('links on the in-memory hub', () => {
     assert.equal(await held, 'done');
     assert.equal(t.b.data.held, true, 'the effect is shown when the job clears');
     assert.deepEqual(await stopped, { forced: [] });
-    assert.deepEqual([t.link.lost, t.link.resent, t.store.net.link], [[], [], 'up']);
+    assert.deepEqual([t.link.resent, t.store.net.link], [[], 'up']);
   });
 });
 
@@ -163,7 +182,7 @@ describe('links over WebSocket', () => {
       assert.equal(await held, 'done');
       assert.equal(ann.b.data.held, true);
       assert.deepEqual(await stopped, { forced: [], destroyed: 0 });
-      assert.deepEqual([ann.link.lost, bo.link.lost], [[], []]);
+      assert.deepEqual([ann.link.resent, bo.link.resent], [[], []]);
     } finally {
       for (const l of links.splice(0)) l.stop();
       server.closeAllConnections?.();

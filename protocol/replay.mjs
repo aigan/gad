@@ -4,7 +4,7 @@
 // replay(fixture) walks one conversation as the tab sees it: it checks every
 // message's shape and the conversation rules, and keeps the receiver model the
 // protocol requires (docs with versions, open request ids, docs to resume,
-// requests to resend or report). It is a pure reducer with no reactivity; the
+// requests to resend). It is a pure reducer with no reactivity; the
 // link client (gad/link.mjs) is the reactive implementation of the same rules.
 // protocol/replay.py is its twin; both must agree on every fixture.
 import { readdirSync, readFileSync } from 'node:fs';
@@ -60,7 +60,8 @@ export function check_message(from, msg) {
     if (t === 'sub') { fields(msg, ['id', 'kind', 'key'], ['version']); id(); doc(); if ('version' in msg) check_version(msg.version, 'sub version'); }
     else if (t === 'unsub') { fields(msg, ['id', 'kind', 'key']); id(); doc(); }
     else if (t === 'method') {
-      fields(msg, ['id', 'name', 'kind', 'key', 'params', 'version']); id(); doc();
+      fields(msg, ['id', 'req', 'name', 'kind', 'key', 'params', 'version']); id(); doc();
+      if (!is_str(msg.req)) fail('shape', 'method lacks a req');
       if (!is_str(msg.name)) fail('shape', 'method lacks a name');
       if (!is_obj(msg.params)) fail('shape', 'method params is not an object');
       if (msg.version !== null) check_version(msg.version, 'method version');
@@ -82,6 +83,7 @@ export function check_message(from, msg) {
       if ('version' in msg) check_version(msg.version, 'ready version');
       if ('unchanged' in msg && msg.unchanged !== true) fail('shape', 'unchanged is true or absent');
     }
+    else if (t === 'ack') { fields(msg, ['id']); id(); }
     else if (t === 'nosub') { fields(msg, ['id', 'error']); id(); check_error(msg.error, 'nosub error'); }
     else if (t === 'result') {
       fields(msg, ['id'], ['result', 'error', 'versions']); id();
@@ -153,11 +155,10 @@ export function replay(fixture) {
   }
   const owners = {};
   const conns = [];
-  const open = new Map(); // id → {type, doc, conn, version, dry_run, seen}
+  const open = new Map(); // id → {type, doc, conn, version, acked, seen}
   const used = new Set();
   const resync = new Set();
   const resend = [];
-  const lost = [];
   let reload = false;
   let actor = null;
   let step_no = -1;
@@ -179,7 +180,7 @@ export function replay(fixture) {
     if (used.has(msg.id)) fail('duplicate_id', `id ${msg.id} was used before`);
     used.add(msg.id);
     open.set(msg.id, { type: msg.type, doc: doc_id(msg.kind, msg.key), conn: c, version: msg.version ?? null,
-      dry_run: msg.type === 'method' && msg.params?.dry_run === true, seen: false });
+      acked: false, seen: false });
   }
 
   function answer(c, msg) {
@@ -202,6 +203,16 @@ export function replay(fixture) {
     if (!c.welcomed) fail('before_welcome', `${msg.type} sent before welcome`);
     if (msg.type === 'offline') { c.offline = true; return; }
     if (msg.type === 'tx') return apply_tx(c, msg);
+    if (msg.type === 'ack') {
+      const o = open.get(msg.id);
+      if (!o || o.type !== 'method') fail('ack_not_method', `ack for id ${msg.id}, which is not an open method`);
+      if (o.conn !== c) fail('wrong_connection', `id ${msg.id} is acked on another connection than it was sent on`);
+      if (o.acked) fail('double_ack', `id ${msg.id} was acked before`);
+      o.acked = true;
+      return;
+    }
+    const pending = open.get(msg.id);
+    if (pending?.type === 'method' && pending.conn === c && !pending.acked) fail('result_before_ack', `result for id ${msg.id} came before its ack`);
     const o = answer(c, msg);
     const d = docs[o.doc];
     if (msg.type === 'nosub') { (docs[o.doc] ??= new_doc()).error = msg.error; return; }
@@ -280,7 +291,7 @@ export function replay(fixture) {
     for (const [id, o] of [...open]) {
       if (o.conn !== c) continue;
       open.delete(id);
-      (o.type === 'method' && !o.dry_run ? lost : resend).push(id);
+      resend.push(id);
     }
     for (const id of c.subs) {
       if (!subscribed(id) && !pending_sub(id) && docs[id]) { docs[id].cached = true; resync.add(id); }
@@ -309,7 +320,7 @@ export function replay(fixture) {
   return {
     violation: null, actor, reload, docs,
     open: [...open.keys()].sort((a, b) => a - b),
-    resync: [...resync].sort(), resend: resend.sort((a, b) => a - b), lost: lost.sort((a, b) => a - b),
+    resync: [...resync].sort(), resend: resend.sort((a, b) => a - b),
   };
 }
 

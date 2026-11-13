@@ -90,13 +90,68 @@ function setup({ docs = [], actions, authorize, relations, kinds = [] } = {}) {
   const conn = hub.connect({ actor: 'ann' });
   conn.take();
   let id = 0;
-  const ask = async (msg) => { conn.receive({ id: ++id, ...msg }); await hub.flush(); return conn.take(); };
+  // The answers, without a method's ack, which 'ack a method on receipt' pins.
+  const ask = async (msg) => { conn.receive({ id: ++id, ...msg }); await hub.flush(); return conn.take().filter((m) => m.type !== 'ack'); };
   return { source, hub, conn, ask };
 }
 
 const board = (key, data) => ({ kind: 'board', key, data });
 
 describe('actions run in the source', () => {
+  it('ack a method on receipt, before it runs', async () => {
+    const { hub, conn } = setup({ docs: [board('b', {})] });
+    conn.receive({ type: 'method', id: 1, req: 't.1', name: 'set', kind: 'board', key: 'b', params: { n: 1 }, version: null });
+    assert.deepEqual(conn.take(), [{ type: 'ack', id: 1 }], 'acked before the hub processed anything');
+    await hub.flush();
+    assert.deepEqual(conn.take().map((m) => m.type), ['result']);
+  });
+
+  it('run a req once per actor: a resend gets the first answer, or waits for the run in progress', async () => {
+    let runs = 0;
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const actions = { board: { async inc(_, tx) { runs++; await gate; tx.set(this, { n: this.data.n + 1 }); return this.data.n + 1; } } };
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', { n: 0 })], actions });
+    const first = source.run('inc', 'board', 'b', {}, { actor: 'ann', req: 't.1' });
+    const again = source.run('inc', 'board', 'b', {}, { actor: 'ann', req: 't.1' });
+    release();
+    const answer = { result: 1, versions: [{ owner: 'r1', ver_base: 'A', ver_g: 2 }] };
+    assert.deepEqual([await first, await again], [answer, answer]);
+    assert.deepEqual(await source.run('inc', 'board', 'b', {}, { actor: 'ann', req: 't.1' }), answer, 'after it ended');
+    assert.equal(runs, 1);
+    await source.run('inc', 'board', 'b', {}, { actor: 'bo', req: 't.1' });
+    assert.equal(runs, 2, 'another actor\'s req is its own');
+  });
+
+  it('keep no req for a refusal or a dry run, which changed nothing', async () => {
+    let fail = true;
+    const actions = { board: { flaky(_, tx) { if (fail) throw new Refusal('transient', 'busy'); tx.set(this, { ok: true }); return 'ok'; } } };
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', {})], actions });
+    await assert.rejects(source.run('flaky', 'board', 'b', {}, { actor: 'ann', req: 't.1' }), /busy/);
+    fail = false;
+    assert.equal((await source.run('flaky', 'board', 'b', {}, { actor: 'ann', req: 't.1' })).result, 'ok', 'the resend runs');
+    await source.run('set', 'board', 'b', { n: 1, dry_run: true }, { actor: 'ann', req: 't.2' });
+    assert.equal(source.done.has('ann\nt.2'), false);
+  });
+
+  it('answer a resent req on another hub with the stored answer, without running it again', async () => {
+    let runs = 0;
+    const actions = { board: { inc(_, tx) { runs++; tx.set(this, { n: this.data.n + 1 }); return 'inc'; } } };
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', { n: 0 })], actions });
+    const msg = { type: 'method', req: 't.1', name: 'inc', kind: 'board', key: 'b', params: {}, version: null };
+    const h1 = new Hub({ ver_base: 'H1', sources: [source] });
+    const c1 = h1.connect({ actor: 'ann' });
+    c1.receive({ ...msg, id: 1 });
+    await h1.flush();
+    const h2 = new Hub({ ver_base: 'H2', sources: [source] });
+    const c2 = h2.connect({ actor: 'ann' });
+    c2.take();
+    c2.receive({ ...msg, id: 7 });
+    await h2.flush();
+    assert.deepEqual(c2.take(), [{ type: 'ack', id: 7 }, { type: 'result', id: 7, result: 'inc', versions: [{ owner: 'r1', ver_base: 'A', ver_g: 2 }] }]);
+    assert.equal(runs, 1);
+  });
+
   it('call the action with the doc as this and a tx that creates, sets and removes', async () => {
     let seen;
     const actions = { list: {
@@ -293,7 +348,7 @@ describe('request accounting, faults and the drain', () => {
     assert.deepEqual([...conn.jobs], [1, 2], 'presence is no job');
     await hub.flush();
     assert.equal(conn.jobs.size, 0);
-    const ids = conn.take().filter((m) => 'id' in m).map((m) => m.id);
+    const ids = conn.take().filter((m) => 'id' in m && m.type !== 'ack').map((m) => m.id);
     assert.deepEqual(ids, [1, 2], 'each id answered once');
   });
 
@@ -313,12 +368,12 @@ describe('request accounting, faults and the drain', () => {
     const idle = hub.connect({ actor: 'bo', on_close: () => closed++ });
     conn.receive({ type: 'method', id: 1, name: 'set', kind: 'board', key: 'b', params: { n: 1 }, version: null });
     hub.stop();
-    assert.equal(closed, 1, 'a connection with no jobs closes at once');
+    assert.equal(closed, 1, 'a connection with no jobs closes at once: what is still in transit to it is resent under its req (rule 14)');
     assert.ok(idle.closed);
     assert.equal(conn.closed, false);
     assert.throws(() => hub.connect({ actor: 'cy' }), /stopping/);
     await hub.flush();
-    assert.deepEqual(conn.take().map((m) => m.type), ['offline', 'result']);
+    assert.deepEqual(conn.take().map((m) => m.type), ['ack', 'offline', 'result']);
     assert.ok(conn.closed);
   });
 

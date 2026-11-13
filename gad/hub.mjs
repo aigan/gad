@@ -99,6 +99,9 @@ const BUILTIN = Object.freeze({
   set(params, tx) { tx.set(this, params); },
 });
 
+/** How many answered request keys a source keeps (wire rule 16): far more than reconnects take. */
+export const KEEP_REQS = 10_000;
+
 /**
  * An in-memory owner. `docs` are `{kind, key, data, members?, ver_g?, …fields}`;
  * `actions` are `{kind: {name(params, tx)}}`, called with a frozen view of the
@@ -116,6 +119,7 @@ export class Source {
     this.viewing = new Map(); // doc id → Map(actor → count)
     this.fluxes = new Map(); // doc id → {field: {by, value}}
     this.pending = new Set(); // doc ids whose presence or flux changed since the last commit
+    this.done = new Map(); // actor + req → the answer of that run, or the run in progress (wire rule 16)
     for (const d of docs) {
       const fields = Object.fromEntries(DOC_FIELDS.filter((f) => f in d).map((f) => [f, freeze(d[f])]));
       this.docs.set(id_of(d.kind, d.key), { kind: d.kind, key: d.key, data: freeze(d.data), members: freeze(d.members ?? null),
@@ -238,8 +242,24 @@ export class Source {
    * Refuses a doc it does not have (`not_found`), an older version (`denied`)
    * and what `authorize` refuses (`denied`). A dry run, and an action that
    * changes nothing, commit nothing. Resolves with `{result, versions}`.
+   * With `req`, a run of the same actor and `req` happens once: a repeat gets
+   * the first run's answer, or waits for it (wire rule 16). A refusal and a
+   * dry run keep nothing, since they changed nothing. Memory has no separate
+   * commit to join, so the key is kept with the run itself.
    */
-  async run(name, kind, key, params = {}, { actor, version = null } = {}) {
+  run(name, kind, key, params = {}, { actor, version = null, req } = {}) {
+    if (req === undefined || params.dry_run === true) return this.#run(name, kind, key, params, actor, version);
+    const k = `${actor}\n${req}`;
+    const had = this.done.get(k);
+    if (had) return had;
+    const run = this.#run(name, kind, key, params, actor, version);
+    this.done.set(k, run);
+    run.catch(() => { if (this.done.get(k) === run) this.done.delete(k); });
+    if (this.done.size > KEEP_REQS) this.done.delete(this.done.keys().next().value);
+    return run;
+  }
+
+  async #run(name, kind, key, params, actor, version) {
     const doc = this.view(kind, key);
     if (!doc) throw new Refusal('not_found', `no ${kind} ${key}`);
     if (version && (version.ver_base !== this.ver_base || version.ver_g < doc.version.ver_g)) throw new Refusal('denied', 'stale version');
@@ -349,6 +369,8 @@ export class Hub {
     if (REQUESTS.has(msg.type)) {
       if (conn.jobs.has(msg.id)) return this.close(conn, { code: 1008, why: `id ${msg.id} is already open` });
       conn.jobs.add(msg.id);
+      // Wire rule 9: a method is acked on receipt; its result follows.
+      if (msg.type === 'method') conn.deliver({ type: 'ack', id: msg.id });
     } else if (msg.type !== 'viewed' && msg.type !== 'leaving') {
       return this.close(conn, { code: 1008, why: `the hub receives no ${msg.type}` });
     }
@@ -384,7 +406,7 @@ export class Hub {
    * Says `offline` on every connection and closes each once its jobs are
    * answered, or at `timeout` ms. Resolves, once no connection is left, to
    * `{forced: [{actor, jobs}]}`: the ids each connection the deadline closed
-   * still had open, which the tabs report as lost (wire rule 14).
+   * still had open, which the tabs send again (wire rule 14).
    */
   stop({ timeout } = {}) {
     if (this.stopped) return this.stopped.promise;
@@ -484,7 +506,7 @@ export class Hub {
     if (msg.type === 'method') {
       try {
         if (!source) throw new Refusal('not_found', `no ${kind} ${key}`);
-        const { result, versions } = await source.run(msg.name, kind, key, msg.params, { actor: conn.actor, version: msg.version });
+        const { result, versions } = await source.run(msg.name, kind, key, msg.params, { actor: conn.actor, version: msg.version, req: msg.req });
         return this.#answer(conn, { type: 'result', id: msg.id, ...(result === undefined ? {} : { result }), versions });
       } catch (e) { return this.#answer(conn, { type: 'result', id: msg.id, error: error_of(e) }); }
     }

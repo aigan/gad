@@ -21,7 +21,8 @@ function open(path) {
   return { ws, got, until, closed, send: (m) => ws.send(JSON.stringify(m)) };
 }
 
-const answer = (got, id) => got.find((m) => m.id === id);
+// The one answer to request `id`; a method's `ack` comes before it and is no answer (wire rule 9).
+const answer = (got, id) => got.find((m) => m.id === id && m.type !== 'ack');
 
 async function round_trip() {
   const c = open('/gad');
@@ -29,12 +30,12 @@ async function round_trip() {
   c.send({ type: 'sub', id: 1, kind: 'board', key: 'b' });
   await c.until((g) => answer(g, 1), 'ready');
   const big = 'å'.repeat(40_000); // 80 kB of UTF-8: a 64-bit length frame
-  c.send({ type: 'method', id: 2, name: 'set', kind: 'board', key: 'b', params: { big }, version: null });
+  c.send({ type: 'method', id: 2, req: 'smoke.2', name: 'set', kind: 'board', key: 'b', params: { big }, version: null });
   await c.until((g) => answer(g, 2), 'result');
   const tx = c.got.filter((m) => m.type === 'tx').at(-1);
   c.ws.close(1000);
   const closed = await c.closed;
-  const ok = c.got.map((m) => m.type).join() === 'welcome,tx,ready,tx,result'
+  const ok = c.got.map((m) => m.type).join() === 'welcome,tx,ready,ack,tx,result'
     && (tx.changes[0].patch ?? tx.changes[0].data)?.big === big && closed.code === 1000;
   return { ok, types: c.got.map((m) => m.type), big_back: (tx.changes[0].patch ?? tx.changes[0].data)?.big === big, close: closed.code };
 }
@@ -45,7 +46,7 @@ async function upgrade() {
   old.send({ type: 'sub', id: 10, kind: 'board', key: 'b' });
   await old.until((g) => answer(g, 10), 'ready');
   const version = answer(old.got, 10).version;
-  old.send({ type: 'method', id: 11, name: 'hold', kind: 'board', key: 'b', params: {}, version: null });
+  old.send({ type: 'method', id: 11, req: 'smoke.11', name: 'hold', kind: 'board', key: 'b', params: {}, version: null });
   await fetch('/smoke-ctl/held');
   await fetch('/smoke-ctl/stop');
   await old.until((g) => g.some((m) => m.type === 'offline'), 'offline');
@@ -54,7 +55,7 @@ async function upgrade() {
   await next.until((g) => g[0]?.type === 'welcome', 'welcome');
   next.send({ type: 'sub', id: 12, kind: 'board', key: 'b', version });
   await next.until((g) => answer(g, 12), 'resume');
-  old.send({ type: 'method', id: 13, name: 'set', kind: 'board', key: 'b', params: { n: 99 }, version: null });
+  old.send({ type: 'method', id: 13, req: 'smoke.13', name: 'set', kind: 'board', key: 'b', params: { n: 99 }, version: null });
   await fetch('/smoke-ctl/release');
   await old.until((g) => answer(g, 11) && answer(g, 13), 'the open and the late answers');
   const closed = await old.closed;

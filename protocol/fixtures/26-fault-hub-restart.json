@@ -1,6 +1,6 @@
 {
   "name": "26-fault-hub-restart",
-  "about": "Fault: the hub dies with requests open. Reads and dry runs are resent, other methods reported lost; held docs are cached until resumed.",
+  "about": "Fault: the hub dies with requests open, acked or not. Every open request is resent with a new id, an action under its own req so it runs at most once; held docs are cached until resumed.",
   "steps": [
     {
       "event": "connect"
@@ -67,6 +67,7 @@
       "msg": {
         "type": "method",
         "id": 3,
+        "req": "t1.1",
         "name": "rebase",
         "kind": "board",
         "key": "b1",
@@ -80,10 +81,18 @@
       }
     },
     {
+      "from": "server",
+      "msg": {
+        "type": "ack",
+        "id": 3
+      }
+    },
+    {
       "from": "client",
       "msg": {
         "type": "method",
         "id": 4,
+        "req": "t1.2",
         "name": "set",
         "kind": "board",
         "key": "b1",
@@ -94,6 +103,13 @@
           "ver_base": "r1-a",
           "ver_g": 4
         }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ack",
+        "id": 4
       }
     },
     {
@@ -141,9 +157,7 @@
     "open": [],
     "resend": [
       2,
-      3
-    ],
-    "lost": [
+      3,
       4
     ],
     "resync": [],
@@ -182,7 +196,7 @@
       }
     ],
     "events": {
-      "9": [
+      "11": [
         {
           "op": "hub",
           "ver_base": "hub-2"

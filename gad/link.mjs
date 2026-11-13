@@ -2,7 +2,8 @@
 // one connection at a time, a Store's source. It counts the store's holds per
 // doc and subscribes each doc once, applies each `tx` in one cascade
 // transaction, resumes what it holds on every new connection, sends again
-// only what is idempotent, and settles action jobs on the answer's versions.
+// every request a dead connection left open (an action under its own `req`,
+// so it runs once), and settles action jobs on the answer's versions.
 // Design: gux-test's finding *A simplified Gad good enough for the nexus*
 // §§ 3.6–3.7; concept docs/concepts/link.md.
 //
@@ -19,6 +20,8 @@ export const RETRY_MAX_MS = 30_000;
 export const SILENCE_MS = 60_000;
 /** How long a pushed doc no reader asked for is kept before it is released (ms). */
 export const PUSH_GRACE_MS = 1000;
+/** The least time a method may wait for its `ack` before the connection counts as dead (ms; wire rule 9). */
+export const ACK_MIN_MS = 1000;
 /** How often a `transient` refusal of an idempotent request is tried again. */
 export const RETRIES = 3;
 
@@ -26,8 +29,7 @@ const EMPTY = Object.freeze({});
 const FIELDS = ['flux', 'viewers', 'lock', 'not_live'];
 const id_of = (doc) => `${doc.kind}/${doc.key}`;
 const same = (a, b) => !!a && !!b && a.ver_base === b.ver_base && a.ver_g === b.ver_g;
-// Rule 14: what may be sent again after its connection died unanswered.
-const idempotent = (msg) => msg.type !== 'method' || msg.params?.dry_run === true;
+const now = () => globalThis.performance?.now() ?? Date.now();
 
 /**
  * A transport over the global `WebSocket` (the browser's, or Node 22's): one
@@ -51,23 +53,22 @@ export function websocket_transport(url, { WebSocket: WS = globalThis.WebSocket 
   };
 }
 
-/** The error an unsafe request gets when its connection died before its answer. */
-export const UNCERTAIN = Object.freeze({ class: 'internal', why: 'the connection closed before the answer: it may or may not have run', uncertain: true });
-
 /**
  * The link of one tab. `transport({on_message, on_close})` opens a connection
  * and returns `{send(msg), close(code)}`; `build` is the page's, and a
- * `welcome` naming another calls `on_reload(build)` once. `on_lost(msg)` hears
- * each unsafe request reported lost. `on_doc(doc)` hears each doc a `tx`
+ * `welcome` naming another calls `on_reload(build)` once. `tab` names this page
+ * load in each action's `req` (random by default). `on_doc(doc)` hears each doc a `tx`
  * changed and each whose resume was confirmed (the cache persists them).
  * The link becomes `store.source`.
  */
 export class Link {
-  constructor({ store, transport, build = null, on_reload = () => {}, on_lost = () => {}, on_doc = () => {},
-    retry_ms = RETRY_MS, retry_max_ms = RETRY_MAX_MS, silence_ms = SILENCE_MS, push_grace_ms = PUSH_GRACE_MS } = {}) {
-    Object.assign(this, { store, transport, build, on_reload, on_lost, on_doc, retry_ms, retry_max_ms, silence_ms, push_grace_ms });
+  constructor({ store, transport, build = null, on_reload = () => {}, on_doc = () => {}, tab = globalThis.crypto.randomUUID(),
+    retry_ms = RETRY_MS, retry_max_ms = RETRY_MAX_MS, silence_ms = SILENCE_MS, push_grace_ms = PUSH_GRACE_MS, ack_min_ms = ACK_MIN_MS } = {}) {
+    Object.assign(this, { store, transport, build, on_reload, on_doc, tab, retry_ms, retry_max_ms, silence_ms, push_grace_ms, ack_min_ms });
     store.source = this;
     this.ids = 0;
+    this.reqs = 0; // actions named so far: each `req` is `<tab>.<n>`
+    this.srtt = null; // the smoothed time from a method to its ack (ms)
     this.conns = []; // live connections, oldest first
     this.current = null; // where new work goes: the newest connection
     this.open = new Map(); // id → request entry
@@ -77,7 +78,6 @@ export class Link {
     this.meta = new Map(); // doc id → {doc, owner, by, pushed, resync, sub, grace}
     this.owners = new Map(); // owner → its ver_base last seen
     this.resent = []; // ids sent again after their connection died (rule 14)
-    this.lost = []; // ids of unsafe requests reported lost
     this.reload = false;
     this.actor = null;
     this.skipped = 0; // changes of a kind the store does not know
@@ -131,7 +131,8 @@ export class Link {
   /** The wire's `method`: resolves `{result, versions}`, rejects `{class, why}`. */
   method(doc, name, params, { version = null, signal } = {}) {
     return new Promise((resolve, reject) => {
-      const entry = this.#request({ type: 'method', name, kind: doc.kind, key: doc.key, params, version }, doc, resolve, reject);
+      const req = `${this.tab}.${++this.reqs}`;
+      const entry = this.#request({ type: 'method', req, name, kind: doc.kind, key: doc.key, params, version }, doc, resolve, reject);
       signal?.addEventListener('abort', () => {
         entry.resolve = entry.reject = () => {};
         reject(Object.assign(new Error('aborted'), { class: 'transient', why: 'aborted' }));
@@ -219,7 +220,7 @@ export class Link {
   // ── connections ──────────────────────────────────────────────────────
 
   #connect() {
-    const conn = { welcomed: false, offline: false, closed: false, jobs: new Set(), subs: new Set(), watch: null, t: null };
+    const conn = { welcomed: false, offline: false, closed: false, jobs: new Set(), subs: new Set(), watch: null, ack: null, t: null };
     this.conns.push(conn);
     this.current = conn;
     if (!this.conns.some((c) => c.welcomed && !c.closed)) this.#net('connecting');
@@ -251,10 +252,12 @@ export class Link {
       return;
     }
     if (msg.type === 'tx') return this.#tx(conn, msg);
+    if (msg.type === 'ack') return this.#acked(conn, msg.id);
     const entry = this.open.get(msg.id);
     if (!entry || entry.conn !== conn) return; // not ours: a hub defect, never applied
     this.open.delete(msg.id);
     conn.jobs.delete(msg.id);
+    if (entry.acked === false) entry.acked = null; // answered: no ack is awaited any more
     this.#watch(conn);
     this.#answer(conn, entry, msg);
   }
@@ -288,20 +291,16 @@ export class Link {
     if (conn.closed) return;
     conn.closed = true;
     clearTimeout(conn.watch);
+    clearTimeout(conn.ack);
     this.conns.splice(this.conns.indexOf(conn), 1);
     if (conn === this.current) this.current = null;
     const resend = [];
     for (const [id, entry] of [...this.open]) {
       if (entry.conn !== conn) continue;
       this.open.delete(id);
-      if (idempotent(entry.msg)) {
-        this.resent.push(id);
-        resend.push(entry);
-      } else {
-        this.lost.push(id);
-        this.on_lost(entry.msg);
-        entry.reject(UNCERTAIN);
-      }
+      // Rule 14: everything is sent again; an action keeps its req, so it runs once.
+      this.resent.push(id);
+      resend.push(entry);
     }
     transaction(() => {
       for (const id of conn.subs) {
@@ -328,7 +327,8 @@ export class Link {
   }
 
   // The heartbeat a page can see: while requests are open, a connection that
-  // delivers nothing for `silence_ms` is closed and treated as lost.
+  // delivers nothing for `silence_ms` is closed as dead, and rule 14 sends its
+  // open ids again.
   #watch(conn) {
     clearTimeout(conn.watch);
     conn.watch = null;
@@ -338,6 +338,35 @@ export class Link {
       try { conn.t?.close(4000, 'silent'); } catch { /* already gone */ }
       this.#closed(conn);
     }, this.silence_ms);
+  }
+
+  // Rule 9: an ack measures the round trip; a method not acked within
+  // max(ack_min_ms, 2 × that) shows a half-open connection, closed as dead so
+  // rule 14 sends its open ids again.
+  #acked(conn, id) {
+    const entry = this.open.get(id);
+    if (!entry || entry.conn !== conn || entry.acked !== false) return;
+    entry.acked = true;
+    const rtt = now() - entry.sent;
+    this.srtt = this.srtt === null ? rtt : 0.875 * this.srtt + 0.125 * rtt;
+    this.#ack_watch(conn);
+  }
+
+  #ack_watch(conn) {
+    clearTimeout(conn.ack);
+    conn.ack = null;
+    if (conn.closed) return;
+    let oldest = null;
+    for (const entry of this.open.values()) {
+      if (entry.conn === conn && entry.acked === false && (!oldest || entry.sent < oldest.sent)) oldest = entry;
+    }
+    if (!oldest) return;
+    const wait = Math.max(this.ack_min_ms, 2 * (this.srtt ?? 0));
+    conn.ack = setTimeout(() => {
+      if (conn.closed || oldest.acked !== false || oldest.conn !== conn) return this.#ack_watch(conn);
+      try { conn.t?.close(4000, 'no ack'); } catch { /* already gone */ }
+      this.#closed(conn);
+    }, Math.max(0, oldest.sent + wait - now()));
   }
 
   // ── requests ─────────────────────────────────────────────────────────
@@ -365,6 +394,19 @@ export class Link {
     }
     this.#write(conn, { ...entry.msg, id });
     this.#watch(conn);
+    if (entry.msg.type === 'sub') {
+      // A sub on the wire for a doc with no data makes it `loading` (gad-doc § The state), not
+      // `initiating` until its data lands. Written on a microtask: a sub can start in a draw's read path.
+      const doc = entry.doc;
+      queueMicrotask(() => {
+        if (this.open.get(id) === entry && doc.data === undefined && !doc.subscribed && !doc.gone) this.store.set_facts(doc, { subscribed: true });
+      });
+    }
+    if (entry.msg.type === 'method') {
+      entry.acked = false;
+      entry.sent = now();
+      if (!conn.ack) this.#ack_watch(conn);
+    }
   }
 
   #presence(msg) {

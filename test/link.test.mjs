@@ -10,7 +10,7 @@ import { compare, load_fixtures } from '../protocol/replay.mjs';
 import { Doc, Store } from '../gad/doc.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { world } from '../gad/engine.mjs';
-import { Link, UNCERTAIN } from '../gad/link.mjs';
+import { Link } from '../gad/link.mjs';
 import { scripted, until } from './support/link.mjs';
 
 const canon = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x)
@@ -43,7 +43,7 @@ function kinds_of(fixture) {
 async function drive(fixture) {
   const { transport, conns } = scripted();
   const store = new Store().register(...kinds_of(fixture));
-  const link = new Link({ store, transport, build: fixture.start?.build ?? null, retry_ms: 0, push_grace_ms: 1e9 });
+  const link = new Link({ store, transport, build: fixture.start?.build ?? null, tab: 't1', retry_ms: 0, push_grace_ms: 1e9 });
   if (fixture.start?.cache) link.restore(fixture.start.cache);
   const used = new Map(); // connection → indices of its sent messages matched to a step
   const asked = new Set();
@@ -92,7 +92,7 @@ async function drive(fixture) {
     outcome: {
       violation: null, actor: link.actor, reload: link.reload, docs,
       open: [...link.open.keys()].filter((id) => asked.has(id)).sort((a, b) => a - b),
-      resync: link.resync, resend: [...link.resent].sort((a, b) => a - b), lost: [...link.lost].sort((a, b) => a - b),
+      resync: link.resync, resend: [...link.resent].sort((a, b) => a - b),
     },
   };
 }
@@ -116,7 +116,7 @@ function setup(options = {}) {
   const Board = kind('board');
   const Boards = kind('boards', Collection);
   const store = new Store().register(Board, Boards);
-  const link = new Link({ store, transport, retry_ms: 0, ...options }).start();
+  const link = new Link({ store, transport, tab: 't', retry_ms: 0, ...options }).start();
   links.push(link);
   const conn = () => conns.at(-1);
   const welcome = (c = conn()) => c.deliver({ type: 'welcome', ver_base: 'H', build: 'b1', actor: 'ann' });
@@ -152,6 +152,18 @@ describe('the link subscribes once per doc', () => {
     assert.deepEqual(conns[0].sent.map((m) => [m.type, m.id]), [['sub', 1], ['method', 2]]);
     assert.equal(store.net.link, 'up');
     assert.equal(store.agent, 'ann', 'the actor becomes the store\'s agent');
+  });
+
+  it('marks a doc subscribed once its sub is on the wire, so it is loading, not initiating, until its data', async () => {
+    const { link, conn, tx, board } = setup();
+    const b = board('b');
+    link.sub(b);
+    assert.equal(b.subscribed, false, 'written after the caller, never in its read path');
+    await Promise.resolve();
+    assert.deepEqual([b.subscribed, b.state], [true, 'loading']);
+    tx(1, [{ kind: 'board', key: 'b', data: { n: 1 } }]);
+    conn().deliver({ type: 'ready', id: conn().sent[0].id, version: { owner: 'r1', ver_base: 'A', ver_g: 1 } });
+    assert.deepEqual([b.subscribed, b.live, b.state], [true, true, 'normal']);
   });
 
   it('releases a pushed doc nobody read after its grace, and keeps one a reader took', async () => {
@@ -219,22 +231,46 @@ describe('connections come and go', () => {
     assert.equal(conn(), conns[1]);
   });
 
-  it('resends idempotent requests and reports an unsafe one as uncertain when a connection dies', async () => {
-    const lost = [];
-    const { link, conns, board, welcome } = setup({ on_lost: (m) => lost.push(m.name) });
+  it('resends every open request when a connection dies, an action under its own req', async () => {
+    const { link, conns, board, welcome } = setup();
     const b = board('b');
     link.sub(b);
     const dry = link.method(b, 'plan', { dry_run: true }, { version: null });
     const set = link.method(b, 'set', { n: 1 }, { version: null });
+    conns[0].deliver({ type: 'ack', id: 3 });
     conns[0].close();
-    await assert.rejects(set, (e) => e === UNCERTAIN);
-    assert.deepEqual(lost, ['set']);
     await until(() => conns.length === 2, 'the reconnect');
     welcome(conns[1]);
-    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.id, m.name]), [['sub', 4, undefined], ['method', 5, 'plan']]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.id, m.name, m.req]),
+      [['sub', 4, undefined, undefined], ['method', 5, 'plan', 't.1'], ['method', 6, 'set', 't.2']]);
+    conns[1].deliver({ type: 'ack', id: 5 });
     conns[1].deliver({ type: 'result', id: 5, result: 'would', versions: [] });
+    conns[1].deliver({ type: 'ack', id: 6 });
+    conns[1].deliver({ type: 'result', id: 6, result: 'did', versions: [] });
     assert.equal((await dry).result, 'would');
-    assert.deepEqual([link.resent, link.lost], [[1, 2], [3]]);
+    assert.equal((await set).result, 'did', 'an acked action is still sent again: the ack says received, not run');
+    assert.deepEqual(link.resent, [1, 2, 3]);
+  });
+
+  it('closes a connection whose method is not acked in time, and sends it again on the next', async () => {
+    const { link, conns, board, welcome } = setup({ ack_min_ms: 20 });
+    const set = link.method(board('b'), 'set', {}, { version: null });
+    await until(() => conns[0].closed, 'the missing ack');
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.req]), [['method', 't.1']]);
+    conns[1].deliver({ type: 'ack', id: 2 });
+    conns[1].deliver({ type: 'result', id: 2, versions: [] });
+    assert.deepEqual(await set, { result: undefined, versions: [] });
+    assert.ok(link.srtt !== null, 'the ack measured the round trip');
+  });
+
+  it('keeps a connection whose methods are acked, however long the result takes', async () => {
+    const { link, conns, board } = setup({ ack_min_ms: 10 });
+    link.method(board('b'), 'set', {}, { version: null }).catch(() => {});
+    conns[0].deliver({ type: 'ack', id: 1 });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(conns[0].closed, false);
   });
 
   it('marks docs held only on a dead connection cached and not live, and confirms them on resume', async () => {
@@ -308,7 +344,7 @@ describe('connections come and go', () => {
     conns[0].deliver({ type: 'result', id: 1, error: { class: 'transient', why: 'offline' } });
     welcome(conns[1]);
     await until(() => conns[1].sent.length === 1, 'the resend');
-    assert.deepEqual(conns[1].sent[0], { type: 'method', id: 2, name: 'set', kind: 'board', key: 'b', params: { n: 1 }, version: null });
+    assert.deepEqual(conns[1].sent[0], { type: 'method', id: 2, req: 't.1', name: 'set', kind: 'board', key: 'b', params: { n: 1 }, version: null });
     conns[1].deliver({ type: 'result', id: 2, versions: [] });
     assert.deepEqual(await answer, { result: undefined, versions: [] });
   });
@@ -324,12 +360,14 @@ describe('connections come and go', () => {
     assert.deepEqual([builds, link.reload, conns[0].sent.length], [['b1'], true, 1]);
   });
 
-  it('closes a connection that stays silent with requests open, and reports what it held', async () => {
-    const { link, conns, board } = setup({ silence_ms: 10 });
-    const set = link.method(board('b'), 'set', {}, { version: null });
-    await assert.rejects(set, (e) => e === UNCERTAIN);
-    assert.ok(conns[0].closed);
+  it('closes a connection that stays silent with requests open, and sends them again', async () => {
+    const { link, conns, board, welcome } = setup({ silence_ms: 10 });
+    link.method(board('b'), 'set', {}, { version: null }).catch(() => {});
+    conns[0].deliver({ type: 'ack', id: 1 });
+    await until(() => conns[0].closed, 'the silence');
     await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.req]), [['method', 't.1']]);
   });
 
   it('presence is re-sent on every new connection and carries no id', async () => {
@@ -427,15 +465,21 @@ describe('action jobs settle on the answer\'s versions', () => {
     assert.equal(jobs(b), 0);
   });
 
-  it('reports an uncertain outcome when the connection dies first, and never sends it again', async () => {
+  it('sends it again under its req when the connection dies first, and settles on that answer', async () => {
     const { b, conns, welcome } = acting();
     const done = b.action('set', { n: 9 });
     await tick();
     conns[0].close();
-    await assert.rejects(done, (e) => e.class === 'internal' && /may or may not/.test(e.why));
-    assert.equal(jobs(b), 0);
     await until(() => conns.length === 2, 'the reconnect');
     welcome(conns[1]);
-    assert.deepEqual(conns[1].sent.map((m) => m.type), ['sub'], 'only the resume');
+    const sent = conns[1].sent;
+    assert.deepEqual(sent.map((m) => m.type), ['sub', 'method'], 'the resume, then the action again');
+    assert.equal(sent[1].req, conns[0].sent.find((m) => m.type === 'method').req, 'under the same req');
+    conns[1].deliver({ type: 'ready', id: sent[0].id, version: { ver_base: 'A', ver_g: 4 }, unchanged: true });
+    conns[1].deliver({ type: 'ack', id: sent[1].id });
+    conns[1].deliver({ type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 5, changes: [{ kind: 'board', key: 'b', patch: { n: 9 }, base: 4 }] });
+    conns[1].deliver({ type: 'result', id: sent[1].id, versions: [{ owner: 'r1', ver_base: 'A', ver_g: 5 }] });
+    await done;
+    assert.deepEqual([jobs(b), b.data.n], [0, 9]);
   });
 });
