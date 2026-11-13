@@ -1,0 +1,328 @@
+// track(host, draw): the shared draw flush, recovery per host, disconnect and
+// reconnect, WAIT, row(), pace, the development write guard, the reason
+// buffer, settled() and data-state, on a DOM-free stand-in host. The browser
+// half is smoke/track-page.mjs (node scripts/smoke.mjs track).
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { world, has_sinks } from '../gad/engine.mjs';
+import { Doc, Store, UPDATING_AFTER_MS } from '../gad/doc.mjs';
+import { track, WAIT, need, row, settled, configure, REASONS_KEPT } from '../gad/track.mjs';
+
+// A host as track sees an element: attributes and nothing else.
+function stand_in(name = 'h') {
+  const attributes = new Map();
+  return {
+    localName: name,
+    out: undefined,
+    attributes,
+    setAttribute(k, v) { attributes.set(k, String(v)); },
+    removeAttribute(k) { attributes.delete(k); },
+    getAttribute(k) { return attributes.get(k) ?? null; },
+  };
+}
+
+class Item extends Doc { static kind = 'item'; }
+
+function store() {
+  const log = [];
+  const s = new Store({ source: { sub(d) { log.push(`sub ${d.id}`); }, unsub(d) { log.push(`unsub ${d.id}`); } } }).register(Item);
+  s.net.link = 'up';
+  return { s, log };
+}
+
+function answer(s, doc, data) {
+  s.set_facts(doc, { subscribed: true, live: true });
+  s.apply(doc, { data });
+  return doc;
+}
+
+const flush = () => new Promise((resolve) => queueMicrotask(resolve));
+
+let reported;
+beforeEach(() => { reported = []; configure({ report: (e, h) => reported.push([e, h?.name]), development: false }); });
+afterEach(() => configure({ development: false }));
+
+describe('the shared flush', () => {
+  it('draws every sibling of a throwing host and is not wedged by it ([2,2,2])', async () => {
+    const o = world.observable({ n: 0 });
+    let boom = false;
+    const hosts = [0, 1, 2].map((i) => track(stand_in(`h${i}`), (h) => {
+      h.out = o.n;
+      if (i === 0 && boom) throw new Error('draw exploded');
+    }));
+    boom = true;
+    o.n = 1;
+    await flush();
+    assert.deepEqual(hosts.map((t) => t.draws), [2, 2, 2]);
+    assert.equal(hosts[0].error.message, 'draw exploded');
+    assert.deepEqual(reported.map(([e, n]) => [e.message, n]), [['draw exploded', 'h0']], 'reported after, once');
+    boom = false;
+    o.n = 2;
+    await flush();
+    assert.deepEqual(hosts.map((t) => t.draws), [3, 3, 3], 'the next change still flushes');
+    assert.equal(hosts[0].error, null, 'a good draw clears the error');
+    hosts.forEach((t) => t.disconnect());
+  });
+
+  it('isolates a throw outside the draw (the state step) per host as well', async () => {
+    const o = world.observable({ n: 0 });
+    const bad = stand_in('bad');
+    let explode = false;
+    bad.removeAttribute = () => { if (explode) throw new Error('attribute exploded'); };
+    const a = track(bad, (h) => { h.out = o.n; });
+    const b = track(stand_in('b'), (h) => { h.out = o.n; });
+    explode = true;
+    o.n = 1;
+    await flush();
+    assert.deepEqual([a.draws, b.draws], [2, 2]);
+    assert.equal(reported[0][0].message, 'attribute exploded');
+    a.disconnect(); b.disconnect();
+  });
+
+  it('reschedules itself for hosts queued during a round', async () => {
+    const o = world.observable({ n: 0 });
+    const p = world.observable({ n: 0 });
+    const second = track(stand_in('second'), (h) => { h.out = p.n; });
+    const first = track(stand_in('first'), (h) => { h.out = o.n; });
+    o.n = 1;
+    await flush();
+    second.request_update('queued by the first');
+    p.n = 1;
+    await settled();
+    assert.equal(second.host.out, 1);
+    assert.equal(first.draws, 2);
+    first.disconnect(); second.disconnect();
+  });
+
+  it('batches changes made in one task into one draw', async () => {
+    const o = world.observable({ a: 0, b: 0 });
+    const t = track(stand_in(), (h) => { h.out = o.a + o.b; });
+    o.a = 1; o.b = 2;
+    await flush();
+    assert.equal(t.draws, 2);
+    assert.equal(t.host.out, 3);
+    t.disconnect();
+  });
+});
+
+describe('disconnect and reconnect', () => {
+  it('disposes the recorder, releases the docs, and draws again on reconnect', async () => {
+    const { s, log } = store();
+    const doc = answer(s, s.doc('item', 'd1'), { title: 'A' });
+    const t = track(stand_in(), (h) => { h.out = s.doc('item', 'd1').data.title; });
+    await settled();
+    assert.deepEqual(log, ['sub item#d1'], 'observed by the draw, so kept');
+    t.disconnect();
+    s.apply(doc, { data: { title: 'B' } });
+    await settled();
+    assert.equal(t.draws, 1, 'a disconnected host is not drawn');
+    assert.deepEqual(log, ['sub item#d1', 'unsub item#d1'], 'released after the flush');
+    assert.equal(has_sinks(doc, 'doc_db'), false);
+    t.connect();
+    assert.equal(t.host.out, 'B');
+    assert.deepEqual(t.reasons.slice(-1), ['connect']);
+    await settled();
+    assert.deepEqual(log, ['sub item#d1', 'unsub item#d1', 'sub item#d1']);
+    t.disconnect();
+    await settled();
+  });
+
+  it('a sole track reader redrawing six times neither releases nor resubscribes', async () => {
+    const { s, log } = store();
+    const other = world.observable({ n: 0 });
+    answer(s, s.doc('item', 'd2'), { title: 'A' });
+    const t = track(stand_in(), (h) => { other.n; h.out = s.doc('item', 'd2').data.title; });
+    for (let i = 1; i <= 6; i++) { other.n = i; await settled(); }
+    assert.equal(t.draws, 7);
+    assert.deepEqual(log, ['sub item#d2']);
+    t.disconnect();
+    await settled();
+    assert.deepEqual(log, ['sub item#d2', 'unsub item#d2']);
+  });
+});
+
+describe('WAIT', () => {
+  it('keeps what was drawn, reports nothing, and asks for every doc before waiting', async () => {
+    const { s, log } = store();
+    const t = track(stand_in(), (h) => {
+      const [a, b] = need(s.doc('item', 'w1').data, s.doc('item', 'w2').data);
+      h.out = `${a.v}${b.v}`;
+    });
+    assert.equal(t.waiting, true);
+    assert.equal(t.host.out, undefined, 'nothing drawn');
+    assert.deepEqual(log, ['sub item#w1', 'sub item#w2'], 'both asked for in one pass');
+    assert.equal(reported.length, 0);
+    answer(s, s.doc('item', 'w1'), { v: 1 });
+    answer(s, s.doc('item', 'w2'), { v: 2 });
+    await flush();
+    assert.equal(t.host.out, '12');
+    assert.equal(t.waiting, false);
+    s.set_facts(s.doc('item', 'w2'), { error: null });
+    s.apply(s.doc('item', 'w2'), { gone: true });
+    await flush();
+    assert.equal(t.host.out, '12', 'a WAIT keeps the previous output');
+    t.disconnect();
+    await settled();
+  });
+
+  it('shows loading only after the one delay, as data-state and aria-busy', async (ctx) => {
+    ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const { s } = store();
+    const doc = s.doc('item', 'w3');
+    s.set_facts(doc, { subscribed: true });
+    const t = track(stand_in(), (h) => { h.out = need(s.doc('item', 'w3').data)[0].v; });
+    assert.equal(t.waiting, true);
+    assert.equal(t.host.getAttribute('data-state'), null, 'not before the delay');
+    ctx.mock.timers.tick(UPDATING_AFTER_MS);
+    await flush();
+    assert.equal(t.host.getAttribute('data-state'), 'loading');
+    assert.equal(t.host.getAttribute('aria-busy'), 'true');
+    assert.equal(t.draws, 1, 'the state changed without a redraw');
+    answer(s, doc, { v: 7 });
+    await flush();
+    assert.equal(t.host.out, 7);
+    assert.equal(t.host.getAttribute('data-state'), null);
+    assert.equal(t.host.getAttribute('aria-busy'), null);
+    t.disconnect();
+    ctx.mock.timers.tick(10);
+  });
+});
+
+describe('data-state', () => {
+  it('follows the ladder error > loading > updating > flux > locked over the docs drawn', async () => {
+    const { s } = store();
+    const a = answer(s, s.doc('item', 's1'), { v: 1 });
+    const b = answer(s, s.doc('item', 's2'), { v: 2 });
+    const t = track(stand_in(), (h) => { h.out = a.data.v + b.data.v; });
+    const shown = () => [t.host.getAttribute('data-state'), t.host.getAttribute('aria-busy')];
+    assert.deepEqual(shown(), [null, null]);
+    s.set_facts(a, { lock: { why: 'closing' } });
+    await flush();
+    assert.deepEqual(shown(), ['locked', null]);
+    s.set_facts(b, { flux: { f1: { field: 'v' } } });
+    await flush();
+    assert.deepEqual(shown(), ['flux', null]);
+    s.set_facts(b, { deriving: true, flux: {} });
+    await flush();
+    assert.deepEqual(shown(), ['updating', 'true']);
+    s.apply(a, { gone: true });
+    s.set_facts(a, { error: { class: 'not_found', why: 'gone' } });
+    await flush();
+    assert.equal(shown()[0], 'error');
+    assert.equal(t.draws > 1, true);
+    t.disconnect();
+    await settled();
+  });
+
+  it('shows error for a draw that threw', () => {
+    const t = track(stand_in(), () => { throw new Error('no'); });
+    assert.equal(t.host.getAttribute('data-state'), 'error');
+    assert.equal(t.state, 'error');
+    t.disconnect();
+  });
+});
+
+describe('row', () => {
+  it('draws a failing row\'s own error and keeps the others', () => {
+    const rows = [1, 2, 3];
+    const t = track(stand_in('list'), (h) => {
+      h.out = rows.map((n) => row(() => { if (n === 2) throw new Error(`row ${n}`); return `r${n}`; }, (e) => `ERR ${e.message}`));
+    });
+    assert.deepEqual(t.host.out, ['r1', 'ERR row 2', 'r3']);
+    assert.equal(t.error, null);
+    assert.deepEqual(reported.map(([e, n]) => [e.message, n]), [['row 2', 'list']]);
+    t.disconnect();
+  });
+
+  it('lets WAIT through to the host', () => {
+    const t = track(stand_in(), (h) => { h.out = row(() => { throw WAIT; }); });
+    assert.equal(t.waiting, true);
+    t.disconnect();
+  });
+});
+
+describe('pace', () => {
+  it('throttles a list host to one draw per interval', async (ctx) => {
+    ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const o = world.observable({ n: 0 });
+    const t = track(stand_in(), (h) => { h.out = o.n; }, { pace: 100 });
+    for (let i = 1; i <= 5; i++) { o.n = i; await flush(); }
+    assert.equal(t.draws, 1, 'held until the interval passes');
+    ctx.mock.timers.tick(100);
+    await flush();
+    assert.equal(t.draws, 2);
+    assert.equal(t.host.out, 5, 'the latest value');
+    t.disconnect();
+  });
+
+  it('draws once per display refresh with pace frame', async () => {
+    const o = world.observable({ n: 0 });
+    const t = track(stand_in(), (h) => { h.out = o.n; }, { pace: 'frame' });
+    o.n = 1; await flush(); o.n = 2; await flush();
+    assert.equal(t.draws, 1);
+    await settled();
+    assert.equal(t.draws, 2);
+    assert.equal(t.host.out, 2);
+    t.disconnect();
+  });
+});
+
+describe('the development write guard', () => {
+  it('refuses a write to a doc from a draw, and lets a prepared value write its own', () => {
+    configure({ development: true });
+    class Counted extends Doc { static kind = 'counted'; static prepared = { twice() { return (this.data?.n ?? 0) * 2; } }; }
+    const s = new Store().register(Counted);
+    const doc = s.local('counted', 'c', { n: 2 });
+    const t = track(stand_in(), (h) => { h.out = doc.twice; });
+    assert.equal(t.host.out, 4, 'the prepared value wrote $twice from its own repeater');
+    const bad = track(stand_in('bad'), () => { doc.acknowledge(); });
+    assert.match(bad.error.message, /a draw wrote counted#c\.acknowledged/);
+    t.disconnect(); bad.disconnect();
+  });
+
+  it('lets the write through when not in development', () => {
+    const o = world.observable({ n: 0 });
+    const t = track(stand_in(), () => { world.withoutRecording(() => { o.n = 1; }); });
+    assert.equal(t.error, null);
+    assert.equal(o.n, 1);
+    t.disconnect();
+  });
+});
+
+describe('request_update and the reasons', () => {
+  it('redraws on request and keeps the newest reasons', async () => {
+    const t = track(stand_in(), () => {});
+    for (let i = 0; i < REASONS_KEPT + 4; i++) t.request_update(`r${i}`);
+    await flush();
+    assert.equal(t.draws, 2, 'requests in one task draw once');
+    assert.equal(t.reasons.length, REASONS_KEPT);
+    assert.equal(t.reasons.at(-1), `r${REASONS_KEPT + 3}`);
+    t.disconnect();
+  });
+});
+
+describe('hidden hosts', () => {
+  it('keep drawing: a hidden panel is drawn but silent', async () => {
+    const o = world.observable({ n: 0 });
+    const host = stand_in();
+    host.hidden = true;
+    const t = track(host, (h) => { h.out = o.n; });
+    o.n = 1;
+    await flush();
+    assert.equal(host.out, 1);
+    t.disconnect();
+  });
+});
+
+describe('settled', () => {
+  it('resolves after the draw flush and the release checks', async () => {
+    const { s, log } = store();
+    answer(s, s.doc('item', 'z'), { v: 1 });
+    const t = track(stand_in(), (h) => { h.out = s.doc('item', 'z').data.v; });
+    t.disconnect();
+    assert.equal(s.pending_checks > 0 || log.length === 1, true);
+    await settled();
+    assert.equal(s.pending_checks, 0);
+    assert.deepEqual(log, ['sub item#z', 'unsub item#z']);
+  });
+});

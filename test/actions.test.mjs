@@ -1,0 +1,431 @@
+// Local actions (gad/doc.mjs, stage 6): `doc.action` writes a job at once and
+// sends the method with the doc's version; actions on one doc queue in order;
+// dry runs are their caller's; the interim settling (answer, then the next
+// applied version; no change; deadline); action errors; `save` of `doc_new`;
+// and `can_act` with the derived lock. Every method answer is a deferred the
+// test settles, so each async step is controlled.
+import assert from 'node:assert/strict';
+import { describe, it, afterEach } from 'node:test';
+import { world, detached } from '../gad/engine.mjs';
+import { Doc, Store, ACTION_DEADLINE_MS, gad_error, can_act } from '../gad/doc.mjs';
+import { request } from '../gad/request.mjs';
+
+class Session extends Doc { static kind = 'session'; }
+class Paid extends Doc { static kind = 'paid'; get kind_lock() { return this.data?.paid ? 'already paid' : ''; } }
+class Tree extends Doc {
+  static kind = 'tree';
+  static relations = { repo: { kind: 'repo', ancestor: true } };
+}
+class Repo extends Doc { static kind = 'repo'; }
+class File extends Doc {
+  static kind = 'file';
+  static relations = { tree: { kind: 'tree', ancestor: true }, viewer: { kind: 'session' } };
+}
+class Note extends Doc { static kind = 'note'; }
+class Pane extends Doc { static kind = 'pane'; }
+
+// A source whose every method call waits until the test answers or fails it.
+function source() {
+  const calls = [];
+  const reads = [];
+  return {
+    calls,
+    reads,
+    sub() {},
+    unsub() {},
+    method(doc, name, params, { version, signal }) {
+      return new Promise((resolve, reject) => { calls.push({ doc, name, params, version, signal, resolve, reject }); });
+    },
+    read(doc) { reads.push(doc.id); },
+  };
+}
+
+const holds = [];
+const sources = [];
+function setup() {
+  const src = source();
+  sources.push(src);
+  const s = new Store({ agent: 'me', source: src }).register(Session, Paid, Tree, Repo, File, Note, Pane);
+  s.net.link = 'up';
+  return { s, src };
+}
+
+// A live doc with data, kept observed so the release check leaves it subscribed.
+function live(s, kind, key, data = { n: 1 }, ver_g = 1) {
+  const doc = s.doc(kind, key);
+  holds.push(detached(() => { void doc.doc_db; }));
+  s.apply(doc, { data, version: { ver_base: 1, ver_g } });
+  s.set_facts(doc, { subscribed: true, live: true });
+  return doc;
+}
+
+async function drain() { for (let i = 0; i < 20; i++) await null; }
+
+// Answer every action a test left open, queued ones included, so no deadline outlives it.
+afterEach(async () => {
+  for (const src of sources.splice(0)) {
+    for (let done = 0; done < src.calls.length;) {
+      for (; done < src.calls.length; done++) src.calls[done].resolve({ versions: [] });
+      await drain();
+    }
+  }
+  for (const h of holds.splice(0)) h.dispose();
+});
+const read = (fn) => world.withoutRecording(fn);
+const jobs = (doc) => read(() => Object.values(doc.jobs));
+
+describe('doc.action records a job at once', () => {
+  it('writes an update job, shows updating, and sends the params with the version', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'a', { n: 1 }, 7);
+    const done = doc.action('rename', { name: 'x' }, { label: 'Rename' });
+    assert.equal(jobs(doc).length, 1);
+    assert.equal(jobs(doc)[0].kind, 'update');
+    assert.equal(jobs(doc)[0].label, 'Rename');
+    assert.equal(read(() => doc.state), 'updating');
+    assert.equal(read(() => doc.shown_state), 'updating');
+    await drain();
+    assert.equal(src.calls.length, 1);
+    assert.deepEqual(src.calls[0].params, { name: 'x' });
+    assert.deepEqual(src.calls[0].version, { ver_base: 1, ver_g: 7 });
+    assert.equal(typeof jobs(doc)[0].deadline, 'number');
+    src.calls[0].resolve({ result: 'ok', versions: [] });
+    assert.equal(await done, 'ok');
+  });
+
+  it('writes a delete job for the delete action and shows deleting', () => {
+    const { s } = setup();
+    const doc = live(s, 'session', 'b');
+    doc.action('delete');
+    assert.equal(jobs(doc)[0].kind, 'delete');
+    assert.equal(read(() => doc.state), 'deleting');
+  });
+
+  it('keeps a staged doc_new apart from the shown doc_db until the job settles', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'c', { title: 'old' });
+    doc.stage({ title: 'new' });
+    const saved = doc.save();
+    await drain();
+    assert.deepEqual(src.calls[0].params, { title: 'new' });
+    assert.equal(src.calls[0].name, 'set');
+    assert.equal(read(() => doc.data.title), 'old');
+    assert.equal(read(() => doc.doc_new.title), 'new');
+    src.calls[0].resolve({ versions: [{ owner: 'r', ver_base: 1, ver_g: 2 }] });
+    await drain();
+    assert.equal(read(() => doc.doc_new.title), 'new', 'still staged until the read lands');
+    s.apply(doc, { data: { title: 'new' }, version: { ver_base: 1, ver_g: 2 }, by: 'me' });
+    await saved;
+    assert.equal(read(() => doc.doc_new), undefined);
+    assert.equal(read(() => doc.data.title), 'new');
+  });
+
+  it('keeps doc_new after a failed save, for a retry', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'd', { title: 'old' });
+    doc.stage({ title: 'new' });
+    const saved = doc.save();
+    await drain();
+    src.calls[0].reject({ class: 'denied', why: 'stale version' });
+    await assert.rejects(saved, (e) => e.class === 'denied' && e.from === 'action');
+    assert.equal(read(() => doc.doc_new.title), 'new');
+    assert.equal(read(() => can_act(doc)), '');
+  });
+});
+
+describe('actions on one doc queue in order', () => {
+  it('shows both as jobs and sends the second after the first settles, with the newer version', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'q', { n: 1 }, 1);
+    const first = doc.action('inc');
+    const second = doc.action('inc');
+    assert.equal(jobs(doc).length, 2);
+    await drain();
+    assert.equal(src.calls.length, 1, 'the second waits');
+    src.calls[0].resolve({ versions: [{ owner: 'r', ver_base: 1, ver_g: 2 }] });
+    await drain();
+    assert.equal(src.calls.length, 1);
+    s.apply(doc, { data: { n: 2 }, version: { ver_base: 1, ver_g: 2 }, by: 'me' });
+    await first;
+    await drain();
+    assert.equal(src.calls.length, 2);
+    assert.deepEqual(src.calls[1].version, { ver_base: 1, ver_g: 2 });
+    assert.equal(jobs(doc).length, 1);
+    src.calls[1].resolve({ versions: [] });
+    await second;
+    assert.equal(jobs(doc).length, 0);
+  });
+
+  it('sends the next queued action after a failure too', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'qf');
+    const first = doc.action('a');
+    const second = doc.action('b');
+    await drain();
+    src.calls[0].reject(new Error('boom'));
+    await assert.rejects(first, (e) => e.class === 'internal' && e.why === 'boom');
+    await drain();
+    assert.equal(src.calls[1].name, 'b');
+    src.calls[1].resolve({ versions: [] });
+    await second;
+  });
+
+  it('gives each dry run its own body, as no job and in no queue', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'dry');
+    doc.action('move');
+    const a = doc.action('move', { dry_run: true, to: 'x' });
+    const b = doc.action('move', { dry_run: true, to: 'x' });
+    assert.equal(jobs(doc).length, 1);
+    await drain();
+    assert.equal(src.calls.length, 3, 'dry runs are sent at once, each its own');
+    const dry = src.calls.filter((c) => c.params.dry_run);
+    assert.equal(dry.length, 2);
+    dry[0].resolve({ result: { body: 'A' }, versions: [] });
+    dry[1].resolve({ result: { body: 'B' }, versions: [] });
+    assert.deepEqual(await a, { body: 'A' });
+    assert.deepEqual(await b, { body: 'B' });
+  });
+});
+
+describe('interim settling', () => {
+  it('clears on the first version applied after the answer, never on one before it, and asks for it', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 's1', { n: 1 }, 1);
+    let done = false;
+    const action = doc.action('inc').then(() => { done = true; });
+    await drain();
+    s.apply(doc, { data: { n: 1, other: true }, version: { ver_base: 1, ver_g: 2 } });
+    assert.equal(jobs(doc).length, 1, 'a version before the answer settles nothing');
+    src.calls[0].resolve({ result: 'r', versions: [{ owner: 'r', ver_base: 1, ver_g: 3 }] });
+    await drain();
+    assert.deepEqual(src.reads, ['session#s1'], 'the store asks for the next version');
+    assert.equal(jobs(doc).length, 1);
+    assert.equal(done, false);
+    s.apply(doc, { data: { n: 2 }, version: { ver_base: 1, ver_g: 3 } });
+    assert.equal(jobs(doc).length, 0);
+    await action;
+    assert.equal(read(() => doc.state), 'normal');
+  });
+
+  it('clears the job and the updating state with the data, in one transaction', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 's2');
+    doc.action('inc');
+    await drain();
+    src.calls[0].resolve({ versions: [{ owner: 'r', ver_base: 1, ver_g: 2 }] });
+    await drain();
+    const seen = [];
+    const h = detached(() => { seen.push([doc.data.n, Object.keys(doc.jobs).length]); });
+    s.apply(doc, { data: { n: 2 }, version: { ver_base: 1, ver_g: 2 }, by: 'me' });
+    h.dispose();
+    assert.deepEqual(seen, [[1, 1], [2, 0]]);
+  });
+
+  it('clears at once on an explicit no-change answer', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 's3');
+    const done = doc.action('noop');
+    await drain();
+    src.calls[0].resolve({ result: 'same', versions: [] });
+    assert.equal(await done, 'same');
+    assert.equal(jobs(doc).length, 0);
+    assert.deepEqual(src.reads, []);
+  });
+
+  it('clears a request-fed doc on its latest read after the answer', async () => {
+    const { s, src } = setup();
+    const answers = [];
+    const notes = request('note', () => new Promise((resolve) => answers.push(resolve)));
+    const doc = s.doc('note', 'n1');
+    notes.read(doc);
+    await drain();
+    answers[0]({ text: 'a' });
+    await drain();
+    const done = doc.action('edit', { text: 'b' });
+    await drain();
+    src.calls[0].resolve({ versions: [{ owner: 'r', ver_base: 1, ver_g: 2 }] });
+    await drain();
+    assert.equal(answers.length, 2, 'the request reads again');
+    assert.equal(jobs(doc).length, 1);
+    answers[1]({ text: 'b' });
+    await done;
+    assert.equal(jobs(doc).length, 0);
+    assert.equal(read(() => doc.data.text), 'b');
+  });
+
+  it('reports an unanswered action at its deadline and aborts its method', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'late');
+    const done = doc.action('slow');
+    await drain();
+    t.mock.timers.tick(ACTION_DEADLINE_MS);
+    await assert.rejects(done, (e) => e.class === 'transient' && e.from === 'action' && /no answer in 30 s/.test(e.why));
+    assert.equal(src.calls[0].signal.aborted, true);
+    assert.equal(jobs(doc).length, 0);
+    assert.equal(read(() => doc.stale), false);
+    assert.equal(read(() => can_act(doc)), '');
+  });
+
+  it('reports an answered action whose change was never read, at its own deadline', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'unseen');
+    const done = doc.action('inc', {}, { deadline: 5000 });
+    await drain();
+    src.calls[0].resolve({ result: 'ran', versions: [{ owner: 'r', ver_base: 1, ver_g: 2 }] });
+    await drain();
+    t.mock.timers.tick(4999);
+    assert.equal(jobs(doc).length, 1);
+    t.mock.timers.tick(1);
+    assert.equal(await done, 'ran', 'the action ran');
+    assert.equal(jobs(doc).length, 0);
+    assert.match(read(() => doc.error.why), /change not seen in 5 s/);
+  });
+});
+
+describe('action failure', () => {
+  it('clears the job and keeps an action error that is not stale and allows a retry', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'f');
+    const done = doc.action('set', { x: 1 });
+    await drain();
+    src.calls[0].reject({ class: 'transient', why: 'busy' });
+    await assert.rejects(done, (e) => e.class === 'transient' && e.why === 'busy');
+    assert.equal(jobs(doc).length, 0);
+    assert.equal(read(() => doc.error.from), 'action');
+    assert.equal(read(() => doc.stale), false);
+    assert.equal(read(() => doc.state), 'normal');
+    const retry = doc.action('set', { x: 1 });
+    await drain();
+    src.calls[1].resolve({ versions: [] });
+    await retry;
+    assert.equal(read(() => doc.error), null, 'success clears the action error');
+  });
+
+  it('turns an unclassed throw into an internal action error', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'f2');
+    const done = doc.action('x');
+    await drain();
+    src.calls[0].reject(new TypeError('bad'));
+    await assert.rejects(done, (e) => e.class === 'internal' && e.why === 'bad');
+  });
+});
+
+describe('can_act', () => {
+  it('is empty for a live, read, unlocked doc, and for several', () => {
+    const { s } = setup();
+    assert.equal(read(() => can_act(live(s, 'session', 'ok1'), live(s, 'session', 'ok2'))), '');
+  });
+
+  it('gives a reason for each fact that stops an action', () => {
+    const { s } = setup();
+    const unread = s.doc('session', 'unread');
+    assert.match(can_act(unread), /not read yet/);
+
+    const cached = live(s, 'session', 'cached');
+    s.apply(cached, { data: { n: 1 }, cached: true });
+    assert.match(can_act(cached), /from memory/);
+
+    const dead = live(s, 'session', 'dead');
+    s.set_facts(dead, { live: false });
+    assert.match(can_act(dead), /not live/);
+
+    const failed = live(s, 'session', 'failed');
+    s.set_facts(failed, { error: gad_error('transient', 'timeout') });
+    assert.match(can_act(failed), /could not be read: timeout/);
+
+    const denied = live(s, 'session', 'denied');
+    s.set_facts(denied, { error: gad_error('denied', 'not yours') });
+    assert.equal(can_act(denied), 'not yours');
+
+    const locked = live(s, 'session', 'locked');
+    s.set_facts(locked, { lock: { why: 'closing' } });
+    assert.equal(can_act(locked), 'closing');
+
+    const paid = live(s, 'paid', 'p', { paid: true });
+    assert.equal(can_act(paid), 'already paid');
+
+    const held = live(s, 'session', 'held');
+    s.set_facts(held, { held: { why: 'changed under the pointer' } });
+    assert.equal(can_act(held), 'changed under the pointer');
+
+    const gone = live(s, 'session', 'gone');
+    s.apply(gone, { gone: true });
+    assert.match(can_act(gone), /gone/);
+
+    const pane = s.local('pane', 'p', { tab: 1 });
+    assert.match(can_act(pane), /no source/);
+
+    assert.match(can_act(live(s, 'session', 'fine'), dead), /not live/, 'the first reason among several');
+  });
+
+  it('stops on a delete job, not on an update job or an action error', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'jobs');
+    doc.action('inc');
+    assert.equal(can_act(doc), '');
+    s.set_facts(doc, { error: gad_error('transient', 'x', 'action') });
+    assert.equal(can_act(doc), '');
+    doc.action('delete');
+    assert.match(can_act(doc), /being deleted/);
+    await drain();
+    assert.equal(src.calls.length, 1);
+  });
+
+  it('stops on a delete job on an ancestor through ancestor relations, recursively, and not other relations', () => {
+    const { s } = setup();
+    const repo = live(s, 'repo', 'r');
+    const tree = live(s, 'tree', 't', { repo: 'r' });
+    const viewer = live(s, 'session', 'v');
+    const file = live(s, 'file', 'f', { tree: 't', viewer: 'v' });
+    assert.equal(read(() => can_act(file)), '');
+    viewer.action('delete');
+    assert.equal(read(() => can_act(file)), '', 'a plain relation locks nothing');
+    repo.action('delete');
+    assert.match(read(() => can_act(file)), /repo r is being deleted/);
+    assert.match(read(() => can_act(tree)), /repo r is being deleted/);
+    assert.match(read(() => can_act(repo)), /being deleted/);
+  });
+
+  it('stops every doc while the page travels', () => {
+    const { s } = setup();
+    const doc = live(s, 'session', 'travel');
+    s.page_lock('moving to the new tree');
+    assert.equal(can_act(doc), 'moving to the new tree');
+    s.page_lock(null);
+    assert.equal(can_act(doc), '');
+  });
+
+  it('does not stop on a reconnect alone, a source re-deriving, or the shown state', () => {
+    const { s } = setup();
+    const doc = live(s, 'session', 'reconnect');
+    s.net.link = 'connecting';
+    s.set_facts(doc, { deriving: true, reading: true });
+    assert.equal(read(() => doc.state), 'updating');
+    assert.equal(can_act(doc), '');
+  });
+
+  it('is reactive: a reader of can_act is told when a reason ends', () => {
+    const { s } = setup();
+    const doc = live(s, 'session', 'react');
+    s.set_facts(doc, { lock: { why: 'busy' } });
+    const seen = [];
+    const h = detached(() => { seen.push(can_act(doc)); });
+    s.set_facts(doc, { lock: null });
+    h.dispose();
+    assert.deepEqual(seen, ['busy', '']);
+  });
+
+  it('makes doc.action refuse while it gives a reason', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'refuse');
+    s.set_facts(doc, { live: false });
+    await assert.rejects(doc.action('set', {}), (e) => e.reason === 'it is not live');
+    await drain();
+    assert.equal(src.calls.length, 0);
+    assert.equal(jobs(doc).length, 0);
+  });
+});

@@ -2,11 +2,12 @@
 // versions and acknowledgement, lazy computed values, derived and local docs,
 // the state table of the finding's § 4 with its one delay, errors, explain and
 // stats; prepared values, the subscription lifetime, relations, gather and
-// latch (stage 3). Actions are stage 6's.
+// latch (stage 3). Actions are test/actions.test.mjs's.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { world, has_sinks } from '../gad/engine.mjs';
 import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of } from '../gad/doc.mjs';
+import { track, settled } from '../gad/track.mjs';
 
 const { repeat, isObservable } = world;
 
@@ -224,9 +225,9 @@ describe('derived and local docs', () => {
     await assert.rejects(a.action('set', {}), /local doc has no source/);
   });
 
-  it('a source doc sends actions to the store, which has no path before stage 6', async () => {
+  it('a source doc sends actions to the store, which refuses one it cannot gate yet', async () => {
     const s = store();
-    await assert.rejects(s.doc('session', 'k').action('set', {}), /no action path yet/);
+    await assert.rejects(s.doc('session', 'k').action('set', {}), /not read yet/);
   });
 });
 
@@ -326,7 +327,6 @@ describe('the one delay: display apart from the facts', () => {
     s.net.link = 'up';
     const doc = s.doc('session', 'k');
     const reader = repeat(() => doc.data); // observed, so the release check keeps it subscribed
-    t.after(() => world.retractRepeater(reader));
     s.set_facts(doc, { subscribed: true });
     assert.equal(doc.state, 'loading');
     assert.equal(doc.shown_state, 'initiating');
@@ -346,6 +346,8 @@ describe('the one delay: display apart from the facts', () => {
     s.set_facts(doc, { reading: false });
     assert.equal(doc.shown_state, 'normal');
     assert.equal(doc.waited, false);
+    world.retractRepeater(reader);
+    t.mock.timers.runAll(); // the release check, which a reset would drop: settled() counts it
   });
 
   it('shows jobs, cached data and deriving at once', (t) => {
@@ -361,6 +363,7 @@ describe('the one delay: display apart from the facts', () => {
     assert.equal(doc.shown_state, 'updating');
     s.set_facts(doc, { jobs: { a: { kind: 'delete' } } });
     assert.equal(doc.shown_state, 'deleting');
+    t.mock.timers.runAll();
   });
 
   it('a read that ends before the delay never shows, and a reader is told only when the shown state changes', (t) => {
@@ -369,12 +372,14 @@ describe('the one delay: display apart from the facts', () => {
     const doc = live(s, s.doc('session', 'k'));
     s.apply(doc, { data: { title: 'A' } });
     const shown = [];
-    repeat(() => shown.push(doc.shown_state));
+    const reader = repeat(() => shown.push(doc.shown_state));
     s.set_facts(doc, { reading: true });
     t.mock.timers.tick(UPDATING_AFTER_MS / 2);
     s.set_facts(doc, { reading: false });
     t.mock.timers.tick(UPDATING_AFTER_MS);
     assert.deepEqual([...new Set(shown)], ['normal']);
+    world.retractRepeater(reader);
+    t.mock.timers.runAll();
   });
 
   it('refuses a field set_facts does not own', () => {
@@ -502,7 +507,7 @@ function answer(s, doc, data, extra = {}) {
 }
 
 // A reader that redraws as a draw flush does: recorder disposed, redraw queued.
-function reader(fn) {
+function minimal_reader(fn) {
   const r = { draws: 0, value: undefined, error: undefined, inv: null, disposed: false };
   const draw = () => {
     if (r.disposed) return;
@@ -516,283 +521,303 @@ function reader(fn) {
   return r;
 }
 
+// The same reader drawn by track, stage 4's real reader: its shared flush, its recorder.
+function track_reader(fn) {
+  const r = { draws: 0, value: undefined, error: undefined };
+  const handle = track({}, () => {
+    r.draws++;
+    try { r.value = fn(); r.error = undefined; } catch (e) { r.error = e; }
+  });
+  r.dispose = () => handle.disconnect();
+  return r;
+}
+
 const flush = () => new Promise((resolve) => queueMicrotask(resolve));
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 // Past the draw flush and the checks a teardown queues in turn (prepared value, then its doc).
-const settle = async () => { await tick(); await tick(); await tick(); };
+const three_ticks = async () => { await tick(); await tick(); await tick(); };
 // Asked through the proxy: a deleted key that had a timeline leaves a marker in the target.
 const has_own = (doc, key) => world.withoutRecording(() => key in doc);
 
-describe('prepared values', () => {
-  it('start only when read, as a detached repeater named kind#key.name', async () => {
-    const { s } = lifetime_store();
-    const job = s.doc('job', 'p1');
-    answer(s, job, { running: true });
-    assert.equal(has_own(job, '$status'), false, 'nothing until read');
-    latch_runs = [];
-    const r = reader(() => job.status);
-    assert.equal(r.value, 'running');
-    assert.equal(has_own(job, '$status'), true);
-    assert.ok(has_sinks(job, '$status'), 'the reader observes $status');
-    assert.equal(s.stats().prepared['job.status'].starts >= 1, true);
-    r.dispose();
-    await settle();
-  });
+// The lifetime tests run with both readers: the minimal one of stage 3 and
+// track's, whose settled() waits for the flush and the release checks.
+for (const [via, reader, settle] of [
+  ['an invalidateOnChange reader', minimal_reader, three_ticks],
+  ['a track reader', track_reader, settled],
+]) {
+  describe(`with ${via}`, () => {
+    describe('prepared values', () => {
+      it('start only when read, as a detached repeater named kind#key.name', async () => {
+        const { s } = lifetime_store();
+        const job = s.doc('job', 'p1');
+        answer(s, job, { running: true });
+        assert.equal(has_own(job, '$status'), false, 'nothing until read');
+        latch_runs = [];
+        const r = reader(() => job.status);
+        assert.equal(r.value, 'running');
+        assert.equal(has_own(job, '$status'), true);
+        assert.ok(has_sinks(job, '$status'), 'the reader observes $status');
+        assert.equal(s.stats().prepared['job.status'].starts >= 1, true);
+        r.dispose();
+        await settle();
+      });
 
-  it('cut off an equal deep-frozen result: 10 replaces, 0 redraws', async () => {
-    const { s } = lifetime_store();
-    const job = answer(s, s.doc('job', 'p2'), { running: true, note: 0, items: [{ id: 'a' }, { id: 'b' }] });
-    const r1 = reader(() => job.status);
-    const r2 = reader(() => job.ids);
-    const before = runs.status;
-    for (let i = 1; i <= 10; i++) { s.apply(job, { data: { running: true, note: i, items: [{ id: 'a' }, { id: 'b' }] } }); await flush(); }
-    assert.equal(runs.status - before, 10, 'the value reran on each replace');
-    assert.equal(r1.draws, 1, 'an equal string notifies no reader');
-    assert.equal(r2.draws, 1, 'an equal array, deep-frozen, notifies no reader');
-    assert.ok(Object.isFrozen(job.ids));
-    s.apply(job, { data: { running: false, items: [] } });
-    await flush();
-    assert.equal(r1.value, 'idle');
-    assert.equal(r1.draws, 2);
-    r1.dispose(); r2.dispose();
-    await settle();
-  });
+      it('cut off an equal deep-frozen result: 10 replaces, 0 redraws', async () => {
+        const { s } = lifetime_store();
+        const job = answer(s, s.doc('job', 'p2'), { running: true, note: 0, items: [{ id: 'a' }, { id: 'b' }] });
+        const r1 = reader(() => job.status);
+        const r2 = reader(() => job.ids);
+        const before = runs.status;
+        for (let i = 1; i <= 10; i++) { s.apply(job, { data: { running: true, note: i, items: [{ id: 'a' }, { id: 'b' }] } }); await flush(); }
+        assert.equal(runs.status - before, 10, 'the value reran on each replace');
+        assert.equal(r1.draws, 1, 'an equal string notifies no reader');
+        assert.equal(r2.draws, 1, 'an equal array, deep-frozen, notifies no reader');
+        assert.ok(Object.isFrozen(job.ids));
+        s.apply(job, { data: { running: false, items: [] } });
+        await flush();
+        assert.equal(r1.value, 'idle');
+        assert.equal(r1.draws, 2);
+        r1.dispose(); r2.dispose();
+        await settle();
+      });
 
-  it('keep a failure to the value, with provenance, and rethrow it unchanged on each read', async () => {
-    const { s } = lifetime_store();
-    const job = answer(s, s.doc('job', 'p3'), { running: true, bad: true });
-    const r = reader(() => [job.status, job.on_broken]);
-    assert.equal(r.error.message, 'bad');
-    assert.deepEqual(r.error.provenance, ['job#p3.broken', 'job#p3.on_broken'], 'a chain reads as a path');
-    assert.equal(job.status, 'running', 'the doc\'s other values keep working');
-    for (let i = 0; i < 3; i++) assert.throws(() => job.broken, (e) => e.message === 'bad' && e.provenance.length === 1);
-    assert.ok(job.status);
-    s.apply(job, { data: { running: true, bad: false } });
-    await flush();
-    assert.equal(r.error, undefined);
-    assert.deepEqual(r.value, ['running', 'fine!']);
-    r.dispose();
-    await settle();
-  });
+      it('keep a failure to the value, with provenance, and rethrow it unchanged on each read', async () => {
+        const { s } = lifetime_store();
+        const job = answer(s, s.doc('job', 'p3'), { running: true, bad: true });
+        const r = reader(() => [job.status, job.on_broken]);
+        assert.equal(r.error.message, 'bad');
+        assert.deepEqual(r.error.provenance, ['job#p3.broken', 'job#p3.on_broken'], 'a chain reads as a path');
+        assert.equal(job.status, 'running', 'the doc\'s other values keep working');
+        for (let i = 0; i < 3; i++) assert.throws(() => job.broken, (e) => e.message === 'bad' && e.provenance.length === 1);
+        assert.ok(job.status);
+        s.apply(job, { data: { running: true, bad: false } });
+        await flush();
+        assert.equal(r.error, undefined);
+        assert.deepEqual(r.value, ['running', 'fine!']);
+        r.dispose();
+        await settle();
+      });
 
-  it('are torn down after the flush once nothing reads them, and deleted', async () => {
-    const { s } = lifetime_store();
-    const job = answer(s, s.doc('job', 'p4'), { running: true });
-    const teardowns = s.stats().prepared['job.status']?.teardowns ?? 0;
-    const r = reader(() => job.status);
-    r.dispose();
-    assert.equal(has_own(job, '$status'), true, 'not at once: the hook also fires between redraws');
-    await settle();
-    assert.equal(has_own(job, '$status'), false);
-    assert.equal(s.stats().prepared['job.status'].teardowns, teardowns + 1);
-    assert.equal(job.status, 'running', 'a read outside any reader still answers');
-    await settle();
-    assert.equal(has_own(job, '$status'), false, 'and is torn down, since nothing observed it');
-  });
+      it('are torn down after the flush once nothing reads them, and deleted', async () => {
+        const { s } = lifetime_store();
+        const job = answer(s, s.doc('job', 'p4'), { running: true });
+        const teardowns = s.stats().prepared['job.status']?.teardowns ?? 0;
+        const r = reader(() => job.status);
+        r.dispose();
+        assert.equal(has_own(job, '$status'), true, 'not at once: the hook also fires between redraws');
+        await settle();
+        assert.equal(has_own(job, '$status'), false);
+        assert.equal(s.stats().prepared['job.status'].teardowns, teardowns + 1);
+        assert.equal(job.status, 'running', 'a read outside any reader still answers');
+        await settle();
+        assert.equal(has_own(job, '$status'), false, 'and is torn down, since nothing observed it');
+      });
 
-  it('with an argument are values of their own, each torn down when unread', async () => {
-    const { s } = lifetime_store();
-    const job = answer(s, s.doc('job', 'p5'), { rows: ['a', 'b'] });
-    const r0 = reader(() => job.row(0));
-    const r1 = reader(() => job.row(1));
-    s.apply(job, { patch: { rows: ['a', 'B'] } });
-    await flush();
-    assert.equal(r0.draws, 1, 'row 0 is cut off when row 1 changes');
-    assert.equal(r1.value, 'B');
-    r1.dispose();
-    await settle();
-    assert.equal(has_own(job, '$row:1'), false);
-    assert.equal(has_own(job, '$row:0'), true);
-    r0.dispose();
-    await settle();
-    assert.equal(has_own(job, '$row:0'), false);
-  });
+      it('with an argument are values of their own, each torn down when unread', async () => {
+        const { s } = lifetime_store();
+        const job = answer(s, s.doc('job', 'p5'), { rows: ['a', 'b'] });
+        const r0 = reader(() => job.row(0));
+        const r1 = reader(() => job.row(1));
+        s.apply(job, { patch: { rows: ['a', 'B'] } });
+        await flush();
+        assert.equal(r0.draws, 1, 'row 0 is cut off when row 1 changes');
+        assert.equal(r1.value, 'B');
+        r1.dispose();
+        await settle();
+        assert.equal(has_own(job, '$row:1'), false);
+        assert.equal(has_own(job, '$row:0'), true);
+        r0.dispose();
+        await settle();
+        assert.equal(has_own(job, '$row:0'), false);
+      });
 
-  it('refuse a name a kind gives twice or that shadows Doc', () => {
-    class Twice extends Doc { static kind = 'twice'; static computed = { a() {} }; static prepared = { a() {} }; }
-    class Shadow extends Doc { static kind = 'shadow'; static relations = { state: { kind: 'x' } }; }
-    assert.throws(() => new Store().register(Twice), /both computed and prepared/);
-    assert.throws(() => new Store().register(Shadow), /shadows Doc's own state/);
-  });
-});
-
-describe('the lifetime: watched on first access, released after the flush', () => {
-  it('subscribes on first access, once, and releases a doc nothing observes', async () => {
-    const { s, log } = lifetime_store();
-    s.doc('job', 'l1');
-    s.doc('job', 'l1');
-    assert.deepEqual(log, ['sub job#l1']);
-    await settle();
-    assert.deepEqual(log, ['sub job#l1', 'unsub job#l1'], 'a read outside any reader is released');
-  });
-
-  it('has no teardown or restart while a sole reader redraws, and releases after real disposal', async () => {
-    const { s, log } = lifetime_store();
-    const other = world.observable({ n: 0 });
-    const job = answer(s, s.doc('job', 'l2'), { running: true });
-    const starts = s.stats().prepared['job.status']?.starts ?? 0;
-    const teardowns = s.stats().prepared['job.status']?.teardowns ?? 0;
-    const r = reader(() => { other.n; return s.doc('job', 'l2').status; });
-    for (let i = 1; i <= 6; i++) { other.n = i; await flush(); await tick(); }
-    assert.equal(r.draws, 7, 'the sole reader redrew six times');
-    assert.deepEqual(log, ['sub job#l2'], 'no release and no resubscribe');
-    assert.equal(s.stats().prepared['job.status'].starts, starts + 1, 'one start');
-    assert.equal(s.stats().prepared['job.status'].teardowns, teardowns, 'no teardown');
-    r.dispose();
-    await settle();
-    assert.deepEqual(log, ['sub job#l2', 'unsub job#l2']);
-    assert.equal(s.stats().prepared['job.status'].teardowns, teardowns + 1);
-    assert.deepEqual(job.data, { running: true }, 'released data is kept');
-    assert.equal(job.cached, true);
-    assert.equal(job.live, false);
-    assert.equal(job.subscribed, false);
-    assert.equal(job.state, 'updating', 'a returning reader paints at once and shows updating');
-  });
-
-  it('subscribes a released doc again when a reader returns', async () => {
-    const { s, log } = lifetime_store();
-    const job = answer(s, s.doc('job', 'l3'), { running: true });
-    await settle();
-    assert.deepEqual(log, ['sub job#l3', 'unsub job#l3']);
-    const r = reader(() => s.doc('job', 'l3').data);
-    assert.deepEqual(log, ['sub job#l3', 'unsub job#l3', 'sub job#l3']);
-    assert.equal(job.cached, true, 'until the source confirms it');
-    await settle();
-    assert.equal(log.length, 3, 'observed, so kept');
-    r.dispose();
-    await settle();
-    assert.deepEqual(log.at(-1), 'unsub job#l3');
-  });
-
-  it('never subscribes a local or a derived doc', async () => {
-    const { s, log } = lifetime_store();
-    const pane = s.local('pane', 'p', { tab: 'x' });
-    const r = reader(() => [pane.tab, s.doc('count', 'c1').data]);
-    assert.deepEqual(log, ['sub job#c1'], 'the derived doc subscribes what it reads, never itself');
-    r.dispose();
-    await settle();
-    assert.deepEqual(log, ['sub job#c1', 'unsub job#c1']);
-    assert.equal(pane.live, true);
-    assert.equal(pane.cached, false);
-  });
-});
-
-describe('a prepared value following a relation', () => {
-  it('subscribes the new referent and releases the old one', async () => {
-    const { s, log } = lifetime_store();
-    const job = answer(s, s.doc('job', 'f1'), { tree: 'a' });
-    const r = reader(() => job.tree_label);
-    assert.equal(r.value, undefined, 'the referent has not arrived');
-    assert.deepEqual(log, ['sub job#f1', 'sub branch#a']);
-    answer(s, s.doc('branch', 'a'), { label: 'A' });
-    await flush();
-    assert.equal(r.value, 'A');
-    s.apply(job, { patch: { tree: 'b' } });
-    answer(s, s.doc('branch', 'b'), { label: 'B' });
-    await flush();
-    assert.equal(r.value, 'B');
-    await settle();
-    assert.deepEqual(log, ['sub job#f1', 'sub branch#a', 'sub branch#b', 'unsub branch#a']);
-    r.dispose();
-    await settle();
-    assert.deepEqual(log.slice(4).sort(), ['unsub branch#b', 'unsub job#f1']);
-  });
-});
-
-describe('relations and gather', () => {
-  it('read every referent before answering undefined for a missing one', async () => {
-    const { s, log } = lifetime_store();
-    const job = answer(s, s.doc('job', 'g1'), { steps: ['s1', 's2', 's3'] });
-    answer(s, s.doc('step', 's2'), { n: 2 });
-    log.length = 0;
-    const r = reader(() => job.steps);
-    assert.equal(r.value, undefined);
-    assert.deepEqual(log, ['sub step#s1', 'sub step#s3'], 'every missing referent asked for in one pass');
-    answer(s, s.doc('step', 's1'), { n: 1 });
-    answer(s, s.doc('step', 's3'), { n: 3 });
-    await flush();
-    assert.deepEqual(r.value.map((d) => d.data.n), [1, 2, 3]);
-    assert.ok(Object.isFrozen(r.value));
-    r.dispose();
-    await settle();
-  });
-
-  it('give the referent doc, undefined while data is missing and null for no key', async () => {
-    const { s } = lifetime_store();
-    const job = s.doc('job', 'g2');
-    assert.equal(job.tree, undefined, 'no data yet');
-    answer(s, job, { tree: null, steps: [] });
-    assert.equal(job.tree, null);
-    assert.deepEqual(job.steps, []);
-    s.apply(job, { patch: { tree: 't' } });
-    assert.equal(job.tree, undefined, 'the referent has no data');
-    answer(s, s.doc('branch', 't'), { label: 'T' });
-    assert.equal(job.tree, s.doc('branch', 't'));
-    assert.equal(s.gather('branch', ['t']).length, 1);
-    assert.equal(s.gather('branch', ['t', 'none']), undefined);
-    await settle();
-  });
-
-  it('describe kind, many and push, which defaults to true', () => {
-    assert.deepEqual(relations_of(Job), {
-      tree: { kind: 'branch', many: false, push: true },
-      steps: { kind: 'step', many: true, push: true },
-      owner: { kind: 'branch', many: false, push: false },
+      it('refuse a name a kind gives twice or that shadows Doc', () => {
+        class Twice extends Doc { static kind = 'twice'; static computed = { a() {} }; static prepared = { a() {} }; }
+        class Shadow extends Doc { static kind = 'shadow'; static relations = { state: { kind: 'x' } }; }
+        assert.throws(() => new Store().register(Twice), /both computed and prepared/);
+        assert.throws(() => new Store().register(Shadow), /shadows Doc's own state/);
+      });
     });
-    assert.ok(Object.isFrozen(relations_of(Job).tree));
-  });
-});
 
-describe('latch', () => {
-  it('takes no value from cached or not-live data, then the first live one, and holds it', async () => {
-    const { s } = lifetime_store();
-    const job = s.doc('job', 'h1');
-    answer(s, job, { tab: 'from-cache' }, { cached: true });
-    latch_runs = [];
-    const r = reader(() => job.tab);
-    assert.equal(r.value, undefined);
-    assert.equal(has_own(job, '$tab'), false, 'nothing written');
-    s.set_facts(job, { live: false });
-    s.apply(job, { data: { tab: 'not-live' } });
-    await flush();
-    assert.equal(r.value, undefined);
-    s.set_facts(job, { live: true });
-    await flush();
-    assert.equal(r.value, 'not-live', 'the first data that is live and uncached');
-    assert.ok(fresh(job));
-    s.apply(job, { data: { tab: 'later' } });
-    await flush();
-    assert.equal(r.value, 'not-live', 'held through later changes');
-    assert.equal(r.draws, 2);
-    assert.deepEqual([...new Set(latch_runs)], ['job#h1.tab'], 'fn runs in the latch\'s own repeater, not the reader');
-    r.dispose();
-    await settle();
-    assert.equal(job.tab, 'not-live', 'kept after its readers leave');
-  });
+    describe('the lifetime: watched on first access, released after the flush', () => {
+      it('subscribes on first access, once, and releases a doc nothing observes', async () => {
+        const { s, log } = lifetime_store();
+        s.doc('job', 'l1');
+        s.doc('job', 'l1');
+        assert.deepEqual(log, ['sub job#l1']);
+        await settle();
+        assert.deepEqual(log, ['sub job#l1', 'unsub job#l1'], 'a read outside any reader is released');
+      });
 
-  it('is replaced only by latch_set, the reader\'s choice', async () => {
-    const { s } = lifetime_store();
-    const job = answer(s, s.doc('job', 'h2'), { tab: 'a' });
-    const r = reader(() => job.tab);
-    assert.equal(r.value, 'a');
-    job.latch_set('tab', 'chosen');
-    await flush();
-    assert.equal(r.value, 'chosen');
-    s.apply(job, { data: { tab: 'b' } });
-    await flush();
-    assert.equal(r.value, 'chosen');
-    r.dispose();
-    await settle();
-  });
+      it('has no teardown or restart while a sole reader redraws, and releases after real disposal', async () => {
+        const { s, log } = lifetime_store();
+        const other = world.observable({ n: 0 });
+        const job = answer(s, s.doc('job', 'l2'), { running: true });
+        const starts = s.stats().prepared['job.status']?.starts ?? 0;
+        const teardowns = s.stats().prepared['job.status']?.teardowns ?? 0;
+        const r = reader(() => { other.n; return s.doc('job', 'l2').status; });
+        for (let i = 1; i <= 6; i++) { other.n = i; await flush(); await tick(); }
+        assert.equal(r.draws, 7, 'the sole reader redrew six times');
+        assert.deepEqual(log, ['sub job#l2'], 'no release and no resubscribe');
+        assert.equal(s.stats().prepared['job.status'].starts, starts + 1, 'one start');
+        assert.equal(s.stats().prepared['job.status'].teardowns, teardowns, 'no teardown');
+        r.dispose();
+        await settle();
+        assert.deepEqual(log, ['sub job#l2', 'unsub job#l2']);
+        assert.equal(s.stats().prepared['job.status'].teardowns, teardowns + 1);
+        assert.deepEqual(job.data, { running: true }, 'released data is kept');
+        assert.equal(job.cached, true);
+        assert.equal(job.live, false);
+        assert.equal(job.subscribed, false);
+        assert.equal(job.state, 'updating', 'a returning reader paints at once and shows updating');
+      });
 
-  it('writes nothing in the reader\'s read path', async () => {
-    const { s } = lifetime_store();
-    const job = answer(s, s.doc('job', 'h3'), { tab: 'a' });
-    let fired = 0;
-    const inv = world.invalidateOnChange(() => job.tab, () => { fired++; });
-    assert.equal(job.tab, 'a');
-    assert.equal(fired, 0, 'the reader is not invalidated by its own first read');
-    inv.dispose();
-    await settle();
+      it('subscribes a released doc again when a reader returns', async () => {
+        const { s, log } = lifetime_store();
+        const job = answer(s, s.doc('job', 'l3'), { running: true });
+        await settle();
+        assert.deepEqual(log, ['sub job#l3', 'unsub job#l3']);
+        const r = reader(() => s.doc('job', 'l3').data);
+        assert.deepEqual(log, ['sub job#l3', 'unsub job#l3', 'sub job#l3']);
+        assert.equal(job.cached, true, 'until the source confirms it');
+        await settle();
+        assert.equal(log.length, 3, 'observed, so kept');
+        r.dispose();
+        await settle();
+        assert.deepEqual(log.at(-1), 'unsub job#l3');
+      });
+
+      it('never subscribes a local or a derived doc', async () => {
+        const { s, log } = lifetime_store();
+        const pane = s.local('pane', 'p', { tab: 'x' });
+        const r = reader(() => [pane.tab, s.doc('count', 'c1').data]);
+        assert.deepEqual(log, ['sub job#c1'], 'the derived doc subscribes what it reads, never itself');
+        r.dispose();
+        await settle();
+        assert.deepEqual(log, ['sub job#c1', 'unsub job#c1']);
+        assert.equal(pane.live, true);
+        assert.equal(pane.cached, false);
+      });
+    });
+
+    describe('a prepared value following a relation', () => {
+      it('subscribes the new referent and releases the old one', async () => {
+        const { s, log } = lifetime_store();
+        const job = answer(s, s.doc('job', 'f1'), { tree: 'a' });
+        const r = reader(() => job.tree_label);
+        assert.equal(r.value, undefined, 'the referent has not arrived');
+        assert.deepEqual(log, ['sub job#f1', 'sub branch#a']);
+        answer(s, s.doc('branch', 'a'), { label: 'A' });
+        await flush();
+        assert.equal(r.value, 'A');
+        s.apply(job, { patch: { tree: 'b' } });
+        answer(s, s.doc('branch', 'b'), { label: 'B' });
+        await flush();
+        assert.equal(r.value, 'B');
+        await settle();
+        assert.deepEqual(log, ['sub job#f1', 'sub branch#a', 'sub branch#b', 'unsub branch#a']);
+        r.dispose();
+        await settle();
+        assert.deepEqual(log.slice(4).sort(), ['unsub branch#b', 'unsub job#f1']);
+      });
+    });
+
+    describe('relations and gather', () => {
+      it('read every referent before answering undefined for a missing one', async () => {
+        const { s, log } = lifetime_store();
+        const job = answer(s, s.doc('job', 'g1'), { steps: ['s1', 's2', 's3'] });
+        answer(s, s.doc('step', 's2'), { n: 2 });
+        log.length = 0;
+        const r = reader(() => job.steps);
+        assert.equal(r.value, undefined);
+        assert.deepEqual(log, ['sub step#s1', 'sub step#s3'], 'every missing referent asked for in one pass');
+        answer(s, s.doc('step', 's1'), { n: 1 });
+        answer(s, s.doc('step', 's3'), { n: 3 });
+        await flush();
+        assert.deepEqual(r.value.map((d) => d.data.n), [1, 2, 3]);
+        assert.ok(Object.isFrozen(r.value));
+        r.dispose();
+        await settle();
+      });
+
+      it('give the referent doc, undefined while data is missing and null for no key', async () => {
+        const { s } = lifetime_store();
+        const job = s.doc('job', 'g2');
+        assert.equal(job.tree, undefined, 'no data yet');
+        answer(s, job, { tree: null, steps: [] });
+        assert.equal(job.tree, null);
+        assert.deepEqual(job.steps, []);
+        s.apply(job, { patch: { tree: 't' } });
+        assert.equal(job.tree, undefined, 'the referent has no data');
+        answer(s, s.doc('branch', 't'), { label: 'T' });
+        assert.equal(job.tree, s.doc('branch', 't'));
+        assert.equal(s.gather('branch', ['t']).length, 1);
+        assert.equal(s.gather('branch', ['t', 'none']), undefined);
+        await settle();
+      });
+
+      it('describe kind, many and push, which defaults to true', () => {
+        assert.deepEqual(relations_of(Job), {
+          tree: { kind: 'branch', many: false, push: true, ancestor: false },
+          steps: { kind: 'step', many: true, push: true, ancestor: false },
+          owner: { kind: 'branch', many: false, push: false, ancestor: false },
+        });
+        assert.ok(Object.isFrozen(relations_of(Job).tree));
+      });
+    });
+
+    describe('latch', () => {
+      it('takes no value from cached or not-live data, then the first live one, and holds it', async () => {
+        const { s } = lifetime_store();
+        const job = s.doc('job', 'h1');
+        answer(s, job, { tab: 'from-cache' }, { cached: true });
+        latch_runs = [];
+        const r = reader(() => job.tab);
+        assert.equal(r.value, undefined);
+        assert.equal(has_own(job, '$tab'), false, 'nothing written');
+        s.set_facts(job, { live: false });
+        s.apply(job, { data: { tab: 'not-live' } });
+        await flush();
+        assert.equal(r.value, undefined);
+        s.set_facts(job, { live: true });
+        await flush();
+        assert.equal(r.value, 'not-live', 'the first data that is live and uncached');
+        assert.ok(fresh(job));
+        s.apply(job, { data: { tab: 'later' } });
+        await flush();
+        assert.equal(r.value, 'not-live', 'held through later changes');
+        assert.equal(r.draws, 2);
+        assert.deepEqual([...new Set(latch_runs)], ['job#h1.tab'], 'fn runs in the latch\'s own repeater, not the reader');
+        r.dispose();
+        await settle();
+        assert.equal(job.tab, 'not-live', 'kept after its readers leave');
+      });
+
+      it('is replaced only by latch_set, the reader\'s choice', async () => {
+        const { s } = lifetime_store();
+        const job = answer(s, s.doc('job', 'h2'), { tab: 'a' });
+        const r = reader(() => job.tab);
+        assert.equal(r.value, 'a');
+        job.latch_set('tab', 'chosen');
+        await flush();
+        assert.equal(r.value, 'chosen');
+        s.apply(job, { data: { tab: 'b' } });
+        await flush();
+        assert.equal(r.value, 'chosen');
+        r.dispose();
+        await settle();
+      });
+
+      it('writes nothing in the reader\'s read path', async () => {
+        const { s } = lifetime_store();
+        const job = answer(s, s.doc('job', 'h3'), { tab: 'a' });
+        let fired = 0;
+        const inv = world.invalidateOnChange(() => job.tab, () => { fired++; });
+        assert.equal(job.tab, 'a');
+        assert.equal(fired, 0, 'the reader is not invalidated by its own first read');
+        inv.dispose();
+        await settle();
+      });
+    });
   });
-});
+}
