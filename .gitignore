@@ -1,19 +1,16 @@
-# tt working files — inbox (format template kept),
-# generated board/scratch views and branch MR drafts.
-/INBOX/*
-!/INBOX/_template.md
-/docs/tasks/*
-!/docs/tasks/_template.md
-/docs/scratch
-/docs/branches
-/docs/sources
-/docs/archive
+# tt working files
+/INBOX
+/docs
 *.changes.log
+/.tt-quality
 
-# npm
+# ai stuff
+/.codex
+AGENTS.md
+CLAUDE.md
+
+# deps
 /node_modules/
-
-# python
 __pycache__/
 
 # app
