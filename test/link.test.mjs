@@ -1,0 +1,441 @@
+// The link client (gad/link.mjs): every wire fixture a correct hub produces is
+// replayed through the link over a scripted transport — the server steps are
+// delivered to it, the client steps are what it sends, either by itself (a
+// resume, a request sent again) or when the test asks through its API — and
+// the fixture's `expect` is compared with the link's own state. Unit tests pin
+// the contracts the fixtures do not reach.
+import assert from 'node:assert/strict';
+import { afterEach, describe, it } from 'node:test';
+import { compare, load_fixtures } from '../protocol/replay.mjs';
+import { Doc, Store } from '../gad/doc.mjs';
+import { Collection } from '../gad/collection.mjs';
+import { world } from '../gad/engine.mjs';
+import { Link, UNCERTAIN } from '../gad/link.mjs';
+import { scripted, until } from './support/link.mjs';
+
+const canon = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x)
+  ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
+
+function kind(name, Base = Doc) {
+  const K = class extends Base {};
+  Object.defineProperty(K, 'kind', { value: name });
+  return K;
+}
+
+// Every kind a fixture names; a kind whose change carries members is a collection.
+function kinds_of(fixture) {
+  const names = new Set();
+  const collections = new Set();
+  for (const c of fixture.start?.cache ?? []) names.add(c.kind);
+  for (const step of fixture.steps) {
+    const msg = step.msg ?? {};
+    if (msg.kind) names.add(msg.kind);
+    for (const ch of msg.changes ?? []) {
+      names.add(ch.kind);
+      if ('members' in ch) collections.add(ch.kind);
+      for (const m of ch.members ?? []) names.add(m.kind);
+    }
+  }
+  return [...names].map((n) => kind(n, collections.has(n) ? Collection : Doc));
+}
+
+/** Replays a fixture through a Link; returns its outcome in the replayer's shape. */
+async function drive(fixture) {
+  const { transport, conns } = scripted();
+  const store = new Store().register(...kinds_of(fixture));
+  const link = new Link({ store, transport, build: fixture.start?.build ?? null, retry_ms: 0, push_grace_ms: 1e9 });
+  if (fixture.start?.cache) link.restore(fixture.start.cache);
+  const used = new Map(); // connection → indices of its sent messages matched to a step
+  const asked = new Set();
+  let opened = 0;
+  const find = (conn, msg) => {
+    const taken = used.get(conn) ?? used.set(conn, new Set()).get(conn);
+    const i = conn.sent.findIndex((m, j) => !taken.has(j) && canon(m) === canon(msg));
+    if (i >= 0) taken.add(i);
+    return i >= 0;
+  };
+  const ask = (msg) => {
+    const doc = store.peek(msg.kind, msg.key);
+    if (msg.id !== undefined) asked.add(msg.id);
+    if (msg.type === 'sub') link.sub(doc);
+    else if (msg.type === 'unsub') link.unsub(doc);
+    else if (msg.type === 'method') link.method(doc, msg.name, msg.params, { version: msg.version }).catch(() => {});
+    else if (msg.type === 'flux') link.flux(doc, msg.field, msg.value).catch(() => {});
+    else if (msg.type === 'unflux') link.unflux(doc, msg.field).catch(() => {});
+    else if (msg.type === 'viewed') link.viewed(doc);
+    else if (msg.type === 'leaving') link.leaving(doc);
+  };
+  for (const [i, step] of fixture.steps.entries()) {
+    if (step.event === 'connect') {
+      if (opened === 0) link.start();
+      else await until(() => conns.length > opened, `the link's connection ${opened + 1} (step ${i})`);
+      opened++;
+      continue;
+    }
+    const conn = conns[(step.conn ?? opened) - 1];
+    if (step.event === 'close') conn.close({ code: 1006 });
+    else if (step.from === 'server') conn.deliver(step.msg);
+    else {
+      if (step.msg.id !== undefined) asked.add(step.msg.id);
+      if (!find(conn, step.msg)) {
+        ask(step.msg);
+        assert.ok(find(conn, step.msg), `step ${i}: the link sent ${canon(conn.sent.at(-1))}, the fixture ${canon(step.msg)}`);
+      }
+    }
+  }
+  const docs = {};
+  for (const [id, m] of link.meta) docs[id] = link.model(m.doc);
+  const outcome_link = link;
+  queueMicrotask(() => outcome_link.stop());
+  return {
+    link, store, conns,
+    outcome: {
+      violation: null, actor: link.actor, reload: link.reload, docs,
+      open: [...link.open.keys()].filter((id) => asked.has(id)).sort((a, b) => a - b),
+      resync: link.resync, resend: [...link.resent].sort((a, b) => a - b), lost: [...link.lost].sort((a, b) => a - b),
+    },
+  };
+}
+
+describe('the link replays the wire fixtures', () => {
+  for (const f of load_fixtures().filter((x) => !x.expect.violation)) {
+    it(f.name, async () => {
+      const { outcome } = await drive(f);
+      assert.deepEqual(compare(f.expect, outcome), []);
+    });
+  }
+});
+
+// Every link a unit test made is stopped after it, so no timer outlives it.
+const links = [];
+afterEach(() => { for (const l of links.splice(0)) l.stop(); });
+
+// A link over a scripted transport, welcomed, with board and boards kinds.
+function setup(options = {}) {
+  const { transport, conns } = scripted();
+  const Board = kind('board');
+  const Boards = kind('boards', Collection);
+  const store = new Store().register(Board, Boards);
+  const link = new Link({ store, transport, retry_ms: 0, ...options }).start();
+  links.push(link);
+  const conn = () => conns.at(-1);
+  const welcome = (c = conn()) => c.deliver({ type: 'welcome', ver_base: 'H', build: 'b1', actor: 'ann' });
+  welcome();
+  const tx = (ver_g, changes, c = conn()) => c.deliver({ type: 'tx', owner: 'r1', ver_base: 'A', ver_g, changes });
+  const board = (key) => store.peek('board', key);
+  return { link, store, conns, conn, welcome, tx, board };
+}
+
+describe('the link subscribes once per doc', () => {
+  it('counts holds: one sub for two holds, unsub only when the last ends', () => {
+    const { link, conn, board } = setup();
+    const b = board('b');
+    link.sub(b); link.sub(b);
+    assert.deepEqual(conn().sent.map((m) => m.type), ['sub']);
+    link.unsub(b);
+    assert.equal(conn().sent.length, 1, 'one hold remains');
+    link.unsub(b);
+    assert.deepEqual(conn().sent.map((m) => m.type), ['sub', 'unsub']);
+  });
+
+  it('sends nothing before welcome, then resumes and sends what waited, in order', () => {
+    const { transport, conns } = scripted();
+    const store = new Store().register(kind('board'));
+    const link = new Link({ store, transport }).start();
+    links.push(link);
+    const b = store.peek('board', 'b');
+    link.sub(b);
+    link.method(b, 'set', { n: 1 }, { version: null }).catch(() => {});
+    assert.deepEqual(conns[0].sent, []);
+    assert.equal(store.net.link, 'connecting');
+    conns[0].deliver({ type: 'welcome', ver_base: 'H', build: 'x', actor: 'ann' });
+    assert.deepEqual(conns[0].sent.map((m) => [m.type, m.id]), [['sub', 1], ['method', 2]]);
+    assert.equal(store.net.link, 'up');
+    assert.equal(store.agent, 'ann', 'the actor becomes the store\'s agent');
+  });
+
+  it('releases a pushed doc nobody read after its grace, and keeps one a reader took', async () => {
+    const { link, conn, tx, board } = setup({ push_grace_ms: 5 });
+    link.sub(board('b'));
+    tx(1, [{ kind: 'board', key: 'b', data: {} }, { kind: 'board', key: 'u1', data: {}, pushed: true }, { kind: 'board', key: 'u2', data: {}, pushed: true }]);
+    link.sub(board('u2'));
+    await new Promise((r) => setTimeout(r, 20));
+    const sent = conn().sent.map((m) => [m.type, m.key]);
+    assert.deepEqual(sent, [['sub', 'b'], ['unsub', 'u1']], 'no sub for the pushed doc read, unsub for the other');
+  });
+});
+
+describe('a tx is one transaction', () => {
+  it('shows a repeater either none or all of a tx\'s changes, membership and data together', () => {
+    const { link, store, tx } = setup();
+    const all = store.peek('boards', 'all');
+    link.sub(all);
+    tx(1, [{ kind: 'boards', key: 'all', data: {}, members: [{ kind: 'board', key: 'b1' }] }, { kind: 'board', key: 'b1', data: { n: 1 } }]);
+    const seen = [];
+    const r = world.repeat(() => {
+      const keys = (all.members ?? []).map((m) => m.key);
+      seen.push(keys.map((k) => store.peek('board', k).data?.n ?? 'none').join());
+    });
+    tx(2, [{ kind: 'boards', key: 'all', members: [{ kind: 'board', key: 'b1' }, { kind: 'board', key: 'b2' }] },
+      { kind: 'board', key: 'b2', data: { n: 2 } }, { kind: 'board', key: 'b1', patch: { n: 3 }, base: 1 }]);
+    world.retractRepeater?.(r);
+    assert.deepEqual(seen, ['1', '3,2'], 'no run saw b2 listed without its data, or b1 half changed');
+  });
+
+  it('drops an older or equal change and resumes on a patch whose base it does not hold', () => {
+    const { link, conn, tx, board } = setup();
+    const b = board('b');
+    link.sub(b);
+    tx(4, [{ kind: 'board', key: 'b', data: { n: 4 } }]);
+    conn().deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 4 } });
+    tx(4, [{ kind: 'board', key: 'b', data: { n: 99 } }]);
+    tx(3, [{ kind: 'board', key: 'b', data: { n: 3 } }]);
+    assert.deepEqual(b.data, { n: 4 });
+    tx(7, [{ kind: 'board', key: 'b', patch: { n: 7 }, base: 6 }]);
+    assert.deepEqual(b.data, { n: 4 });
+    assert.deepEqual(conn().sent.at(-1), { type: 'sub', id: 2, kind: 'board', key: 'b', version: { ver_base: 'A', ver_g: 4 } });
+    assert.deepEqual(link.resync, ['board/b']);
+  });
+});
+
+describe('connections come and go', () => {
+  it('on offline sends new work on a new connection while the old one answers', async () => {
+    const { link, conns, conn, tx, board, welcome } = setup();
+    const b = board('b');
+    link.sub(b);
+    tx(1, [{ kind: 'board', key: 'b', data: {} }]);
+    conns[0].deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } });
+    const answer = link.method(b, 'set', { n: 1 }, { version: b.version });
+    conns[0].deliver({ type: 'offline' });
+    assert.equal(conns.length, 2, 'a new connection opened at once');
+    const flux = link.flux(b, 'name', 'x');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.id]), [['sub', 3], ['flux', 4]]);
+    conns[0].deliver({ type: 'result', id: 2, versions: [] });
+    assert.deepEqual(await answer, { result: undefined, versions: [] });
+    conns[1].deliver({ type: 'result', id: 4 });
+    await flux;
+    assert.equal(conns[0].sent.length, 2, 'nothing more on the old connection');
+    assert.equal(conn(), conns[1]);
+  });
+
+  it('resends idempotent requests and reports an unsafe one as uncertain when a connection dies', async () => {
+    const lost = [];
+    const { link, conns, board, welcome } = setup({ on_lost: (m) => lost.push(m.name) });
+    const b = board('b');
+    link.sub(b);
+    const dry = link.method(b, 'plan', { dry_run: true }, { version: null });
+    const set = link.method(b, 'set', { n: 1 }, { version: null });
+    conns[0].close();
+    await assert.rejects(set, (e) => e === UNCERTAIN);
+    assert.deepEqual(lost, ['set']);
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.id, m.name]), [['sub', 4, undefined], ['method', 5, 'plan']]);
+    conns[1].deliver({ type: 'result', id: 5, result: 'would', versions: [] });
+    assert.equal((await dry).result, 'would');
+    assert.deepEqual([link.resent, link.lost], [[1, 2], [3]]);
+  });
+
+  it('marks docs held only on a dead connection cached and not live, and confirms them on resume', async () => {
+    const { link, store, conns, tx, board, welcome } = setup();
+    const b = board('b');
+    link.sub(b);
+    tx(1, [{ kind: 'board', key: 'b', data: { n: 1 } }]);
+    conns[0].deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } });
+    assert.deepEqual([b.live, b.cached], [true, false]);
+    conns[0].close();
+    assert.deepEqual([b.live, b.cached, b.stale, store.net.link], [false, true, true, 'down']);
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.equal(b.cached, true, 'a reconnect alone confirms nothing');
+    conns[1].deliver({ type: 'ready', id: 2, version: { ver_base: 'A', ver_g: 1 }, unchanged: true });
+    assert.deepEqual([b.live, b.cached], [true, false]);
+  });
+
+  it('takes a collection\'s members with it: cached when its connection dies, confirmed by its resume', async () => {
+    const seen = [];
+    const { link, store, conns, tx, board, welcome } = setup({ on_doc: (doc) => seen.push(doc.id) });
+    const list = store.peek('boards', 'l');
+    link.sub(list);
+    tx(1, [{ kind: 'boards', key: 'l', data: {}, members: [{ kind: 'board', key: 'm' }] }, { kind: 'board', key: 'm', data: { n: 1 } }]);
+    conns[0].deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } });
+    const m = board('m');
+    assert.deepEqual([m.live, m.cached], [true, false]);
+    conns[0].close();
+    assert.deepEqual([list.cached, m.cached, m.live], [true, true, false], 'the member is unconfirmed with its collection');
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    seen.length = 0;
+    conns[1].deliver({ type: 'ready', id: 2, version: { ver_base: 'A', ver_g: 1 }, unchanged: true });
+    assert.deepEqual([list.cached, m.cached, m.live], [false, false, true], 'rule 15: unchanged answers for the members');
+    assert.deepEqual(seen.sort(), ['board#m', 'boards#l'], 'both reach on_doc');
+  });
+
+  it('confirms restored members with their collection\'s unchanged resume', () => {
+    const { link, store, conn } = setup();
+    const v = { ver_base: 'A', ver_g: 4 };
+    link.restore([
+      { kind: 'board', key: 'm', owner: 'r1', version: v, data: { n: 1 } },
+      { kind: 'boards', key: 'l', owner: 'r1', version: v, data: {}, members: [{ kind: 'board', key: 'm' }] },
+    ]);
+    const list = store.peek('boards', 'l');
+    const m = store.peek('board', 'm');
+    assert.deepEqual([list.cached, m.cached, list.members.length], [true, true, 1]);
+    link.sub(list);
+    assert.deepEqual(conn().sent.at(-1).version, v, 'the resume carries the restored version');
+    conn().deliver({ type: 'ready', id: 1, version: v, unchanged: true });
+    assert.deepEqual([list.cached, m.cached, m.live], [false, false, true]);
+  });
+
+  it('refuses an unchanged answer for another version than it holds, and asks again', () => {
+    const { link, conn, tx, board } = setup();
+    const b = board('b');
+    link.sub(b);
+    tx(1, [{ kind: 'board', key: 'b', data: { n: 1 } }]);
+    conn().deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } });
+    tx(3, [{ kind: 'board', key: 'b', patch: { n: 3 }, base: 2 }]);
+    conn().deliver({ type: 'ready', id: 2, version: { ver_base: 'A', ver_g: 9 }, unchanged: true });
+    assert.equal(conn().sent.at(-1).id, 3, 'resumed again');
+    assert.deepEqual(link.resync, ['board/b']);
+  });
+
+  it('sends again a request a stopping hub refused unrun, on the new connection', async () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    const answer = link.method(b, 'set', { n: 1 }, { version: null });
+    conns[0].deliver({ type: 'offline' });
+    conns[0].deliver({ type: 'result', id: 1, error: { class: 'transient', why: 'offline' } });
+    welcome(conns[1]);
+    await until(() => conns[1].sent.length === 1, 'the resend');
+    assert.deepEqual(conns[1].sent[0], { type: 'method', id: 2, name: 'set', kind: 'board', key: 'b', params: { n: 1 }, version: null });
+    conns[1].deliver({ type: 'result', id: 2, versions: [] });
+    assert.deepEqual(await answer, { result: undefined, versions: [] });
+  });
+
+  it('calls on_reload once when welcome names another build, and keeps working', () => {
+    const builds = [];
+    const { transport, conns } = scripted();
+    const store = new Store().register(kind('board'));
+    const link = new Link({ store, transport, build: 'b0', on_reload: (b) => builds.push(b) }).start();
+    links.push(link);
+    conns[0].deliver({ type: 'welcome', ver_base: 'H', build: 'b1', actor: 'ann' });
+    link.sub(store.peek('board', 'b'));
+    assert.deepEqual([builds, link.reload, conns[0].sent.length], [['b1'], true, 1]);
+  });
+
+  it('closes a connection that stays silent with requests open, and reports what it held', async () => {
+    const { link, conns, board } = setup({ silence_ms: 10 });
+    const set = link.method(board('b'), 'set', {}, { version: null });
+    await assert.rejects(set, (e) => e === UNCERTAIN);
+    assert.ok(conns[0].closed);
+    await until(() => conns.length === 2, 'the reconnect');
+  });
+
+  it('presence is re-sent on every new connection and carries no id', async () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    link.viewed(b); link.viewed(b);
+    assert.deepEqual(conns[0].sent, [{ type: 'viewed', kind: 'board', key: 'b' }]);
+    conns[0].close();
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent, [{ type: 'viewed', kind: 'board', key: 'b' }]);
+    link.leaving(b); link.leaving(b);
+    assert.deepEqual(conns[1].sent.at(-1), { type: 'leaving', kind: 'board', key: 'b' });
+  });
+});
+
+describe('action jobs settle on the answer\'s versions', () => {
+  // A board b at A:4, live, and an action on it.
+  function acting(options) {
+    const s = setup(options);
+    const b = s.board('b');
+    s.link.sub(b);
+    s.tx(4, [{ kind: 'board', key: 'b', data: { n: 4 } }]);
+    s.conn().deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 4 } });
+    return { ...s, b };
+  }
+  const jobs = (doc) => Object.keys(doc.jobs).length;
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it('clears at the answer when its tx came first, never showing the new data without the job', async () => {
+    const { b, tx, conn } = acting();
+    const done = b.action('set', { n: 5 });
+    await tick();
+    assert.equal(conn().sent.at(-1).version.ver_g, 4, 'sent with the version held');
+    tx(5, [{ kind: 'board', key: 'b', data: { n: 5 }, by: 'ann' }]);
+    assert.deepEqual([b.data, jobs(b), b.state], [{ n: 5 }, 1, 'updating']);
+    conn().deliver({ type: 'result', id: 2, result: 'ok', versions: [{ owner: 'r1', ver_base: 'A', ver_g: 5 }] });
+    assert.equal(await done, 'ok');
+    assert.equal(jobs(b), 0);
+    assert.equal(b.acknowledged, true, 'its own change is no surprise');
+  });
+
+  it('clears at once on an answer that changed nothing', async () => {
+    const { b, conn } = acting();
+    const done = b.action('set', { n: 4 });
+    await tick();
+    conn().deliver({ type: 'result', id: 2, versions: [] });
+    await done;
+    assert.equal(jobs(b), 0);
+  });
+
+  it('waits for an owed resume, and clears in the transaction that lands it', async () => {
+    const { b, tx, conn } = acting();
+    const done = b.action('set', { n: 6 });
+    await tick();
+    tx(6, [{ kind: 'board', key: 'b', patch: { n: 6 }, base: 5 }]);
+    conn().deliver({ type: 'result', id: 2, versions: [{ owner: 'r1', ver_base: 'A', ver_g: 6 }] });
+    await tick();
+    assert.equal(jobs(b), 1, 'the effect is not shown yet');
+    const seen = [];
+    const r = world.repeat(() => { seen.push([b.data.n, jobs(b)]); });
+    tx(6, [{ kind: 'board', key: 'b', data: { n: 6 } }]);
+    conn().deliver({ type: 'ready', id: 3, version: { ver_base: 'A', ver_g: 6 } });
+    world.retractRepeater?.(r);
+    await done;
+    assert.deepEqual(seen, [[4, 1], [6, 0]], 'data and the cleared job together');
+  });
+
+  it('clears when a tx of a newer ver_base lands for the doc', async () => {
+    const { b, tx, conn } = acting();
+    const done = b.action('set', { n: 6 });
+    await tick();
+    tx(6, [{ kind: 'board', key: 'b', patch: { n: 6 }, base: 5 }]);
+    conn().deliver({ type: 'result', id: 2, versions: [{ owner: 'r1', ver_base: 'A', ver_g: 6 }] });
+    await tick();
+    assert.equal(jobs(b), 1);
+    conn().deliver({ type: 'tx', owner: 'r1', ver_base: 'B', ver_g: 1, changes: [{ kind: 'board', key: 'b', data: { n: 6 } }] });
+    await done;
+    assert.equal(jobs(b), 0);
+  });
+
+  it('clears on a refusal with the action\'s error, which leaves the doc usable', async () => {
+    const { b, conn } = acting();
+    const done = b.action('set', { n: 9 });
+    await tick();
+    conn().deliver({ type: 'result', id: 2, error: { class: 'denied', why: 'stale version' } });
+    await assert.rejects(done, (e) => e.class === 'denied');
+    assert.deepEqual([jobs(b), b.error.from, b.stale, b.state], [0, 'action', false, 'normal']);
+  });
+
+  it('reports at its deadline when no answer comes', async () => {
+    const { b } = acting();
+    const done = b.action('set', { n: 9 }, { deadline: 20 });
+    await assert.rejects(done, (e) => /no answer/.test(e.why));
+    assert.equal(jobs(b), 0);
+  });
+
+  it('reports an uncertain outcome when the connection dies first, and never sends it again', async () => {
+    const { b, conns, welcome } = acting();
+    const done = b.action('set', { n: 9 });
+    await tick();
+    conns[0].close();
+    await assert.rejects(done, (e) => e.class === 'internal' && /may or may not/.test(e.why));
+    assert.equal(jobs(b), 0);
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent.map((m) => m.type), ['sub'], 'only the resume');
+  });
+});
