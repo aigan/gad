@@ -1,0 +1,137 @@
+// The drain and the request accounting through real sockets (gad/hub-ws.mjs
+// over gad/hub.mjs): `offline` with requests still in flight, the connection
+// closing when its jobs are empty or at the deadline one second inside the
+// bridge's own, and every id answered exactly once or reported abandoned.
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { Refusal } from '../gad/hub.mjs';
+import { client, raw, serve_hub } from './support/ws.mjs';
+
+const ms = (n) => new Promise((r) => setTimeout(r, n));
+
+function holding() {
+  const held = Promise.withResolvers();
+  let started = 0;
+  const actions = { board: {
+    async hold(params, tx) { started++; await held.promise; tx.set(this, { held: true }); return 'done'; },
+    refuse() { throw new Refusal('denied', 'no'); },
+    crash() { throw new Error('boom'); },
+  } };
+  return { held, actions, started: () => started };
+}
+
+describe('the drain', () => {
+  it('say offline, finish a request in flight, refuse a late one, then close; an idle tab closes at once', async () => {
+    const h = holding();
+    const s = await serve_hub({ actions: h.actions });
+    const a = client(s.url);
+    const idle = client(s.url);
+    await Promise.all([a.open, idle.open]);
+    a.send({ type: 'sub', id: 1, kind: 'board', key: 'b' });
+    a.send({ type: 'method', id: 2, name: 'hold', kind: 'board', key: 'b', params: {}, version: null });
+    while (!h.started()) await ms(2);
+
+    const stopped = s.link.stop({ timeout: 5000 });
+    await idle.until((g) => g.some((m) => m.type === 'offline'));
+    assert.equal((await idle.closed).code, 1001, 'no jobs: closed at once');
+    await a.until((g) => g.some((m) => m.type === 'offline'));
+    assert.match((await raw(s.port)).head, /^HTTP\/1.1 503/, 'no new connection while stopping');
+
+    a.send({ type: 'method', id: 3, name: 'set', kind: 'board', key: 'b', params: { n: 7 }, version: null });
+    await ms(20);
+    assert.equal(a.ws.readyState, WebSocket.OPEN, 'open while id 2 runs');
+    h.held.resolve();
+    const report = await stopped;
+    const closed = await a.closed;
+
+    assert.equal(closed.code, 1001);
+    assert.deepEqual(report, { forced: [], destroyed: 0 });
+    const answers = a.got.filter((m) => 'id' in m).map((m) => [m.id, m.type, m.error?.class ?? null]);
+    assert.deepEqual(answers, [[1, 'ready', null], [2, 'result', null], [3, 'result', 'transient']]);
+    const types = a.got.map((m) => m.type);
+    assert.ok(types.indexOf('offline') < types.lastIndexOf('tx'), 'the held action committed after offline');
+    assert.equal(s.source.docs.get('board/b').data.n, 0, 'the late request never ran');
+    assert.equal(s.source.docs.get('board/b').data.held, true);
+    await s.end();
+  });
+
+  it('close at the hub deadline, one second inside the bridge, reporting the ids still open', async () => {
+    const h = holding();
+    const s = await serve_hub({ actions: h.actions });
+    const a = client(s.url);
+    await a.open;
+    a.send({ type: 'method', id: 1, name: 'hold', kind: 'board', key: 'b', params: {}, version: null });
+    a.send({ type: 'sub', id: 2, kind: 'board', key: 'b' });
+    while (!h.started()) await ms(2);
+    const t0 = Date.now();
+    const report = await s.link.stop({ timeout: 1300 });
+    const took = Date.now() - t0;
+    assert.equal((await a.closed).code, 1001);
+    assert.deepEqual(report.forced, [{ actor: 'anonymous', jobs: [1, 2] }]);
+    assert.equal(report.destroyed, 0, 'the close handshake finished inside the bridge level');
+    assert.ok(took >= 290 && took < 1300, `the hub level ended at ${took} ms, about 300`);
+    h.held.resolve();
+    await ms(10);
+    assert.deepEqual(a.got.filter((m) => 'id' in m), [], 'nothing answered after the forced close');
+    await s.end();
+  });
+
+  it('resolve at once when no connection is open', async () => {
+    const s = await serve_hub();
+    assert.deepEqual(await s.link.stop({ timeout: 5000 }), { forced: [], destroyed: 0 });
+    await s.end();
+  });
+});
+
+describe('request accounting', () => {
+  it('answer every id exactly once across successes, refusals, failures and unknown docs; presence is no job', async () => {
+    const h = holding();
+    const s = await serve_hub({ actions: h.actions });
+    const a = client(s.url);
+    await a.open;
+    const sent = [
+      { type: 'sub', id: 1, kind: 'board', key: 'b' },
+      { type: 'sub', id: 2, kind: 'board', key: 'nope' },
+      { type: 'viewed', kind: 'board', key: 'b' },
+      { type: 'method', id: 3, name: 'refuse', kind: 'board', key: 'b', params: {}, version: null },
+      { type: 'method', id: 4, name: 'crash', kind: 'board', key: 'b', params: {}, version: null },
+      { type: 'method', id: 5, name: 'missing', kind: 'board', key: 'b', params: {}, version: null },
+      { type: 'method', id: 6, name: 'set', kind: 'board', key: 'b', params: { n: 1 }, version: { ver_base: 'old', ver_g: 1 } },
+      { type: 'flux', id: 7, kind: 'board', key: 'b', field: 'n', value: 2 },
+      { type: 'flux', id: 8, kind: 'board', key: 'nope', field: 'n', value: 2 },
+      { type: 'unflux', id: 9, kind: 'board', key: 'b', field: 'n' },
+      { type: 'leaving', kind: 'board', key: 'b' },
+      { type: 'unsub', id: 10, kind: 'board', key: 'b' },
+    ];
+    for (const m of sent) a.send(m);
+    await a.until((g) => g.some((m) => m.id === 10));
+    await ms(10);
+    const ids = a.got.filter((m) => 'id' in m).map((m) => m.id);
+    assert.deepEqual(ids, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'each id once, in order');
+    const err = (id) => a.got.find((m) => m.id === id).error?.class;
+    assert.deepEqual([2, 3, 4, 5, 6, 8].map(err), ['not_found', 'denied', 'internal', 'not_found', 'denied', 'not_found']);
+    const conn = [...s.hub.conns][0];
+    assert.equal(conn.jobs.size, 0);
+    a.ws.close();
+    await a.closed;
+    await s.end();
+  });
+
+  it('abandon the open ids of a connection the tab closes, and answer none of them later', async () => {
+    const h = holding();
+    const s = await serve_hub({ actions: h.actions });
+    const a = client(s.url);
+    await a.open;
+    a.send({ type: 'method', id: 1, name: 'hold', kind: 'board', key: 'b', params: {}, version: null });
+    while (!h.started()) await ms(2);
+    const conn = [...s.hub.conns][0];
+    a.ws.close();
+    await a.closed;
+    await ms(10);
+    assert.deepEqual(conn.abandoned, [1]);
+    h.held.resolve();
+    await ms(10);
+    assert.equal(conn.jobs.size, 0);
+    await s.end();
+  });
+});

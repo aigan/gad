@@ -1,0 +1,81 @@
+// @tt-about transport
+// Binds a Gad hub to a node http server's WebSocket upgrades: each socket is
+// one hub connection, each text frame one JSON message. `stop` is one level of
+// the cascading timeouts (docs/concepts/transport.md): it gives the hub a
+// deadline one second shorter than its own and ends what is left at its own.
+import { upgrade } from './ws.mjs';
+
+/**
+ * Serves `hub` on `server`'s upgrades to `path`. `actor_of(req)` names the
+ * connection's actor, or null to refuse it (403). The other options are
+ * `WsSocket`'s. Returns `{sockets, stop}`.
+ */
+export function attach(server, hub, { path = '/gad', actor_of = () => 'anonymous', ...ws_opts } = {}) {
+  const sockets = new Set();
+  let stopping = false;
+  let empty = () => {};
+
+  const reject = (socket, status, text) => {
+    socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    socket.destroy();
+  };
+
+  const on_upgrade = async (req, socket, head) => {
+    if (new URL(req.url, 'http://x').pathname !== path) return;
+    socket.on('error', () => {});
+    if (stopping || hub.stopping) return reject(socket, 503, 'Service Unavailable');
+    const actor = await actor_of(req);
+    if (actor == null) return reject(socket, 403, 'Forbidden');
+    const ws = await upgrade(req, socket, head, ws_opts);
+    if (!ws) return;
+    if (stopping || hub.stopping) { ws.start().close(1001, 'stopping'); return; }
+    sockets.add(ws);
+    const conn = hub.connect({
+      actor,
+      send: (msg) => ws.send(JSON.stringify(msg)),
+      on_close: (code, why) => ws.close(code, why),
+    });
+    ws.on_message = (text) => {
+      let msg;
+      try { msg = JSON.parse(text); } catch { msg = null; }
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.type !== 'string') {
+        hub.close(conn, { code: 1007, why: 'not a JSON message' });
+        return;
+      }
+      conn.receive(msg);
+      if (!hub.auto) hub.flush();
+    };
+    ws.on_close = () => {
+      sockets.delete(ws);
+      hub.close(conn);
+      if (!sockets.size) empty();
+    };
+    ws.start();
+  };
+  server.on('upgrade', on_upgrade);
+
+  return {
+    sockets,
+    /**
+     * Refuses new upgrades and stops the hub with `timeout - 1000` ms; at
+     * `timeout` ends every socket still open. Resolves to the hub's report plus
+     * `destroyed`, the sockets that had to be ended.
+     */
+    async stop({ timeout = 10_000 } = {}) {
+      stopping = true;
+      const report = await hub.stop({ timeout: Math.max(0, timeout - 1000) });
+      // The sockets' close handshakes get what remains of this level.
+      if (sockets.size) {
+        await new Promise((resolve) => {
+          const t = setTimeout(resolve, 1000);
+          t.unref?.();
+          empty = () => { clearTimeout(t); resolve(); };
+        });
+      }
+      const destroyed = sockets.size;
+      for (const ws of [...sockets]) ws.socket.destroy();
+      server.off('upgrade', on_upgrade);
+      return { ...report, destroyed };
+    },
+  };
+}
