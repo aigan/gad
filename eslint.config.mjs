@@ -1,10 +1,12 @@
 // ESLint flat config (ESLint 9+), with no imports so gux needs no npm
 // dependency for it: the rules that catch real mistakes are named here rather
 // than taken from @eslint/js. gad/cascade/ is upstream's code, vendored
-// unchanged, and is not linted here; docs/ holds lab material.
-const node = Object.fromEntries(['process', 'console', 'URL', 'setTimeout', 'clearTimeout', 'queueMicrotask', 'structuredClone', 'globalThis']
+// unchanged, and is not linted here;
+// docs/ holds lab material.
+const node = Object.fromEntries(['AbortController', 'process', 'console', 'URL', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'TextEncoder', 'TextDecoder', 'btoa', 'atob', 'Buffer', 'WebSocket', 'fetch', 'queueMicrotask', 'structuredClone', 'globalThis']
   .map((name) => [name, 'readonly']));
-const browser = Object.fromEntries(['document', 'window', 'Worker', 'postMessage', 'self', 'console', 'URL', 'setTimeout', 'clearTimeout', 'queueMicrotask', 'globalThis']
+const browser = Object.fromEntries(['AbortController', 'document', 'window', 'Worker', 'HTMLElement', 'customElements', 'postMessage', 'self', 'console', 'URL', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'TextEncoder', 'TextDecoder', 'btoa', 'atob', 'WebSocket', 'fetch', 'location', 'queueMicrotask', 'globalThis',
+  'indexedDB', 'sessionStorage', 'URLSearchParams', 'performance', 'EventSource']
   .map((name) => [name, 'readonly']));
 
 export default [
