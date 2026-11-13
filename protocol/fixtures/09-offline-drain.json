@@ -115,7 +115,8 @@
             "data": {
               "name": "Main",
               "cols": 5
-            }
+            },
+            "by": "user:ann"
           }
         ]
       },
@@ -188,6 +189,44 @@
         },
         "cached": false
       }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "board"
+        ],
+        "docs": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "6": [
+        {
+          "op": "stop"
+        }
+      ],
+      "7": [
+        {
+          "op": "hub",
+          "ver_base": "hub-2"
+        }
+      ]
     }
   }
 }

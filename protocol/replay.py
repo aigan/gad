@@ -12,7 +12,7 @@ from pathlib import Path
 ERROR_CLASSES = ('not_found', 'denied', 'transient', 'internal')
 REQUESTS = {'sub': ('ready', 'nosub'), 'unsub': ('ready',), 'method': ('result',),
             'flux': ('result',), 'unflux': ('result',)}
-CHANGE_FIELDS = ('kind', 'key', 'data', 'patch', 'base', 'gone', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live')
+CHANGE_FIELDS = ('kind', 'key', 'data', 'patch', 'base', 'gone', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live', 'pushed')
 DOC_FIELDS = ('flux', 'viewers', 'lock', 'not_live')
 FIXTURES = Path(__file__).parent / 'fixtures'
 
@@ -179,6 +179,8 @@ def check_change(c):
         fail('shape', 'a change carries at most one of data, patch and gone')
     if 'gone' in c and c['gone'] is not True:
         fail('shape', 'gone is true or absent')
+    if 'pushed' in c and c['pushed'] is not True:
+        fail('shape', 'pushed is true or absent')
     if 'patch' in c:
         if not is_obj(c['patch']):
             fail('shape', 'a patch is an object')
@@ -316,7 +318,7 @@ def replay(fixture):
             c.offline = True
             return
         if t == 'tx':
-            apply_tx(msg)
+            apply_tx(c, msg)
             return
         o = answer(c, msg)
         d = docs.get(o['doc'])
@@ -347,7 +349,7 @@ def replay(fixture):
         d['error'] = None
         resync.discard(o['doc'])
 
-    def apply_tx(tx):
+    def apply_tx(c, tx):
         owner, vb, g = tx['owner'], tx['ver_base'], tx['ver_g']
         before = owners.get(owner)
         if before is not None and before != vb:
@@ -366,6 +368,8 @@ def replay(fixture):
                     o['seen'] = True
             d = docs.setdefault(i, new_doc())
             touched.append(i)
+            if ch.get('pushed') and not ch.get('gone'):
+                c.subs.add(i)  # the hub subscribed this connection to a pushed referent
             ver = d['version']
             if ver and ver['ver_base'] == vb and g <= ver['ver_g']:
                 continue  # duplicate or older

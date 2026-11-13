@@ -1,0 +1,262 @@
+{
+  "name": "13-pushed-referent",
+  "about": "A relation the kind declares pushed brings its referent in the same tx, marked pushed; the tab holds it as subscribed until it unsubscribes it, and push: false is never pushed.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "owner": "ann",
+              "tags": [
+                "t1"
+              ]
+            }
+          },
+          {
+            "kind": "user",
+            "key": "ann",
+            "data": {
+              "name": "Ann"
+            },
+            "pushed": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "user",
+            "key": "ann",
+            "patch": {
+              "name": "Ann B"
+            },
+            "base": 4
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 6,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "patch": {
+              "owner": "bo"
+            },
+            "base": 4
+          },
+          {
+            "kind": "user",
+            "key": "bo",
+            "data": {
+              "name": "Bo"
+            },
+            "pushed": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "unsub",
+        "id": 2,
+        "kind": "user",
+        "key": "ann"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Main",
+          "owner": "bo",
+          "tags": [
+            "t1"
+          ]
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 6
+        }
+      },
+      "user/ann": {
+        "data": {
+          "name": "Ann B"
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 5
+        }
+      },
+      "user/bo": {
+        "data": {
+          "name": "Bo"
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 6
+        }
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "board",
+          "user",
+          "tag"
+        ],
+        "docs": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "owner": "ann",
+              "tags": [
+                "t1"
+              ]
+            }
+          },
+          {
+            "kind": "user",
+            "key": "ann",
+            "data": {
+              "name": "Ann"
+            }
+          },
+          {
+            "kind": "user",
+            "key": "bo",
+            "data": {
+              "name": "Bo"
+            }
+          },
+          {
+            "kind": "tag",
+            "key": "t1",
+            "data": {
+              "label": "urgent"
+            }
+          }
+        ]
+      }
+    ],
+    "relations": {
+      "board": {
+        "owner": {
+          "kind": "user"
+        },
+        "tags": {
+          "kind": "tag",
+          "many": true,
+          "push": false
+        }
+      }
+    },
+    "events": {
+      "5": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "user",
+              "key": "ann",
+              "patch": {
+                "name": "Ann B"
+              }
+            }
+          ]
+        }
+      ],
+      "6": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b1",
+              "patch": {
+                "owner": "bo"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

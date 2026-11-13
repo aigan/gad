@@ -149,5 +149,80 @@
         "owner": "nexus"
       }
     }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "board"
+        ],
+        "docs": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            }
+          }
+        ]
+      },
+      {
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 3,
+        "kinds": [
+          "job"
+        ],
+        "docs": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued"
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "8": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b1",
+              "data": {
+                "name": "Main",
+                "job": "j1"
+              }
+            }
+          ],
+          "ver_g": 9
+        }
+      ],
+      "9": [
+        {
+          "op": "commit",
+          "owner": "nexus",
+          "changes": [
+            {
+              "kind": "job",
+              "key": "j1",
+              "patch": {
+                "state": "running"
+              }
+            }
+          ]
+        }
+      ]
+    }
   }
 }

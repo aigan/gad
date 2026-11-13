@@ -46,13 +46,6 @@
             "data": {
               "name": "Main"
             }
-          },
-          {
-            "kind": "board",
-            "key": "b2",
-            "data": {
-              "name": "Side"
-            }
           }
         ]
       }
@@ -66,6 +59,24 @@
           "ver_base": "r1-a",
           "ver_g": 40
         }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 40,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b2",
+            "data": {
+              "name": "Side"
+            }
+          }
+        ]
       }
     },
     {
@@ -142,6 +153,80 @@
         },
         "cached": true
       }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 40,
+        "kinds": [
+          "board"
+        ],
+        "docs": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            }
+          },
+          {
+            "kind": "board",
+            "key": "b2",
+            "data": {
+              "name": "Side"
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "8": [
+        {
+          "op": "inject",
+          "conn": 1,
+          "tx": {
+            "type": "tx",
+            "owner": "router:r1",
+            "ver_base": "r1-b",
+            "ver_g": 1,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main again"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "op": "inject",
+          "conn": 1,
+          "tx": {
+            "type": "tx",
+            "owner": "router:r1",
+            "ver_base": "r1-b",
+            "ver_g": 2,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b2",
+                "patch": {
+                  "x": 1
+                },
+                "base": 40
+              }
+            ]
+          }
+        }
+      ]
     }
   }
 }
