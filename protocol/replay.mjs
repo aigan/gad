@@ -11,7 +11,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 
 const ERROR_CLASSES = ['not_found', 'denied', 'transient', 'internal'];
 const REQUESTS = { sub: ['ready', 'nosub'], unsub: ['ready'], method: ['result'], flux: ['result'], unflux: ['result'] };
-const CHANGE_FIELDS = ['kind', 'key', 'data', 'patch', 'base', 'gone', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live'];
+const CHANGE_FIELDS = ['kind', 'key', 'data', 'patch', 'base', 'gone', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live', 'pushed'];
 const DOC_FIELDS = ['flux', 'viewers', 'lock', 'not_live'];
 
 class Violation extends Error {
@@ -111,6 +111,7 @@ function check_change(c) {
   const bodies = ['data', 'patch', 'gone'].filter((f) => f in c);
   if (bodies.length > 1) fail('shape', 'a change carries at most one of data, patch and gone');
   if ('gone' in c && c.gone !== true) fail('shape', 'gone is true or absent');
+  if ('pushed' in c && c.pushed !== true) fail('shape', 'pushed is true or absent');
   if ('patch' in c) { if (!is_obj(c.patch)) fail('shape', 'a patch is an object'); if (!is_int(c.base)) fail('shape', 'a patch needs its base ver_g'); }
   else if ('base' in c) fail('shape', 'base belongs to a patch');
   if ('by' in c && !is_str(c.by)) fail('shape', 'by is an actor id');
@@ -200,7 +201,7 @@ export function replay(fixture) {
     }
     if (!c.welcomed) fail('before_welcome', `${msg.type} sent before welcome`);
     if (msg.type === 'offline') { c.offline = true; return; }
-    if (msg.type === 'tx') return apply_tx(msg);
+    if (msg.type === 'tx') return apply_tx(c, msg);
     const o = answer(c, msg);
     const d = docs[o.doc];
     if (msg.type === 'nosub') { (docs[o.doc] ??= new_doc()).error = msg.error; return; }
@@ -227,7 +228,7 @@ export function replay(fixture) {
     resync.delete(o.doc);
   }
 
-  function apply_tx(tx) {
+  function apply_tx(c, tx) {
     const vb_before = owners[tx.owner];
     if (vb_before !== undefined && vb_before !== tx.ver_base) {
       // The source started again: everything held of it is unconfirmed until re-sent.
@@ -242,6 +243,7 @@ export function replay(fixture) {
       for (const o of open.values()) if (o.type === 'sub' && o.doc === id) o.seen = true;
       const d = (docs[id] ??= new_doc());
       touched.push(id);
+      if (ch.pushed && !ch.gone) c.subs.add(id); // the hub subscribed this connection to a pushed referent
       if (d.version && d.version.ver_base === tx.ver_base && tx.ver_g <= d.version.ver_g) continue; // duplicate or older
       if ('patch' in ch) {
         if (!d.version || d.version.ver_base !== tx.ver_base || d.version.ver_g !== ch.base) { resync.add(id); continue; }

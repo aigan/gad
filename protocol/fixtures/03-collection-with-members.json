@@ -159,5 +159,97 @@
         }
       }
     }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "kinds": [
+          "boards",
+          "board"
+        ],
+        "docs": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "data": {},
+            "members": [
+              {
+                "kind": "board",
+                "key": "b1"
+              }
+            ]
+          },
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "5": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "boards",
+              "key": "all",
+              "members": [
+                {
+                  "kind": "board",
+                  "key": "b1"
+                },
+                {
+                  "kind": "board",
+                  "key": "b2"
+                }
+              ]
+            },
+            {
+              "kind": "board",
+              "key": "b2",
+              "data": {
+                "name": "Side"
+              }
+            }
+          ]
+        }
+      ],
+      "6": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "boards",
+              "key": "all",
+              "members": [
+                {
+                  "kind": "board",
+                  "key": "b2"
+                }
+              ]
+            },
+            {
+              "kind": "board",
+              "key": "b1",
+              "patch": {
+                "name": "Main (closed)"
+              }
+            }
+          ]
+        }
+      ]
+    }
   }
 }

@@ -18,6 +18,11 @@ The reasons behind the rules are in the `link` concept (`docs/concepts/link.md`)
 - **Heartbeat.** The hub sends a WebSocket ping every 20 s. Either side treats a connection that
   has delivered no frame for 60 s as dead and closes it. The heartbeat is framing, not a JSON
   message, and no fixture carries it.
+- **Limits and close codes.** Client frames are masked and text; a message is at most 16 MiB
+  unless the hub sets otherwise. The hub closes a connection with 1002 for a framing error, 1003
+  for a binary frame, 1007 for text that is not UTF-8 or not a JSON object with a `type`, 1008 for
+  an id that is already open or a type the hub does not take, 1009 over the size limit, and 1001
+  when it is stopping. `gad/ws.mjs` implements the hub side (the `transport` concept, `docs/concepts/transport.md`).
 - Every message has a `type`. A field this document does not name is an error (`shape`).
 
 ## Names and versions
@@ -85,7 +90,11 @@ A change with no body changes only the doc's fields below. Optional fields, each
 - `viewers: [actor, …]` — who else is looking at the doc, from presence;
 - `lock: {why}` — the source or a gate locked the doc;
 - `not_live: {why}` — the source says it cannot keep the doc live;
-- `by` — the actor whose action made this change.
+- `by` — the actor whose action made this change;
+- `pushed: true` — the hub sent this doc because a relation of a doc the connection holds names
+  it, and the kind declares that relation pushed. The hub has subscribed the connection to it: it
+  counts as subscribed until the tab sends `unsub` for it. A relation declared `push: false` is
+  never pushed. Releasing a pushed doc nobody read is the tab's choice, after its grace.
 
 ## Rules
 
@@ -118,8 +127,8 @@ A change with no body changes only the doc's fields below. Optional fields, each
      confirmed this way);
    - the doc again in a `tx`, then `ready`;
    - a `tx` with `{kind, key, gone: true}`, then `ready`.
-8. A tab receives changes only for docs it subscribed, has a `sub` in flight for, or holds as a
-   member of such a collection (`unsubscribed_change`). After `unsub` is answered, nothing more
+8. A tab receives changes only for docs it subscribed, has a `sub` in flight for, holds as a
+   member of such a collection, or was pushed in a change marked `pushed` (`unsubscribed_change`). After `unsub` is answered, nothing more
    comes for that doc.
 
 ### Requests and answers
@@ -141,7 +150,9 @@ A change with no body changes only the doc's fields below. Optional fields, each
     `welcome`, resumes every held doc there with its `version`, and sends every new message
     there; sending on the old connection after `offline` is an error (`send_on_offline`). The
     old hub still answers every open id on the old connection, and closes it when the
-    connection has no jobs left, or at its timeout.
+    connection has no jobs left, or at its timeout. A request that reaches the hub after its
+    `offline` is not run: it is answered `{class: "transient", why: "offline"}` (`nosub` for a
+    `sub`); an `unsub` still runs.
 14. When a connection closes with ids still open, the tab sends again the idempotent ones (`sub`,
     `unsub`, `flux`, `unflux`, a method with `params.dry_run: true`), each with a new id, and
     reports each other method as lost: it may or may not have run. Every doc subscribed only on
@@ -190,6 +201,38 @@ owners in either order, `24` a duplicate `ver_g`, `25` a `ver_base` change, `26`
 restart with requests open, `28`–`29` a cache from an old `ver_base`. Fixtures `40` and up are
 conversations a replayer must refuse.
 
-A hub's tests replay the client steps of a fixture against the hub and compare what it sends with
-the fixture's server steps; a link client's tests feed it the server steps and compare its state
-and its outgoing messages with `expect` and the client steps.
+A link client's tests feed it the server steps and compare its state and its outgoing messages
+with `expect` and the client steps.
+
+### Replaying a fixture against a hub
+
+A fixture that a correct hub can produce carries a `hub` section, which both replayers ignore. It
+says what the hub holds and what happens upstream, so a hub in any language replays the same
+conversation:
+
+```json
+"hub": {
+  "ver_base": "hub-1", "build": "b1", "actor": "user:ann",
+  "sources": [{"owner": "router:r1", "ver_base": "r1-a", "ver_g": 4, "kinds": ["board"],
+               "docs": [{"kind": "board", "key": "b1", "data": {"name": "Main"}}]}],
+  "relations": {"board": {"owner": {"kind": "user"}}},
+  "events": {"5": [{"op": "commit", "owner": "router:r1", "changes": [{"kind": "board", "key": "b1", "patch": {"x": 1}}]}]}
+}
+```
+
+- `sources` are the owners at the start: their `ver_base`, current `ver_g`, the kinds they own,
+  and their docs, each with `data` and optionally `members`, `ver_g` (the transaction that last
+  changed it, the owner's `ver_g` when absent) and the fields of a change.
+- `relations` are the kinds' relation declarations, `{field: {kind, many?, push?}}`.
+- `events` maps a step's index to the operations that happen just before it: `commit` (the owner
+  commits `changes`, at `ver_g` when given, else its next), `viewed` (another actor's presence),
+  `restart` (the owner starts again under `ver_base`), `hub` (a new hub process under `ver_base`
+  takes every later `connect`), `stop` (the hub says `offline` and drains), `fault` (`drop`,
+  `duplicate` or `reorder` the next `tx` on connection `conn`) and `inject` (a `tx` arrives on
+  connection `conn` as it is, a fault upstream of the hub).
+
+The test sends the client steps to the hub in order and processes what the hub has received
+whenever a server step finds nothing waiting on its connection. A `close` drops what the hub has
+not yet processed on that connection. The hub passes the fixture when the conversation it produced
+replays to the fixture's `expect` with no violation, and each connection received the same server
+messages as the fixture, in an order the rules allow.
