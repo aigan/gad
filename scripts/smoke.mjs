@@ -1,33 +1,170 @@
 // The browser smoke: serves the repository with the nexus CSP
 // (serve.mjs) and loads smoke/ in headless Chrome, which runs gad/engine.mjs
 // in the page and in a module worker. Exits non-zero unless both pass.
+// `track` loads smoke/track.html instead: track's browser scenarios. `ws`
+// loads smoke/ws.html against two hubs served on this server (ws_hubs below),
+// with every frame the server sends split and joined at byte boundaries.
+// `cache` loads smoke/cache.html against one hub whose source the page
+// changes through /smoke-ctl/commit (cache_hub below): IndexedDB in a real
+// browser, across a real reload.
 //
-//   node scripts/smoke.mjs        $CHROME names the browser (default: google-chrome)
+//   node scripts/smoke.mjs [page]   $CHROME names the browser (default: google-chrome)
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { serve } from './serve.mjs';
+import { attach } from '../gad/hub-ws.mjs';
+import { Hub, Source } from '../gad/hub.mjs';
+
+/**
+ * The writes of one socket, queued so their order holds: frames that arrive
+ * within 3 ms are joined, and the joined bytes go out one byte per write for
+ * the first 12 (every header boundary) and then in 997-byte pieces, 1 ms apart.
+ */
+function split_and_join() {
+  const state = new WeakMap();
+  const of = (socket) => {
+    let st = state.get(socket);
+    if (!st) state.set(socket, st = { pending: [], chain: Promise.resolve(), timer: null });
+    return st;
+  };
+  const flush = (socket, st) => {
+    clearTimeout(st.timer);
+    st.timer = null;
+    const all = Buffer.concat(st.pending.splice(0));
+    if (all.length) {
+      st.chain = st.chain.then(async () => {
+        const cuts = [...Array(Math.min(12, all.length)).keys()].map((i) => i + 1);
+        for (let at = 12 + 997; at < all.length; at += 997) cuts.push(at);
+        let from = 0;
+        for (const to of [...cuts, all.length]) {
+          if (to <= from) continue;
+          if (socket.destroyed) return;
+          socket.write(all.subarray(from, to));
+          from = to;
+          await new Promise((r) => setTimeout(r, 1));
+        }
+      });
+    }
+  };
+  const write = (socket, bytes) => {
+    const st = of(socket);
+    st.pending.push(bytes);
+    st.timer ??= setTimeout(() => flush(socket, st), 3);
+    return true;
+  };
+  // The end waits for every write before it.
+  const end = (socket) => {
+    const st = of(socket);
+    flush(socket, st);
+    st.chain = st.chain.then(() => socket.end());
+  };
+  return { write, end };
+}
+
+/** Two hubs over one source on `server`: `/gad`, the old version, and `/gad-next`. */
+function ws_hubs(server) {
+  const held = Promise.withResolvers();
+  let holding = Promise.withResolvers();
+  const actions = { board: { async hold(params, tx) { holding.resolve(); await held.promise; tx.set(this, { held: true }); return 'done'; } } };
+  const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'], actions, docs: [{ kind: 'board', key: 'b', data: { n: 0 } }] });
+  const opts = split_and_join();
+  const old = attach(server, new Hub({ ver_base: 'H1', sources: [source], auto: true }), { ...opts, path: '/gad' });
+  attach(server, new Hub({ ver_base: 'H2', sources: [source], auto: true }), { ...opts, path: '/gad-next' });
+  let stopped = null;
+  const ctl = {
+    '/smoke-ctl/held': () => holding.promise,
+    '/smoke-ctl/stop': () => { stopped = old.stop({ timeout: 5000 }); },
+    '/smoke-ctl/release': () => held.resolve(),
+    '/smoke-ctl/report': () => stopped,
+  };
+  return async (req, res) => {
+    const fn = ctl[req.url];
+    if (!fn) return false;
+    const out = await fn();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(out ?? null));
+    return true;
+  };
+}
+
+/**
+ * One hub on `/gad` over a source of boards, cards, a list and a tree; the
+ * connection's actor is its `?user=`. POST `/smoke-ctl/commit` with
+ * `{changes}` commits them, with `{restart}` restarts the source under that
+ * `ver_base`.
+ */
+function cache_hub(server) {
+  const pad = 'x'.repeat(1000);
+  const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board', 'card', 'list', 'tree'], docs: [
+    { kind: 'board', key: 'b', data: { n: 0 } },
+    { kind: 'card', key: 'c1', data: { t: 'one' } },
+    { kind: 'card', key: 'c2', data: { t: 'two' } },
+    { kind: 'list', key: 'l', data: { title: 'list' }, members: [{ kind: 'card', key: 'c1' }, { kind: 'card', key: 'c2' }] },
+    ...['e1', 'e2', 'chosen'].map((key) => ({ kind: 'board', key, data: { pad } })),
+    { kind: 'tree', key: 't', data: { pad } },
+  ] });
+  attach(server, new Hub({ ver_base: 'H1', sources: [source], auto: true }),
+    { path: '/gad', actor_of: (req) => new URL(req.url, 'http://x').searchParams.get('user') ?? 'user:ann' });
+  return async (req, res) => {
+    if (req.url !== '/smoke-ctl/commit') return false;
+    let body = '';
+    for await (const c of req) body += c;
+    const { changes, restart } = JSON.parse(body);
+    const out = restart ? source.restart(restart) : source.commit(changes);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(out));
+    return true;
+  };
+}
 
 const chrome = process.env.CHROME || 'google-chrome';
-const server = await serve(0);
-const url = `http://127.0.0.1:${server.address().port}/smoke/`;
+let handle;
+let posted = null;
+const server = await serve(0, { handle: (req, res) => handle?.(req, res) });
+if (process.argv[2] === 'ws' || process.argv[2] === 'cache') {
+  posted = Promise.withResolvers();
+  const hubs = process.argv[2] === 'ws' ? ws_hubs(server) : cache_hub(server);
+  handle = async (req, res) => {
+    if (req.url !== '/smoke-ctl/result') return hubs(req, res);
+    let body = '';
+    for await (const c of req) body += c;
+    res.end();
+    posted.resolve(body);
+    return true;
+  };
+}
+const page = process.argv[2] ? `${process.argv[2]}.html` : '';
+const url = `http://127.0.0.1:${server.address().port}/smoke/${page}`;
 // Chrome puts a Unix socket in $TMPDIR, and a socket path over 107 bytes is
 // fatal, so a long $TMPDIR (a sandbox's) is replaced by /tmp for it.
 const tmp = os.tmpdir().length > 60 && fs.existsSync('/tmp') ? '/tmp' : os.tmpdir();
 const profile = fs.mkdtempSync(path.join(tmp, 'gux-smoke-'));
+const flags = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--user-data-dir=${profile}`];
 let dom = '';
 try {
-  // Asynchronous: a blocking call would stall this process's server too.
-  dom = await new Promise((resolve, reject) => {
-    execFile(chrome, [
-      '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-      `--user-data-dir=${profile}`, '--virtual-time-budget=10000', '--dump-dom', url,
-    ], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, TMPDIR: tmp } }, (err, stdout, stderr) => (err ? reject(new Error(`${chrome}: ${err.message}\n${stderr}`)) : resolve(stdout)));
-  });
+  if (posted) {
+    // Virtual time does not wait for WebSocket traffic, so the ws and cache
+    // pages run in real time and post their outcome, and the browser is ended
+    // after it.
+    const child = execFile(chrome, [...flags, url], { env: { ...process.env, TMPDIR: tmp } }, () => {});
+    const timer = setTimeout(() => posted.resolve('<body data-smoke="timeout"><pre id="result">no result in 60 s</pre>'), 60_000);
+    dom = await posted.promise;
+    clearTimeout(timer);
+    child.kill();
+  } else {
+    // Asynchronous: a blocking call would stall this process's server too.
+    dom = await new Promise((resolve, reject) => {
+      execFile(chrome, [...flags, '--virtual-time-budget=10000', '--dump-dom', url],
+        { encoding: 'utf8', timeout: 60_000, env: { ...process.env, TMPDIR: tmp } }, (err, stdout, stderr) => (err ? reject(new Error(`${chrome}: ${err.message}\n${stderr}`)) : resolve(stdout)));
+    });
+  }
 } finally {
+  server.closeAllConnections();
   server.close();
-  fs.rmSync(profile, { recursive: true, force: true });
+  // Chrome may still be writing its profile as it exits: retry the removal.
+  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
 const state = /<body[^>]*\bdata-smoke="([^"]*)"/.exec(dom)?.[1] ?? 'missing';

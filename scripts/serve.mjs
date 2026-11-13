@@ -27,9 +27,14 @@ export function nexusCsp(port) {
     + "form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 }
 
-/** Starts the server on 127.0.0.1:`port` (0 picks one); resolves to it once listening. */
-export function serve(port = 0) {
-  const server = http.createServer((req, res) => {
+/**
+ * Starts the server on 127.0.0.1:`port` (0 picks one); resolves to it once
+ * listening. `handle(req, res)` sees each request first and returns true when
+ * it answered it.
+ */
+export function serve(port = 0, { handle } = {}) {
+  const server = http.createServer(async (req, res) => {
+    if (handle && await handle(req, res)) return;
     const { port: own } = server.address();
     let rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     if (rel.endsWith('/')) rel += 'index.html';

@@ -14,6 +14,11 @@
     "vendor": "node scripts/vendor-cascade.mjs",
     "check:vendor": "node scripts/check-vendor.mjs",
     "serve": "node scripts/serve.mjs",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "smoke:track": "node scripts/smoke.mjs track",
+    "smoke:collection": "node scripts/smoke.mjs collection",
+    "smoke:ws": "node scripts/smoke.mjs ws",
+    "smoke:cache": "node scripts/smoke.mjs cache",
+    "measure:tabs": "node scripts/tabs.mjs"
   }
 }

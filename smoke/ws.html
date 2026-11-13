@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Gad WebSocket</title>
+<!-- The browser's own WebSocket client against Gad's framing (gad/ws.mjs,
+     gad/hub-ws.mjs) under the nexus CSP, with the server's frames split and
+     joined at byte boundaries: a sub, a 64-bit length message both ways, and
+     an upgrade with an action in flight. The outcome lands in
+     <body data-smoke> and #result (node scripts/smoke.mjs ws). -->
+<script type="module" src="./ws-page.mjs"></script>
+</head>
+<body data-smoke="running">
+<h1>Gad WebSocket</h1>
+<pre id="result">running…</pre>
+</body>
+</html>
