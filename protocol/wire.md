@@ -1,0 +1,195 @@
+# The Gad wire protocol
+
+This document defines the link between a page (a *tab*) and a *hub*: the messages, their JSON
+shapes, the rules each side keeps, and how a tab recovers when something is lost. It is
+language-neutral. A hub in Node or Python implements it, and so does the page's link client.
+The fixtures in `fixtures/` are conversations that both reference replayers, `replay.mjs` and
+`replay.py`, must accept or refuse. Where this document and a fixture disagree, both are wrong
+until they are made to agree.
+
+The design comes from gux-test's finding *A simplified Gad good enough for the nexus*
+(2026-11-12, §§ 3.1, 3.5–3.7, 3.9) and the nexus signal-grain finding (§§ 3.4, 3.12–3.13).
+The reasons behind the rules are in the `link` concept (`docs/concepts/link.md`).
+
+## Transport
+
+- One WebSocket per tab, text frames, one JSON object per frame. The framing is Gad's own
+  (RFC 6455: handshake, masked client frames, lengths, ping and pong, close, backpressure).
+- **Heartbeat.** The hub sends a WebSocket ping every 20 s. Either side treats a connection that
+  has delivered no frame for 60 s as dead and closes it. The heartbeat is framing, not a JSON
+  message, and no fixture carries it.
+- Every message has a `type`. A field this document does not name is an error (`shape`).
+
+## Names and versions
+
+- A doc is addressed by `kind` and `key`, both non-empty strings. The key is the source's topic
+  key, such as `board:<checkout>`; the protocol gives it no grammar.
+- An **owner** is a source that numbers its own transactions: a router, the nexus job board.
+- **`ver_base`** is a string that is new each time an owner starts (a uuid). **`ver_g`** is the
+  owner's transaction number, an integer of 1 or more, rising within one `ver_base`.
+- A doc's **version** is `{ver_base, ver_g}`: the owner's transaction that last delivered the
+  doc to this tab. Versions of different owners are never compared.
+- An **actor** is the identity a change is attributed to: a user, so a second tab of the same
+  user is the same actor. `welcome` tells a tab its own.
+- An **error** is `{class, why}`. `class` is `not_found`, `denied`, `transient` or `internal`.
+  Only `transient` may be retried, with backoff.
+
+## Client to hub
+
+Every message except presence carries an `id`, a positive integer unique for the tab's lifetime
+(a counter that never resets, across connections). Each id is answered exactly once, on the
+connection it was sent on. A connection's unanswered ids are its **jobs**; the tab and the hub
+count them the same way.
+
+| Message | Answered by |
+|---|---|
+| `{type: "sub", id, kind, key, version?}` | `tx` carrying the doc, then `ready {id, version}`; or `ready {id, version, unchanged: true}`; or `nosub {id, error}` |
+| `{type: "unsub", id, kind, key}` | `ready {id}` |
+| `{type: "method", id, name, kind, key, params, version}` | `result {id, result?, versions}` or `result {id, error}` |
+| `{type: "flux", id, kind, key, field, value}` | `result {id}` |
+| `{type: "unflux", id, kind, key, field}` | `result {id}` |
+| `{type: "viewed", kind, key}`, `{type: "leaving", kind, key}` | nothing: presence is one-way and carries no `id` |
+
+- `method.params` is an object; `method.version` is the doc's version the action was decided
+  against, or `null` when the tab holds none. A method whose `params.dry_run` is `true` changes
+  nothing and may be sent again.
+- `flux` says another field change is about to come from this actor and keeps `value`; `unflux`
+  takes it back.
+
+## Hub to client
+
+| Message | Means |
+|---|---|
+| `{type: "welcome", ver_base, build, actor}` | The first message on every connection. `ver_base` is the hub's own; a tab whose `build` differs from its own reloads |
+| `{type: "tx", owner, ver_base, ver_g, changes}` | One owner's transaction. The tab applies all its changes at once, in one cascade `transaction` |
+| `{type: "ready", id, version?, unchanged?}` | Answers `sub` (with `version`) and `unsub` (without) |
+| `{type: "nosub", id, error}` | Answers a `sub` the hub cannot serve |
+| `{type: "result", id, result?, error?, versions?}` | Answers `method` (`versions` required unless `error`), `flux` and `unflux` (no `versions`) |
+| `{type: "offline"}` | The hub is stopping; see *Offline and drain* |
+
+### A change
+
+Each entry of `tx.changes` is `{kind, key, …}` with at most one body:
+
+- `data` — the doc's whole data, replacing what the tab holds;
+- `patch` with `base` — an RFC 7396 merge patch (objects merge, `null` deletes a key, anything
+  else replaces) that applies only to the doc at `ver_g` = `base` under the same `ver_base`;
+- `gone: true` — the source no longer has the doc. The tab keeps what it showed, as deleted,
+  and the subscription ends.
+
+A change with no body changes only the doc's fields below. Optional fields, each replaced whole,
+`null` clearing it:
+
+- `members: [{kind, key}, …]` — on a collection, its member docs in order;
+- `flux: {field: {by, value}}` — fields other actors are about to change;
+- `viewers: [actor, …]` — who else is looking at the doc, from presence;
+- `lock: {why}` — the source or a gate locked the doc;
+- `not_live: {why}` — the source says it cannot keep the doc live;
+- `by` — the actor whose action made this change.
+
+## Rules
+
+### Order and application
+
+1. Messages on one connection arrive in the order they were sent. Across owners there is no
+   order: one owner's `tx` and another's may come either way round, and the tab accepts both.
+2. A tab applies a change only when its `tx`'s `ver_g` is above the doc's held `ver_g` under the
+   same `ver_base`. An older or equal one is dropped. A repeated `tx` therefore changes nothing.
+3. A patch whose `base` is not the doc's held `ver_g` (or whose `ver_base` differs) is not
+   applied: a `tx` that touched the doc was lost. The tab resumes the doc (sends `sub` with its
+   held `version`). A tab does not detect loss from gaps in `ver_g`: a connection receives only
+   the owner's transactions that touch its subscriptions, so gaps are normal.
+4. A `tx` whose `ver_base` is new for its owner means the owner started again. Every doc the tab
+   holds from that owner under another `ver_base` is unconfirmed (`cached`) until a change under
+   the new `ver_base` arrives for it, and the hub sends every held doc of that owner again.
+
+### Subscribing and resuming
+
+5. A `sub` without `version` is answered by a `tx` carrying the doc (its data at the owner's
+   current `ver_g`, taken under the writer's lock) and then `ready {id, version}` naming that
+   version. `ready` before any `tx` carrying the doc is an error (`ready_before_data`).
+6. A collection's first `tx` carries the data of every member. A member added later has its data
+   in the same `tx` as the `members` change; a member removed has its last change in the same
+   `tx` as its removal. A `tx` never lists a member whose data the tab cannot have
+   (`member_without_data`).
+7. A `sub` with the tab's held `version` is a **resume**. The hub answers:
+   - `ready {id, version, unchanged: true}` with no `tx`, only when `version` is exactly the one
+     the tab sent (`unchanged_mismatch` otherwise, so data from an old `ver_base` is never
+     confirmed this way);
+   - the doc again in a `tx`, then `ready`;
+   - a `tx` with `{kind, key, gone: true}`, then `ready`.
+8. A tab receives changes only for docs it subscribed, has a `sub` in flight for, or holds as a
+   member of such a collection (`unsubscribed_change`). After `unsub` is answered, nothing more
+   comes for that doc.
+
+### Requests and answers
+
+9. Each id is answered exactly once (`double_answer`, `unknown_id`), by the message its request
+   type names (`wrong_answer`), on its own connection (`wrong_connection`). A reused id is an
+   error (`duplicate_id`). Presence with an `id` is an error (`presence_with_id`).
+10. A method's `result` lists in `versions` `{owner, ver_base, ver_g}` for every owner the action
+    changed; an empty list says it changed nothing. The hub sends that `result` after every
+    `tx` of those owners up to those `ver_g` that touches this connection's subscriptions, so
+    when the answer arrives the tab already holds the action's effect on what it shows.
+11. A refused method answers `result {id, error}` and changes nothing.
+
+### Offline and drain
+
+12. Nothing is sent on a connection before its `welcome` (`before_welcome`), and `welcome` is
+    sent once (`welcome_not_first`).
+13. `offline` means the hub is stopping. The tab opens a new connection, waits for its
+    `welcome`, resumes every held doc there with its `version`, and sends every new message
+    there; sending on the old connection after `offline` is an error (`send_on_offline`). The
+    old hub still answers every open id on the old connection, and closes it when the
+    connection has no jobs left, or at its timeout.
+14. When a connection closes with ids still open, the tab sends again the idempotent ones (`sub`,
+    `unsub`, `flux`, `unflux`, a method with `params.dry_run: true`), each with a new id, and
+    reports each other method as lost: it may or may not have run. Every doc subscribed only on
+    that connection becomes `cached` and is resumed on the next connection.
+
+### Cache
+
+15. A doc restored from the local cache is `cached`: shown, never acted on, and confirmed only by
+    the answer to its resume (rule 7). A cache written under an old `ver_base` is answered with
+    fresh data or `gone`, never `unchanged`.
+
+## Fixtures
+
+Each file in `fixtures/` is one conversation, from the tab's side:
+
+```json
+{
+  "name": "20-fault-dropped-tx",
+  "about": "one sentence",
+  "start": {"build": "b1", "cache": [{"kind", "key", "owner", "version", "data"}]},
+  "steps": [
+    {"event": "connect"},
+    {"from": "server", "msg": {"type": "welcome", "…": "…"}},
+    {"from": "client", "msg": {"type": "sub", "…": "…"}, "conn": 1},
+    {"event": "close", "conn": 1}
+  ],
+  "expect": {"docs": {"board/b1": {"version": {}, "data": {}, "cached": false}},
+             "open": [], "resync": ["board/b1"], "resend": [], "lost": [], "reload": false}
+}
+```
+
+- `start` is optional: the tab's build, and docs restored from its cache.
+- A step is a message `from` the `client` or the `server`, or an `event`: `connect` opens a new
+  connection, `close` closes one. `conn` names a connection by its number (1 for the first);
+  without it a step uses the newest.
+- `expect` lists only what the fixture is about. `docs` maps `kind/key` to fields of the
+  replayer's doc model (`owner`, `version`, `data`, `cached`, `gone`, `members`, `flux`,
+  `viewers`, `lock`, `not_live`, `by`, `error`); `open` is the ids still unanswered; `resync`
+  the docs the tab must resume; `resend` and `lost` the ids rule 14 sorts; `reload` whether
+  `welcome` named another build; `actor` the tab's actor. A fixture of a refused conversation
+  expects `{"violation": {"code", "step"}}`, with `step` the zero-based index of the step the
+  replayer refuses.
+
+The fault matrix: `20`–`21` a dropped `tx`, `22` reordered `tx` of one owner, `23` `tx` of two
+owners in either order, `24` a duplicate `ver_g`, `25` a `ver_base` change, `26`–`27` a hub
+restart with requests open, `28`–`29` a cache from an old `ver_base`. Fixtures `40` and up are
+conversations a replayer must refuse.
+
+A hub's tests replay the client steps of a fixture against the hub and compare what it sends with
+the fixture's server steps; a link client's tests feed it the server steps and compare its state
+and its outgoing messages with `expect` and the client steps.

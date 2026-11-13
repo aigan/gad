@@ -1,0 +1,349 @@
+// @tt-about link
+// Reference replayer for the Gad wire protocol (protocol/wire.md).
+//
+// replay(fixture) walks one conversation as the tab sees it: it checks every
+// message's shape and the conversation rules, and keeps the receiver model the
+// protocol requires (docs with versions, open request ids, docs to resume,
+// requests to resend or report). It is a pure reducer with no reactivity; the
+// link client (gad/link.mjs) is the reactive implementation of the same rules.
+// protocol/replay.py is its twin; both must agree on every fixture.
+import { readdirSync, readFileSync } from 'node:fs';
+
+const ERROR_CLASSES = ['not_found', 'denied', 'transient', 'internal'];
+const REQUESTS = { sub: ['ready', 'nosub'], unsub: ['ready'], method: ['result'], flux: ['result'], unflux: ['result'] };
+const CHANGE_FIELDS = ['kind', 'key', 'data', 'patch', 'base', 'gone', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live'];
+const DOC_FIELDS = ['flux', 'viewers', 'lock', 'not_live'];
+
+class Violation extends Error {
+  constructor(code, why) { super(`${code}: ${why}`); this.code = code; }
+}
+
+const fail = (code, why) => { throw new Violation(code, why); };
+const is_obj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const is_str = (v) => typeof v === 'string' && v.length > 0;
+const is_int = (v, min = 0) => Number.isInteger(v) && v >= min;
+
+function fields(msg, required, optional = []) {
+  for (const f of required) if (!(f in msg)) fail('shape', `${msg.type} lacks ${f}`);
+  for (const f of Object.keys(msg)) {
+    if (f !== 'type' && !required.includes(f) && !optional.includes(f)) fail('shape', `${msg.type} has unknown field ${f}`);
+  }
+}
+
+function check_ref(v, what) {
+  if (!is_obj(v) || !is_str(v.kind) || !is_str(v.key) || Object.keys(v).length !== 2) fail('shape', `${what} is not {kind, key}`);
+}
+
+function check_version(v, what) {
+  if (!is_obj(v) || !is_str(v.ver_base) || !is_int(v.ver_g) || Object.keys(v).length !== 2) {
+    fail('shape', `${what} is not {ver_base, ver_g}`);
+  }
+}
+
+function check_error(v, what) {
+  if (!is_obj(v) || !ERROR_CLASSES.includes(v.class) || typeof v.why !== 'string' || Object.keys(v).length !== 2) {
+    fail('shape', `${what} is not {class, why} with a known class`);
+  }
+}
+
+function check_reason(v, what) {
+  if (v !== null && (!is_obj(v) || typeof v.why !== 'string' || Object.keys(v).length !== 1)) fail('shape', `${what} is not {why} or null`);
+}
+
+/** Checks one message's shape; throws a 'shape' violation. */
+export function check_message(from, msg) {
+  if (!is_obj(msg) || typeof msg.type !== 'string') fail('shape', 'a message is an object with a type');
+  const t = msg.type;
+  const id = () => { if (!is_int(msg.id, 1)) fail('shape', `${t} id is not a positive integer`); };
+  const doc = () => { if (!is_str(msg.kind) || !is_str(msg.key)) fail('shape', `${t} lacks kind or key`); };
+  if (from === 'client') {
+    if (t === 'sub') { fields(msg, ['id', 'kind', 'key'], ['version']); id(); doc(); if ('version' in msg) check_version(msg.version, 'sub version'); }
+    else if (t === 'unsub') { fields(msg, ['id', 'kind', 'key']); id(); doc(); }
+    else if (t === 'method') {
+      fields(msg, ['id', 'name', 'kind', 'key', 'params', 'version']); id(); doc();
+      if (!is_str(msg.name)) fail('shape', 'method lacks a name');
+      if (!is_obj(msg.params)) fail('shape', 'method params is not an object');
+      if (msg.version !== null) check_version(msg.version, 'method version');
+    }
+    else if (t === 'flux') { fields(msg, ['id', 'kind', 'key', 'field', 'value']); id(); doc(); if (!is_str(msg.field)) fail('shape', 'flux lacks a field'); }
+    else if (t === 'unflux') { fields(msg, ['id', 'kind', 'key', 'field']); id(); doc(); if (!is_str(msg.field)) fail('shape', 'unflux lacks a field'); }
+    else if (t === 'viewed' || t === 'leaving') {
+      if ('id' in msg) fail('presence_with_id', `${t} is one-way and carries no id`);
+      fields(msg, ['kind', 'key']); doc();
+    }
+    else fail('shape', `the client sends no ${t}`);
+  } else if (from === 'server') {
+    if (t === 'welcome') {
+      fields(msg, ['ver_base', 'build', 'actor']);
+      if (!is_str(msg.ver_base) || !is_str(msg.build) || !is_str(msg.actor)) fail('shape', 'welcome fields are strings');
+    }
+    else if (t === 'ready') {
+      fields(msg, ['id'], ['version', 'unchanged']); id();
+      if ('version' in msg) check_version(msg.version, 'ready version');
+      if ('unchanged' in msg && msg.unchanged !== true) fail('shape', 'unchanged is true or absent');
+    }
+    else if (t === 'nosub') { fields(msg, ['id', 'error']); id(); check_error(msg.error, 'nosub error'); }
+    else if (t === 'result') {
+      fields(msg, ['id'], ['result', 'error', 'versions']); id();
+      if ('error' in msg) { check_error(msg.error, 'result error'); if ('result' in msg) fail('shape', 'result has both result and error'); }
+      if ('versions' in msg) {
+        if (!Array.isArray(msg.versions)) fail('shape', 'versions is an array');
+        for (const v of msg.versions) {
+          if (!is_obj(v) || !is_str(v.owner) || Object.keys(v).length !== 3) fail('shape', 'a versions entry is {owner, ver_base, ver_g}');
+          check_version({ ver_base: v.ver_base, ver_g: v.ver_g }, 'a versions entry');
+        }
+      }
+    }
+    else if (t === 'tx') {
+      fields(msg, ['owner', 'ver_base', 'ver_g', 'changes']);
+      if (!is_str(msg.owner) || !is_str(msg.ver_base) || !is_int(msg.ver_g, 1)) fail('shape', 'tx needs owner, ver_base and a ver_g of 1 or more');
+      if (!Array.isArray(msg.changes) || !msg.changes.length) fail('shape', 'tx changes is a non-empty array');
+      msg.changes.forEach(check_change);
+    }
+    else if (t === 'offline') fields(msg, []);
+    else fail('shape', `the server sends no ${t}`);
+  } else fail('shape', `unknown sender ${from}`);
+}
+
+function check_change(c) {
+  if (!is_obj(c) || !is_str(c.kind) || !is_str(c.key)) fail('shape', 'a change is an object with kind and key');
+  for (const f of Object.keys(c)) if (!CHANGE_FIELDS.includes(f)) fail('shape', `a change has unknown field ${f}`);
+  const bodies = ['data', 'patch', 'gone'].filter((f) => f in c);
+  if (bodies.length > 1) fail('shape', 'a change carries at most one of data, patch and gone');
+  if ('gone' in c && c.gone !== true) fail('shape', 'gone is true or absent');
+  if ('patch' in c) { if (!is_obj(c.patch)) fail('shape', 'a patch is an object'); if (!is_int(c.base)) fail('shape', 'a patch needs its base ver_g'); }
+  else if ('base' in c) fail('shape', 'base belongs to a patch');
+  if ('by' in c && !is_str(c.by)) fail('shape', 'by is an actor id');
+  if ('members' in c) { if (!Array.isArray(c.members)) fail('shape', 'members is an array'); c.members.forEach((m) => check_ref(m, 'a member')); }
+  if ('flux' in c && c.flux !== null) {
+    if (!is_obj(c.flux)) fail('shape', 'flux is a map or null');
+    for (const v of Object.values(c.flux)) if (!is_obj(v) || !is_str(v.by) || !('value' in v) || Object.keys(v).length !== 2) fail('shape', 'a flux entry is {by, value}');
+  }
+  if ('viewers' in c && c.viewers !== null && (!Array.isArray(c.viewers) || !c.viewers.every(is_str))) fail('shape', 'viewers is a list of actor ids or null');
+  if ('lock' in c) check_reason(c.lock, 'lock');
+  if ('not_live' in c) check_reason(c.not_live, 'not_live');
+}
+
+/** RFC 7396 JSON merge patch, returning a new value and sharing what it does not change. */
+export function merge_patch(target, patch) {
+  if (!is_obj(patch)) return patch;
+  const out = is_obj(target) ? { ...target } : {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null) delete out[k];
+    else out[k] = merge_patch(out[k], v);
+  }
+  return out;
+}
+
+const doc_id = (kind, key) => `${kind}/${key}`;
+const same_version = (a, b) => !!a && !!b && a.ver_base === b.ver_base && a.ver_g === b.ver_g;
+
+function new_doc() {
+  return { owner: null, version: null, data: null, cached: false, gone: false, members: null,
+    flux: null, viewers: null, lock: null, not_live: null, by: null, error: null };
+}
+
+/** Replays one fixture; returns the outcome its `expect` is compared with. */
+export function replay(fixture) {
+  const start = fixture.start ?? {};
+  const docs = {};
+  for (const c of start.cache ?? []) {
+    docs[doc_id(c.kind, c.key)] = { ...new_doc(), owner: c.owner, version: c.version, data: c.data, cached: true };
+  }
+  const owners = {};
+  const conns = [];
+  const open = new Map(); // id → {type, doc, conn, version, dry_run, seen}
+  const used = new Set();
+  const resync = new Set();
+  const resend = [];
+  const lost = [];
+  let reload = false;
+  let actor = null;
+  let step_no = -1;
+
+  const conn_of = (step) => {
+    const n = step.conn ?? conns.length;
+    const c = conns[n - 1];
+    if (!c || c.closed) fail('no_connection', `connection ${n} is not open`);
+    return c;
+  };
+  const subscribed = (id) => conns.some((c) => !c.closed && c.subs.has(id));
+  const pending_sub = (id) => [...open.values()].some((o) => o.type === 'sub' && o.doc === id);
+  const member_of_held = (id) => Object.entries(docs).some(([cid, d]) => (subscribed(cid) || pending_sub(cid)) && d.members?.some((m) => doc_id(m.kind, m.key) === id));
+
+  function client(c, msg) {
+    if (!c.welcomed) fail('before_welcome', `${msg.type} sent before welcome`);
+    if (c.offline) fail('send_on_offline', `${msg.type} sent on a connection that said offline`);
+    if (!(msg.type in REQUESTS)) return; // presence: one-way, nothing to account
+    if (used.has(msg.id)) fail('duplicate_id', `id ${msg.id} was used before`);
+    used.add(msg.id);
+    open.set(msg.id, { type: msg.type, doc: doc_id(msg.kind, msg.key), conn: c, version: msg.version ?? null,
+      dry_run: msg.type === 'method' && msg.params?.dry_run === true, seen: false });
+  }
+
+  function answer(c, msg) {
+    const o = open.get(msg.id);
+    if (!o) fail(used.has(msg.id) ? 'double_answer' : 'unknown_id', `${msg.type} for id ${msg.id}, which is not open`);
+    if (o.conn !== c) fail('wrong_connection', `id ${msg.id} is answered on another connection than it was sent on`);
+    if (!REQUESTS[o.type].includes(msg.type)) fail('wrong_answer', `${o.type} is not answered by ${msg.type}`);
+    open.delete(msg.id);
+    return o;
+  }
+
+  function server(c, msg) {
+    if (msg.type === 'welcome') {
+      if (c.welcomed) fail('welcome_not_first', 'a second welcome on one connection');
+      c.welcomed = true;
+      actor = msg.actor;
+      if (start.build !== undefined && msg.build !== start.build) reload = true;
+      return;
+    }
+    if (!c.welcomed) fail('before_welcome', `${msg.type} sent before welcome`);
+    if (msg.type === 'offline') { c.offline = true; return; }
+    if (msg.type === 'tx') return apply_tx(msg);
+    const o = answer(c, msg);
+    const d = docs[o.doc];
+    if (msg.type === 'nosub') { (docs[o.doc] ??= new_doc()).error = msg.error; return; }
+    if (msg.type === 'result') {
+      if (o.type === 'method' && !('versions' in msg) && !('error' in msg)) fail('shape', 'a method result lists versions, empty when nothing changed');
+      if (o.type !== 'method' && 'versions' in msg) fail('shape', `a ${o.type} result carries no versions`);
+      return;
+    }
+    // ready
+    if (o.type === 'unsub') { c.subs.delete(o.doc); return; }
+    if (msg.unchanged) {
+      if (!o.version || !same_version(msg.version, o.version) || !d || !same_version(d.version, o.version)) {
+        fail('unchanged_mismatch', `unchanged answers a resume of exactly the version held, for ${o.doc}`);
+      }
+    } else {
+      if (!o.seen) fail('ready_before_data', `ready for ${o.doc} came before any tx carrying it`);
+      if ('version' in msg && d && !d.gone && !same_version(msg.version, d.version)) {
+        fail('ready_version', `ready for ${o.doc} names another version than its tx`);
+      }
+    }
+    if (!d.gone) c.subs.add(o.doc);
+    d.cached = false;
+    d.error = null;
+    resync.delete(o.doc);
+  }
+
+  function apply_tx(tx) {
+    const vb_before = owners[tx.owner];
+    if (vb_before !== undefined && vb_before !== tx.ver_base) {
+      // The source started again: everything held of it is unconfirmed until re-sent.
+      for (const d of Object.values(docs)) if (d.owner === tx.owner && d.version?.ver_base !== tx.ver_base) d.cached = true;
+    }
+    owners[tx.owner] = tx.ver_base;
+    // A member's last change rides in the tx that removes it from its collection.
+    const members_before = new Set(Object.keys(docs).filter(member_of_held));
+    const touched = [];
+    for (const ch of tx.changes) {
+      const id = doc_id(ch.kind, ch.key);
+      for (const o of open.values()) if (o.type === 'sub' && o.doc === id) o.seen = true;
+      const d = (docs[id] ??= new_doc());
+      touched.push(id);
+      if (d.version && d.version.ver_base === tx.ver_base && tx.ver_g <= d.version.ver_g) continue; // duplicate or older
+      if ('patch' in ch) {
+        if (!d.version || d.version.ver_base !== tx.ver_base || d.version.ver_g !== ch.base) { resync.add(id); continue; }
+        d.data = merge_patch(d.data, ch.patch);
+      } else if ('data' in ch) {
+        d.data = ch.data; d.gone = false;
+      } else if (ch.gone) {
+        d.gone = true;
+        for (const c of conns) c.subs.delete(id);
+      }
+      for (const f of DOC_FIELDS) if (f in ch) d[f] = ch[f];
+      if ('members' in ch) d.members = ch.members;
+      if ('by' in ch) d.by = ch.by;
+      d.owner = tx.owner;
+      d.version = { ver_base: tx.ver_base, ver_g: tx.ver_g };
+      d.cached = false;
+      resync.delete(id);
+    }
+    for (const id of touched) {
+      for (const m of docs[id].members ?? []) {
+        const md = docs[doc_id(m.kind, m.key)];
+        if (!md || md.data === null || md.gone) fail('member_without_data', `${id} lists ${doc_id(m.kind, m.key)} without its data`);
+      }
+      if (!subscribed(id) && !pending_sub(id) && !members_before.has(id) && !member_of_held(id)) {
+        if (!touched.some((cid) => docs[cid].members?.some((m) => doc_id(m.kind, m.key) === id))) {
+          fail('unsubscribed_change', `tx changes ${id}, which this tab has not subscribed`);
+        }
+      }
+    }
+  }
+
+  function close(c) {
+    c.closed = true;
+    for (const [id, o] of [...open]) {
+      if (o.conn !== c) continue;
+      open.delete(id);
+      (o.type === 'method' && !o.dry_run ? lost : resend).push(id);
+    }
+    for (const id of c.subs) {
+      if (!subscribed(id) && !pending_sub(id) && docs[id]) { docs[id].cached = true; resync.add(id); }
+    }
+    c.subs.clear();
+  }
+
+  try {
+    for (const step of fixture.steps) {
+      step_no++;
+      if (step.event === 'connect') {
+        conns.push({ welcomed: false, offline: false, closed: false, subs: new Set() });
+        // Held docs not subscribed on a live connection need a resume on this one.
+        for (const [id, d] of Object.entries(docs)) if (d.cached && !d.gone && !subscribed(id)) resync.add(id);
+      } else if (step.event === 'close') close(conn_of(step));
+      else if (step.from) {
+        check_message(step.from, step.msg);
+        const c = conn_of(step);
+        (step.from === 'client' ? client : server)(c, step.msg);
+      } else fail('fixture', `step ${step_no} is neither a message nor an event`);
+    }
+  } catch (e) {
+    if (!(e instanceof Violation)) throw e;
+    return { violation: { code: e.code, step: step_no, why: e.message } };
+  }
+  return {
+    violation: null, actor, reload, docs,
+    open: [...open.keys()].sort((a, b) => a - b),
+    resync: [...resync].sort(), resend: resend.sort((a, b) => a - b), lost: lost.sort((a, b) => a - b),
+  };
+}
+
+const deep_equal = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+function canon(v) {
+  if (Array.isArray(v)) return v.map(canon);
+  if (is_obj(v)) return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])]));
+  return v;
+}
+
+/** Compares an outcome with a fixture's expect; returns a list of mismatches, empty when it holds. */
+export function compare(expect, got) {
+  const out = [];
+  if (expect.violation ?? null) {
+    const v = got.violation;
+    if (!v || v.code !== expect.violation.code || v.step !== expect.violation.step) {
+      out.push(`violation: expected ${JSON.stringify(expect.violation)}, got ${JSON.stringify(v ?? null)}`);
+    }
+    return out;
+  }
+  if (got.violation) return [`unexpected violation ${got.violation.why} at step ${got.violation.step}`];
+  for (const [k, want] of Object.entries(expect)) {
+    if (k === 'violation') continue;
+    if (k === 'docs') {
+      for (const [id, fields_want] of Object.entries(want)) {
+        const d = got.docs[id];
+        if (!d) { out.push(`docs.${id}: missing`); continue; }
+        for (const [f, w] of Object.entries(fields_want)) if (!deep_equal(d[f], w)) out.push(`docs.${id}.${f}: expected ${JSON.stringify(w)}, got ${JSON.stringify(d[f])}`);
+      }
+    } else if (!deep_equal(got[k], want)) out.push(`${k}: expected ${JSON.stringify(want)}, got ${JSON.stringify(got[k])}`);
+  }
+  return out;
+}
+
+/** Every fixture in protocol/fixtures/, sorted by file name. */
+export function load_fixtures(dir = new URL('./fixtures/', import.meta.url)) {
+  return readdirSync(dir).filter((f) => f.endsWith('.json')).sort()
+    .map((f) => ({ file: f, ...JSON.parse(readFileSync(new URL(f, dir), 'utf8')) }));
+}

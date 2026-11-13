@@ -1,0 +1,50 @@
+{
+  "name": "08-nosub",
+  "about": "A sub the source cannot serve is answered by nosub with an error class.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "zz"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "nosub",
+        "id": 1,
+        "error": {
+          "class": "not_found",
+          "why": "no board zz"
+        }
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "docs": {
+      "board/zz": {
+        "error": {
+          "class": "not_found",
+          "why": "no board zz"
+        },
+        "data": null
+      }
+    }
+  }
+}

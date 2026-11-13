@@ -1,0 +1,33 @@
+{
+  "name": "51-violation-welcome-twice",
+  "about": "Violation: a second welcome on one connection.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "welcome_not_first",
+      "step": 2
+    }
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "name": "01-welcome-and-sub",
+  "about": "A connection opens with welcome; a sub is answered by the doc's first tx and then ready.",
+  "start": {
+    "build": "b1"
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    }
+  ],
+  "expect": {
+    "reload": false,
+    "actor": "user:ann",
+    "open": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Main",
+          "cols": 3
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "cached": false,
+        "owner": "router:r1"
+      }
+    }
+  }
+}

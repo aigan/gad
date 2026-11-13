@@ -1,0 +1,153 @@
+{
+  "name": "23-fault-reordered-across-owners",
+  "about": "Across owners there is no order: a job's tx from the nexus may come before or after the router's; both apply.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "job",
+        "key": "j1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 3,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2,
+        "version": {
+          "ver_base": "nx-a",
+          "ver_g": 3
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 9,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "job": "j1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "patch": {
+              "state": "running"
+            },
+            "base": 3
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "resync": [],
+    "docs": {
+      "board/b1": {
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 9
+        }
+      },
+      "job/j1": {
+        "data": {
+          "state": "running"
+        },
+        "version": {
+          "ver_base": "nx-a",
+          "ver_g": 4
+        },
+        "owner": "nexus"
+      }
+    }
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "name": "10-resume-unchanged",
+  "about": "A resume carrying the version held is answered 'unchanged' with no tx; the doc leaves cached.",
+  "start": {
+    "cache": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "owner": "router:r1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "data": {
+          "name": "Main"
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "unchanged": true
+      }
+    }
+  ],
+  "expect": {
+    "resync": [],
+    "docs": {
+      "board/b1": {
+        "cached": false,
+        "data": {
+          "name": "Main"
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    }
+  }
+}

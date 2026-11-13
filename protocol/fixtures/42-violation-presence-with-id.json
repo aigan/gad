@@ -1,0 +1,33 @@
+{
+  "name": "42-violation-presence-with-id",
+  "about": "Violation: presence is one-way and carries no id.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "viewed",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "presence_with_id",
+      "step": 2
+    }
+  }
+}

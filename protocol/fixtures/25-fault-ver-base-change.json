@@ -1,0 +1,147 @@
+{
+  "name": "25-fault-ver-base-change",
+  "about": "Fault: the source restarts. Its first tx under a new ver_base leaves the docs it did not re-send unconfirmed; re-sent ones apply whatever their ver_g.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "board",
+        "key": "b2"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 40,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            }
+          },
+          {
+            "kind": "board",
+            "key": "b2",
+            "data": {
+              "name": "Side"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 40
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 40
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-b",
+        "ver_g": 1,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main again"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-b",
+        "ver_g": 2,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b2",
+            "patch": {
+              "x": 1
+            },
+            "base": 40
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "resync": [
+      "board/b2"
+    ],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Main again"
+        },
+        "version": {
+          "ver_base": "r1-b",
+          "ver_g": 1
+        },
+        "cached": false
+      },
+      "board/b2": {
+        "data": {
+          "name": "Side"
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 40
+        },
+        "cached": true
+      }
+    }
+  }
+}

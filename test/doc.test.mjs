@@ -1,0 +1,798 @@
+// Gad's doc core (gad/doc.mjs): one observable per (kind, key), the three
+// versions and acknowledgement, lazy computed values, derived and local docs,
+// the state table of the finding's § 4 with its one delay, errors, explain and
+// stats; prepared values, the subscription lifetime, relations, gather and
+// latch (stage 3). Actions are stage 6's.
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { world, has_sinks } from '../gad/engine.mjs';
+import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of } from '../gad/doc.mjs';
+
+const { repeat, isObservable } = world;
+
+class Session extends Doc {
+  static kind = 'session';
+  static computed = {
+    label() { const d = this.data; return d && (d.title ?? d.name ?? null); },
+    tree() { const d = this.data; return d && this.store.doc('tree', d.tree); },
+    tree_name() { const t = this.tree; return t && t.data?.name; },
+    boom() { throw new Error('boom'); },
+    via_boom() { return this.boom; },
+  };
+}
+class Tree extends Doc { static kind = 'tree'; }
+class Group extends Doc {
+  static kind = 'group';
+  static computed = {
+    data() {
+      const s = this.store.doc('session', this.key).data;
+      return s && Object.freeze({ count: s.todos.length });
+    },
+  };
+}
+class Pane extends Doc { static kind = 'pane'; static computed = { tab() { return this.data?.tab ?? null; } }; }
+class Paid extends Doc { static kind = 'paid'; get kind_lock() { return this.data?.paid ? 'already paid' : ''; } }
+
+function store(options) { return new Store(options).register(Session, Tree, Group, Pane, Paid); }
+function live(s, doc) { s.net.link = 'up'; s.set_facts(doc, { subscribed: true, live: true }); return doc; }
+const v = (ver_g, ver_base = 1) => ({ ver_base, ver_g });
+
+describe('identity: one observable per (kind, key)', () => {
+  it('memoises observable(new Kind(key)), which keeps instanceof and is the doc itself', () => {
+    const s = store();
+    const a = s.doc('session', 'r:1');
+    assert.equal(s.doc(Session, 'r:1'), a);
+    assert.notEqual(s.doc('session', 'r:2'), a);
+    assert.ok(isObservable(a));
+    assert.ok(a instanceof Session && a instanceof Doc);
+    assert.equal(a.kind, 'session');
+    assert.equal(a.key, 'r:1');
+    assert.equal(a.id, 'session#r:1');
+    assert.equal(a.store, s);
+  });
+
+  it('keeps the stored fields as own snake_case properties and the bookkeeping off the object', () => {
+    const doc = store().doc('session', 'k');
+    const fields = Object.keys(world.withoutRecording(() => doc.causality.target));
+    assert.deepEqual(fields.filter((f) => /[A-Z]/.test(f)), []);
+    for (const f of ['doc_db', 'doc_old', 'old_version', 'doc_new', 'acknowledged', 'version', 'live', 'cached', 'reading', 'error', 'jobs', 'flux', 'viewers', 'lock', 'gone']) {
+      assert.ok(fields.includes(f), f);
+    }
+    assert.ok(!fields.includes('store'));
+    assert.equal(Object.getOwnPropertySymbols(world.withoutRecording(() => doc.causality.target)).length, 0);
+  });
+
+  it('refuses an unregistered kind, a kind without static kind and a second class for one kind', () => {
+    const s = store();
+    assert.throws(() => s.doc('nope', 'k'), /not registered/);
+    class Nameless extends Doc {}
+    assert.throws(() => s.register(Nameless), /no static kind/);
+    class Other extends Doc { static kind = 'tree'; }
+    assert.throws(() => s.register(Other), /already registered/);
+  });
+});
+
+describe('three versions and acknowledgement', () => {
+  it('shows doc_db, deep-frozen, as data; the first version arrives acknowledged with no doc_old', () => {
+    const s = store();
+    const doc = s.doc('session', 'k');
+    s.apply(doc, { data: { title: 'T', rows: [{ id: 'a' }] }, version: v(1) });
+    assert.equal(doc.data, doc.doc_db);
+    assert.ok(Object.isFrozen(doc.data.rows[0]));
+    assert.equal(doc.acknowledged, true);
+    assert.equal(doc.doc_old, undefined);
+    assert.deepEqual(doc.version, { ver_base: 1, ver_g: 1 });
+  });
+
+  it('moves doc_old to the replaced version while acknowledged, and an own change keeps it acknowledged', () => {
+    const s = store({ agent: 'me' });
+    const doc = s.doc('session', 'k');
+    s.apply(doc, { data: { title: 'A' }, version: v(1) });
+    s.apply(doc, { data: { title: 'B' }, version: v(2), by: 'me' });
+    assert.equal(doc.doc_old.title, 'A');
+    assert.deepEqual(doc.old_version, { ver_base: 1, ver_g: 1 });
+    assert.equal(doc.acknowledged, true);
+    assert.equal(doc.state, 'normal');
+  });
+
+  it("holds doc_old at what the tab accepted across another agent's changes, until acknowledged", () => {
+    const s = store({ agent: 'me' });
+    const doc = s.doc('session', 'k');
+    live(s, doc);
+    s.apply(doc, { data: { title: 'A' }, version: v(1) });
+    s.apply(doc, { data: { title: 'B' }, version: v(2), by: 'other' });
+    s.apply(doc, { data: { title: 'C' }, version: v(3), by: 'other' });
+    assert.equal(doc.data.title, 'C', 'the screen shows the source version');
+    assert.equal(doc.doc_old.title, 'A');
+    assert.equal(doc.acknowledged, false);
+    assert.equal(doc.state, 'changed');
+    doc.acknowledge();
+    assert.equal(doc.state, 'normal');
+    s.apply(doc, { data: { title: 'D' }, version: v(4), by: 'me' });
+    assert.equal(doc.doc_old.title, 'C');
+  });
+
+  it('builds a patch as new frozen data sharing unchanged subtrees', () => {
+    const s = store();
+    const doc = s.doc('session', 'k');
+    s.apply(doc, { data: { title: 'A', rows: [{ id: 'a' }] }, version: v(1) });
+    const rows = doc.data.rows;
+    s.apply(doc, { patch: { title: 'B' }, version: v(2) });
+    assert.equal(doc.data.title, 'B');
+    assert.equal(doc.data.rows, rows);
+    assert.ok(Object.isFrozen(doc.data));
+  });
+
+  it('keeps staged doc_new apart from the shown data', () => {
+    const s = store();
+    const doc = s.doc('session', 'k');
+    s.apply(doc, { data: { title: 'A', n: 1 }, version: v(1) });
+    doc.stage({ title: 'draft' });
+    doc.stage({ n: 2 });
+    assert.deepEqual(doc.doc_new, { title: 'draft', n: 2 });
+    assert.equal(doc.data.title, 'A');
+    assert.ok(Object.isFrozen(doc.doc_new));
+    doc.unstage();
+    assert.equal(doc.doc_new, undefined);
+  });
+
+  it('keeps a gone doc\'s content in doc_old and shows it deleted', () => {
+    const s = store();
+    const doc = live(s, s.doc('session', 'k'));
+    s.apply(doc, { data: { title: 'A' }, version: v(1) });
+    s.apply(doc, { gone: true, version: v(2) });
+    assert.equal(doc.state, 'deleted');
+    assert.equal(doc.data, undefined);
+    assert.equal(doc.doc_old.title, 'A');
+    assert.equal(doc.live, false);
+  });
+
+  it('writes equal content without telling readers (deep-frozen equals)', () => {
+    const s = store();
+    const doc = s.doc('session', 'k');
+    s.apply(doc, { data: { title: 'A', rows: [1] }, version: v(1) });
+    let runs = 0;
+    repeat(() => { runs++; doc.data; });
+    s.apply(doc, { data: { title: 'A', rows: [1] } });
+    assert.equal(runs, 1);
+  });
+});
+
+describe('computed values', () => {
+  it('are lazy getters: nothing runs until read, and a reader follows the inputs', () => {
+    const s = store();
+    const doc = s.doc('session', 'k');
+    const reads = () => s.stats().computed['session.label'].reads;
+    const before = reads();
+    s.apply(doc, { data: { title: 'A' } });
+    assert.equal(reads(), before, 'not computed ahead of a read');
+    const seen = [];
+    repeat(() => seen.push(doc.label));
+    s.apply(doc, { data: { title: 'B' } });
+    assert.deepEqual(seen, ['A', 'B']);
+  });
+
+  it('are undefined while data they need is missing and null for none', () => {
+    const s = store();
+    const doc = s.doc('session', 'k');
+    assert.equal(doc.label, undefined);
+    assert.equal(doc.tree_name, undefined);
+    s.apply(doc, { data: { tree: 't1' } });
+    assert.equal(doc.label, null);
+    assert.equal(doc.tree_name, undefined, 'the tree has not arrived');
+    s.apply(s.doc('tree', 't1'), { data: { name: 'main' } });
+    assert.equal(doc.tree_name, 'main');
+  });
+
+  it('rethrow with kind#key.name appended to the provenance path', () => {
+    const doc = store().doc('session', 'k');
+    assert.throws(() => doc.via_boom, (e) => {
+      assert.deepEqual(e.provenance, ['session#k.boom', 'session#k.via_boom']);
+      return true;
+    });
+    assert.equal(doc.label, undefined, 'the other values keep working');
+  });
+});
+
+describe('derived and local docs', () => {
+  it('a derived doc computes its data, is never subscribed and refuses actions', async () => {
+    const s = store();
+    assert.equal(Group.derived, true);
+    assert.equal(Session.derived, false);
+    const group = s.doc('group', 'k');
+    assert.equal(group.data, undefined);
+    assert.equal(group.subscribed, false);
+    assert.equal(group.state, 'loading');
+    s.apply(s.doc('session', 'k'), { data: { todos: ['a', 'b'] } });
+    assert.deepEqual(group.data, { count: 2 });
+    assert.equal(group.state, 'normal');
+    assert.equal(group.stale, false);
+    await assert.rejects(group.action('set', {}), /derived doc has no source/);
+  });
+
+  it('a local doc is per origin, live at once, never subscribed, and takes its data through apply', async () => {
+    const s = store();
+    const a = s.local('pane', 'overview', { tab: 'files' });
+    const b = s.local('pane', 'overview', { tab: 'plan' });
+    assert.notEqual(a, b);
+    assert.equal(a.tab, 'files');
+    assert.equal(a.state, 'normal');
+    assert.equal(a.subscribed, false);
+    s.apply(a, { patch: { tab: 'steps' } });
+    assert.equal(a.tab, 'steps');
+    assert.equal(b.tab, 'plan');
+    await assert.rejects(a.action('set', {}), /local doc has no source/);
+  });
+
+  it('a source doc sends actions to the store, which has no path before stage 6', async () => {
+    const s = store();
+    await assert.rejects(s.doc('session', 'k').action('set', {}), /no action path yet/);
+  });
+});
+
+describe('state: the first row of § 4 that holds wins', () => {
+  // Each step adds the fact of a higher row to a doc in the row below and
+  // expects the higher state: that is every row and its precedence.
+  it('walks the table from normal to missing', () => {
+    const s = store({ agent: 'me' });
+    s.net.link = 'up';
+    const doc = s.doc('session', 'k');
+    s.set_facts(doc, { subscribed: true, live: true });
+    s.apply(doc, { data: { title: 'A' }, version: v(1) });
+    const seen = [doc.state];
+    s.apply(doc, { data: { title: 'B' }, version: v(2), by: 'other' }); seen.push(doc.state);
+    s.set_facts(doc, { reading: true }); seen.push(doc.state);
+    s.set_facts(doc, { flux: { title: { by: 'other', value: 'C' } } }); seen.push(doc.state);
+    s.set_facts(doc, { lock: { why: 'closing' } }); seen.push(doc.state);
+    s.set_facts(doc, { jobs: { a1: { kind: 'delete', label: 'close' } } }); seen.push(doc.state);
+    s.apply(doc, { gone: true }); seen.push(doc.state);
+    s.set_facts(doc, { error: gad_error('not_found', 'no such session') }); seen.push(doc.state);
+    assert.deepEqual(seen, ['normal', 'changed', 'updating', 'flux', 'locked', 'deleting', 'deleted', 'missing']);
+  });
+
+  it('without data: initiating, then loading once subscribed with the link up, unavailable on error or link down', () => {
+    const s = store();
+    const doc = s.doc('session', 'k');
+    assert.equal(doc.state, 'initiating');
+    s.set_facts(doc, { subscribed: true });
+    assert.equal(doc.state, 'initiating', 'the link is not up');
+    s.net.link = 'up';
+    assert.equal(doc.state, 'loading');
+    s.set_facts(doc, { not_live: { why: 'router down' } });
+    assert.equal(doc.state, 'unavailable');
+    s.set_facts(doc, { not_live: null });
+    s.net.link = 'down';
+    assert.equal(doc.state, 'unavailable');
+    s.net.link = 'up';
+    s.set_facts(doc, { error: gad_error('transient', 'timeout') });
+    assert.equal(doc.state, 'unavailable');
+    s.set_facts(doc, { jobs: { a: { kind: 'update' } } });
+    assert.equal(doc.state, 'unavailable', 'an update job ranks below unavailable');
+  });
+
+  it('updating holds for an update job, a read, cached data and a source deriving', () => {
+    for (const facts of [{ jobs: { a: { kind: 'update' } } }, { reading: true }, { deriving: true }]) {
+      const s = store();
+      const doc = live(s, s.doc('session', 'k'));
+      s.apply(doc, { data: { title: 'A' } });
+      s.set_facts(doc, facts);
+      assert.equal(doc.state, 'updating', JSON.stringify(facts));
+    }
+    const s = store();
+    const doc = s.doc('session', 'k');
+    s.apply(doc, { data: { title: 'A' }, cached: true });
+    assert.equal(doc.cached, true);
+    assert.equal(doc.state, 'updating');
+  });
+
+  it('locks on its own lock, its kind and a denied error, not on an action error', () => {
+    const s = store();
+    const doc = live(s, s.doc('paid', 'b'));
+    s.apply(doc, { data: { paid: true } });
+    assert.equal(doc.state, 'locked');
+    assert.equal(doc.lock_reason, 'already paid');
+    const other = live(s, s.doc('session', 'x'));
+    s.apply(other, { data: {} });
+    s.set_facts(other, { error: gad_error('denied', 'not yours') });
+    assert.equal(other.lock_reason, 'not yours');
+    s.set_facts(other, { error: gad_error('denied', 'refused', 'action') });
+    assert.equal(other.lock_reason, '');
+  });
+
+  it('keeps stale a separate flag: held data not live or in error, never an action error', () => {
+    const s = store();
+    const doc = s.doc('session', 'k');
+    assert.equal(doc.stale, false, 'nothing held');
+    s.apply(doc, { data: { title: 'A' } });
+    assert.equal(doc.stale, true, 'held, not live');
+    assert.equal(doc.state, 'normal', 'stale is not a state');
+    live(s, doc);
+    assert.equal(doc.stale, false);
+    s.set_facts(doc, { error: gad_error('internal', 'bug') });
+    assert.equal(doc.stale, true);
+    s.set_facts(doc, { error: gad_error('transient', 'retry', 'action') });
+    assert.equal(doc.stale, false);
+  });
+
+  it('lists the states in precedence order', () => {
+    assert.deepEqual(STATES, ['missing', 'deleted', 'deleting', 'unavailable', 'initiating', 'loading', 'locked', 'flux', 'updating', 'changed', 'normal']);
+  });
+});
+
+describe('the one delay: display apart from the facts', () => {
+  it('shows a read and a load only after UPDATING_AFTER_MS, while the facts change at once', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = store();
+    s.net.link = 'up';
+    const doc = s.doc('session', 'k');
+    const reader = repeat(() => doc.data); // observed, so the release check keeps it subscribed
+    t.after(() => world.retractRepeater(reader));
+    s.set_facts(doc, { subscribed: true });
+    assert.equal(doc.state, 'loading');
+    assert.equal(doc.shown_state, 'initiating');
+    t.mock.timers.tick(UPDATING_AFTER_MS - 1);
+    assert.equal(doc.shown_state, 'initiating');
+    t.mock.timers.tick(1);
+    assert.equal(doc.shown_state, 'loading');
+    s.apply(doc, { data: { title: 'A' } });
+    s.set_facts(doc, { live: true });
+    assert.equal(doc.waited, false, 'the load ended');
+    s.set_facts(doc, { reading: true });
+    assert.equal(doc.reading, true, 'the fact gating reads is set at once');
+    assert.equal(doc.state, 'updating');
+    assert.equal(doc.shown_state, 'normal');
+    t.mock.timers.tick(UPDATING_AFTER_MS);
+    assert.equal(doc.shown_state, 'updating');
+    s.set_facts(doc, { reading: false });
+    assert.equal(doc.shown_state, 'normal');
+    assert.equal(doc.waited, false);
+  });
+
+  it('shows jobs, cached data and deriving at once', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = store();
+    const doc = live(s, s.doc('session', 'k'));
+    s.apply(doc, { data: { title: 'A' }, cached: true });
+    assert.equal(doc.shown_state, 'updating');
+    s.apply(doc, { data: { title: 'A' } });
+    s.set_facts(doc, { deriving: true });
+    assert.equal(doc.shown_state, 'updating');
+    s.set_facts(doc, { deriving: false, jobs: { a: { kind: 'update' } } });
+    assert.equal(doc.shown_state, 'updating');
+    s.set_facts(doc, { jobs: { a: { kind: 'delete' } } });
+    assert.equal(doc.shown_state, 'deleting');
+  });
+
+  it('a read that ends before the delay never shows, and a reader is told only when the shown state changes', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = store();
+    const doc = live(s, s.doc('session', 'k'));
+    s.apply(doc, { data: { title: 'A' } });
+    const shown = [];
+    repeat(() => shown.push(doc.shown_state));
+    s.set_facts(doc, { reading: true });
+    t.mock.timers.tick(UPDATING_AFTER_MS / 2);
+    s.set_facts(doc, { reading: false });
+    t.mock.timers.tick(UPDATING_AFTER_MS);
+    assert.deepEqual([...new Set(shown)], ['normal']);
+  });
+
+  it('refuses a field set_facts does not own', () => {
+    const s = store();
+    assert.throws(() => s.set_facts(s.doc('session', 'k'), { doc_db: {} }), /not a fact/);
+  });
+});
+
+describe('errors', () => {
+  it('has four classes and only transient is retryable', () => {
+    assert.deepEqual(ERROR_CLASSES, ['not_found', 'denied', 'transient', 'internal']);
+    assert.deepEqual(ERROR_CLASSES.map((c) => retryable(gad_error(c, 'x'))), [false, false, true, false]);
+    assert.equal(retryable(null), false);
+    assert.throws(() => gad_error('weird', 'x'), /unknown error class/);
+    assert.ok(Object.isFrozen(gad_error('internal', 'x')));
+  });
+
+  it('a new version clears a source error but keeps an action error', () => {
+    const s = store();
+    const doc = s.doc('session', 'k');
+    s.set_facts(doc, { error: gad_error('transient', 'timeout') });
+    s.apply(doc, { data: {} });
+    assert.equal(doc.error, null);
+    s.set_facts(doc, { error: gad_error('denied', 'stale write', 'action') });
+    s.apply(doc, { data: { n: 1 } });
+    assert.equal(doc.error.from, 'action');
+  });
+});
+
+describe('explain and stats', () => {
+  it('explain names the value, its inputs and, for a failure, its provenance', () => {
+    const s = store();
+    const doc = s.doc('session', 'k');
+    s.apply(doc, { data: { tree: 't1' } });
+    s.apply(s.doc('tree', 't1'), { data: { name: 'main' } });
+    const out = doc.explain('tree_name');
+    assert.equal(out.name, 'session#k.tree_name');
+    assert.equal(out.value, 'main');
+    assert.deepEqual(out.inputs, ['session#k.doc_db', 'tree#t1.doc_db']);
+    const failed = doc.explain('via_boom');
+    assert.equal(failed.error.message, 'boom');
+    assert.deepEqual(failed.provenance, ['session#k.boom', 'session#k.via_boom']);
+    assert.throws(() => doc.explain('nothing'), /no computed value nothing/);
+  });
+
+  it('stats counts docs by kind and state, observed and stale docs, hits per doc and computed reads', () => {
+    const s = store();
+    const a = s.doc('session', 'a');
+    s.doc('session', 'a');
+    s.doc('session', 'b');
+    s.local('pane', 'p', { tab: 'x' });
+    s.apply(a, { data: { title: 'A' } });
+    const reader = world.invalidateOnChange(() => a.label, () => {});
+    a.label;
+    const out = s.stats();
+    assert.equal(out.docs, 2);
+    assert.equal(out.locals, 1);
+    assert.equal(out.observed, 1);
+    assert.deepEqual(out.kinds.session, { docs: 2, observed: 1, stale: 1, states: { normal: 1, initiating: 1 } });
+    assert.deepEqual(out.hits, { 'session#a': 2, 'session#b': 1 });
+    assert.ok(out.computed['session.label'].reads >= 2);
+    assert.equal(out.computed['pane.tab'].errors, 0);
+    reader.dispose();
+    assert.equal(s.stats().observed, 0);
+  });
+});
+
+// ---------------------------------------------------------------- stage 3
+// Prepared values, the subscription lifetime, relations, gather and latch,
+// tested with a minimal invalidateOnChange reader that redraws the way a draw
+// flush does: its recorder is disposed first and the redraw runs in a
+// microtask. Stage 4 runs the lifetime tests again with track readers.
+
+const runs = { status: 0 };
+let latch_runs = [];
+
+class Job extends Doc {
+  static kind = 'job';
+  static relations = {
+    tree: { kind: 'branch' },
+    steps: { kind: 'step', many: true },
+    owner: { kind: 'branch', push: false },
+  };
+
+  static prepared = {
+    status() { runs.status++; const d = this.data; return d && (d.running ? 'running' : 'idle'); },
+    ids() { const d = this.data; return d && d.items.map((item) => item.id); },
+    tree_label() { const t = this.tree; return t && t.data.label; },
+    broken() { if (this.data?.bad) throw new Error('bad'); return 'fine'; },
+    on_broken() { return `${this.broken}!`; },
+  };
+
+  row(i) { return this.prepared(`row:${i}`, () => this.data?.rows?.[i] ?? null); }
+
+  get tab() {
+    return this.latch('tab', () => {
+      latch_runs.push(world.state.inRepeater?.description);
+      return this.data?.tab;
+    });
+  }
+}
+class Branch extends Doc { static kind = 'branch'; }
+class Step extends Doc { static kind = 'step'; }
+class Count extends Doc {
+  static kind = 'count';
+  static computed = { data() { const j = this.store.doc('job', this.key).data; return j && Object.freeze({ n: 1 }); } };
+}
+
+function lifetime_store() {
+  const log = [];
+  const source = {
+    sub(doc) { log.push(`sub ${doc.id}`); },
+    unsub(doc) { log.push(`unsub ${doc.id}`); },
+  };
+  const s = new Store({ source }).register(Job, Branch, Step, Count, Pane);
+  s.net.link = 'up';
+  return { s, log };
+}
+
+// The source's answer: live, subscribed, and the data.
+function answer(s, doc, data, extra = {}) {
+  s.set_facts(doc, { subscribed: true, live: true });
+  s.apply(doc, { data, ...extra });
+  return doc;
+}
+
+// A reader that redraws as a draw flush does: recorder disposed, redraw queued.
+function reader(fn) {
+  const r = { draws: 0, value: undefined, error: undefined, inv: null, disposed: false };
+  const draw = () => {
+    if (r.disposed) return;
+    r.draws++;
+    r.inv = world.invalidateOnChange(() => {
+      try { r.value = fn(); r.error = undefined; } catch (e) { r.error = e; }
+    }, () => { r.inv.dispose(); queueMicrotask(draw); });
+  };
+  draw();
+  r.dispose = () => { r.disposed = true; r.inv.dispose(); };
+  return r;
+}
+
+const flush = () => new Promise((resolve) => queueMicrotask(resolve));
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+// Past the draw flush and the checks a teardown queues in turn (prepared value, then its doc).
+const settle = async () => { await tick(); await tick(); await tick(); };
+// Asked through the proxy: a deleted key that had a timeline leaves a marker in the target.
+const has_own = (doc, key) => world.withoutRecording(() => key in doc);
+
+describe('prepared values', () => {
+  it('start only when read, as a detached repeater named kind#key.name', async () => {
+    const { s } = lifetime_store();
+    const job = s.doc('job', 'p1');
+    answer(s, job, { running: true });
+    assert.equal(has_own(job, '$status'), false, 'nothing until read');
+    latch_runs = [];
+    const r = reader(() => job.status);
+    assert.equal(r.value, 'running');
+    assert.equal(has_own(job, '$status'), true);
+    assert.ok(has_sinks(job, '$status'), 'the reader observes $status');
+    assert.equal(s.stats().prepared['job.status'].starts >= 1, true);
+    r.dispose();
+    await settle();
+  });
+
+  it('cut off an equal deep-frozen result: 10 replaces, 0 redraws', async () => {
+    const { s } = lifetime_store();
+    const job = answer(s, s.doc('job', 'p2'), { running: true, note: 0, items: [{ id: 'a' }, { id: 'b' }] });
+    const r1 = reader(() => job.status);
+    const r2 = reader(() => job.ids);
+    const before = runs.status;
+    for (let i = 1; i <= 10; i++) { s.apply(job, { data: { running: true, note: i, items: [{ id: 'a' }, { id: 'b' }] } }); await flush(); }
+    assert.equal(runs.status - before, 10, 'the value reran on each replace');
+    assert.equal(r1.draws, 1, 'an equal string notifies no reader');
+    assert.equal(r2.draws, 1, 'an equal array, deep-frozen, notifies no reader');
+    assert.ok(Object.isFrozen(job.ids));
+    s.apply(job, { data: { running: false, items: [] } });
+    await flush();
+    assert.equal(r1.value, 'idle');
+    assert.equal(r1.draws, 2);
+    r1.dispose(); r2.dispose();
+    await settle();
+  });
+
+  it('keep a failure to the value, with provenance, and rethrow it unchanged on each read', async () => {
+    const { s } = lifetime_store();
+    const job = answer(s, s.doc('job', 'p3'), { running: true, bad: true });
+    const r = reader(() => [job.status, job.on_broken]);
+    assert.equal(r.error.message, 'bad');
+    assert.deepEqual(r.error.provenance, ['job#p3.broken', 'job#p3.on_broken'], 'a chain reads as a path');
+    assert.equal(job.status, 'running', 'the doc\'s other values keep working');
+    for (let i = 0; i < 3; i++) assert.throws(() => job.broken, (e) => e.message === 'bad' && e.provenance.length === 1);
+    assert.ok(job.status);
+    s.apply(job, { data: { running: true, bad: false } });
+    await flush();
+    assert.equal(r.error, undefined);
+    assert.deepEqual(r.value, ['running', 'fine!']);
+    r.dispose();
+    await settle();
+  });
+
+  it('are torn down after the flush once nothing reads them, and deleted', async () => {
+    const { s } = lifetime_store();
+    const job = answer(s, s.doc('job', 'p4'), { running: true });
+    const teardowns = s.stats().prepared['job.status']?.teardowns ?? 0;
+    const r = reader(() => job.status);
+    r.dispose();
+    assert.equal(has_own(job, '$status'), true, 'not at once: the hook also fires between redraws');
+    await settle();
+    assert.equal(has_own(job, '$status'), false);
+    assert.equal(s.stats().prepared['job.status'].teardowns, teardowns + 1);
+    assert.equal(job.status, 'running', 'a read outside any reader still answers');
+    await settle();
+    assert.equal(has_own(job, '$status'), false, 'and is torn down, since nothing observed it');
+  });
+
+  it('with an argument are values of their own, each torn down when unread', async () => {
+    const { s } = lifetime_store();
+    const job = answer(s, s.doc('job', 'p5'), { rows: ['a', 'b'] });
+    const r0 = reader(() => job.row(0));
+    const r1 = reader(() => job.row(1));
+    s.apply(job, { patch: { rows: ['a', 'B'] } });
+    await flush();
+    assert.equal(r0.draws, 1, 'row 0 is cut off when row 1 changes');
+    assert.equal(r1.value, 'B');
+    r1.dispose();
+    await settle();
+    assert.equal(has_own(job, '$row:1'), false);
+    assert.equal(has_own(job, '$row:0'), true);
+    r0.dispose();
+    await settle();
+    assert.equal(has_own(job, '$row:0'), false);
+  });
+
+  it('refuse a name a kind gives twice or that shadows Doc', () => {
+    class Twice extends Doc { static kind = 'twice'; static computed = { a() {} }; static prepared = { a() {} }; }
+    class Shadow extends Doc { static kind = 'shadow'; static relations = { state: { kind: 'x' } }; }
+    assert.throws(() => new Store().register(Twice), /both computed and prepared/);
+    assert.throws(() => new Store().register(Shadow), /shadows Doc's own state/);
+  });
+});
+
+describe('the lifetime: watched on first access, released after the flush', () => {
+  it('subscribes on first access, once, and releases a doc nothing observes', async () => {
+    const { s, log } = lifetime_store();
+    s.doc('job', 'l1');
+    s.doc('job', 'l1');
+    assert.deepEqual(log, ['sub job#l1']);
+    await settle();
+    assert.deepEqual(log, ['sub job#l1', 'unsub job#l1'], 'a read outside any reader is released');
+  });
+
+  it('has no teardown or restart while a sole reader redraws, and releases after real disposal', async () => {
+    const { s, log } = lifetime_store();
+    const other = world.observable({ n: 0 });
+    const job = answer(s, s.doc('job', 'l2'), { running: true });
+    const starts = s.stats().prepared['job.status']?.starts ?? 0;
+    const teardowns = s.stats().prepared['job.status']?.teardowns ?? 0;
+    const r = reader(() => { other.n; return s.doc('job', 'l2').status; });
+    for (let i = 1; i <= 6; i++) { other.n = i; await flush(); await tick(); }
+    assert.equal(r.draws, 7, 'the sole reader redrew six times');
+    assert.deepEqual(log, ['sub job#l2'], 'no release and no resubscribe');
+    assert.equal(s.stats().prepared['job.status'].starts, starts + 1, 'one start');
+    assert.equal(s.stats().prepared['job.status'].teardowns, teardowns, 'no teardown');
+    r.dispose();
+    await settle();
+    assert.deepEqual(log, ['sub job#l2', 'unsub job#l2']);
+    assert.equal(s.stats().prepared['job.status'].teardowns, teardowns + 1);
+    assert.deepEqual(job.data, { running: true }, 'released data is kept');
+    assert.equal(job.cached, true);
+    assert.equal(job.live, false);
+    assert.equal(job.subscribed, false);
+    assert.equal(job.state, 'updating', 'a returning reader paints at once and shows updating');
+  });
+
+  it('subscribes a released doc again when a reader returns', async () => {
+    const { s, log } = lifetime_store();
+    const job = answer(s, s.doc('job', 'l3'), { running: true });
+    await settle();
+    assert.deepEqual(log, ['sub job#l3', 'unsub job#l3']);
+    const r = reader(() => s.doc('job', 'l3').data);
+    assert.deepEqual(log, ['sub job#l3', 'unsub job#l3', 'sub job#l3']);
+    assert.equal(job.cached, true, 'until the source confirms it');
+    await settle();
+    assert.equal(log.length, 3, 'observed, so kept');
+    r.dispose();
+    await settle();
+    assert.deepEqual(log.at(-1), 'unsub job#l3');
+  });
+
+  it('never subscribes a local or a derived doc', async () => {
+    const { s, log } = lifetime_store();
+    const pane = s.local('pane', 'p', { tab: 'x' });
+    const r = reader(() => [pane.tab, s.doc('count', 'c1').data]);
+    assert.deepEqual(log, ['sub job#c1'], 'the derived doc subscribes what it reads, never itself');
+    r.dispose();
+    await settle();
+    assert.deepEqual(log, ['sub job#c1', 'unsub job#c1']);
+    assert.equal(pane.live, true);
+    assert.equal(pane.cached, false);
+  });
+});
+
+describe('a prepared value following a relation', () => {
+  it('subscribes the new referent and releases the old one', async () => {
+    const { s, log } = lifetime_store();
+    const job = answer(s, s.doc('job', 'f1'), { tree: 'a' });
+    const r = reader(() => job.tree_label);
+    assert.equal(r.value, undefined, 'the referent has not arrived');
+    assert.deepEqual(log, ['sub job#f1', 'sub branch#a']);
+    answer(s, s.doc('branch', 'a'), { label: 'A' });
+    await flush();
+    assert.equal(r.value, 'A');
+    s.apply(job, { patch: { tree: 'b' } });
+    answer(s, s.doc('branch', 'b'), { label: 'B' });
+    await flush();
+    assert.equal(r.value, 'B');
+    await settle();
+    assert.deepEqual(log, ['sub job#f1', 'sub branch#a', 'sub branch#b', 'unsub branch#a']);
+    r.dispose();
+    await settle();
+    assert.deepEqual(log.slice(4).sort(), ['unsub branch#b', 'unsub job#f1']);
+  });
+});
+
+describe('relations and gather', () => {
+  it('read every referent before answering undefined for a missing one', async () => {
+    const { s, log } = lifetime_store();
+    const job = answer(s, s.doc('job', 'g1'), { steps: ['s1', 's2', 's3'] });
+    answer(s, s.doc('step', 's2'), { n: 2 });
+    log.length = 0;
+    const r = reader(() => job.steps);
+    assert.equal(r.value, undefined);
+    assert.deepEqual(log, ['sub step#s1', 'sub step#s3'], 'every missing referent asked for in one pass');
+    answer(s, s.doc('step', 's1'), { n: 1 });
+    answer(s, s.doc('step', 's3'), { n: 3 });
+    await flush();
+    assert.deepEqual(r.value.map((d) => d.data.n), [1, 2, 3]);
+    assert.ok(Object.isFrozen(r.value));
+    r.dispose();
+    await settle();
+  });
+
+  it('give the referent doc, undefined while data is missing and null for no key', async () => {
+    const { s } = lifetime_store();
+    const job = s.doc('job', 'g2');
+    assert.equal(job.tree, undefined, 'no data yet');
+    answer(s, job, { tree: null, steps: [] });
+    assert.equal(job.tree, null);
+    assert.deepEqual(job.steps, []);
+    s.apply(job, { patch: { tree: 't' } });
+    assert.equal(job.tree, undefined, 'the referent has no data');
+    answer(s, s.doc('branch', 't'), { label: 'T' });
+    assert.equal(job.tree, s.doc('branch', 't'));
+    assert.equal(s.gather('branch', ['t']).length, 1);
+    assert.equal(s.gather('branch', ['t', 'none']), undefined);
+    await settle();
+  });
+
+  it('describe kind, many and push, which defaults to true', () => {
+    assert.deepEqual(relations_of(Job), {
+      tree: { kind: 'branch', many: false, push: true },
+      steps: { kind: 'step', many: true, push: true },
+      owner: { kind: 'branch', many: false, push: false },
+    });
+    assert.ok(Object.isFrozen(relations_of(Job).tree));
+  });
+});
+
+describe('latch', () => {
+  it('takes no value from cached or not-live data, then the first live one, and holds it', async () => {
+    const { s } = lifetime_store();
+    const job = s.doc('job', 'h1');
+    answer(s, job, { tab: 'from-cache' }, { cached: true });
+    latch_runs = [];
+    const r = reader(() => job.tab);
+    assert.equal(r.value, undefined);
+    assert.equal(has_own(job, '$tab'), false, 'nothing written');
+    s.set_facts(job, { live: false });
+    s.apply(job, { data: { tab: 'not-live' } });
+    await flush();
+    assert.equal(r.value, undefined);
+    s.set_facts(job, { live: true });
+    await flush();
+    assert.equal(r.value, 'not-live', 'the first data that is live and uncached');
+    assert.ok(fresh(job));
+    s.apply(job, { data: { tab: 'later' } });
+    await flush();
+    assert.equal(r.value, 'not-live', 'held through later changes');
+    assert.equal(r.draws, 2);
+    assert.deepEqual([...new Set(latch_runs)], ['job#h1.tab'], 'fn runs in the latch\'s own repeater, not the reader');
+    r.dispose();
+    await settle();
+    assert.equal(job.tab, 'not-live', 'kept after its readers leave');
+  });
+
+  it('is replaced only by latch_set, the reader\'s choice', async () => {
+    const { s } = lifetime_store();
+    const job = answer(s, s.doc('job', 'h2'), { tab: 'a' });
+    const r = reader(() => job.tab);
+    assert.equal(r.value, 'a');
+    job.latch_set('tab', 'chosen');
+    await flush();
+    assert.equal(r.value, 'chosen');
+    s.apply(job, { data: { tab: 'b' } });
+    await flush();
+    assert.equal(r.value, 'chosen');
+    r.dispose();
+    await settle();
+  });
+
+  it('writes nothing in the reader\'s read path', async () => {
+    const { s } = lifetime_store();
+    const job = answer(s, s.doc('job', 'h3'), { tab: 'a' });
+    let fired = 0;
+    const inv = world.invalidateOnChange(() => job.tab, () => { fired++; });
+    assert.equal(job.tab, 'a');
+    assert.equal(fired, 0, 'the reader is not invalidated by its own first read');
+    inv.dispose();
+    await settle();
+  });
+});

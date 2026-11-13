@@ -1,0 +1,193 @@
+{
+  "name": "09-offline-drain",
+  "about": "offline: new requests go to a new connection, open ids are still answered on the old one, which then closes with nothing lost.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "method",
+        "id": 2,
+        "name": "set",
+        "kind": "board",
+        "key": "b1",
+        "params": {
+          "cols": 5
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "offline"
+      }
+    },
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-2",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 3,
+        "kind": "board",
+        "key": "b1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 5
+            }
+          }
+        ]
+      },
+      "conn": 1
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 5
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "result",
+        "id": 2,
+        "versions": [
+          {
+            "owner": "router:r1",
+            "ver_base": "r1-a",
+            "ver_g": 5
+          }
+        ]
+      },
+      "conn": 1
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 3,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 5
+        }
+      }
+    },
+    {
+      "event": "close",
+      "conn": 1
+    }
+  ],
+  "expect": {
+    "open": [],
+    "lost": [],
+    "resend": [],
+    "resync": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Main",
+          "cols": 5
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 5
+        },
+        "cached": false
+      }
+    }
+  }
+}

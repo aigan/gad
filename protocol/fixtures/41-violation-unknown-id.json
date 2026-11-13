@@ -1,0 +1,31 @@
+{
+  "name": "41-violation-unknown-id",
+  "about": "Violation: an answer to an id the tab never sent.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "result",
+        "id": 9
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "unknown_id",
+      "step": 2
+    }
+  }
+}

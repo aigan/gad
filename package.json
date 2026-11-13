@@ -1,0 +1,19 @@
+{
+  "name": "gux",
+  "version": "0.0.0",
+  "description": "Gad: reactive client-server state management on cascade.reactive. Consumers copy gad/ into their web tree.",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.mjs\"",
+    "test:py": "python3 -m unittest discover -s test -p 'test_*.py'",
+    "vendor": "node scripts/vendor-cascade.mjs",
+    "check:vendor": "node scripts/check-vendor.mjs",
+    "serve": "node scripts/serve.mjs",
+    "smoke": "node scripts/smoke.mjs"
+  }
+}
