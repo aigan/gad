@@ -1,0 +1,243 @@
+// Drawing: `track(host, draw)` redraws a host when what `draw()` read changes.
+// One shared microtask flush draws the queued hosts, each on its own, so one
+// failing host neither wedges the flush nor leaves its siblings undrawn. The
+// renderer is whatever `draw()` calls; track has none, and no property system.
+// Design: gux-test's finding *A simplified Gad good enough for the nexus*
+// §§ 3.6 and 3.8; concept docs/concepts/track.md.
+//
+// @tt-about track
+import { world, observed_by, guard_writes } from './engine.mjs';
+import { Doc, checks_pending } from './doc.mjs';
+
+/** Thrown by a draw that lacks data: what was drawn stays, and nothing is reported. */
+export const WAIT = Object.freeze({ toString: () => 'WAIT' });
+
+/** How many reasons a host keeps, newest last. */
+export const REASONS_KEPT = 16;
+
+// The `data-state` ladder: a host shows the highest rung any doc it drew holds.
+// an earlier app's state vocabulary (locked < flux < updating < error) with
+// `loading`, the doc state a WAIT shows after the one delay, below error.
+const RUNGS = Object.freeze({ locked: 1, flux: 2, updating: 3, loading: 4, error: 5 });
+const RUNG_OF_STATE = Object.freeze({
+  missing: 'error', unavailable: 'error', loading: 'loading',
+  updating: 'updating', deleting: 'updating', flux: 'flux', locked: 'locked',
+});
+
+const options = { development: false, report: (error) => console.error(error) };
+
+const queued = new Set();          // handles to redraw in the next flush
+const restate = new Set();         // handles whose data-state to recompute
+let scheduled = false;
+let paced = 0;                     // pace timers running
+const drawing = new WeakSet();     // the draws' own recorders, for the guard
+let current = null;                // the handle drawing now, for row()
+
+/**
+ * Set `development` (a write to an observable from a draw throws) and
+ * `report(error, handle)`, which hears every draw error and row error.
+ */
+export function configure({ development, report } = {}) {
+  if (report !== undefined) options.report = report;
+  if (development !== undefined) {
+    options.development = development;
+    guard_writes(development ? refuse_draw_writes : null);
+  }
+}
+
+function refuse_draw_writes(handler, key) {
+  if (!drawing.has(world.state.context)) return true;
+  const name = handler.proxy instanceof Doc ? world.withoutRecording(() => handler.proxy.id) : '(observable)';
+  throw new Error(`a draw wrote ${name}.${String(key)}: draws are free of side effects`);
+}
+
+/**
+ * Draw `host` with `draw.call(host, host)` now, and again after anything it
+ * read changes. `pace` is a number of ms to throttle redraws to, or `'frame'`
+ * for once per display refresh. Returns the host's handle:
+ * `connect()`, `disconnect()`, `request_update(reason)`, `draws`, `error`,
+ * `state` (its `data-state`, or `''`), `waiting` and `reasons`.
+ */
+export function track(host, draw, { pace = 0, name } = {}) {
+  const handle = {
+    host, draw, pace,
+    name: name ?? host.localName ?? host.constructor?.name ?? 'host',
+    connected: false, draws: 0, error: null, waiting: false, state: '',
+    reasons: [], recorder: null, state_recorder: null, last_draw: -Infinity, timer: null,
+    connect() {
+      if (handle.connected) return handle;
+      handle.connected = true;
+      note(handle, 'connect');
+      redraw_now(handle);
+      return handle;
+    },
+    disconnect() {
+      if (!handle.connected) return;
+      handle.connected = false;
+      queued.delete(handle);
+      restate.delete(handle);
+      if (handle.timer !== null) { clear_pace(handle); }
+      handle.recorder?.dispose();
+      handle.state_recorder?.dispose();
+      handle.recorder = handle.state_recorder = null;
+    },
+    request_update(reason = 'request') {
+      note(handle, reason);
+      if (handle.connected) queue(handle);
+    },
+  };
+  return handle.connect();
+}
+
+/** The values given, or WAIT when any is `undefined`: every one is read first, so all are asked for. */
+export function need(...values) {
+  for (const value of values) if (value === undefined) throw WAIT;
+  return values;
+}
+
+/**
+ * The per-row error boundary: `fn()`, or, when it throws, the error reported
+ * and `on_error(error)` drawn in the row's place. WAIT passes through.
+ */
+export function row(fn, on_error = (error) => error) {
+  try {
+    return fn();
+  } catch (error) {
+    if (error === WAIT) throw error;
+    report(error, current);
+    return on_error(error);
+  }
+}
+
+/** Resolves once no host waits to be drawn and every release and teardown check has run. */
+export async function settled() {
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (!scheduled && queued.size === 0 && restate.size === 0 && paced === 0 && checks_pending() === 0) return;
+  }
+}
+
+function note(handle, reason) {
+  handle.reasons.push(reason);
+  if (handle.reasons.length > REASONS_KEPT) handle.reasons.shift();
+}
+
+function report(error, handle) {
+  try { options.report(error, handle); } catch { /* a reporter's own failure stops nothing */ }
+}
+
+// A change: the host is drawn in the shared flush, at its pace.
+function changed(handle) {
+  if (!handle.connected) return;
+  note(handle, 'change');
+  if (!handle.pace) { queue(handle); return; }
+  if (handle.timer !== null) return;
+  paced++;
+  const run = () => { handle.timer = null; paced--; queue(handle); };
+  if (handle.pace === 'frame') {
+    const raf = globalThis.requestAnimationFrame;
+    handle.timer = raf ? { frame: raf(run) } : { timeout: setTimeout(run, 16) };
+  } else {
+    handle.timer = { timeout: setTimeout(run, Math.max(0, handle.last_draw + handle.pace - Date.now())) };
+  }
+}
+
+function clear_pace(handle) {
+  if (handle.timer.frame !== undefined) globalThis.cancelAnimationFrame(handle.timer.frame);
+  else clearTimeout(handle.timer.timeout);
+  handle.timer = null;
+  paced--;
+}
+
+function queue(handle) {
+  queued.add(handle);
+  schedule();
+}
+
+function schedule() {
+  if (scheduled) return;
+  scheduled = true;
+  queueMicrotask(flush);
+}
+
+// One round: each queued host drawn in its own try/catch, errors reported
+// after, and another round scheduled when hosts were queued meanwhile.
+function flush() {
+  const errors = [];
+  try {
+    const round = [...queued];
+    queued.clear();
+    for (const handle of round) {
+      restate.delete(handle);
+      try { errors.push(...redraw(handle)); } catch (error) { errors.push([error, handle]); }
+    }
+    const states = [...restate];
+    restate.clear();
+    for (const handle of states) {
+      try { show_state(handle); } catch (error) { errors.push([error, handle]); }
+    }
+  } finally {
+    scheduled = false;
+    if (queued.size || restate.size) schedule();
+  }
+  for (const [error, handle] of errors) report(error, handle);
+}
+
+function redraw_now(handle) {
+  for (const [error, h] of redraw(handle)) report(error, h);
+}
+
+// Draw inside invalidateOnChange with the catch inside the callback: a throw
+// that escaped would leave the reads made so far subscribed and the callback
+// leaked. Returns the errors to report.
+function redraw(handle) {
+  if (!handle.connected) return [];
+  const errors = [];
+  handle.recorder?.dispose();
+  handle.draws++;
+  handle.last_draw = Date.now();
+  const outer = current;
+  current = handle;
+  try {
+    handle.recorder = world.invalidateOnChange(`draw ${handle.name}`, (recorder) => {
+      drawing.add(recorder);
+      try {
+        handle.draw.call(handle.host, handle.host);
+        handle.error = null;
+        handle.waiting = false;
+      } catch (error) {
+        if (error === WAIT) { handle.waiting = true; return; }
+        handle.error = error;
+        handle.waiting = false;
+        errors.push([error, handle]);
+      }
+    }, () => changed(handle));
+  } finally {
+    current = outer;
+  }
+  show_state(handle);
+  return errors;
+}
+
+// The host's data-state and aria-busy, from the shown state of the docs its
+// draw read, in a recorder of their own: a state change sets attributes and
+// draws nothing. `loading` shows only once the doc's one delay has passed.
+function show_state(handle) {
+  if (!handle.connected) return;
+  handle.state_recorder?.dispose();
+  const docs = handle.recorder ? observed_by(handle.recorder).filter((o) => o instanceof Doc) : [];
+  let rung = handle.error !== null ? 'error' : '';
+  handle.state_recorder = world.invalidateOnChange(`state ${handle.name}`, () => {
+    for (const doc of docs) {
+      if (rung === 'error') break;
+      const r = RUNG_OF_STATE[doc.shown_state];
+      if (r !== undefined && (rung === '' || RUNGS[r] > RUNGS[rung])) rung = r;
+    }
+  }, () => { if (handle.connected) { restate.add(handle); schedule(); } });
+  handle.state = rung;
+  const host = handle.host;
+  if (typeof host.setAttribute !== 'function') return;
+  if (rung) host.setAttribute('data-state', rung); else host.removeAttribute('data-state');
+  if (rung === 'loading' || rung === 'updating') host.setAttribute('aria-busy', 'true');
+  else host.removeAttribute('aria-busy');
+}

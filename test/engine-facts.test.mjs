@@ -217,4 +217,33 @@ describe('the internals Gad reads (has_sinks, reads_of)', () => {
     assert.equal(failed.error.message, 'boom');
     assert.deepEqual(failed.reads.map((r) => r.key), ['a']);
   });
+
+  it('observed_by gives each observable an invalidator read, once, in order (track\'s data-state)', async () => {
+    const { world: W, observed_by } = await import('../gad/engine.mjs');
+    const o = W.observable({ a: 1, b: 2 });
+    const p = W.observable({ c: 3 });
+    const inv = W.invalidateOnChange(() => o.a + p.c + o.b, () => {});
+    assert.deepEqual(observed_by(inv), [o, p]);
+    inv.dispose();
+  });
+
+  it('asks onWriteGlobal before each write, with the writer\'s context in state.context (the draw-write guard)', () => {
+    const contexts = [];
+    let refuse = false;
+    const W = getWorld({ name: 'facts-guard', onWriteGlobal: (handler, target, key) => {
+      contexts.push([key, W.state.context?.description ?? null]);
+      if (refuse) throw new Error('refused');
+      return true;
+    } });
+    const o = W.observable({ a: 0, b: 0 });
+    o.a = 1;
+    W.invalidateOnChange('draw', () => {
+      W.repeat('nested', () => { o.b = 1; }, { independent: true });
+      refuse = true;
+      assert.throws(() => { o.a = 2; }, /refused/);
+      refuse = false;
+    }, () => {});
+    assert.deepEqual(contexts, [['a', null], ['b', 'nested'], ['a', 'draw']]);
+    assert.equal(o.a, 1, 'a refused write is not made');
+  });
 });

@@ -9,8 +9,24 @@
 // @tt-about gad-engine
 import { getWorld } from './cascade/cascade.mjs';
 
+// The guard track installs in development; null lets every write through.
+let write_guard = null;
+
 /** The one reactive world: observable, repeat, invalidateOnChange, transaction, … */
-export const world = getWorld({ name: 'gad' });
+export const world = getWorld({
+  name: 'gad',
+  // cascade asks before each write to an observable; a guard may throw to refuse it.
+  onWriteGlobal: (handler, target, key) => write_guard === null || write_guard(handler, key),
+});
+
+/**
+ * Internal to Gad's modules. Install `fn(handler, key)` to be asked before
+ * every write to an observable, or `null` to remove it. It returns true to let
+ * the write through and throws to refuse it.
+ */
+export function guard_writes(fn) {
+  write_guard = fn;
+}
 
 /**
  * Run `fn` as a repeater apart from the caller's recording: created inside
@@ -100,12 +116,26 @@ export function reads_of(fn) {
   const invalidator = world.invalidateOnChange(() => {
     try { value = fn(); } catch (e) { error = e; }
   }, () => {});
-  const reads = invalidator.sources.map((set) => {
-    const root = set.isRoot ? set : set.parent;
-    return { object: root.handler.proxy, key: root.key, stored: Object.hasOwn(root.handler.target, root.key) };
-  });
+  const reads = sources_of(invalidator).map(({ handler, key }) => (
+    { object: handler.proxy, key, stored: Object.hasOwn(handler.target, key) }));
   invalidator.dispose();
   return { value, error, reads };
+}
+
+/**
+ * The observables (proxies) a recorder, an invalidator or repeater, has read
+ * so far, each once, in the order first read. Records nothing.
+ */
+export function observed_by(recorder) {
+  return [...new Set(sources_of(recorder).map(({ handler }) => handler.proxy))];
+}
+
+// Each observer set a recorder is in, as the handler and key it belongs to.
+function sources_of(recorder) {
+  return recorder.sources.map((set) => {
+    const root = set.isRoot ? set : set.parent;
+    return { handler: root.handler, key: root.key };
+  });
 }
 
 const META = 'causality';
