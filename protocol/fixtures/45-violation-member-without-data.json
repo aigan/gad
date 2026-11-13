@@ -1,0 +1,55 @@
+{
+  "name": "45-violation-member-without-data",
+  "about": "Violation: a collection lists a member the tab does not hold, without its data in the same tx.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "boards",
+        "key": "all"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "data": {},
+            "members": [
+              {
+                "kind": "board",
+                "key": "b9"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "member_without_data",
+      "step": 3
+    }
+  }
+}

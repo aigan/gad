@@ -1,0 +1,471 @@
+# @tt-about link
+"""Reference replayer for the Gad wire protocol (protocol/wire.md), in Python.
+
+The twin of protocol/replay.mjs: the same shape checks, conversation rules and
+receiver model, with the same outcome shape, so both agree on every fixture in
+protocol/fixtures/. Standard library only, so a hub in Python can copy
+protocol/ and run it in its own tests.
+"""
+import json
+from pathlib import Path
+
+ERROR_CLASSES = ('not_found', 'denied', 'transient', 'internal')
+REQUESTS = {'sub': ('ready', 'nosub'), 'unsub': ('ready',), 'method': ('result',),
+            'flux': ('result',), 'unflux': ('result',)}
+CHANGE_FIELDS = ('kind', 'key', 'data', 'patch', 'base', 'gone', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live')
+DOC_FIELDS = ('flux', 'viewers', 'lock', 'not_live')
+FIXTURES = Path(__file__).parent / 'fixtures'
+
+
+class Violation(Exception):
+    def __init__(self, code, why):
+        super().__init__(f'{code}: {why}')
+        self.code = code
+
+
+def fail(code, why):
+    raise Violation(code, why)
+
+
+def is_obj(v):
+    return isinstance(v, dict)
+
+
+def is_str(v):
+    return isinstance(v, str) and len(v) > 0
+
+
+def is_int(v, least=0):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= least
+
+
+def fields(msg, required, optional=()):
+    for f in required:
+        if f not in msg:
+            fail('shape', f"{msg['type']} lacks {f}")
+    for f in msg:
+        if f != 'type' and f not in required and f not in optional:
+            fail('shape', f"{msg['type']} has unknown field {f}")
+
+
+def check_ref(v, what):
+    if not is_obj(v) or not is_str(v.get('kind')) or not is_str(v.get('key')) or len(v) != 2:
+        fail('shape', f'{what} is not {{kind, key}}')
+
+
+def check_version(v, what):
+    if not is_obj(v) or not is_str(v.get('ver_base')) or not is_int(v.get('ver_g')) or len(v) != 2:
+        fail('shape', f'{what} is not {{ver_base, ver_g}}')
+
+
+def check_error(v, what):
+    if not is_obj(v) or v.get('class') not in ERROR_CLASSES or not isinstance(v.get('why'), str) or len(v) != 2:
+        fail('shape', f'{what} is not {{class, why}} with a known class')
+
+
+def check_reason(v, what):
+    if v is not None and (not is_obj(v) or not isinstance(v.get('why'), str) or len(v) != 1):
+        fail('shape', f'{what} is not {{why}} or null')
+
+
+def check_message(sender, msg):
+    """Checks one message's shape
+    raises a 'shape' violation."""
+    if not is_obj(msg) or not isinstance(msg.get('type'), str):
+        fail('shape', 'a message is an object with a type')
+    t = msg['type']
+
+    def need_id():
+        if not is_int(msg.get('id'), 1):
+            fail('shape', f'{t} id is not a positive integer')
+
+    def need_doc():
+        if not is_str(msg.get('kind')) or not is_str(msg.get('key')):
+            fail('shape', f'{t} lacks kind or key')
+
+    if sender == 'client':
+        if t == 'sub':
+            fields(msg, ('id', 'kind', 'key'), ('version',))
+            need_id()
+            need_doc()
+            if 'version' in msg:
+                check_version(msg['version'], 'sub version')
+        elif t == 'unsub':
+            fields(msg, ('id', 'kind', 'key'))
+            need_id()
+            need_doc()
+        elif t == 'method':
+            fields(msg, ('id', 'name', 'kind', 'key', 'params', 'version'))
+            need_id()
+            need_doc()
+            if not is_str(msg['name']):
+                fail('shape', 'method lacks a name')
+            if not is_obj(msg['params']):
+                fail('shape', 'method params is not an object')
+            if msg['version'] is not None:
+                check_version(msg['version'], 'method version')
+        elif t == 'flux':
+            fields(msg, ('id', 'kind', 'key', 'field', 'value'))
+            need_id()
+            need_doc()
+            if not is_str(msg['field']):
+                fail('shape', 'flux lacks a field')
+        elif t == 'unflux':
+            fields(msg, ('id', 'kind', 'key', 'field'))
+            need_id()
+            need_doc()
+            if not is_str(msg['field']):
+                fail('shape', 'unflux lacks a field')
+        elif t in ('viewed', 'leaving'):
+            if 'id' in msg:
+                fail('presence_with_id', f'{t} is one-way and carries no id')
+            fields(msg, ('kind', 'key'))
+            need_doc()
+        else:
+            fail('shape', f'the client sends no {t}')
+    elif sender == 'server':
+        if t == 'welcome':
+            fields(msg, ('ver_base', 'build', 'actor'))
+            if not all(is_str(msg[f]) for f in ('ver_base', 'build', 'actor')):
+                fail('shape', 'welcome fields are strings')
+        elif t == 'ready':
+            fields(msg, ('id',), ('version', 'unchanged'))
+            need_id()
+            if 'version' in msg:
+                check_version(msg['version'], 'ready version')
+            if 'unchanged' in msg and msg['unchanged'] is not True:
+                fail('shape', 'unchanged is true or absent')
+        elif t == 'nosub':
+            fields(msg, ('id', 'error'))
+            need_id()
+            check_error(msg['error'], 'nosub error')
+        elif t == 'result':
+            fields(msg, ('id',), ('result', 'error', 'versions'))
+            need_id()
+            if 'error' in msg:
+                check_error(msg['error'], 'result error')
+                if 'result' in msg:
+                    fail('shape', 'result has both result and error')
+            if 'versions' in msg:
+                if not isinstance(msg['versions'], list):
+                    fail('shape', 'versions is an array')
+                for v in msg['versions']:
+                    if not is_obj(v) or not is_str(v.get('owner')) or len(v) != 3:
+                        fail('shape', 'a versions entry is {owner, ver_base, ver_g}')
+                    check_version({'ver_base': v.get('ver_base'), 'ver_g': v.get('ver_g')}, 'a versions entry')
+        elif t == 'tx':
+            fields(msg, ('owner', 'ver_base', 'ver_g', 'changes'))
+            if not is_str(msg['owner']) or not is_str(msg['ver_base']) or not is_int(msg['ver_g'], 1):
+                fail('shape', 'tx needs owner, ver_base and a ver_g of 1 or more')
+            if not isinstance(msg['changes'], list) or not msg['changes']:
+                fail('shape', 'tx changes is a non-empty array')
+            for c in msg['changes']:
+                check_change(c)
+        elif t == 'offline':
+            fields(msg, ())
+        else:
+            fail('shape', f'the server sends no {t}')
+    else:
+        fail('shape', f'unknown sender {sender}')
+
+
+def check_change(c):
+    if not is_obj(c) or not is_str(c.get('kind')) or not is_str(c.get('key')):
+        fail('shape', 'a change is an object with kind and key')
+    for f in c:
+        if f not in CHANGE_FIELDS:
+            fail('shape', f'a change has unknown field {f}')
+    if sum(f in c for f in ('data', 'patch', 'gone')) > 1:
+        fail('shape', 'a change carries at most one of data, patch and gone')
+    if 'gone' in c and c['gone'] is not True:
+        fail('shape', 'gone is true or absent')
+    if 'patch' in c:
+        if not is_obj(c['patch']):
+            fail('shape', 'a patch is an object')
+        if not is_int(c.get('base')):
+            fail('shape', 'a patch needs its base ver_g')
+    elif 'base' in c:
+        fail('shape', 'base belongs to a patch')
+    if 'by' in c and not is_str(c['by']):
+        fail('shape', 'by is an actor id')
+    if 'members' in c:
+        if not isinstance(c['members'], list):
+            fail('shape', 'members is an array')
+        for m in c['members']:
+            check_ref(m, 'a member')
+    if c.get('flux') is not None:
+        if not is_obj(c['flux']):
+            fail('shape', 'flux is a map or null')
+        for v in c['flux'].values():
+            if not is_obj(v) or not is_str(v.get('by')) or 'value' not in v or len(v) != 2:
+                fail('shape', 'a flux entry is {by, value}')
+    if c.get('viewers') is not None and (not isinstance(c['viewers'], list) or not all(is_str(x) for x in c['viewers'])):
+        fail('shape', 'viewers is a list of actor ids or null')
+    if 'lock' in c:
+        check_reason(c['lock'], 'lock')
+    if 'not_live' in c:
+        check_reason(c['not_live'], 'not_live')
+
+
+def merge_patch(target, patch):
+    """RFC 7396 JSON merge patch, returning a new value and sharing what it does not change."""
+    if not is_obj(patch):
+        return patch
+    out = dict(target) if is_obj(target) else {}
+    for k, v in patch.items():
+        if v is None:
+            out.pop(k, None)
+        else:
+            out[k] = merge_patch(out.get(k), v)
+    return out
+
+
+def doc_id(kind, key):
+    return f'{kind}/{key}'
+
+
+def same_version(a, b):
+    return bool(a) and bool(b) and a['ver_base'] == b['ver_base'] and a['ver_g'] == b['ver_g']
+
+
+def new_doc():
+    return {'owner': None, 'version': None, 'data': None, 'cached': False, 'gone': False, 'members': None,
+            'flux': None, 'viewers': None, 'lock': None, 'not_live': None, 'by': None, 'error': None}
+
+
+class Conn:
+    def __init__(self):
+        self.welcomed = False
+        self.offline = False
+        self.closed = False
+        self.subs = set()
+
+
+def replay(fixture):
+    """Replays one fixture
+    returns the outcome its `expect` is compared with."""
+    start = fixture.get('start', {})
+    docs = {}
+    for c in start.get('cache', []):
+        docs[doc_id(c['kind'], c['key'])] = {**new_doc(), 'owner': c['owner'], 'version': c['version'],
+                                             'data': c['data'], 'cached': True}
+    owners = {}
+    conns = []
+    open_ = {}  # id → request record, in send order
+    used = set()
+    resync = set()
+    resend, lost = [], []
+    state = {'reload': False, 'actor': None}
+
+    def conn_of(step):
+        n = step.get('conn', len(conns))
+        c = conns[n - 1] if 1 <= n <= len(conns) else None
+        if c is None or c.closed:
+            fail('no_connection', f'connection {n} is not open')
+        return c
+
+    def subscribed(i):
+        return any(not c.closed and i in c.subs for c in conns)
+
+    def pending_sub(i):
+        return any(o['type'] == 'sub' and o['doc'] == i for o in open_.values())
+
+    def member_of_held(i):
+        return any((subscribed(cid) or pending_sub(cid)) and any(doc_id(m['kind'], m['key']) == i for m in d['members'] or [])
+                   for cid, d in docs.items())
+
+    def client(c, msg):
+        if not c.welcomed:
+            fail('before_welcome', f"{msg['type']} sent before welcome")
+        if c.offline:
+            fail('send_on_offline', f"{msg['type']} sent on a connection that said offline")
+        if msg['type'] not in REQUESTS:
+            return  # presence: one-way, nothing to account
+        if msg['id'] in used:
+            fail('duplicate_id', f"id {msg['id']} was used before")
+        used.add(msg['id'])
+        params = msg.get('params')
+        open_[msg['id']] = {'type': msg['type'], 'doc': doc_id(msg['kind'], msg['key']), 'conn': c,
+                            'version': msg.get('version'), 'seen': False,
+                            'dry_run': msg['type'] == 'method' and is_obj(params) and params.get('dry_run') is True}
+
+    def answer(c, msg):
+        o = open_.get(msg['id'])
+        if o is None:
+            fail('double_answer' if msg['id'] in used else 'unknown_id', f"{msg['type']} for id {msg['id']}, which is not open")
+        if o['conn'] is not c:
+            fail('wrong_connection', f"id {msg['id']} is answered on another connection than it was sent on")
+        if msg['type'] not in REQUESTS[o['type']]:
+            fail('wrong_answer', f"{o['type']} is not answered by {msg['type']}")
+        del open_[msg['id']]
+        return o
+
+    def server(c, msg):
+        t = msg['type']
+        if t == 'welcome':
+            if c.welcomed:
+                fail('welcome_not_first', 'a second welcome on one connection')
+            c.welcomed = True
+            state['actor'] = msg['actor']
+            if 'build' in start and msg['build'] != start['build']:
+                state['reload'] = True
+            return
+        if not c.welcomed:
+            fail('before_welcome', f'{t} sent before welcome')
+        if t == 'offline':
+            c.offline = True
+            return
+        if t == 'tx':
+            apply_tx(msg)
+            return
+        o = answer(c, msg)
+        d = docs.get(o['doc'])
+        if t == 'nosub':
+            docs.setdefault(o['doc'], new_doc())['error'] = msg['error']
+            return
+        if t == 'result':
+            if o['type'] == 'method' and 'versions' not in msg and 'error' not in msg:
+                fail('shape', 'a method result lists versions, empty when nothing changed')
+            if o['type'] != 'method' and 'versions' in msg:
+                fail('shape', f"a {o['type']} result carries no versions")
+            return
+        if o['type'] == 'unsub':
+            c.subs.discard(o['doc'])
+            return
+        if msg.get('unchanged'):
+            if not o['version'] or not same_version(msg.get('version'), o['version']) or d is None \
+                    or not same_version(d['version'], o['version']):
+                fail('unchanged_mismatch', f"unchanged answers a resume of exactly the version held, for {o['doc']}")
+        else:
+            if not o['seen']:
+                fail('ready_before_data', f"ready for {o['doc']} came before any tx carrying it")
+            if 'version' in msg and d is not None and not d['gone'] and not same_version(msg['version'], d['version']):
+                fail('ready_version', f"ready for {o['doc']} names another version than its tx")
+        if not d['gone']:
+            c.subs.add(o['doc'])
+        d['cached'] = False
+        d['error'] = None
+        resync.discard(o['doc'])
+
+    def apply_tx(tx):
+        owner, vb, g = tx['owner'], tx['ver_base'], tx['ver_g']
+        before = owners.get(owner)
+        if before is not None and before != vb:
+            # The source started again: everything held of it is unconfirmed until re-sent.
+            for d in docs.values():
+                if d['owner'] == owner and (d['version'] or {}).get('ver_base') != vb:
+                    d['cached'] = True
+        owners[owner] = vb
+        # A member's last change rides in the tx that removes it from its collection.
+        members_before = {i for i in docs if member_of_held(i)}
+        touched = []
+        for ch in tx['changes']:
+            i = doc_id(ch['kind'], ch['key'])
+            for o in open_.values():
+                if o['type'] == 'sub' and o['doc'] == i:
+                    o['seen'] = True
+            d = docs.setdefault(i, new_doc())
+            touched.append(i)
+            ver = d['version']
+            if ver and ver['ver_base'] == vb and g <= ver['ver_g']:
+                continue  # duplicate or older
+            if 'patch' in ch:
+                if not ver or ver['ver_base'] != vb or ver['ver_g'] != ch['base']:
+                    resync.add(i)
+                    continue
+                d['data'] = merge_patch(d['data'], ch['patch'])
+            elif 'data' in ch:
+                d['data'] = ch['data']
+                d['gone'] = False
+            elif ch.get('gone'):
+                d['gone'] = True
+                for c in conns:
+                    c.subs.discard(i)
+            for f in DOC_FIELDS:
+                if f in ch:
+                    d[f] = ch[f]
+            if 'members' in ch:
+                d['members'] = ch['members']
+            if 'by' in ch:
+                d['by'] = ch['by']
+            d['owner'] = owner
+            d['version'] = {'ver_base': vb, 'ver_g': g}
+            d['cached'] = False
+            resync.discard(i)
+        for i in touched:
+            for m in docs[i]['members'] or []:
+                md = docs.get(doc_id(m['kind'], m['key']))
+                if md is None or md['data'] is None or md['gone']:
+                    fail('member_without_data', f"{i} lists {doc_id(m['kind'], m['key'])} without its data")
+            if not subscribed(i) and not pending_sub(i) and i not in members_before and not member_of_held(i):
+                if not any(doc_id(m['kind'], m['key']) == i for cid in touched for m in docs[cid]['members'] or []):
+                    fail('unsubscribed_change', f'tx changes {i}, which this tab has not subscribed')
+
+    def close(c):
+        c.closed = True
+        for i, o in list(open_.items()):
+            if o['conn'] is not c:
+                continue
+            del open_[i]
+            (lost if o['type'] == 'method' and not o['dry_run'] else resend).append(i)
+        for i in c.subs:
+            if not subscribed(i) and not pending_sub(i) and i in docs:
+                docs[i]['cached'] = True
+                resync.add(i)
+        c.subs.clear()
+
+    step_no = -1
+    try:
+        for step in fixture['steps']:
+            step_no += 1
+            if step.get('event') == 'connect':
+                conns.append(Conn())
+                for i, d in docs.items():
+                    if d['cached'] and not d['gone'] and not subscribed(i):
+                        resync.add(i)
+            elif step.get('event') == 'close':
+                close(conn_of(step))
+            elif 'from' in step:
+                check_message(step['from'], step['msg'])
+                c = conn_of(step)
+                (client if step['from'] == 'client' else server)(c, step['msg'])
+            else:
+                fail('fixture', f'step {step_no} is neither a message nor an event')
+    except Violation as e:
+        return {'violation': {'code': e.code, 'step': step_no, 'why': str(e)}}
+    return {'violation': None, 'actor': state['actor'], 'reload': state['reload'], 'docs': docs,
+            'open': sorted(open_), 'resync': sorted(resync), 'resend': sorted(resend), 'lost': sorted(lost)}
+
+
+def compare(expect, got):
+    """Compares an outcome with a fixture's expect
+    returns a list of mismatches, empty when it holds."""
+    out = []
+    if expect.get('violation'):
+        v = got.get('violation')
+        want = expect['violation']
+        if not v or v['code'] != want['code'] or v['step'] != want['step']:
+            out.append(f'violation: expected {want}, got {v}')
+        return out
+    if got.get('violation'):
+        return [f"unexpected violation {got['violation']['why']} at step {got['violation']['step']}"]
+    for k, want in expect.items():
+        if k == 'violation':
+            continue
+        if k == 'docs':
+            for i, fields_want in want.items():
+                d = got['docs'].get(i)
+                if d is None:
+                    out.append(f'docs.{i}: missing')
+                    continue
+                for f, w in fields_want.items():
+                    if d.get(f) != w:
+                        out.append(f'docs.{i}.{f}: expected {w!r}, got {d.get(f)!r}')
+        elif got.get(k) != want:
+            out.append(f'{k}: expected {want!r}, got {got.get(k)!r}')
+    return out
+
+
+def load_fixtures(directory=FIXTURES):
+    """Every fixture in protocol/fixtures/, sorted by file name."""
+    return [{'file': p.name, **json.loads(p.read_text())} for p in sorted(Path(directory).glob('*.json'))]

@@ -1,0 +1,65 @@
+{
+  "name": "29-fault-old-ver-base-unchanged-refused",
+  "about": "Violation: answering a resume 'unchanged' with a version other than the one held.",
+  "start": {
+    "cache": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "owner": "router:r1",
+        "version": {
+          "ver_base": "r1-old",
+          "ver_g": 90
+        },
+        "data": {
+          "name": "Old"
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1",
+        "version": {
+          "ver_base": "r1-old",
+          "ver_g": 90
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 3
+        },
+        "unchanged": true
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "unchanged_mismatch",
+      "step": 3
+    }
+  }
+}

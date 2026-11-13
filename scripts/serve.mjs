@@ -1,0 +1,57 @@
+// Serves this repository's files under a strict
+// Content-Security-Policy, with `nosniff` and explicit MIME types. Only for the smoke page and local
+// checks; it is not part of what a consumer copies.
+//
+//   node scripts/serve.mjs [port]     then open http://127.0.0.1:<port>/smoke/
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const TYPES = {
+  '.css': 'text/css; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json',
+  '.svg': 'image/svg+xml',
+};
+
+/** A strict policy, for a server on `port`. */
+export function strict_csp(port) {
+  return "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+    + `img-src 'self' data:; frame-src http://*.localhost:${port}; `
+    + "form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+}
+
+/** Starts the server on 127.0.0.1:`port` (0 picks one); resolves to it once listening. */
+export function serve(port = 0) {
+  const server = http.createServer((req, res) => {
+    const { port: own } = server.address();
+    let rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    if (rel.endsWith('/')) rel += 'index.html';
+    const file = path.join(ROOT, rel);
+    const type = TYPES[path.extname(file)];
+    const inside = file.startsWith(ROOT + path.sep);
+    if (!inside || !type || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('not found\n');
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': type,
+      'Cache-Control': 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': strict_csp(own),
+    });
+    res.end(fs.readFileSync(file));
+  });
+  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)));
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const server = await serve(Number(process.argv[2] ?? process.env.PORT ?? 8765));
+  console.log(`serving ${ROOT} at http://127.0.0.1:${server.address().port}/smoke/`);
+}

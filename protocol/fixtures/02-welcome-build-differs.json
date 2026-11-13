@@ -1,0 +1,24 @@
+{
+  "name": "02-welcome-build-differs",
+  "about": "A tab whose build differs from welcome's reloads.",
+  "start": {
+    "build": "b0"
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    }
+  ],
+  "expect": {
+    "reload": true
+  }
+}

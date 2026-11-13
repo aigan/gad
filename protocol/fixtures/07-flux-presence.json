@@ -1,0 +1,169 @@
+{
+  "name": "07-flux-presence",
+  "about": "flux and unflux are answered by result; presence is one-way; the hub sends flux and viewers back as doc fields in a tx.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "viewed",
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "flux",
+        "id": 2,
+        "kind": "board",
+        "key": "b1",
+        "field": "name",
+        "value": "Ma"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "flux": {
+              "name": {
+                "by": "user:ann",
+                "value": "Ma"
+              }
+            },
+            "viewers": [
+              "user:ann",
+              "user:bo"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "result",
+        "id": 2
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "unflux",
+        "id": 3,
+        "kind": "board",
+        "key": "b1",
+        "field": "name"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 6,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "flux": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "result",
+        "id": 3
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "leaving",
+        "kind": "board",
+        "key": "b1"
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "docs": {
+      "board/b1": {
+        "flux": null,
+        "viewers": [
+          "user:ann",
+          "user:bo"
+        ],
+        "data": {
+          "name": "Main",
+          "cols": 3
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 6
+        }
+      }
+    }
+  }
+}
