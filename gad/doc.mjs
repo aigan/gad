@@ -24,6 +24,13 @@ export const STATES = Object.freeze(['missing', 'deleted', 'deleting', 'unavaila
  */
 export const ACTION_DEADLINE_MS = 30_000;
 
+/**
+ * How many docs a store holds before it warns, unless the store sets its own
+ * `ceiling`. It is a warning of a runaway (a recursive derivation, a loop
+ * asking for new keys), in place of gux-test's `loopy` stop: nothing is refused.
+ */
+export const DOC_CEILING = 10_000;
+
 /** The classes of a doc's `error`. Only `transient` is retried. */
 export const ERROR_CLASSES = Object.freeze(['not_found', 'denied', 'transient', 'internal']);
 
@@ -458,7 +465,10 @@ function waits(doc) {
  * the source while it is observed and applies what the source sends.
  */
 export class Store {
-  constructor({ agent = null, source = null } = {}) {
+  constructor({ agent = null, source = null, ceiling = DOC_CEILING } = {}) {
+    /** How many docs the store holds before `stats()` and the console warn: settable. */
+    this.ceiling = ceiling;
+    this.warned = null;
     /** This browser's agent: a change whose `by` differs is another agent's. */
     this.agent = agent;
     /** Where docs are subscribed: `{sub(doc), unsub(doc)}`, the link in the end. */
@@ -539,8 +549,20 @@ export class Store {
       doc = observable(new Kind(key));
       books.set(doc, new_book(this, false));
       this.docs.set(id, doc);
+      this.check_ceiling();
     }
     return doc;
+  }
+
+  // Past the ceiling the store says so on the console, once per crossing and
+  // per ceiling: a runaway is seen without anyone asking `stats()`.
+  check_ceiling() {
+    if (this.docs.size <= this.ceiling) { this.warned = null; return; }
+    if (this.warned === this.ceiling) return;
+    this.warned = this.ceiling;
+    const counts = {};
+    for (const doc of this.docs.values()) counts[doc.constructor.kind] = (counts[doc.constructor.kind] ?? 0) + 1;
+    console.warn(`gad store: ${ceiling_warning(this.docs.size, this.ceiling, counts)}`);
   }
 
   /** First access: subscribe a doc the source does not hold yet, then check it after the flush. */
@@ -895,7 +917,9 @@ export class Store {
    * What the store holds, as the yardstick: docs by kind with their states,
    * how many are observed and how many stale; hits per doc (lookups through
    * `doc()`); reads and failures per computed value; starts, runs, failures
-   * and teardowns per prepared value; release checks still queued.
+   * and teardowns per prepared value; release checks still queued. Holding
+   * more docs than `ceiling`, it carries `warning`: the count, the ceiling and
+   * the kinds with the most docs.
    */
   stats() {
     const kinds = {};
@@ -917,8 +941,18 @@ export class Store {
     for (const [name, counts] of prepared_counts) {
       if (this.kinds.get(name.slice(0, name.indexOf('.'))) !== undefined) prepared[name] = { ...counts };
     }
-    return { docs: this.docs.size, locals: this.locals, observed, kinds, hits, computed, prepared, pending_checks: this.pending_checks };
+    const out = { docs: this.docs.size, ceiling: this.ceiling, locals: this.locals, observed, kinds, hits, computed, prepared, pending_checks: this.pending_checks };
+    if (out.docs > this.ceiling) {
+      out.warning = ceiling_warning(out.docs, this.ceiling, Object.fromEntries(Object.entries(kinds).map(([kind, entry]) => [kind, entry.docs])));
+    }
+    return out;
   }
+}
+
+// The ceiling warning: the count, the ceiling and the three kinds with the most docs.
+function ceiling_warning(docs, ceiling, counts) {
+  const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  return `${docs} docs, past the ceiling of ${ceiling}: ${top.map(([kind, n]) => `${kind} ${n}`).join(', ')}`;
 }
 
 const FACTS = new Set(['cached', 'live', 'subscribed', 'reading', 'deriving', 'error', 'lock', 'not_live', 'flux', 'viewers', 'jobs', 'held']);

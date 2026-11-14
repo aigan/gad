@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { world, has_sinks } from '../gad/engine.mjs';
-import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of } from '../gad/doc.mjs';
+import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING } from '../gad/doc.mjs';
 import { track, settled } from '../gad/track.mjs';
 
 const { repeat, isObservable } = world;
@@ -480,6 +480,28 @@ describe('explain and stats', () => {
     assert.equal(out.computed['pane.tab'].errors, 0);
     reader.dispose();
     assert.equal(s.stats().observed, 0);
+  });
+
+  it('stats warns once a store holds more docs than its ceiling, and the console hears it once', (t) => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    assert.equal(store().ceiling, DOC_CEILING);
+    const s = store({ ceiling: 3 });
+    s.doc('session', 'a');
+    s.doc('session', 'b');
+    s.doc('tree', 't');
+    assert.equal(s.stats().ceiling, 3);
+    assert.equal('warning' in s.stats(), false, 'at the ceiling, no warning');
+    assert.equal(warn.mock.callCount(), 0);
+    s.doc('session', 'c');
+    s.doc('tree', 'u');
+    assert.equal(s.stats().warning, '5 docs, past the ceiling of 3: session 3, tree 2');
+    assert.equal(warn.mock.callCount(), 1, 'one warning per crossing');
+    assert.match(warn.mock.calls[0].arguments[0], /4 docs, past the ceiling of 3: session 3, tree 1/);
+    // A raised ceiling ends the warning and arms the next crossing.
+    s.ceiling = 5;
+    assert.equal('warning' in s.stats(), false);
+    s.doc('tree', 'v');
+    assert.equal(warn.mock.callCount(), 2);
   });
 });
 
