@@ -111,6 +111,37 @@ await doc.save('set', { via: post });
 - Everything else is the same job: one queue per doc, `can_act`, the deadline, `job.late`.
 - Pass `via` where the action is called. Which actions are still POSTs is the page's own table.
 
+## Patterns for a page
+
+Each of these is a plain use of what Gad exports, and `test/page-patterns.test.mjs` in gux keeps
+it working.
+
+- **A count over a collection's members.** Put it in `static prepared` on the collection kind,
+  reading `this.member_docs` and any other doc. It runs once per change of what it read, and
+  every host that reads it draws in the same flush. `static computed` is not cached: it runs
+  again on every read, so a count read by the tab link, a column and the board runs three times.
+- **A value read from the far end of a tie.** A ticket that shows its tasks reads the tie's
+  collection in a prepared value: `this.store.doc('tasks', this.key).member_docs?.map(…)`. It
+  changes in the transaction the membership and the members' data change in, so no host draws
+  the tie without its far end.
+- **`combined()` or `member_docs`.** `combined()` reads every member's data to tag its rows,
+  so its host redraws on any member's change. A host that draws only which members there are,
+  such as a list whose rows are elements of their own, reads `member_docs` and redraws only
+  when the membership changes. Use it for a list under a steady writer.
+- **Time.** A draw or computed value that reads `Date.now()` records no input and never runs
+  again. Keep the time in a doc, `store.local('clock', 'page', {now})`, and `apply` a new `now`
+  at the next moment the page knows something changes; what reads it redraws then.
+- **No cache.** `Cache.open` rejects when IndexedDB is absent or blocked. Catch it and run the
+  page without a cache: the link needs none, the page only paints later on a return.
+
+Two facts that are easy to get wrong:
+
+- `track` has no `cached` rung. Its ladder is `locked`, `flux`, `stale`, `updating`, `loading`,
+  `error`; a doc read from the cache and not yet confirmed shows `updating`. `stale` is held
+  data whose source cannot keep it live.
+- A `lock` on a doc stops every action on it (`can_act`), not just the one the lock is about: a
+  card drawn as locked by a claim refuses its other writes too.
+
 ## Changing it
 
 Never edit the copy; the next replacement loses the change.
