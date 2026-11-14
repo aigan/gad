@@ -37,7 +37,12 @@ The reasons behind the rules are in the `link` concept (`docs/concepts/link.md`)
 - An **actor** is the identity a change is attributed to: a user, so a second tab of the same
   user is the same actor. `welcome` tells a tab its own.
 - An **error** is `{class, why}`. `class` is `not_found`, `denied`, `transient` or `internal`.
-  Only `transient` may be retried, with backoff.
+  Only `transient` may be retried. When a tab retries is its host's policy, backoff being the
+  link client's default: the protocol sets no retry time. That is apart from the protocol's
+  deadlines, which no retry policy changes: the 60 s silence (*Transport*), the wait for an
+  `ack` (rule 9) and a draining hub's timeout (rule 13) each end a connection or a wait, and
+  none of them sends anything again by a clock. What a closed connection left open is sent
+  again on the next connection (rule 14), whenever the tab opens it.
 
 ## Client to hub
 
