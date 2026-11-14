@@ -5,8 +5,9 @@
 // is drawn through Store, Link and Hub with its members on two owners, a held
 // referent is resumed before the doc that names it, a doc a stopping hub
 // answered is resumed on the next one, a doc read, left and read again while
-// its source still loads it ends subscribed, and the conversation each tab had
-// is replayed through the reference replayer.
+// its source still loads it ends subscribed, a request slower than the silence
+// limit keeps its connection while the hub says `working`, and the
+// conversation each tab had is replayed through the reference replayer.
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { afterEach, describe, it } from 'node:test';
@@ -166,11 +167,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // A router owning the list `cards/all` of `members` and the cards, a nexus owning the jobs and their lists, one hub
 // over both that pushes the job a card names. `swap(ver_base)` puts a new hub in its place for the connections to come.
-function lists_world(members, { cards = [], jobs = [] } = {}) {
+// `hub` are more options of each hub made.
+function lists_world(members, { cards = [], jobs = [], hub: hub_options = {} } = {}) {
   const router = new Source({ owner: 'r1', ver_base: 'A', ver_g: 30, kinds: ['cards', 'card'],
     docs: [{ kind: 'cards', key: 'all', data: {}, members: members.map(ref) }, ...cards] });
   const nexus = new Source({ owner: 'nexus', ver_base: 'N', ver_g: 7, kinds: ['job', 'jobs'], docs: jobs });
-  const make = (ver_base) => new Hub({ ver_base, sources: [router, nexus], relations: { card: relations_of(Card) }, auto: true });
+  const make = (ver_base) => new Hub({ ver_base, sources: [router, nexus], relations: { card: relations_of(Card) }, auto: true, ...hub_options });
   let hub = make('H1');
   return { router, nexus, hub: () => hub, swap: (ver_base) => (hub = make(ver_base)) };
 }
@@ -682,6 +684,59 @@ describe('a doc held directly through Store, Link and Hub', () => {
     await until(() => again.last() === '9', 'a reader that comes back asks for it');
     assert.equal(t.replayed().violation, null);
     again.dispose();
+  });
+});
+
+// Wire rule 18, with the times shortened: the wire's 20 s between two `working` and 60 s of silence are 20 ms and
+// 200 ms in the first test, and in the second the hub says nothing inside a limit of 40 ms.
+describe('a request slower than the silence limit, through Store, Link and Hub', () => {
+  // The nexus loads job `j` until `loaded`, and its action `slow` waits for `held`; `count` is how often each started.
+  function slow_world(hub) {
+    const w = lists_world([], { jobs: [job('j', 1), job('k', 1)], hub });
+    const loaded = Promise.withResolvers();
+    const held = Promise.withResolvers();
+    const count = { loads: 0, runs: 0 };
+    w.nexus.load = ({ key }) => { if (key !== 'j') return undefined; count.loads++; return loaded.promise; };
+    w.nexus.actions = { job: { async slow(_, tx) { count.runs++; await held.promise; tx.set(this, { n: 5 }); return 'done'; } } };
+    return { w, loaded, held, count };
+  }
+
+  it('keeps its connection and sends nothing again while the hub says working: a sub its source loads and an action that waits are each answered once', async () => {
+    const { w, loaded, held, count } = slow_world({ working_ms: 20 });
+    const t = list_tab(w, { silence_ms: 200 });
+    const other = job_reader(t, 'k');
+    await until(() => other.last() === '1', 'the doc the action is on');
+    const page = job_reader(t, 'j');
+    const acted = other.doc.action('slow', {});
+    await sleep(700);
+    const working = t.steps.filter((x) => x.from === 'server' && x.msg.type === 'working').map((x) => x.msg.id);
+    assert.deepEqual([t.conns.length, t.conns[0].closed, t.link.resent, t.link.open.size, count], [1, false, [], 2, { loads: 1, runs: 1 }],
+      'more than three silence limits on: one connection, both requests still open, nothing sent again');
+    assert.ok(new Set(working).size === 2 && working.length >= 6, `the hub said working for both, again and again (${working})`);
+    assert.deepEqual([page.last(), other.doc.live], ['loading', true], 'no working was taken for an answer');
+    loaded.resolve();
+    held.resolve();
+    assert.equal(await acted, 'done');
+    await until(() => page.last() === '1' && other.last() === '5', 'both answers');
+    assert.deepEqual([t.sent('sub'), t.sent('method'), count, t.conns.length, t.link.resent, t.store.net.link],
+      [['job/k', 'job/j'], ['job/k'], { loads: 1, runs: 1 }, 1, [], 'up'], 'each sent once, loaded once and run once');
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+    other.dispose();
+  });
+
+  it('closes the connection and sends the sub again when the hub says nothing inside the silence limit, and still draws the doc', async () => {
+    const { w, loaded, count } = slow_world({ working_ms: 10_000 });
+    const t = list_tab(w, { silence_ms: 40 });
+    const page = job_reader(t, 'j');
+    await until(() => t.conns.length >= 2 && count.loads >= 2, 'the close and the sub sent again');
+    assert.deepEqual([t.conns[0].closed, t.link.resent.slice(0, 1), t.sent('sub', 1), t.sent('sub', 2)], [true, [1], ['job/j'], ['job/j']],
+      'a silent connection is dead, as before: its open sub starts again on the next');
+    assert.equal(t.steps.some((x) => x.from === 'server' && x.msg.type === 'working'), false);
+    loaded.resolve();
+    await until(() => page.last() === '1', 'the doc');
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
   });
 });
 

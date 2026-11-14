@@ -2,13 +2,14 @@
 // produce is replayed against it from its `hub` section (protocol/wire.md,
 // *Replaying a fixture against a hub*), and its source-side contracts are
 // tested directly: actions, collections and pushed relations, presence and
-// flux, restarts, transport faults, request accounting, the drain, and serving
-// requests as they arrive. The member tests and the serving tests replay what
+// flux, restarts, transport faults, request accounting, the drain, serving
+// requests as they arrive, and the sign of life of a request that takes time.
+// The member tests, the serving tests and the sign-of-life tests replay what
 // the hub itself said through the reference replayer.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { compare, load_fixtures, replay } from '../protocol/replay.mjs';
-import { Hub, Refusal, Source } from '../gad/hub.mjs';
+import { Hub, Refusal, Source, WORKING_MS } from '../gad/hub.mjs';
 
 const fixtures = load_fixtures();
 
@@ -19,7 +20,8 @@ const canon = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && 
 /**
  * Replays a fixture's client steps and hub events against a Hub. Returns the
  * conversation the hub actually produced, and per connection the server
- * messages it sent and the fixture's.
+ * messages it sent and the fixture's. A fixture's `working` steps are left out:
+ * a hub says `working` by its clock (wire rule 18), and no time passes here.
  */
 async function drive(fixture) {
   const spec = fixture.hub;
@@ -53,7 +55,7 @@ async function drive(fixture) {
     } else if (step.from === 'client') {
       conns[conn_no(step) - 1].receive(step.msg);
       steps.push({ ...step, conn: conn_no(step) });
-    } else {
+    } else if (step.msg.type !== 'working') {
       const n = conn_no(step);
       const conn = conns[n - 1];
       if (!conn.out.length) await flush();
@@ -110,8 +112,8 @@ const whole = (c) => ({ flux: null, viewers: null, lock: null, not_live: null, .
  * `heard` returns what it sent by itself; `replayed(cache)` is the reference
  * replayer's outcome for the conversation so far.
  */
-function talk(sources, { relations } = {}) {
-  const hub = new Hub({ ver_base: 'H', sources, relations });
+function talk(sources, { relations, working_ms } = {}) {
+  const hub = new Hub({ ver_base: 'H', sources, relations, working_ms });
   const conn = hub.connect({ actor: 'ann' });
   const steps = [{ event: 'connect' }];
   let id = 0;
@@ -1016,5 +1018,67 @@ describe('requests are served as they arrive', () => {
     await t.hub.flush();
     assert.deepEqual([answers(t.heard()), t.conn.closed], [['ready 1', 'nosub 2'], true]);
     assert.equal(t.replayed().violation, null);
+  });
+});
+
+// Wire rule 18. Times are shortened: `working_ms` is 10 here and 20 s in a hub that is not told.
+describe('a request that takes time says it is working', () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // An action `slow` that waits for `held`, and a `sub` of board `b` that waits for `loaded`.
+  function world() {
+    const held = Promise.withResolvers();
+    const loaded = Promise.withResolvers();
+    const actions = { board: { async slow(_, tx) { await held.promise; tx.set(this, { slow: true }); return 'slow'; } } };
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', { n: 0 }), board('c', { n: 0 })], actions,
+      load: ({ key }) => (key === 'b' ? loaded.promise : undefined) });
+    const t = talk([source], { working_ms: 10 });
+    const got = [];
+    const hear = () => { got.push(...t.heard()); return got; };
+    const said = (id) => hear().filter((m) => m.type === 'working' && m.id === id).length;
+    const until = async (pred, what) => {
+      for (let i = 0; !pred(); i++) { if (i > 400) throw new Error(`timed out waiting for ${what}`); await sleep(5); }
+    };
+    return { held, loaded, t, got, hear, said, until };
+  }
+
+  it('say working for a sub its source loads and for a running action after its ack, again and again until each is answered, and never for a request answered sooner', async () => {
+    const { held, loaded, t, got, hear, said, until } = world();
+    const sub = t.send({ type: 'sub', kind: 'board', key: 'b' });
+    const quick = t.send({ type: 'sub', kind: 'board', key: 'c' });
+    const act = t.send(method('slow', 'c'));
+    t.hub.flush();
+    await until(() => said(sub) >= 3 && said(act) >= 3, 'three signs of life for each');
+    assert.deepEqual([...new Set(got.filter((m) => m.type === 'working').map((m) => m.id))].sort(), [sub, act], 'only the two still open');
+    assert.deepEqual(got.filter((m) => m.id === quick).map((m) => m.type), ['ready'], 'the sub answered at once said nothing');
+    assert.ok(got.findIndex((m) => m.type === 'ack' && m.id === act) < got.findIndex((m) => m.type === 'working' && m.id === act), 'the ack first');
+    assert.deepEqual([[...t.conn.jobs], [...t.conn.working.keys()]], [[sub, act], [sub, act]], 'still open, neither answered by a working');
+    loaded.resolve();
+    held.resolve();
+    await t.hub.flush();
+    const answered = hear().length;
+    assert.deepEqual([answers(got).slice(-2).sort(), [...t.conn.jobs], t.conn.working.size], [[`ready ${sub}`, `result ${act}`], [], 0]);
+    await sleep(40);
+    assert.equal(hear().length, answered, 'nothing more once each is answered');
+    const seen = t.replayed();
+    assert.deepEqual([seen.violation, seen.open], [null, []], 'the replayer accepts every working the hub said');
+  });
+
+  it('say working for an unsub that waits behind a slow sub of its doc, and stop when the connection closes', async () => {
+    const { t, got, hear, said, until } = world();
+    const sub = t.send({ type: 'sub', kind: 'board', key: 'b' });
+    const unsub = t.send({ type: 'unsub', kind: 'board', key: 'b' });
+    t.hub.flush();
+    await until(() => said(sub) >= 1 && said(unsub) >= 1, 'a sign of life for each');
+    assert.equal(t.replayed().violation, null);
+    t.conn.close();
+    assert.deepEqual([t.conn.working.size, t.conn.abandoned], [0, [sub, unsub]]);
+    const closed = hear().length;
+    await sleep(40);
+    assert.equal(got.length + t.conn.out.length, closed, 'a closed connection is sent nothing');
+  });
+
+  it('wait 20 s before the first, unless told otherwise', () => {
+    const source = new Source({ owner: 'r1', ver_base: 'A', docs: [board('b', {})] });
+    assert.deepEqual([WORKING_MS, new Hub({ ver_base: 'H', sources: [source] }).working_ms], [20_000, 20_000]);
   });
 });

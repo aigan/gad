@@ -12,7 +12,7 @@ describe('wire protocol fixtures', () => {
     for (const part of ['dropped-tx', 'reordered-same-owner', 'reordered-across-owners', 'duplicate-ver-g',
       'ver-base-change', 'hub-restart', 'old-ver-base-cache', 'violation-']) assert.match(names, new RegExp(part));
     const types = new Set(fixtures.flatMap((f) => f.steps.filter((s) => s.msg).map((s) => s.msg.type)));
-    for (const t of ['welcome', 'sub', 'unsub', 'ready', 'nosub', 'method', 'result', 'tx', 'flux', 'unflux',
+    for (const t of ['welcome', 'sub', 'unsub', 'ready', 'nosub', 'method', 'ack', 'working', 'result', 'tx', 'flux', 'unflux',
       'viewed', 'leaving', 'offline']) assert.ok(types.has(t), `no fixture sends ${t}`);
   });
 
@@ -117,6 +117,32 @@ describe('a ready beside a live tx of its doc', () => {
     const got = replay({ steps: [...START, client(1, { type: 'sub', id: 1, ...B1, version: at(4) }), tx(1, 5, { gone: true }),
       tx(1, 6, { data: { cols: 1 }, pushed: true }), server(1, { type: 'ready', id: 1 }), tx(1, 7, { patch: { cols: 2 }, base: 6 })] });
     assert.deepEqual(compare({ open: [], docs: { 'board/b1': { version: at(7), data: { cols: 2 }, gone: false } } }, got), []);
+  });
+});
+
+// Wire rule 18: `working` is a sign of life for a request that is still open on its connection, a
+// method only after its ack. test/test_protocol.py holds the same conversations.
+describe('a working names a request that is still open', () => {
+  const working = (conn, id) => server(conn, { type: 'working', id });
+
+  it('accepts one for a sub, an acked method and an unsub held behind the sub, also after offline, and changes nothing', () => {
+    const got = replay({ steps: [...START,
+      client(1, { type: 'sub', id: 1, ...B1 }), client(1, { type: 'unsub', id: 2, ...B1 }), client(1, method(3)),
+      server(1, { type: 'ack', id: 3 }), working(1, 1), working(1, 2), working(1, 3),
+      server(1, { type: 'offline' }), working(1, 3), working(1, 1)] });
+    assert.deepEqual(compare({ open: [1, 2, 3], resync: [], docs: {} }, got), []);
+  });
+
+  it('refuses one for an id that was never sent', () => {
+    const got = replay({ steps: [...START, client(1, { type: 'sub', id: 1, ...B1 }), working(1, 2)] });
+    assert.deepEqual(compare({ violation: { code: 'working_not_open', step: 3 } }, got), []);
+  });
+
+  it('refuses one on another connection than its request, and one that carries more than an id', () => {
+    const open = [...START, client(1, { type: 'sub', id: 1, ...B1 }), { event: 'connect' }, welcome(2)];
+    assert.deepEqual(compare({ violation: { code: 'wrong_connection', step: 5 } }, replay({ steps: [...open, working(2, 1)] })), []);
+    const more = replay({ steps: [...open, server(1, { type: 'working', id: 1, done: 0.5 })] });
+    assert.deepEqual(compare({ violation: { code: 'shape', step: 5 } }, more), []);
   });
 });
 

@@ -139,7 +139,7 @@ def check_message(sender, msg):
                 check_version(msg['version'], 'ready version')
             if 'unchanged' in msg and msg['unchanged'] is not True:
                 fail('shape', 'unchanged is true or absent')
-        elif t == 'ack':
+        elif t in ('ack', 'working'):
             fields(msg, ('id',))
             need_id()
         elif t == 'nosub':
@@ -339,6 +339,16 @@ def replay(fixture):
             if o['acked']:
                 fail('double_ack', f"id {msg['id']} was acked before")
             o['acked'] = True
+            return
+        if t == 'working':
+            # Rule 18: a sign of life for a request still being served. It answers nothing.
+            o = open_.get(msg['id'])
+            if o is None:
+                fail('working_not_open', f"working for id {msg['id']}, which is not open")
+            if o['conn'] is not c:
+                fail('wrong_connection', f"working for id {msg['id']} came on another connection than its request")
+            if o['type'] == 'method' and not o['acked']:
+                fail('working_before_ack', f"working for id {msg['id']} came before its ack")
             return
         pending = open_.get(msg['id'])
         if pending is not None and pending['type'] == 'method' and pending['conn'] is c and not pending['acked']:

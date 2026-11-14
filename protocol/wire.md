@@ -17,7 +17,9 @@ The reasons behind the rules are in the `link` concept (`docs/concepts/link.md`)
   (RFC 6455: handshake, masked client frames, lengths, ping and pong, close, backpressure).
 - **Heartbeat.** The hub sends a WebSocket ping every 20 s. Either side treats a connection that
   has delivered no frame for 60 s as dead and closes it. The heartbeat is framing, not a JSON
-  message, and no fixture carries it.
+  message, and no fixture carries it. A page cannot see a ping, so a tab that waits for an
+  answer counts messages instead, and a hub says `working` for a request that takes time
+  (rule 18).
 - **Limits and close codes.** Client frames are masked and text; a message is at most 16 MiB
   unless the hub sets otherwise. The hub closes a connection with 1002 for a framing error, 1003
   for a binary frame, 1007 for text that is not UTF-8 or not a JSON object with a `type`, 1008 for
@@ -39,8 +41,8 @@ The reasons behind the rules are in the `link` concept (`docs/concepts/link.md`)
 - An **error** is `{class, why}`. `class` is `not_found`, `denied`, `transient` or `internal`.
   Only `transient` may be retried. When a tab retries is its host's policy, backoff being the
   link client's default: the protocol sets no retry time. That is apart from the protocol's
-  deadlines, which no retry policy changes: the 60 s silence (*Transport*), the wait for an
-  `ack` (rule 9) and a draining hub's timeout (rule 13) each end a connection or a wait, and
+  deadlines, which no retry policy changes: the 60 s silence (*Transport*, rule 18), the wait
+  for an `ack` (rule 9) and a draining hub's timeout (rule 13) each end a connection or a wait, and
   none of them sends anything again by a clock. What a closed connection left open is sent
   again on the next connection (rule 14), whenever the tab opens it.
 
@@ -78,6 +80,7 @@ connection's unanswered ids are its **jobs**; the tab and the hub count them the
 | `{type: "ready", id, version?, unchanged?}` | Answers `sub` (with `version`, except after `gone`: rule 7) and `unsub` (without) |
 | `{type: "nosub", id, error}` | Answers a `sub` the hub cannot serve. After `not_found` the hub keeps the request (rule 8) |
 | `{type: "ack", id}` | The hub has received `method` `id`. It answers nothing: the `result` still follows |
+| `{type: "working", id}` | The hub is still serving request `id`, sent every 20 s while it is open (rule 18). It answers nothing: the answer still follows |
 | `{type: "result", id, result?, error?, versions?}` | Answers `method` (`versions` required unless `error`), `flux` and `unflux` (no `versions`) |
 | `{type: "offline"}` | The hub is stopping; see *Offline and drain* |
 
@@ -269,6 +272,20 @@ A change with no body changes only the doc's fields below. Optional fields, each
     no order either: a hub decides what an actor may read or do from the source's state and the
     actor, never from which request it served first. A tab sends a named doc's `sub` before its
     list's (rule 6), so no `sub` can be what allows a later one.
+18. A request that takes time shows a sign of life. A page cannot see a WebSocket ping
+    (*Transport*), so a tab that waits for an answer can tell a slow request from a dead
+    connection only by a message. For every request still open 20 s after the hub received it,
+    the hub sends `working {id}`, and again every 20 s until it answers that id: a `sub` its
+    source is still reading, a `method` still running after its `ack`, and a request that waits
+    behind one of its order class (rule 17). A request answered sooner gets none. `working`
+    answers nothing and says nothing about how long the request will take: the one answer still
+    follows (rule 9). A tab counts it, as it counts every message, as its connection being
+    alive. A connection with open ids that delivers no message for 60 s is dead: the tab closes
+    it, and rule 14 applies. So a request may take any time while its hub keeps saying
+    `working`, and a connection that says nothing is closed as before. The tab keeps no clock
+    for a single request. A `working` for an id that is not open is an error
+    (`working_not_open`), as is one on another connection than its request's
+    (`wrong_connection`) and one for a `method` before its `ack` (`working_before_ack`).
 
 ### Offline and drain
 
@@ -410,7 +427,11 @@ Fixtures `66`–`68` are conversations a replayer accepts:
   `ready`, which names the answering `tx`'s version (rule 5). The in-memory hub sends that
   `ready` before the live `tx`, the other order.
 
-Fixtures `40`–`65` and `69` are conversations a replayer must refuse, each for one violation. `45` is a
+Fixture `70` is a conversation a replayer accepts: a `sub` and an acked `method` that each take
+long enough to say `working`, twice, before their answers, beside a `sub` answered at once,
+which says nothing (rule 18).
+
+Fixtures `40`–`65`, `69` and `71`–`72` are conversations a replayer must refuse, each for one violation. `45` is a
 member's data in its list's `tx` without the `pushed` mark (`unsubscribed_change`). `56` is
 fixture `18`'s conversation followed by a change of the gone member without the mark: `gone`
 ended the subscription the hub made (`unsubscribed_change`). `57` is a drain during which both
@@ -424,6 +445,8 @@ connection only, and only a patch came. `63`–`65` are a dropped change after t
 ended that is not the `gone` the doc went by (`unsubscribed_change`): an older `gone`, a `gone`
 at the version a doc that is not gone holds, and data at the version of the `gone`. `69` is an
 `unsub` answered while the `sub` of its doc, sent ahead of it, is still open (`answer_order`).
+`71` is a `working` for a `sub` already answered (`working_not_open`), and `72` one for a
+`method` the hub has not acked (`working_before_ack`).
 A listed member without data is no violation, and no fixture refuses one.
 
 A drain during which both connections subscribe one doc takes two hubs that answer at the same
@@ -466,4 +489,5 @@ The test sends the client steps to the hub in order and processes what the hub h
 whenever a server step finds nothing waiting on its connection. A `close` drops what the hub has
 not yet processed on that connection. The hub passes the fixture when the conversation it produced
 replays to the fixture's `expect` with no violation, and each connection received the same server
-messages as the fixture, in an order the rules allow.
+messages as the fixture, in an order the rules allow. A `working` step is left out of that
+comparison: a hub sends it by its clock (rule 18), and a replay passes no time.

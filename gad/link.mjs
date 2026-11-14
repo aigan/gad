@@ -20,7 +20,7 @@ const { transaction } = world;
 export const RETRY_MS = 500;
 /** The longest wait between reconnects (ms). */
 export const RETRY_MAX_MS = 30_000;
-/** A connection with open requests that delivers nothing this long is dead (wire.md § Transport). */
+/** A connection with open requests that delivers no message this long is dead; a hub's `working` is one (wire rule 18). */
 export const SILENCE_MS = 60_000;
 /** How long a pushed doc no reader asked for is kept before it is released (ms). */
 export const PUSH_GRACE_MS = 1000;
@@ -318,6 +318,9 @@ export class Link {
     }
     if (msg.type === 'tx') return this.#tx(conn, msg);
     if (msg.type === 'ack') return this.#acked(conn, msg.id);
+    // Rule 18: the hub is still serving that request. It answers nothing: `#watch` above counted
+    // it, as it counts every message, as this connection being alive.
+    if (msg.type === 'working') return;
     const entry = this.open.get(msg.id);
     if (!entry || entry.conn !== conn) return; // not ours: a hub defect, never applied
     this.open.delete(msg.id);
@@ -424,8 +427,11 @@ export class Link {
   }
 
   // The heartbeat a page can see: while requests are open, a connection that
-  // delivers nothing for `silence_ms` is closed as dead, and rule 14 sends its
-  // open ids again.
+  // delivers no message for `silence_ms` is closed as dead, and rule 14 sends
+  // its open ids again. Every message starts the wait anew, and a hub says
+  // `working` for each request it has not answered yet (rule 18), so a slow
+  // request keeps its connection and only a silent one loses it. The wait is
+  // the connection's: no request has a clock of its own.
   #watch(conn) {
     clearTimeout(conn.watch);
     conn.watch = null;
