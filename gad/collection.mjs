@@ -1,10 +1,11 @@
-// The collection: a doc whose membership is an ordered list of other docs,
-// sent with them, and the reader's view of it. `combined(viewer)` tags each row
-// added, changed, removed or current from the list the tab accepted and the
-// members' own versions, and a viewer's pointer hold keeps rows where they were
-// while the reader is in the list. Design: gux-test's finding *A simplified Gad
-// good enough for the nexus* § 3.5, as the landed wire carries it
-// (protocol/wire.md, `members`); concept docs/concepts/collection.md.
+// The collection: a doc whose membership is an ordered list of pointers to
+// other docs, and the reader's view of it. `combined(viewer)` gives a row for
+// every member, tagged added, changed, removed or current from the list the tab
+// accepted and the members' own versions; a member whose data has not arrived
+// is a row whose doc says it is loading. A viewer's pointer hold keeps rows
+// where they were while the reader is in the list. Design: gux-test's finding
+// *A simplified Gad good enough for the nexus* § 3.5, as the landed wire
+// carries it (protocol/wire.md, `members`); concept docs/concepts/collection.md.
 //
 // @tt-about collection
 import { world } from './engine.mjs';
@@ -16,6 +17,8 @@ const { observable, transaction, withoutRecording } = world;
 export const ACTION_WINDOW_MS = 1000;
 
 const id_of = (ref) => `${ref.kind}#${ref.key}`;
+// A reader holds a doc by reading its `doc_db`: the store releases a doc nothing reads it from.
+const hold = (doc) => doc.doc_db;
 
 // Per collection, the ids of the docs on which it wrote `held`; per viewer, its
 // action-window timer. Plain, so no reader depends on them.
@@ -24,8 +27,9 @@ const timers = new WeakMap();
 
 /**
  * The base class of a collection kind: a doc whose `members` the source sends
- * as `[{kind, key}]` in order, with each added member's data and each removed
- * member's last change in the same transaction.
+ * as `[{kind, key}]` in order. They are pointers: a member's data comes as
+ * that doc's own change, pushed by the hub or asked for by the tab, in any
+ * order with the list, and a member without data is loading.
  */
 export class Collection extends Doc {
   static kind = 'collection';
@@ -82,8 +86,9 @@ export class Collection extends Doc {
     held_by.set(this, ids);
   }
 
-  /** The member docs in order, or `undefined` before the membership arrives. */
+  /** The member docs in order, or `undefined` before the membership arrives. Its reader holds the list. */
   get member_docs() {
+    hold(this);
     const members = this.members;
     if (members === undefined) return undefined;
     const store = this.store;
@@ -91,9 +96,11 @@ export class Collection extends Doc {
   }
 
   /**
-   * The rows to draw, `{rows, held}`, or `undefined` while the membership or a
-   * member's data is missing. Each row is `{id, doc, tag, held}`, tag `added`,
-   * `changed`, `removed` or `current`. While the collection is unacknowledged,
+   * The rows to draw, `{rows, held}`, or `undefined` before the membership
+   * arrives. There is a row for every member, `{id, doc, tag, held}`, tag
+   * `added`, `changed`, `removed` or `current`; a member without data is a row
+   * too, and `row.doc.state` says whether it is loading or missing. Its reader
+   * holds the list and every member. While the collection is unacknowledged,
    * the list it accepted and the current one merge: a member only in the
    * current one is `added`, one only in the accepted one `removed`, kept after
    * the member that preceded it. While `viewer` holds, the rows it adopted keep
@@ -101,12 +108,13 @@ export class Collection extends Doc {
    * `held` true; `held` counts both, and reordered rows, for the reserved slot.
    */
   combined(viewer) {
+    hold(this);
     const members = this.members;
     if (members === undefined) return undefined;
     const store = this.store;
     const docs = new Map();
     for (const m of members) docs.set(id_of(m), store.doc(m.kind, m.key));
-    for (const doc of docs.values()) if (doc.data === undefined) return undefined;
+    for (const doc of docs.values()) hold(doc);
     const tag_of = (doc) => (!doc.acknowledged && doc.doc_old !== undefined && doc.doc_old !== doc.doc_db ? 'changed' : 'current');
     const row = (id, doc, tag, held = false) => Object.freeze({ id, doc, tag, held });
     let rows;

@@ -1,10 +1,11 @@
 // The cache: the docs a tab confirmed, kept in IndexedDB so a returning page
 // draws at once. Entries are scoped by build and user and stamped with their
 // kind's shape version, so data an older page or another user wrote is
-// dropped, never read; a restored doc is `cached` until the answer to its
-// resume and is never written back as live. Each doc is its own entry, written
-// as changes arrive and deleted when it is gone or its collection drops it, so
-// nothing outlives its removal; eviction by size drops the highest tier first.
+// dropped, never read; a restored doc is `cached` until its own resume is
+// answered or a `tx` carries it, and is never written back as live. Each doc
+// is its own entry, written as changes arrive and deleted when it is gone or
+// its collection drops it, so nothing outlives its removal; eviction by size
+// drops the highest tier first.
 // Design: gux-test's finding *A simplified Gad good enough for the nexus*
 // § 3.7, *The cache*; concept docs/concepts/cache.md.
 //
@@ -29,27 +30,23 @@ export const shape_of = (Kind) => Kind.shape ?? 1;
  * What a restore may apply, from the scope's entries: `{keep, drop}`, `keep`
  * members before their collections, `drop` the ids to delete. An entry of a
  * kind `kind_of(name)` does not know (it throws) or of another shape is
- * dropped, and so is a collection one of whose members is not kept: a
- * collection is never drawn without its members' data.
+ * dropped. A collection is kept whether or not its members' entries are: a
+ * member without data is a row that loads by itself. Only one that lists a
+ * member of a kind `kind_of` does not know is dropped, since that row could
+ * never be made.
  */
 export function plan_restore(entries, kind_of) {
-  const ok = new Map();
-  const drop = new Set();
+  const kind = (name) => { try { return kind_of(name); } catch { return null; } };
+  const keep = [];
+  const drop = [];
   for (const e of entries) {
-    let Kind;
-    try { Kind = kind_of(e.kind); } catch { Kind = null; }
-    if (Kind && e.shape === shape_of(Kind) && e.version && e.data !== undefined) ok.set(e.id, e);
-    else drop.add(e.id);
+    const Kind = kind(e.kind);
+    const valid = Kind && e.shape === shape_of(Kind) && e.version && e.data !== undefined;
+    if (valid && (e.members ?? []).every((m) => kind(m.kind))) keep.push(e);
+    else drop.push(e.id);
   }
-  // A collection's members may be collections too: repeat until nothing more drops.
-  for (let changed = true; changed;) {
-    changed = false;
-    for (const [id, e] of ok) {
-      if (e.members && e.members.some((m) => !ok.has(id_of(m)))) { ok.delete(id); drop.add(id); changed = true; }
-    }
-  }
-  const keep = [...ok.values()].sort((a, b) => (a.members ? 1 : 0) - (b.members ? 1 : 0));
-  return { keep, drop: [...drop] };
+  keep.sort((a, b) => (a.members ? 1 : 0) - (b.members ? 1 : 0));
+  return { keep, drop };
 }
 
 /**

@@ -1,0 +1,80 @@
+{
+  "name": "59-violation-ready-version-after-gone",
+  "about": "Violation: ready answers a resume after a gone tx and carries a version.",
+  "start": {
+    "cache": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "owner": "router:r1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "data": {
+          "name": "Main"
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 9,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "gone": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 9
+        }
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "ready_version",
+      "step": 4
+    }
+  }
+}

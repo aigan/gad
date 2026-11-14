@@ -1,6 +1,6 @@
 {
-  "name": "45-violation-member-without-data",
-  "about": "Violation: a collection lists a member the tab does not hold, without its data in the same tx.",
+  "name": "45-violation-unmarked-member",
+  "about": "Violation: a list's tx carries a member's data without the pushed mark, so the tab cannot know the hub subscribed it.",
   "steps": [
     {
       "event": "connect"
@@ -38,9 +38,16 @@
             "members": [
               {
                 "kind": "board",
-                "key": "b9"
+                "key": "b1"
               }
             ]
+          },
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            }
           }
         ]
       }
@@ -48,7 +55,7 @@
   ],
   "expect": {
     "violation": {
-      "code": "member_without_data",
+      "code": "unsubscribed_change",
       "step": 3
     }
   }

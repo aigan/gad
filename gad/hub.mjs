@@ -2,7 +2,7 @@
 // protocol (protocol/wire.md). `Source` is an in-memory owner: it holds docs,
 // numbers its transactions, runs the kinds' actions and keeps presence and
 // flux. `Hub` is what a tab talks to: connections that are answered and fed the
-// sources' transactions, filtered to what each connection holds. The real hub
+// sources' transactions, filtered to what each connection subscribes. The real hub
 // is the consumer's (the nexus's); this one exists so client and source
 // behaviour can be proven, and examples run, without it. Design: gux-test's
 // finding *A simplified Gad good enough for the nexus* §§ 3.1, 3.2, 3.9;
@@ -284,7 +284,8 @@ class Connection {
     Object.assign(this, { hub, actor, send_fn: send, on_close });
     this.out = [];
     this.subs = new Set(); // doc ids subscribed, pushed ones included
-    this.held = new Map(); // doc id → the {ver_base, ver_g} this connection was sent it at
+    this.held = new Map(); // doc id → the {ver_base, ver_g} this connection was sent it at, kept after an unsub
+    this.released = new Set(); // doc ids the tab unsubscribed and has not asked for again: never pushed
     this.jobs = new Set(); // ids received and not yet answered
     this.viewing = new Map(); // doc id → count of viewed without leaving
     this.faults = [];
@@ -380,7 +381,9 @@ export class Hub {
 
   /** Processes everything received, in order, then commits pending presence and closes drained connections. */
   flush() {
-    this.running ??= (async () => {
+    if (this.running) return this.running;
+    let ended = false;
+    const run = (async () => {
       try {
         while (this.queue.length) {
           const [conn, msg, late] = this.queue.shift();
@@ -397,9 +400,11 @@ export class Hub {
         }
         for (const s of this.sources) s.commit_pending();
         this.#drain();
-      } finally { this.running = null; }
+      } finally { ended = true; this.running = null; }
     })();
-    return this.running;
+    // A run that awaited nothing has ended already: kept, it would stop every later flush.
+    if (!ended) this.running = run;
+    return run;
   }
 
   /**
@@ -491,7 +496,7 @@ export class Hub {
     if (msg.type === 'sub') return this.#sub(conn, msg);
     if (msg.type === 'unsub') {
       conn.subs.delete(id);
-      this.#prune(conn);
+      conn.released.add(id);
       return this.#answer(conn, { type: 'ready', id: msg.id });
     }
     const source = this.#source_of(kind, key);
@@ -516,22 +521,24 @@ export class Hub {
   #sub(conn, msg) {
     const { kind, key, version } = msg;
     const id = id_of(kind, key);
+    conn.released.delete(id);
     const source = this.#source_of(kind, key);
     if (!source) return this.#answer(conn, { type: 'nosub', id: msg.id, error: { class: 'not_found', why: `no ${kind} ${key}` } });
     const d = source.docs.get(id);
     if (!d) {
       if (!version) return this.#answer(conn, { type: 'nosub', id: msg.id, error: { class: 'not_found', why: `no ${kind} ${key}` } });
-      // A resume of a doc the source no longer has: gone, then ready.
-      if (source.ver_g < 1) source.ver_g = 1;
-      conn.deliver({ type: 'tx', owner: source.owner, ver_base: source.ver_base, ver_g: source.ver_g, changes: [{ kind, key, gone: true }] });
+      // A resume of a doc its source no longer has: gone, then ready, from the
+      // source whose ver_base the resume names when several own the kind.
+      const was = this.sources.find((s) => s.ver_base === version.ver_base && s.kinds.has(kind)) ?? source;
+      if (was.ver_g < 1) was.ver_g = 1;
+      conn.deliver({ type: 'tx', owner: was.owner, ver_base: was.ver_base, ver_g: was.ver_g, changes: [{ kind, key, gone: true }] });
       conn.subs.delete(id);
       conn.held.delete(id);
       return this.#answer(conn, { type: 'ready', id: msg.id });
     }
-    if (version && this.#unchanged(source, d, version)) {
+    if (version && this.#unchanged(conn, source, d, version)) {
       conn.subs.add(id);
       conn.held.set(id, { ver_base: version.ver_base, ver_g: version.ver_g });
-      for (const m of d.members ?? []) conn.held.set(id_of(m.kind, m.key), { ver_base: version.ver_base, ver_g: version.ver_g });
       return this.#answer(conn, { type: 'ready', id: msg.id, version: { ver_base: version.ver_base, ver_g: version.ver_g }, unchanged: true });
     }
     conn.subs.add(id);
@@ -542,17 +549,18 @@ export class Hub {
   }
 
   // Unchanged only for exactly a version of this run at or after the doc's
-  // last change, and its members' (rule 7, rule 15).
-  #unchanged(source, d, version) {
+  // last change (rule 7). It answers for the doc alone, never for a member,
+  // and never for a doc this connection was sent at another version.
+  #unchanged(conn, source, d, version) {
     if (version.ver_base !== source.ver_base || version.ver_g > source.ver_g || version.ver_g < d.ver_g) return false;
-    return (d.members ?? []).every((m) => {
-      const md = this.#source_of(m.kind, m.key)?.docs.get(id_of(m.kind, m.key));
-      return md && md.ver_g <= version.ver_g;
-    });
+    const h = conn.held.get(id_of(d.kind, d.key));
+    return !h || (h.ver_base === version.ver_base && h.ver_g === version.ver_g);
   }
 
-  // The changes that bring a doc to this connection: its data, its members'
-  // data, and the referents of its pushed relations, grouped by owner.
+  // The changes that bring a doc to this connection, grouped by owner: the doc,
+  // then its members and the referents of its pushed relations, each marked
+  // `pushed` and subscribed. One no source has adds nothing: `relay` pushes it
+  // when its owner makes it.
   #gather(conn, id, groups, how, seen) {
     if (seen.has(id)) return;
     seen.add(id);
@@ -566,25 +574,47 @@ export class Hub {
     if (how === 'pushed') { c.pushed = true; conn.subs.add(id); }
     if (!groups.has(source)) groups.set(source, []);
     groups.get(source).push(c);
-    for (const m of d.members ?? []) this.#gather(conn, id_of(m.kind, m.key), groups, 'member', seen);
-    this.#push(conn, d, groups, seen);
+    for (const named of this.#names(d)) this.#gather_pushed(conn, named, groups, seen);
   }
 
-  // The referents of a doc's pushed relations that the connection does not hold yet.
-  #push(conn, d, groups, seen) {
+  // A member or a pushed referent: gathered only when the connection neither
+  // subscribes it nor released it, so no doc is sent twice or pushed back.
+  #gather_pushed(conn, id, groups, seen) {
+    if (!conn.subs.has(id) && !conn.released.has(id)) this.#gather(conn, id, groups, 'pushed', seen);
+  }
+
+  // The ids of the referents of a doc's pushed relations.
+  *#referents(d) {
     for (const [field, spec] of Object.entries(this.relations[d.kind] ?? {})) {
       if (spec.push === false) continue;
       const keys = d.data?.[field];
       if (keys === undefined || keys === null) continue;
-      for (const k of spec.many ? keys : [keys]) {
-        const rid = id_of(spec.kind, k);
-        if (!conn.held.has(rid) && !conn.subs.has(rid)) this.#gather(conn, rid, groups, 'pushed', seen);
-      }
+      for (const k of spec.many ? keys : [keys]) yield id_of(spec.kind, k);
     }
   }
 
+  // The ids a doc names: its members, then the referents of its pushed relations.
+  *#names(d) {
+    for (const m of d.members ?? []) yield id_of(m.kind, m.key);
+    yield* this.#referents(d);
+  }
+
+  // The ids named by the docs this connection subscribes, as its sources have them now.
+  #named(conn) {
+    const ids = new Set();
+    for (const sub of conn.subs) {
+      const [kind, key] = split(sub);
+      const d = this.#source_of(kind, key)?.docs.get(sub);
+      if (d) for (const id of this.#names(d)) ids.add(id);
+    }
+    return ids;
+  }
+
+  // One tx per owner, in reverse discovery order: a pushed doc goes before the
+  // doc that names it, and the subscribed or committing owner's tx last. An
+  // owner met twice in a chain has one tx, so this order is not a promise.
   #send_groups(conn, groups) {
-    for (const [s, changes] of groups) {
+    for (const [s, changes] of [...groups].reverse()) {
       if (!changes.length) continue;
       const tx = { type: 'tx', owner: s.owner, ver_base: s.ver_base, ver_g: s.ver_g, changes };
       this.#sent(conn, tx);
@@ -599,59 +629,53 @@ export class Hub {
     }
   }
 
-  // Whether the connection holds a doc: subscribed (pushed included), or a
-  // member of a subscribed collection.
-  #holds(conn, id) {
-    if (conn.subs.has(id)) return true;
-    for (const sid of conn.subs) {
-      const [kind, key] = split(sid);
-      const d = this.#source_of(kind, key)?.docs.get(sid);
-      if (d?.members?.some((m) => id_of(m.kind, m.key) === id)) return true;
-    }
-    return false;
-  }
-
-  #prune(conn) {
-    for (const id of [...conn.held.keys()]) if (!this.#holds(conn, id)) conn.held.delete(id);
-  }
-
-  /** Sends a source's committed transaction to every connection that holds a doc it changes. */
+  /**
+   * Sends a source's committed transaction to every connection, cut down to
+   * the docs it subscribes. Two more kinds of doc are gathered as pushed docs,
+   * this owner's in this tx and another owner's in its own tx first:
+   * - a doc this tx made or changed that the connection neither subscribes nor
+   *   released, when a doc it subscribes names it. That is a named doc no
+   *   source had, or one that went `gone`, once its owner makes it. It is also
+   *   a named doc the connection was never sent, its list having been resumed
+   *   `unchanged`: that one is pushed whole when it changes.
+   * - the members and pushed referents a change here names.
+   */
   relay(source, tx) {
+    const by = new Map(tx.changes.filter((ch) => 'by' in ch).map((ch) => [id_of(ch.kind, ch.key), ch.by]));
     for (const conn of [...this.conns]) {
       if (conn.closed) continue;
       const changes = [];
       const seen = new Set();
       for (const ch of tx.changes) {
         const id = id_of(ch.kind, ch.key);
-        const before = conn.held.has(id);
-        if (!before && !this.#holds(conn, id)) continue;
+        if (!conn.subs.has(id)) continue;
         const c = { ...ch };
+        // A patch goes out on the version the connection holds, else as the whole doc. A whole doc
+        // is always enough: `patch` is an optimisation, to remove if it ever complicates things.
         const h = conn.held.get(id);
         if ('patch' in c && h && h.ver_base === tx.ver_base && h.ver_g >= c.base) c.base = h.ver_g;
         else if ('patch' in c) { delete c.patch; delete c.base; c.data = source.docs.get(id).data; }
-        else if (!before && !c.gone && !('data' in c)) c.data = source.docs.get(id).data;
         changes.push(c);
         seen.add(id);
       }
-      if (!changes.length) continue;
-      // Rule 6: a member added later has its data in the same tx; pushed
-      // referents of what changed come with it, other owners' in their own tx.
-      const groups = new Map([[source, []]]);
-      for (const c of changes) {
-        if (c.gone) continue;
-        const d = source.docs.get(id_of(c.kind, c.key));
-        for (const m of c.members ?? []) {
-          const mid = id_of(m.kind, m.key);
-          if (!conn.held.has(mid) && !seen.has(mid)) this.#gather(conn, mid, groups, 'member', seen);
-        }
-        if (d) this.#push(conn, d, groups, seen);
+      const direct = changes.length;
+      const groups = new Map([[source, changes]]);
+      let named = null; // what this connection's subscribed docs name, worked out when first needed
+      for (const ch of tx.changes) {
+        const id = id_of(ch.kind, ch.key);
+        if (ch.gone || conn.subs.has(id) || conn.released.has(id)) continue;
+        named ??= this.#named(conn);
+        if (named.has(id)) this.#gather(conn, id, groups, 'pushed', seen);
       }
-      const out = { ...tx, changes: [...changes, ...groups.get(source)] };
-      groups.delete(source);
-      this.#sent(conn, out);
-      conn.deliver(out);
+      for (const c of changes.slice(0, direct)) {
+        if (c.gone) continue;
+        for (const m of c.members ?? []) this.#gather_pushed(conn, id_of(m.kind, m.key), groups, seen);
+        const d = source.docs.get(id_of(c.kind, c.key));
+        if (d) for (const id of this.#referents(d)) this.#gather_pushed(conn, id, groups, seen);
+      }
+      // A doc this tx made or changed and a change here names keeps the tx's `by`.
+      for (const c of changes.slice(direct)) if (by.has(id_of(c.kind, c.key))) c.by = by.get(id_of(c.kind, c.key));
       this.#send_groups(conn, groups);
-      this.#prune(conn);
     }
   }
 }

@@ -1,0 +1,234 @@
+{
+  "name": "18-member-gone",
+  "about": "A pushed member its source removes arrives gone: the subscription the hub made ends, and the list still names the row, which shows as deleted.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "boards",
+        "key": "all"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "data": {},
+            "members": [
+              {
+                "kind": "board",
+                "key": "b1"
+              },
+              {
+                "kind": "board",
+                "key": "b2"
+              }
+            ]
+          },
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            },
+            "pushed": true
+          },
+          {
+            "kind": "board",
+            "key": "b2",
+            "data": {
+              "name": "Side"
+            },
+            "pushed": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 8,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "gone": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 9,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b2",
+            "patch": {
+              "name": "Side (kept)"
+            },
+            "base": 7
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+      "boards/all": {
+        "members": [
+          {
+            "kind": "board",
+            "key": "b1"
+          },
+          {
+            "kind": "board",
+            "key": "b2"
+          }
+        ],
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      },
+      "board/b1": {
+        "gone": true,
+        "data": {
+          "name": "Main"
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 8
+        }
+      },
+      "board/b2": {
+        "gone": false,
+        "data": {
+          "name": "Side (kept)"
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 9
+        }
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "kinds": [
+          "boards",
+          "board"
+        ],
+        "docs": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "data": {},
+            "members": [
+              {
+                "kind": "board",
+                "key": "b1"
+              },
+              {
+                "kind": "board",
+                "key": "b2"
+              }
+            ]
+          },
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            }
+          },
+          {
+            "kind": "board",
+            "key": "b2",
+            "data": {
+              "name": "Side"
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "5": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b1",
+              "gone": true
+            }
+          ]
+        }
+      ],
+      "6": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b2",
+              "patch": {
+                "name": "Side (kept)"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

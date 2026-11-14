@@ -39,13 +39,21 @@ test('plan_restore drops an unknown kind, another shape, and an entry without a 
   assert.deepEqual(drop.sort(), ['board/nov', 'card/old', 'gone/x']);
 });
 
-test('plan_restore drops a collection whose member it cannot restore, through nested collections', () => {
+test('plan_restore keeps a collection whose member is absent or of another shape: that row loads by itself', () => {
   const inner = entry('list', 'inner', { members: [{ kind: 'card', key: 'missing' }] });
   const outer = entry('list', 'outer', { members: [{ kind: 'list', key: 'inner' }] });
-  const ok = entry('list', 'ok', { members: [{ kind: 'card', key: 'c' }] });
-  const { keep, drop } = plan_restore([outer, inner, ok, entry('card', 'c'), { ...entry('card', 'stale'), shape: 9 }], kind_of);
-  assert.deepEqual(keep.map((e) => e.id), ['card/c', 'list/ok']);
-  assert.deepEqual(drop.sort(), ['card/stale', 'list/inner', 'list/outer']);
+  const moved = entry('list', 'moved', { members: [{ kind: 'card', key: 'c' }, { kind: 'card', key: 'stale' }] });
+  const { keep, drop } = plan_restore([outer, inner, moved, entry('card', 'c'), { ...entry('card', 'stale'), shape: 9 }], kind_of);
+  assert.deepEqual(keep.map((e) => e.id), ['card/c', 'list/outer', 'list/inner', 'list/moved']);
+  assert.deepEqual(drop, ['card/stale']);
+});
+
+test('plan_restore drops a collection that lists a member of a kind the page does not know', () => {
+  const bad = entry('list', 'bad', { members: [{ kind: 'card', key: 'c' }, { kind: 'gone', key: 'x' }] });
+  const outer = entry('list', 'outer', { members: [{ kind: 'list', key: 'bad' }] });
+  const { keep, drop } = plan_restore([outer, bad, entry('card', 'c')], kind_of);
+  assert.deepEqual(keep.map((e) => e.id), ['card/c', 'list/outer'], 'the list naming it stays, with a row that loads');
+  assert.deepEqual(drop, ['list/bad']);
 });
 
 const meta = (id, size, at, member_ids = []) => ({ id, size, at, member_ids });

@@ -1,0 +1,83 @@
+{
+  "name": "62-violation-ready-after-patch-only",
+  "about": "Violation: ready answers a resume after a tx that carries only a patch of the doc.",
+  "start": {
+    "cache": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "owner": "router:r1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "data": {
+          "name": "Main"
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "patch": {
+              "name": "Main (new)"
+            },
+            "base": 4
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 5
+        }
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "ready_before_data",
+      "step": 4
+    }
+  }
+}

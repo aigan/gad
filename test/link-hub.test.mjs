@@ -1,17 +1,28 @@
 // The link client against real hubs: gad/hub.mjs in memory, and served over
 // gad/ws.mjs to Node's own WebSocket client (the browser's API). Two tab stores
 // see the same source changes, the transport faults of the protocol's matrix
-// recover, and an upgrade with requests in flight loses nothing.
+// recover, and an upgrade with requests in flight loses nothing. A collection
+// is drawn through Store, Link and Hub with its members on two owners, a held
+// referent is resumed before the doc that names it, a doc a stopping hub
+// answered is resumed on the next one, and the conversation each tab had is
+// replayed through the reference replayer.
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { afterEach, describe, it } from 'node:test';
-import { Doc, Store } from '../gad/doc.mjs';
+import { Collection } from '../gad/collection.mjs';
+import { Doc, Store, relations_of } from '../gad/doc.mjs';
+import { detached, world } from '../gad/engine.mjs';
 import { Hub, Source } from '../gad/hub.mjs';
 import { attach } from '../gad/hub-ws.mjs';
 import { Link, websocket_transport } from '../gad/link.mjs';
+import { replay } from '../protocol/replay.mjs';
 import { in_memory, until } from './support/link.mjs';
 
 class Board extends Doc { static kind = 'board'; }
+class Card extends Doc { static kind = 'card'; static relations = { job: { kind: 'job' } }; }
+class Job extends Doc { static kind = 'job'; }
+class Cards extends Collection { static kind = 'cards'; }
+class Jobs extends Collection { static kind = 'jobs'; }
 
 const links = [];
 afterEach(() => { for (const l of links.splice(0)) l.stop(); });
@@ -145,6 +156,482 @@ describe('links on the in-memory hub', () => {
     assert.equal(t.b.data.held, true, 'the effect is shown when the job clears');
     assert.deepEqual(await stopped, { forced: [] });
     assert.deepEqual([t.link.resent, t.store.net.link], [[], 'up']);
+  });
+});
+
+const card = (key, n = 1) => ({ kind: 'card', key, data: { n } });
+const job = (key, n = 1) => ({ kind: 'job', key, data: { n } });
+const ref = ({ kind, key }) => ({ kind, key });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// A router owning the list `cards/all` of `members` and the cards, a nexus owning the jobs and their lists, one hub
+// over both that pushes the job a card names. `swap(ver_base)` puts a new hub in its place for the connections to come.
+function lists_world(members, { cards = [], jobs = [] } = {}) {
+  const router = new Source({ owner: 'r1', ver_base: 'A', ver_g: 30, kinds: ['cards', 'card'],
+    docs: [{ kind: 'cards', key: 'all', data: {}, members: members.map(ref) }, ...cards] });
+  const nexus = new Source({ owner: 'nexus', ver_base: 'N', ver_g: 7, kinds: ['job', 'jobs'], docs: jobs });
+  const make = (ver_base) => new Hub({ ver_base, sources: [router, nexus], relations: { card: relations_of(Card) }, auto: true });
+  let hub = make('H1');
+  return { router, nexus, hub: () => hub, swap: (ver_base) => (hub = make(ver_base)) };
+}
+
+/**
+ * A tab on `w` whose conversation is recorded as fixture steps: `sent(type,
+ * conn)` are the docs it sent that request for, `bodies(id, conn)` counts the
+ * changes that brought `id` whole, and `replayed(start)` is the reference
+ * replayer's verdict on all of it, from the fixture `start` the tab had.
+ * `conns` are the hub's connections. A message `lost(msg, conn)` accepts is
+ * sent and never reaches the hub.
+ */
+function list_tab(w, { lost = () => false, ...options } = {}) {
+  const { transport, conns } = in_memory(w.hub);
+  const steps = [];
+  let opened = 0;
+  const recorded = ({ on_message, on_close }) => {
+    const conn = ++opened;
+    steps.push({ event: 'connect' });
+    const t = transport({
+      on_message: (msg) => { steps.push({ from: 'server', msg, conn }); on_message(msg); },
+      on_close: (e) => { steps.push({ event: 'close', conn }); on_close(e); },
+    });
+    return { send: (msg) => { steps.push({ from: 'client', msg, conn }); if (!lost(msg, conn)) t.send(msg); }, close: () => t.close() };
+  };
+  const store = new Store().register(Card, Job, Cards, Jobs);
+  const link = new Link({ store, transport: recorded, retry_ms: 1, ...options });
+  links.push(link);
+  link.start();
+  const on = (from, conn) => steps.filter((x) => x.from === from && (conn === undefined || x.conn === conn)).map((x) => x.msg);
+  const sent = (type, conn) => on('client', conn).filter((m) => m.type === type).map((m) => `${m.kind}/${m.key}`);
+  const bodies = (id, conn) => on('server', conn).flatMap((m) => m.changes ?? []).filter((c) => `${c.kind}/${c.key}` === id && 'data' in c).length;
+  return { store, link, steps, conns, sent, bodies, replayed: (start) => replay({ start, steps }) };
+}
+
+// A reader that draws the list's rows as a page would: each frame is `key=n`
+// per row, a row without data showing its doc's state, `?` marking one drawn
+// from memory. With `states`, every row shows its state. `dispose()` ends the
+// reader, so the store releases what only it held.
+function rows_reader(t, { states = false } = {}) {
+  const frames = [];
+  const cell = (doc) => {
+    if (doc.data === undefined) return `${doc.key}=${doc.state}`;
+    return `${doc.key}=${doc.data.n}${states ? `:${doc.state}` : doc.cached ? '?' : ''}`;
+  };
+  const reader = detached(() => {
+    const shown = t.store.doc('cards', 'all').combined();
+    const frame = shown ? shown.rows.map((r) => cell(r.doc)).join() : 'no list';
+    if (frame !== frames.at(-1)) frames.push(frame);
+  });
+  return { frames, last: () => frames.at(-1), dispose: () => reader.dispose() };
+}
+
+// The connection dies and `away()` runs before the tab is back.
+async function reconnect(w, t, away) {
+  for (const c of [...w.hub().conns]) w.hub().close(c, { code: 1006 });
+  away();
+  await until(() => t.conns.length === 2 && t.link.current?.welcomed && t.link.open.size === 0, 'the resumes answered');
+}
+
+describe('a collection through Store, Link and Hub', () => {
+  it('draws a list over two owners from one sub: the hub pushes each member, and no frame has a row without its data', async () => {
+    const w = lists_world([card('a'), job('j')], { cards: [card('a')], jobs: [job('j')] });
+    const t = list_tab(w);
+    const page = rows_reader(t);
+    await until(() => page.last() === 'a=1,j=1', 'both rows');
+    assert.deepEqual(page.frames, ['no list', 'a=1,j=1']);
+    await sleep(10); // the release checks have run
+    assert.deepEqual([t.sent('sub'), t.sent('unsub')], [['cards/all'], []], 'one sub for the list, none per member');
+    assert.deepEqual([...t.conns[0].subs].sort(), ['card/a', 'cards/all', 'job/j'], 'the hub feeds the list and both rows');
+    w.nexus.commit([{ kind: 'job', key: 'j', patch: { n: 2 } }]);
+    w.router.commit([{ kind: 'card', key: 'a', patch: { n: 3 } }]);
+    await until(() => page.last() === 'a=3,j=2', 'each row\'s own change');
+    assert.deepEqual([t.bodies('card/a'), t.bodies('job/j')], [1, 1], 'each member\'s data crossed once');
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+  });
+
+  it('keeps the list and its rows subscribed for a reader of combined() alone', async () => {
+    const w = lists_world([card('a'), job('j')], { cards: [card('a'), card('b')], jobs: [job('j')] });
+    const t = list_tab(w);
+    let count;
+    const reader = world.repeat(() => { count = t.store.doc('cards', 'all').combined()?.rows.length; });
+    await until(() => count === 2, 'the list');
+    await sleep(10);
+    assert.deepEqual([t.sent('sub'), t.sent('unsub')], [['cards/all'], []], 'nothing was released');
+    w.router.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j'), card('b')].map(ref) }]);
+    await until(() => count === 3, 'a later membership change');
+    await sleep(10);
+    assert.deepEqual([...t.conns[0].subs].sort(), ['card/a', 'card/b', 'cards/all', 'job/j']);
+    assert.equal(t.replayed().violation, null);
+    reader.dispose();
+  });
+
+  it('draws a member no source has as its own missing row beside the others, and takes it when its owner makes it', async () => {
+    const w = lists_world([card('a'), job('j9')], { cards: [card('a')] });
+    const t = list_tab(w);
+    const page = rows_reader(t);
+    await until(() => page.last() === 'a=1,j9=missing', 'the missing row');
+    assert.ok(page.frames.slice(1).every((f) => f.startsWith('a=1,')), `the other row is drawn throughout: ${page.frames}`);
+    assert.ok(page.frames.some((f) => /j9=(initiating|loading)$/.test(f)), `it was loading first: ${page.frames}`);
+    const list = t.store.peek('cards', 'all');
+    const j9 = t.store.peek('job', 'j9');
+    assert.deepEqual([list.state, j9.error.class], ['normal', 'not_found'], 'the list is loaded once its membership is');
+    assert.deepEqual(t.sent('sub'), ['cards/all', 'job/j9'], 'the tab asked for the one row the hub could not push');
+    w.nexus.commit([{ kind: 'job', key: 'j9', data: { n: 9 } }]);
+    await until(() => page.last() === 'a=1,j9=9', 'the row once its owner made it');
+    assert.deepEqual([j9.error, j9.live, j9.state], [null, true, 'normal']);
+    w.nexus.commit([{ kind: 'job', key: 'j9', patch: { n: 10 } }]);
+    await until(() => page.last() === 'a=1,j9=10', 'and its later changes');
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+  });
+
+  it('takes the list before its member, the other order the wire allows: the row loads by itself, for one sub and one repeated body', async () => {
+    const w = lists_world([card('a'), job('j')], { cards: [card('a')], jobs: [job('j')] });
+    const t = list_tab(w);
+    t.conns[0].fault('reorder'); // the nexus tx with the pushed job comes after the router's
+    const page = rows_reader(t);
+    await until(() => page.last() === 'a=1,j=1' && t.link.open.size === 0, 'both rows');
+    assert.ok(page.frames.some((f) => /^a=1,j=(initiating|loading)$/.test(f)), `the row was drawn loading beside the other: ${page.frames}`);
+    assert.deepEqual([t.sent('sub'), t.bodies('job/j')], [['cards/all', 'job/j'], 2]);
+    w.nexus.commit([{ kind: 'job', key: 'j', patch: { n: 2 } }]);
+    await until(() => page.last() === 'a=1,j=2', 'nothing is stuck');
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+  });
+
+  it('draws a row first read after its grace as unconfirmed, and resumes it by its own sub', async () => {
+    const w = lists_world([card('a'), job('j')], { cards: [card('a')], jobs: [job('j')] });
+    const t = list_tab(w, { push_grace_ms: 20 });
+    const head = world.repeat(() => t.store.doc('cards', 'all').data);
+    await until(() => t.sent('unsub').length === 2 && t.link.open.size === 0, 'the grace to release both rows');
+    assert.deepEqual([...t.conns[0].subs], ['cards/all']);
+    w.router.commit([{ kind: 'card', key: 'a', patch: { n: 2 } }]);
+    await sleep(5);
+    const a = t.store.peek('card', 'a');
+    assert.deepEqual([a.data, a.live, a.cached], [{ n: 1 }, false, true], 'released: no longer fed, and marked so');
+    const page = rows_reader(t, { states: true });
+    assert.equal(page.frames[0], 'a=1:updating,j=1:updating', 'never drawn as live');
+    await until(() => page.last() === 'a=2:normal,j=1:normal', 'each row\'s own resume');
+    assert.deepEqual(t.sent('sub').sort(), ['card/a', 'cards/all', 'job/j']);
+    w.nexus.commit([{ kind: 'job', key: 'j', patch: { n: 5 } }]);
+    await until(() => page.last() === 'a=2:normal,j=5:normal', 'subscribed again');
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+    head.dispose();
+  });
+
+  it('resumes each member before the list, by its own version: a list\'s unchanged answer never confirms a member that changed', async () => {
+    const w = lists_world([card('a'), job('j')], { cards: [card('a')], jobs: [job('j')] });
+    const t = list_tab(w);
+    const page = rows_reader(t);
+    await until(() => page.last() === 'a=1,j=1', 'both rows');
+    await reconnect(w, t, () => w.nexus.commit([{ kind: 'job', key: 'j', patch: { n: 2 } }]));
+    await until(() => page.last() === 'a=1,j=2', 'the member that changed at its own owner');
+    const away = page.frames.indexOf('a=1?,j=1?');
+    assert.ok(away > 0, `the rows were unconfirmed while the tab was away: ${page.frames}`);
+    assert.deepEqual(page.frames.slice(away).filter((f) => /j=1(,|$)/.test(f)), [], 'the stale member is never drawn as confirmed');
+    assert.deepEqual(t.sent('sub', 2), ['card/a', 'job/j', 'cards/all'], 'the members first, each once');
+    assert.deepEqual([t.bodies('card/a', 2), t.bodies('job/j', 2), t.bodies('cards/all', 2)], [0, 1, 0], 'only what changed crossed again');
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+  });
+
+  it('resumes a list that changed while away: the hub pushes only the members that are new to the connection', async () => {
+    const w = lists_world([card('a'), job('j')], { cards: [card('a'), card('b')], jobs: [job('j'), job('k')] });
+    const t = list_tab(w);
+    const page = rows_reader(t);
+    await until(() => page.last() === 'a=1,j=1', 'both rows');
+    await reconnect(w, t, () => {
+      w.nexus.commit([{ kind: 'job', key: 'j', patch: { n: 2 } }]);
+      w.router.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j'), card('b'), job('k')].map(ref) }]);
+    });
+    await until(() => page.last() === 'a=1,j=2,b=1,k=1', 'the changed list with its rows');
+    assert.deepEqual(t.sent('sub', 2), ['card/a', 'job/j', 'cards/all'], 'one resume per held doc and no sub for a new row');
+    assert.deepEqual(['card/a', 'job/j', 'card/b', 'job/k'].map((id) => t.bodies(id, 2)), [0, 1, 1, 1], 'no body crossed twice');
+    assert.deepEqual([...t.conns[1].subs].sort(), ['card/a', 'card/b', 'cards/all', 'job/j', 'job/k']);
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+  });
+
+  it('subscribes a row whose unsub, left open by a dead connection, released it again on the next one after the hub pushed it there', async () => {
+    const w = lists_world([card('a'), job('j')], { cards: [card('a'), card('b')], jobs: [job('j')] });
+    // The first connection dies with both grace unsubs on the wire.
+    const t = list_tab(w, { push_grace_ms: 50, lost: (msg, conn) => conn === 1 && msg.type === 'unsub' });
+    const head = world.repeat(() => t.store.doc('cards', 'all').data);
+    await until(() => t.sent('unsub', 1).length === 2, 'the grace to release both rows');
+    await reconnect(w, t, () => w.router.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j'), card('b')].map(ref) }]));
+    assert.deepEqual([t.sent('sub', 2), t.sent('unsub', 2).sort()], [['cards/all'], ['card/a', 'job/j']],
+      'the list resumed, then each unsub again (rule 14)');
+    assert.deepEqual([...t.conns[1].subs].sort(), ['card/b', 'cards/all'], 'the hub pushed all three rows with the list, then released two');
+    const a = t.store.peek('card', 'a');
+    assert.deepEqual([a.data, a.live, a.cached], [{ n: 1 }, false, true], 'released, and it reads so');
+    const page = rows_reader(t, { states: true }); // inside the grace of the rows pushed on the new connection
+    await until(() => page.last() === 'a=1:normal,j=1:normal,b=1:normal' && t.link.open.size === 0, 'each row confirmed');
+    assert.deepEqual([...t.conns[1].subs].sort(), ['card/a', 'card/b', 'cards/all', 'job/j'], 'the hub feeds every row the reader holds');
+    w.router.commit([{ kind: 'card', key: 'a', patch: { n: 7 } }]);
+    w.nexus.commit([{ kind: 'job', key: 'j', patch: { n: 8 } }]);
+    await until(() => page.last() === 'a=7:normal,j=8:normal,b=1:normal', 'the rows\' later changes');
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+    head.dispose();
+  });
+
+  it('resumes a restored cache read before the welcome members first: a list that changed while away repeats no body', async () => {
+    const w = lists_world([card('a'), job('j')], { cards: [card('a'), card('b')], jobs: [job('j')] });
+    const cache = [
+      { kind: 'cards', key: 'all', owner: 'r1', version: { ver_base: 'A', ver_g: 30 }, data: {}, members: [card('a'), job('j')].map(ref) },
+      { ...card('a'), owner: 'r1', version: { ver_base: 'A', ver_g: 30 } },
+      { ...job('j'), owner: 'nexus', version: { ver_base: 'N', ver_g: 7 } },
+    ];
+    w.router.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j'), card('b')].map(ref) }]); // since the page's last visit
+    const t = list_tab(w);
+    t.link.restore(cache);
+    const page = rows_reader(t); // a returning page draws from its cache at once
+    assert.deepEqual([page.frames, t.sent('sub')], [['a=1?,j=1?'], []], 'drawn, and its subs wait for the welcome');
+    await until(() => page.last() === 'a=1,j=1,b=1' && t.link.open.size === 0, 'the changed list with its rows');
+    assert.deepEqual(t.sent('sub'), ['card/a', 'job/j', 'cards/all'], 'each member before its list, though the list was read first');
+    assert.deepEqual(['card/a', 'job/j', 'card/b', 'cards/all'].map((id) => t.bodies(id)), [0, 0, 1, 1], 'no body crossed for an unchanged member');
+    assert.equal(t.replayed({ cache }).violation, null);
+    page.dispose();
+  });
+
+  it('resumes a list that is a member after its own members and before the list that names it', async () => {
+    const queue = { kind: 'jobs', key: 'q', data: {}, members: [job('j')].map(ref) };
+    const w = lists_world([card('a'), queue], { cards: [card('a'), card('b')], jobs: [queue, job('j'), job('z')] });
+    const t = list_tab(w);
+    const cell = (doc) => (doc.kind === 'jobs' ? `q[${drawn(doc) ?? ''}]` : `${doc.key}=${doc.data?.n}`);
+    const drawn = (list) => list.combined()?.rows.map((r) => cell(r.doc)).join();
+    let frame;
+    const reader = world.repeat(() => { frame = drawn(t.store.doc('cards', 'all')); });
+    await until(() => frame === 'a=1,q[j=1]', 'the list with its nested list');
+    await reconnect(w, t, () => {
+      w.router.commit([{ kind: 'cards', key: 'all', members: [card('a'), queue, card('b')].map(ref) }]);
+      w.nexus.commit([{ kind: 'job', key: 'z', patch: { n: 2 } }]);
+    });
+    await until(() => frame === 'a=1,q[j=1],b=1', 'the changed list');
+    assert.deepEqual(t.sent('sub', 2), ['card/a', 'job/j', 'jobs/q', 'cards/all'], 'depth first: each list after all it names');
+    assert.deepEqual(['card/a', 'job/j', 'jobs/q', 'card/b', 'cards/all'].map((id) => t.bodies(id, 2)), [0, 0, 0, 1, 1],
+      'no body crossed for an unchanged member, the nested list included');
+    assert.equal(t.replayed().violation, null);
+    reader.dispose();
+  });
+
+  it('takes a member no source had when its owner makes it on a later connection, its list resumed unchanged there', async () => {
+    const w = lists_world([card('a'), job('j9')], { cards: [card('a')] });
+    const t = list_tab(w);
+    const page = rows_reader(t);
+    await until(() => page.last() === 'a=1,j9=missing', 'the missing row');
+    await reconnect(w, t, () => {});
+    await until(() => page.last() === 'a=1,j9=missing', 'the same rows, confirmed');
+    assert.deepEqual([t.sent('sub', 2), t.bodies('cards/all', 2)], [['card/a', 'job/j9', 'cards/all', 'job/j9'], 0],
+      'the list was resumed unchanged, and the row it names asked for once more: its first sub was refused before the list was subscribed');
+    assert.deepEqual([...t.conns[1].subs].sort(), ['card/a', 'cards/all'], 'so the hub sent this connection nothing that names the row');
+    w.nexus.commit([{ kind: 'job', key: 'j9', data: { n: 9 } }]);
+    await until(() => page.last() === 'a=1,j9=9', 'the row once its owner made it');
+    assert.deepEqual([t.sent('sub', 2).length, t.bodies('cards/all', 2)], [4, 0], 'pushed: the tab asked for nothing more, and no list crossed');
+    w.nexus.commit([{ kind: 'job', key: 'j9', patch: { n: 10 } }]);
+    await until(() => page.last() === 'a=1,j9=10', 'and its later changes');
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+  });
+
+  it('takes a member no source had when its owner makes it, after the row\'s reader left with its sub unanswered and came back', async () => {
+    const w = lists_world([card('a'), job('j9')], { cards: [card('a')] });
+    const hub = w.hub();
+    hub.auto = false; // the hub answers only when flushed, so the row's sub stays unanswered while the reader leaves
+    const answered = async () => { await sleep(5); await hub.flush(); await sleep(5); };
+    const t = list_tab(w);
+    const head = world.repeat(() => t.store.doc('cards', 'all').data); // keeps the list subscribed throughout
+    await answered();
+    let page = rows_reader(t);
+    await sleep(5);
+    assert.deepEqual([t.sent('sub'), hub.queue.length], [['cards/all', 'job/j9'], 1], 'the row\'s own sub is on its way');
+    page.dispose();
+    await sleep(5);
+    assert.deepEqual(t.sent('unsub').sort(), ['card/a', 'job/j9'], 'the reader left: the row is released while its sub is unanswered');
+    await answered();
+    assert.deepEqual([...t.conns[0].subs], ['cards/all']);
+    page = rows_reader(t);
+    await answered();
+    assert.equal(page.last(), 'a=1,j9=missing');
+    assert.deepEqual(t.sent('sub'), ['cards/all', 'job/j9', 'card/a', 'job/j9'], 'the reader back: it asked for the row again');
+    w.nexus.commit([{ kind: 'job', key: 'j9', data: { n: 9 } }]);
+    await answered();
+    assert.equal(page.last(), 'a=1,j9=9', 'the row once its owner made it');
+    w.nexus.commit([{ kind: 'job', key: 'j9', patch: { n: 10 } }]);
+    await answered();
+    assert.deepEqual([page.last(), t.sent('sub').length], ['a=1,j9=10', 4], 'and its later changes, for no further sub');
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+    head.dispose();
+  });
+
+  it('draws a member that went gone again when its owner makes it again, the list still naming it and not changing', async () => {
+    const w = lists_world([card('a'), job('j')], { cards: [card('a')], jobs: [job('j')] });
+    const t = list_tab(w);
+    const page = rows_reader(t);
+    await until(() => page.last() === 'a=1,j=1', 'both rows');
+    w.nexus.commit([{ kind: 'job', key: 'j', gone: true }]);
+    await until(() => page.last() === 'a=1,j=deleted', 'the removed row, still listed');
+    await sleep(10);
+    assert.deepEqual([...t.conns[0].subs].sort(), ['card/a', 'cards/all'], 'gone ended the row\'s subscription');
+    w.nexus.commit([{ kind: 'job', key: 'j', data: { n: 5 } }]);
+    await until(() => page.last() === 'a=1,j=5', 'the row made again');
+    const j = t.store.peek('job', 'j');
+    assert.deepEqual([j.gone, j.live, j.state], [false, true, 'normal']);
+    w.nexus.commit([{ kind: 'job', key: 'j', patch: { n: 6 } }]);
+    await until(() => page.last() === 'a=1,j=6', 'and its later changes');
+    assert.deepEqual([t.sent('sub'), t.bodies('cards/all')], [['cards/all'], 1], 'the tab asked for nothing and the list crossed once');
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+  });
+
+  it('asks again for a held row that read missing or deleted and was made while its list was released, once the list is back unchanged', async () => {
+    const w = lists_world([card('a'), job('j9'), job('k')], { cards: [card('a')], jobs: [job('k', 2)] });
+    const t = list_tab(w);
+    const detail = world.repeat(() => [t.store.doc('job', 'j9').data, t.store.doc('job', 'k').data]); // holds both rows past the list's reader
+    let page = rows_reader(t);
+    await until(() => page.last() === 'a=1,j9=missing,k=2', 'the rows, one missing');
+    page.dispose();
+    await until(() => t.sent('unsub').includes('cards/all') && t.link.open.size === 0, 'the list released');
+    w.nexus.commit([{ kind: 'job', key: 'k', gone: true }]);
+    await until(() => t.store.peek('job', 'k').gone, 'the other held row gone');
+    w.nexus.commit([{ kind: 'job', key: 'j9', data: { n: 9 } }, { kind: 'job', key: 'k', data: { n: 3 } }]);
+    await sleep(10);
+    assert.deepEqual([...t.conns[0].subs, t.bodies('job/j9')], [0], 'nothing the connection subscribes names them, so the hub sent neither');
+    const before = t.sent('sub').length;
+    page = rows_reader(t);
+    await until(() => page.last() === 'a=1,j9=9,k=3', 'both rows, made while nothing subscribed named them');
+    assert.deepEqual([t.bodies('cards/all'), t.sent('sub').slice(before).sort()], [1, ['card/a', 'cards/all', 'job/j9', 'job/k']],
+      'the list came back unchanged, and each such row was asked for once');
+    assert.deepEqual([...t.conns[0].subs].sort(), ['card/a', 'cards/all', 'job/j9', 'job/k']);
+    w.nexus.commit([{ kind: 'job', key: 'j9', patch: { n: 10 } }]);
+    await until(() => page.last() === 'a=1,j9=10,k=3', 'and a later change');
+    assert.equal(t.replayed().violation, null);
+    detail.dispose();
+    page.dispose();
+  });
+
+  it('keeps a held row deleted when it is asked for again and its source still has none: after its list comes back unchanged, and on a new connection', async () => {
+    const w = lists_world([card('a'), job('j9')], { cards: [card('a')], jobs: [job('j9', 5)] });
+    const t = list_tab(w);
+    const j9 = t.store.doc('job', 'j9');
+    const detail = world.repeat(() => j9.data); // holds the row past the list's reader
+    let page = rows_reader(t);
+    await until(() => page.last() === 'a=1,j9=5', 'both rows');
+    w.nexus.commit([{ kind: 'job', key: 'j9', gone: true }]);
+    await until(() => page.last() === 'a=1,j9=deleted', 'the removed row');
+    page.dispose();
+    await until(() => t.sent('unsub').includes('cards/all') && t.link.open.size === 0, 'the list released');
+    const before = t.sent('sub').length;
+    page = rows_reader(t);
+    await until(() => t.sent('sub').slice(before).includes('job/j9') && t.link.open.size === 0, 'the row asked for again, and answered');
+    assert.deepEqual([page.last(), j9.state, j9.error, j9.doc_old], ['a=1,j9=deleted', 'deleted', null, { n: 5 }],
+      'its source has none, as gone said: the row stays deleted');
+    await reconnect(w, t, () => {});
+    assert.deepEqual([t.sent('sub', 2).includes('job/j9'), page.last(), j9.state, j9.error], [true, 'a=1,j9=deleted', 'deleted', null],
+      'and on a new connection');
+    w.nexus.commit([{ kind: 'job', key: 'j9', data: { n: 6 } }]);
+    await until(() => page.last() === 'a=1,j9=6', 'the row once its owner makes it again');
+    assert.equal(t.replayed().violation, null);
+    detail.dispose();
+    page.dispose();
+  });
+
+  it('is not sent a doc its list stopped naming before its owner made it, and is not subscribed to it', async () => {
+    const w = lists_world([card('a'), job('j9')], { cards: [card('a')] });
+    const t = list_tab(w);
+    const page = rows_reader(t);
+    await until(() => page.last() === 'a=1,j9=missing', 'the missing row');
+    w.router.commit([{ kind: 'cards', key: 'all', members: [card('a')].map(ref) }]);
+    await until(() => page.last() === 'a=1', 'the list without the row');
+    await sleep(10); // the row's hold is released
+    w.nexus.commit([{ kind: 'job', key: 'j9', data: { n: 9 } }]);
+    await sleep(30);
+    assert.deepEqual([t.bodies('job/j9'), [...t.conns[0].subs].sort(), t.sent('unsub')], [0, ['card/a', 'cards/all'], []],
+      'nothing the tab subscribes names it: not sent, not subscribed, nothing to release');
+    assert.equal(t.store.peek('job', 'j9').data, undefined);
+    w.router.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j9')].map(ref) }]);
+    await until(() => page.last() === 'a=1,j9=9', 'the row once the list names it again');
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+  });
+});
+
+describe('resumes through Store, Link and Hub', () => {
+  it('resumes the held referent of a pushed relation before the doc that names it: a doc that changed while away repeats no body', async () => {
+    const w = lists_world([], { cards: [{ kind: 'card', key: 'b', data: { n: 1, job: 'j' } }], jobs: [job('j'), job('z')] });
+    const t = list_tab(w);
+    let seen;
+    const reader = detached(() => { const b = t.store.doc('card', 'b'); seen = `${b.data?.n},${b.job?.data.n}`; });
+    await until(() => seen === '1,1' && t.link.open.size === 0, 'the card and the job it names');
+    assert.deepEqual([t.sent('sub'), t.bodies('job/j')], [['card/b'], 1], 'the hub pushed the job with the card');
+    await reconnect(w, t, () => {
+      w.router.commit([{ kind: 'card', key: 'b', patch: { n: 2 } }]);
+      w.nexus.commit([{ kind: 'job', key: 'z', patch: { n: 2 } }]); // the job's owner moved on; the job did not change
+    });
+    await until(() => seen === '2,1', 'the changed card');
+    assert.deepEqual(t.sent('sub', 2), ['job/j', 'card/b'], 'the referent first, though the card was held first');
+    assert.deepEqual([t.bodies('job/j', 2), t.bodies('card/b', 2)], [0, 1], 'the job was resumed unchanged, so the card\'s answer pushed nothing');
+    assert.deepEqual([...t.conns[1].subs].sort(), ['card/b', 'job/j']);
+    assert.equal(t.replayed().violation, null);
+    reader.dispose();
+  });
+
+  it('subscribes a row held again behind its unsent unsub before its list is resumed: a row and a list that changed while away repeat no body', async () => {
+    const w = lists_world([job('j')], { jobs: [job('j')] });
+    // The first connection dies with the row's unsub on the wire.
+    const t = list_tab(w, { lost: (msg, conn) => conn === 1 && msg.type === 'unsub' });
+    const head = world.repeat(() => t.store.doc('cards', 'all').data);
+    let seen;
+    const row = () => detached(() => { seen = t.store.doc('job', 'j').data?.n; });
+    let reader = row();
+    await until(() => seen === 1 && t.link.open.size === 0, 'the list and its row');
+    reader.dispose();
+    await until(() => t.sent('unsub', 1).length === 1, 'the row\'s unsub');
+    for (const c of [...w.hub().conns]) w.hub().close(c, { code: 1006 });
+    await Promise.resolve();
+    assert.equal(t.link.current, null, 'the link saw the close, and the next connection waits for its timer');
+    w.nexus.commit([{ kind: 'job', key: 'j', patch: { n: 2 } }]);
+    w.router.commit([{ kind: 'cards', key: 'all', patch: { title: 'x' } }]);
+    reader = row(); // held again before the next welcome
+    await until(() => seen === 2 && t.link.open.size === 0, 'the changed row');
+    assert.deepEqual(t.steps.filter((x) => x.from === 'client' && x.conn === 2).map((x) => `${x.msg.type} ${x.msg.kind}/${x.msg.key}`),
+      ['unsub job/j', 'sub job/j', 'sub cards/all'], 'the unsub sent again (rule 14) with the sub that waited behind it, then the list');
+    assert.deepEqual([t.bodies('job/j', 2), t.bodies('cards/all', 2)], [1, 1], 'the list\'s answer pushed nothing: the row was subscribed');
+    assert.deepEqual([...t.conns[1].subs].sort(), ['cards/all', 'job/j']);
+    assert.equal(t.replayed().violation, null);
+    reader.dispose();
+    head.dispose();
+  });
+
+  it('resumes on the new hub a doc whose sub the stopping hub answered after the new connection was welcomed', async () => {
+    const w = lists_world([], { cards: [card('a'), card('b')] });
+    const t = list_tab(w);
+    let a;
+    let b;
+    const first = detached(() => { a = t.store.doc('card', 'a').data?.n; });
+    await until(() => a === 1 && t.link.open.size === 0, 'the first doc');
+    const old = w.hub();
+    old.auto = false; // the stopping hub answers when flushed: after the welcome of the new connection
+    const second = detached(() => { b = t.store.doc('card', 'b').data?.n; });
+    await until(() => old.queue.length === 1, 'the second doc\'s sub at the hub');
+    w.swap('H2');
+    const stopped = old.stop({ timeout: 2000 });
+    await until(() => t.link.conns.length === 2 && t.link.current.welcomed && t.link.open.size === 1, 'the new connection welcomed, its resume answered');
+    assert.deepEqual(t.sent('sub', 2), ['card/a'], 'the welcome resumed what was subscribed; the other sub is open on the old connection');
+    await old.flush();
+    assert.deepEqual(await stopped, { forced: [] });
+    old.detach();
+    await until(() => t.link.conns.length === 1 && t.link.open.size === 0, 'the old connection closed, and what it left answered');
+    assert.deepEqual([b, t.sent('sub', 2), [...t.conns[1].subs].sort(), t.link.resync], [1, ['card/a', 'card/b'], ['card/a', 'card/b'], []],
+      'answered on the old connection, then resumed on the new one when the old closed');
+    w.router.commit([{ kind: 'card', key: 'a', patch: { n: 2 } }, { kind: 'card', key: 'b', patch: { n: 2 } }]);
+    await until(() => a === 2 && b === 2, 'the later change of both');
+    assert.deepEqual([t.bodies('card/b'), t.link.resent], [1, []], 'its data crossed once, and no request was sent again');
+    assert.equal(t.replayed().violation, null);
+    first.dispose();
+    second.dispose();
   });
 });
 

@@ -1,0 +1,211 @@
+{
+  "name": "17-member-created-later",
+  "about": "A list names a member no source has: the tab's own sub for it is answered nosub not_found, and when its owner creates it the hub pushes it, which ends the error.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "boards",
+        "key": "all"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "data": {},
+            "members": [
+              {
+                "kind": "board",
+                "key": "b1"
+              },
+              {
+                "kind": "job",
+                "key": "j9"
+              }
+            ]
+          },
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            },
+            "pushed": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "job",
+        "key": "j9"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "nosub",
+        "id": 2,
+        "error": {
+          "class": "not_found",
+          "why": "no job j9"
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j9",
+            "data": {
+              "state": "queued"
+            },
+            "pushed": true
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+      "boards/all": {
+        "members": [
+          {
+            "kind": "board",
+            "key": "b1"
+          },
+          {
+            "kind": "job",
+            "key": "j9"
+          }
+        ]
+      },
+      "board/b1": {
+        "data": {
+          "name": "Main"
+        }
+      },
+      "job/j9": {
+        "data": {
+          "state": "queued"
+        },
+        "owner": "nexus",
+        "version": {
+          "ver_base": "nx-a",
+          "ver_g": 4
+        },
+        "error": null
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "kinds": [
+          "boards",
+          "board"
+        ],
+        "docs": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "data": {},
+            "members": [
+              {
+                "kind": "board",
+                "key": "b1"
+              },
+              {
+                "kind": "job",
+                "key": "j9"
+              }
+            ]
+          },
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            }
+          }
+        ]
+      },
+      {
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 3,
+        "kinds": [
+          "job"
+        ],
+        "docs": []
+      }
+    ],
+    "events": {
+      "7": [
+        {
+          "op": "commit",
+          "owner": "nexus",
+          "changes": [
+            {
+              "kind": "job",
+              "key": "j9",
+              "data": {
+                "state": "queued"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

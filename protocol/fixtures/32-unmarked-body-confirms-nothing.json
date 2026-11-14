@@ -1,0 +1,129 @@
+{
+  "name": "32-unmarked-body-confirms-nothing",
+  "about": "A cached doc arrives again at exactly the version held while its resume is open, without the pushed mark: rule 2 drops the body and it confirms nothing, so the doc stays cached until its own resume is answered.",
+  "start": {
+    "cache": [
+      {
+        "kind": "job",
+        "key": "j1",
+        "owner": "nexus",
+        "version": {
+          "ver_base": "nx-a",
+          "ver_g": 3
+        },
+        "data": {
+          "state": "queued"
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "job",
+        "key": "j1",
+        "version": {
+          "ver_base": "nx-a",
+          "ver_g": 3
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 3,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "open": [
+      1
+    ],
+    "docs": {
+      "job/j1": {
+        "cached": true,
+        "data": {
+          "state": "queued"
+        },
+        "version": {
+          "ver_base": "nx-a",
+          "ver_g": 3
+        }
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 3,
+        "kinds": [
+          "job"
+        ],
+        "docs": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued"
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "3": [
+        {
+          "op": "inject",
+          "conn": 1,
+          "tx": {
+            "type": "tx",
+            "owner": "nexus",
+            "ver_base": "nx-a",
+            "ver_g": 3,
+            "changes": [
+              {
+                "kind": "job",
+                "key": "j1",
+                "data": {
+                  "state": "queued"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

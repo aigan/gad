@@ -1,0 +1,217 @@
+{
+  "name": "16-member-other-owner-added",
+  "about": "A member another owner holds is added later, and here the list's tx arrives first, as rule 1 allows: the row is loading until its owner's tx, and the pushed member then takes its own patches.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "boards",
+        "key": "all"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "data": {},
+            "members": []
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 8,
+        "changes": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "members": [
+              {
+                "kind": "job",
+                "key": "j1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 3,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued"
+            },
+            "pushed": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "patch": {
+              "state": "running"
+            },
+            "base": 3
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+      "boards/all": {
+        "members": [
+          {
+            "kind": "job",
+            "key": "j1"
+          }
+        ],
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 8
+        }
+      },
+      "job/j1": {
+        "data": {
+          "state": "running"
+        },
+        "owner": "nexus",
+        "version": {
+          "ver_base": "nx-a",
+          "ver_g": 4
+        }
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "kinds": [
+          "boards"
+        ],
+        "docs": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "data": {},
+            "members": []
+          }
+        ]
+      },
+      {
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 3,
+        "kinds": [
+          "job"
+        ],
+        "docs": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued"
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "5": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "boards",
+              "key": "all",
+              "members": [
+                {
+                  "kind": "job",
+                  "key": "j1"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "7": [
+        {
+          "op": "commit",
+          "owner": "nexus",
+          "changes": [
+            {
+              "kind": "job",
+              "key": "j1",
+              "patch": {
+                "state": "running"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

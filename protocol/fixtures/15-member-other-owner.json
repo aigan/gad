@@ -1,0 +1,172 @@
+{
+  "name": "15-member-other-owner",
+  "about": "A list names members another owner holds: the hub pushes the one that owner has in its own tx, before the list's, and the one no source has is a loading row, never a violation.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "boards",
+        "key": "all"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 3,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued"
+            },
+            "pushed": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "data": {},
+            "members": [
+              {
+                "kind": "job",
+                "key": "j1"
+              },
+              {
+                "kind": "job",
+                "key": "j2"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+      "boards/all": {
+        "members": [
+          {
+            "kind": "job",
+            "key": "j1"
+          },
+          {
+            "kind": "job",
+            "key": "j2"
+          }
+        ],
+        "owner": "router:r1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      },
+      "job/j1": {
+        "data": {
+          "state": "queued"
+        },
+        "owner": "nexus",
+        "version": {
+          "ver_base": "nx-a",
+          "ver_g": 3
+        },
+        "cached": false
+      },
+      "job/j2": {
+        "data": null,
+        "version": null,
+        "error": null,
+        "gone": false
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "kinds": [
+          "boards"
+        ],
+        "docs": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "data": {},
+            "members": [
+              {
+                "kind": "job",
+                "key": "j1"
+              },
+              {
+                "kind": "job",
+                "key": "j2"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 3,
+        "kinds": [
+          "job"
+        ],
+        "docs": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

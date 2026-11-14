@@ -18,6 +18,81 @@ class Fixtures(unittest.TestCase):
                 self.assertEqual(replay.compare(f['expect'], replay.replay(f)), [])
 
 
+# test/link.test.mjs replays every accepted fixture through the link, whose `resync` leaves out a
+# doc restored from the cache and a pushed doc no hold wants, so these fixtures' `expect` cannot
+# list it. Both replayers do: test/protocol.test.mjs holds the same table.
+RESYNC = {
+    '30-list-answer-confirms-no-member': ['job/j1'],
+    '31-older-push-confirms-nothing': ['job/j1'],
+    '32-unmarked-body-confirms-nothing': ['job/j1'],
+    '33-push-on-draining-connection': ['board/b2'],
+}
+
+
+class Resync(unittest.TestCase):
+    def test_docs_still_to_resume(self):
+        fixtures = {f['name']: f for f in replay.load_fixtures()}
+        for name, want in RESYNC.items():
+            with self.subTest(name):
+                self.assertEqual(replay.replay(fixtures[name])['resync'], want)
+
+
+# A drain during which both connections subscribe one doc, each on its own hub. The one driver of
+# test/hub.test.mjs runs what every hub has received together, so the old connection is closed before
+# the new one is answered and no fixture's `hub` section produces these: test/protocol.test.mjs holds
+# the same two conversations.
+B1 = {'kind': 'board', 'key': 'b1'}
+
+
+def at(ver_g):
+    return {'ver_base': 'r1-a', 'ver_g': ver_g}
+
+
+def server(conn, msg):
+    return {'from': 'server', 'conn': conn, 'msg': msg}
+
+
+def client(conn, msg):
+    return {'from': 'client', 'conn': conn, 'msg': msg}
+
+
+def tx(conn, ver_g, body):
+    return server(conn, {'type': 'tx', 'owner': 'router:r1', 'ver_base': 'r1-a', 'ver_g': ver_g, 'changes': [{**B1, **body}]})
+
+
+def welcome(conn):
+    return server(conn, {'type': 'welcome', 'ver_base': f'hub-{conn}', 'build': 'b1', 'actor': 'user:ann'})
+
+
+# Connection 1 subscribes board/b1 and keeps an action open when its hub says offline; connection 2 sends the resume, id 3.
+DRAIN = [
+    {'event': 'connect'}, welcome(1), client(1, {'type': 'sub', 'id': 1, **B1}), tx(1, 4, {'data': {'cols': 3}}),
+    server(1, {'type': 'ready', 'id': 1, 'version': at(4)}),
+    client(1, {'type': 'method', 'id': 2, 'req': 't1.1', 'name': 'set', 'kind': 'board', 'key': 'b2', 'params': {'cols': 1}, 'version': None}),
+    server(1, {'type': 'ack', 'id': 2}), server(1, {'type': 'offline'}),
+    {'event': 'connect'}, welcome(2), client(2, {'type': 'sub', 'id': 3, **B1, 'version': at(4)}),
+]
+PATCH = {'patch': {'cols': 5}, 'base': 4}
+
+
+class GoneOnTwoConnections(unittest.TestCase):
+    """A doc patched and then removed while two connections subscribe it."""
+
+    def test_not_resumed_when_the_new_connection_closes_before_its_own_gone(self):
+        got = replay.replay({'steps': DRAIN + [
+            server(2, {'type': 'ready', 'id': 3, 'version': at(4), 'unchanged': True}),
+            tx(1, 5, PATCH), tx(1, 6, {'gone': True}), tx(2, 5, PATCH), {'event': 'close', 'conn': 2}]})
+        want = {'resync': [], 'docs': {'board/b1': {'gone': True, 'cached': False, 'version': at(6)}}}
+        self.assertEqual(replay.compare(want, got), [])
+
+    def test_resume_answered_by_what_its_own_connection_sent(self):
+        got = replay.replay({'steps': DRAIN + [
+            tx(1, 5, PATCH), tx(1, 6, {'gone': True}),
+            tx(2, 5, {'data': {'cols': 5}}), server(2, {'type': 'ready', 'id': 3, 'version': at(5)}), tx(2, 6, {'gone': True})]})
+        want = {'open': [2], 'resync': [], 'docs': {'board/b1': {'gone': True, 'cached': False, 'data': {'cols': 5}, 'version': at(6)}}}
+        self.assertEqual(replay.compare(want, got), [])
+
+
 class MergePatch(unittest.TestCase):
     def test_rfc7396(self):
         keep = {'deep': [1]}

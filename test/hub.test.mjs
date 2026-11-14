@@ -2,7 +2,8 @@
 // produce is replayed against it from its `hub` section (protocol/wire.md,
 // *Replaying a fixture against a hub*), and its source-side contracts are
 // tested directly: actions, collections and pushed relations, presence and
-// flux, restarts, transport faults, request accounting and the drain.
+// flux, restarts, transport faults, request accounting and the drain. The
+// member tests replay what the hub itself said through the reference replayer.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { compare, load_fixtures, replay } from '../protocol/replay.mjs';
@@ -96,6 +97,38 @@ function setup({ docs = [], actions, authorize, relations, kinds = [] } = {}) {
 }
 
 const board = (key, data) => ({ kind: 'board', key, data });
+const job = (key, data) => ({ kind: 'job', key, data });
+const ref = (kind, key) => ({ kind, key });
+
+/**
+ * A hub over `sources` with one connection for user:ann whose conversation is
+ * recorded as fixture steps. `ask` sends a request and returns what the hub
+ * sent since; `heard` returns what it sent by itself; `replayed(cache)` is the
+ * reference replayer's outcome for the conversation so far.
+ */
+function talk(sources, { relations } = {}) {
+  const hub = new Hub({ ver_base: 'H', sources, relations });
+  const conn = hub.connect({ actor: 'ann' });
+  const steps = [{ event: 'connect' }];
+  let id = 0;
+  const heard = () => { const out = conn.take(); for (const msg of out) steps.push({ from: 'server', msg }); return out; };
+  const ask = async (msg) => {
+    steps.push({ from: 'client', msg: { id: ++id, ...msg } });
+    conn.receive({ id, ...msg });
+    await hub.flush();
+    return heard().filter((m) => m.type !== 'ack');
+  };
+  heard();
+  return { hub, conn, ask, heard, replayed: (cache = []) => replay({ start: { cache }, steps }) };
+}
+
+// A router owning the list `boards/all` with `members`, and a nexus owning `jobs`.
+function two_owners(members, jobs, { router_g = 7, nexus_g = 3 } = {}) {
+  const list = { kind: 'boards', key: 'all', data: {}, members };
+  const router = new Source({ owner: 'r1', ver_base: 'A', ver_g: router_g, kinds: ['boards'], docs: [list] });
+  const nexus = new Source({ owner: 'nexus', ver_base: 'N', ver_g: nexus_g, kinds: ['job'], docs: jobs });
+  return { router, nexus };
+}
 
 describe('actions run in the source', () => {
   it('ack a method on receipt, before it runs', async () => {
@@ -250,33 +283,37 @@ describe('collections and pushed relations', () => {
     { kind: 'tag', key: 't', data: {} },
   ];
 
-  it('send a collection with its members and their pushed referents, never a push: false one', async () => {
-    const { ask } = setup({ docs, relations });
-    const [tx, ready] = await ask({ type: 'sub', kind: 'boards', key: 'all' });
-    assert.deepEqual(tx.changes.map((c) => [c.kind, c.key, c.pushed ?? false]),
-      [['boards', 'all', false], ['board', 'b1', false], ['user', 'ann', true]]);
-    assert.equal(ready.type, 'ready');
+  it('send a list with the members of its own owner in the same tx, each marked pushed, and their pushed referents', async () => {
+    const { conn, ask } = setup({ docs, relations });
+    const out = await ask({ type: 'sub', kind: 'boards', key: 'all' });
+    assert.deepEqual(out.map((m) => m.type), ['tx', 'ready'], 'one tx for one owner');
+    assert.deepEqual(out[0].changes.map((c) => [c.kind, c.key, c.pushed ?? false]),
+      [['boards', 'all', false], ['board', 'b1', true], ['user', 'ann', true]], 'never the push: false tag');
+    assert.deepEqual([...conn.subs].sort(), ['board/b1', 'boards/all', 'user/ann'], 'a member is subscribed as a pushed doc is');
   });
 
-  it('push the referents of a member added later in the same tx', async () => {
+  it('push a member added later, with its pushed referents, in the tx that lists it', async () => {
     const { source, conn, ask } = setup({ docs, relations });
     await ask({ type: 'sub', kind: 'boards', key: 'all' });
     source.commit([{ kind: 'boards', key: 'all', members: [{ kind: 'board', key: 'b1' }, { kind: 'board', key: 'b2' }] }]);
-    const [tx] = conn.take();
-    assert.deepEqual(tx.changes.map((c) => [c.kind, c.key, 'data' in c, c.pushed ?? false]),
-      [['boards', 'all', false, false], ['board', 'b2', true, false], ['user', 'bo', true, true]]);
+    const out = conn.take();
+    assert.equal(out.length, 1);
+    assert.deepEqual(out[0].changes.map((c) => [c.kind, c.key, 'data' in c, c.pushed ?? false]),
+      [['boards', 'all', false, false], ['board', 'b2', true, true], ['user', 'bo', true, true]]);
   });
 
-  it('push across owners in the referent owner\'s own tx, after the doc\'s', async () => {
+  it('push across owners in the referent owner\'s own tx, before the tx of the doc that names it', async () => {
     const users = new Source({ owner: 'nexus', ver_base: 'N', ver_g: 7, docs: [{ kind: 'user', key: 'ann', data: { n: 'Ann' } }] });
     const boards = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b1', { owner: 'ann' })] });
-    const hub = new Hub({ ver_base: 'H', sources: [boards, users], relations });
-    const conn = hub.connect({ actor: 'ann' });
-    conn.receive({ type: 'sub', id: 1, kind: 'board', key: 'b1' });
-    await hub.flush();
-    const out = conn.take().slice(1);
-    assert.deepEqual(out.map((m) => [m.type, m.owner]), [['tx', 'r1'], ['tx', 'nexus'], ['ready', undefined]]);
-    assert.deepEqual(out[1].changes, [{ kind: 'user', key: 'ann', data: { n: 'Ann' }, pushed: true }]);
+    const t = talk([boards, users], { relations });
+    const out = await t.ask({ type: 'sub', kind: 'board', key: 'b1' });
+    assert.deepEqual(out.map((m) => [m.type, m.owner]), [['tx', 'nexus'], ['tx', 'r1'], ['ready', undefined]]);
+    assert.deepEqual(out[0].changes, [{ kind: 'user', key: 'ann', data: { n: 'Ann' }, pushed: true }]);
+    boards.commit([{ kind: 'board', key: 'b1', patch: { owner: 'bo' } }]);
+    users.commit([{ kind: 'user', key: 'bo', data: { n: 'Bo' } }]);
+    assert.deepEqual(t.heard().map((m) => [m.owner, m.changes[0].key, m.changes[0].pushed ?? false]), [['r1', 'b1', false], ['nexus', 'bo', true]],
+      'a referent its owner makes after the doc named it is pushed then');
+    assert.equal(t.replayed().violation, null);
   });
 
   it('keep a pushed doc for the connection until the tab unsubscribes it', async () => {
@@ -290,6 +327,231 @@ describe('collections and pushed relations', () => {
     await ask({ type: 'unsub', kind: 'user', key: 'ann' });
     source.commit([{ kind: 'user', key: 'ann', patch: { n: 'Ann D' } }]);
     assert.deepEqual(conn.take(), []);
+  });
+
+  it('push a member of another owner in that owner\'s own tx, before the list\'s, at first subscription', async () => {
+    const { router, nexus } = two_owners([ref('job', 'j1')], [job('j1', { state: 'queued' })]);
+    const t = talk([router, nexus]);
+    const out = await t.ask({ type: 'sub', kind: 'boards', key: 'all' });
+    assert.deepEqual(out, [
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 3, changes: [{ kind: 'job', key: 'j1', data: { state: 'queued' }, pushed: true }] },
+      { type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 7, changes: [{ kind: 'boards', key: 'all', data: {}, members: [ref('job', 'j1')] }] },
+      { type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 7 } },
+    ]);
+    nexus.commit([{ kind: 'job', key: 'j1', patch: { state: 'running' } }]);
+    assert.deepEqual(t.heard()[0].changes, [{ kind: 'job', key: 'j1', patch: { state: 'running' }, base: 3 }],
+      'subscribed: its own changes follow');
+    const seen = t.replayed();
+    assert.equal(seen.violation, null, 'the hub\'s own conversation replays clean');
+    assert.deepEqual([seen.docs['job/j1'].owner, seen.docs['job/j1'].version, seen.docs['job/j1'].data],
+      ['nexus', { ver_base: 'N', ver_g: 4 }, { state: 'running' }], 'the member holds its own owner\'s version');
+    assert.deepEqual(seen.docs['boards/all'].version, { ver_base: 'A', ver_g: 7 });
+  });
+
+  it('push a member of another owner added later, before the tx that lists it', async () => {
+    const { router, nexus } = two_owners([ref('job', 'j1')], [job('j1', { state: 'queued' }), job('j2', { state: 'new' })]);
+    const t = talk([router, nexus]);
+    await t.ask({ type: 'sub', kind: 'boards', key: 'all' });
+    const members = [ref('job', 'j1'), ref('job', 'j2')];
+    router.commit([{ kind: 'boards', key: 'all', members }]);
+    assert.deepEqual(t.heard(), [
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 3, changes: [{ kind: 'job', key: 'j2', data: { state: 'new' }, pushed: true }] },
+      { type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 8, changes: [{ kind: 'boards', key: 'all', members }] },
+    ], 'only the member the connection does not subscribe yet');
+    nexus.commit([{ kind: 'job', key: 'j2', patch: { state: 'queued' } }]);
+    assert.equal(t.heard()[0].changes[0].base, 3);
+    const seen = t.replayed();
+    assert.equal(seen.violation, null, 'the hub\'s own conversation replays clean');
+    assert.deepEqual(seen.docs['job/j2'].data, { state: 'queued' });
+    assert.deepEqual(seen.resync, []);
+  });
+
+  it('push a listed member no source had once its owner makes it', async () => {
+    const { router, nexus } = two_owners([ref('job', 'j1'), ref('job', 'j9')], [job('j1', {})]);
+    const t = talk([router, nexus]);
+    const first = await t.ask({ type: 'sub', kind: 'boards', key: 'all' });
+    assert.deepEqual(first.flatMap((m) => m.changes ?? []).map((c) => c.key), ['j1', 'all'], 'nothing is sent for the missing member');
+    assert.equal(t.replayed().docs['job/j9'].data, null, 'which is a loading row, not a violation');
+    const not_found = { class: 'not_found', why: 'no job j9' };
+    assert.deepEqual(await t.ask({ type: 'sub', kind: 'job', key: 'j9' }), [{ type: 'nosub', id: 2, error: not_found }]);
+    nexus.commit([{ kind: 'job', key: 'j9', data: { state: 'late' } }]);
+    assert.deepEqual(t.heard(), [
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 4, changes: [{ kind: 'job', key: 'j9', data: { state: 'late' }, pushed: true }] },
+    ]);
+    nexus.commit([{ kind: 'job', key: 'j9', patch: { state: 'run' } }]);
+    assert.deepEqual(t.heard()[0].changes, [{ kind: 'job', key: 'j9', patch: { state: 'run' }, base: 4 }], 'and it stays subscribed');
+    const seen = t.replayed();
+    assert.equal(seen.violation, null);
+    assert.deepEqual([seen.docs['job/j9'].data, seen.docs['job/j9'].error], [{ state: 'run' }, null]);
+  });
+
+  it('send a pushed member its source removes as gone, and push it again if its owner makes it again', async () => {
+    const { router, nexus } = two_owners([ref('job', 'j1')], [job('j1', { n: 1 })]);
+    const t = talk([router, nexus]);
+    await t.ask({ type: 'sub', kind: 'boards', key: 'all' });
+    nexus.commit([{ kind: 'job', key: 'j1', gone: true, by: 'bo' }]);
+    assert.deepEqual(t.heard(), [
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 4, changes: [{ kind: 'job', key: 'j1', gone: true, by: 'bo' }] },
+    ]);
+    assert.deepEqual([...t.conn.subs], ['boards/all']);
+    const gone = t.replayed();
+    assert.deepEqual([gone.violation, gone.docs['job/j1'].gone, gone.docs['job/j1'].data], [null, true, { n: 1 }]);
+    router.commit([{ kind: 'boards', key: 'all', patch: { title: 'All' } }]);
+    assert.deepEqual(t.heard().map((m) => m.owner), ['r1'], 'a list change pushes nothing for the missing member');
+    nexus.commit([{ kind: 'job', key: 'j1', data: { n: 2 } }]);
+    assert.deepEqual(t.heard(), [
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 5, changes: [{ kind: 'job', key: 'j1', data: { n: 2 }, pushed: true }] },
+    ], 'the list names it still, so it is pushed again without the list changing');
+    nexus.commit([{ kind: 'job', key: 'j1', patch: { n: 3 } }]);
+    assert.deepEqual(t.heard()[0].changes, [{ kind: 'job', key: 'j1', patch: { n: 3 }, base: 5 }], 'and it is subscribed again');
+    const seen = t.replayed();
+    assert.deepEqual([seen.violation, seen.docs['job/j1'].gone, seen.docs['job/j1'].data], [null, false, { n: 3 }]);
+  });
+
+  it('push a missing member its owner makes on a connection that resumed the list unchanged and had its own sub of it refused', async () => {
+    const { router, nexus } = two_owners([ref('job', 'j9')], []);
+    const cache = [{ kind: 'boards', key: 'all', owner: 'r1', version: { ver_base: 'A', ver_g: 7 }, data: {} }];
+    const t = talk([router, nexus]);
+    assert.deepEqual(await t.ask({ type: 'sub', kind: 'job', key: 'j9' }), [{ type: 'nosub', id: 1, error: { class: 'not_found', why: 'no job j9' } }]);
+    const v = { ver_base: 'A', ver_g: 7 };
+    assert.deepEqual(await t.ask({ type: 'sub', kind: 'boards', key: 'all', version: v }), [{ type: 'ready', id: 2, version: v, unchanged: true }]);
+    nexus.commit([{ kind: 'job', key: 'j9', data: { state: 'late' } }]);
+    assert.deepEqual(t.heard(), [
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 4, changes: [{ kind: 'job', key: 'j9', data: { state: 'late' }, pushed: true }] },
+    ]);
+    assert.deepEqual([...t.conn.subs], ['boards/all', 'job/j9']);
+    const seen = t.replayed(cache);
+    assert.deepEqual([seen.violation, seen.docs['job/j9'].data], [null, { state: 'late' }]);
+  });
+
+  it('push no missing member the tab released when its owner makes it, and push it once the tab asked for it again', async () => {
+    const { router, nexus } = two_owners([ref('job', 'j9')], []);
+    const t = talk([router, nexus]);
+    await t.ask({ type: 'sub', kind: 'boards', key: 'all' });
+    assert.equal((await t.ask({ type: 'sub', kind: 'job', key: 'j9' }))[0].type, 'nosub');
+    assert.deepEqual(await t.ask({ type: 'unsub', kind: 'job', key: 'j9' }), [{ type: 'ready', id: 3 }]);
+    nexus.commit([{ kind: 'job', key: 'j9', data: { n: 1 } }]);
+    assert.deepEqual([t.heard(), [...t.conn.subs]], [[], ['boards/all']], 'released: neither pushed nor subscribed');
+    nexus.commit([{ kind: 'job', key: 'j9', gone: true }]);
+    assert.equal((await t.ask({ type: 'sub', kind: 'job', key: 'j9' }))[0].type, 'nosub', 'the tab asks again while no source has it');
+    nexus.commit([{ kind: 'job', key: 'j9', data: { n: 2 } }]);
+    assert.deepEqual(t.heard(), [
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 6, changes: [{ kind: 'job', key: 'j9', data: { n: 2 }, pushed: true }] },
+    ]);
+    assert.equal(t.replayed().violation, null);
+  });
+
+  it('push no created doc once the list dropped it', async () => {
+    const { router, nexus } = two_owners([ref('job', 'j1'), ref('job', 'j9')], [job('j1', {})]);
+    const t = talk([router, nexus]);
+    await t.ask({ type: 'sub', kind: 'boards', key: 'all' });
+    router.commit([{ kind: 'boards', key: 'all', members: [ref('job', 'j1')] }]);
+    assert.deepEqual(t.heard().map((m) => m.owner), ['r1']);
+    nexus.commit([{ kind: 'job', key: 'j9', data: { secret: 1 } }]);
+    assert.deepEqual([t.heard(), [...t.conn.subs]], [[], ['boards/all', 'job/j1']], 'neither pushed nor subscribed');
+    assert.equal(t.replayed().violation, null);
+  });
+
+  it('push no created doc once the tab unsubscribed the list that named it', async () => {
+    const { router, nexus } = two_owners([ref('job', 'j1'), ref('job', 'j9')], [job('j1', {})]);
+    const t = talk([router, nexus]);
+    await t.ask({ type: 'sub', kind: 'boards', key: 'all' });
+    await t.ask({ type: 'unsub', kind: 'boards', key: 'all' });
+    nexus.commit([{ kind: 'job', key: 'j9', data: { secret: 1 } }]);
+    assert.deepEqual([t.heard(), [...t.conn.subs]], [[], ['job/j1']], 'neither pushed nor subscribed');
+    assert.equal(t.replayed().violation, null);
+  });
+
+  it('push no created doc once the relation field stopped naming it, and push the one it names now', async () => {
+    const users = new Source({ owner: 'nexus', ver_base: 'N', ver_g: 7, kinds: ['user'] });
+    const boards = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b1', { owner: 'cy' })] });
+    const t = talk([boards, users], { relations });
+    assert.deepEqual((await t.ask({ type: 'sub', kind: 'board', key: 'b1' })).map((m) => m.owner ?? m.type), ['r1', 'ready']);
+    boards.commit([{ kind: 'board', key: 'b1', patch: { owner: 'di' } }]);
+    assert.deepEqual(t.heard().map((m) => m.owner), ['r1']);
+    users.commit([{ kind: 'user', key: 'cy', data: { n: 'Cy' } }]);
+    assert.deepEqual([t.heard(), [...t.conn.subs]], [[], ['board/b1']], 'neither pushed nor subscribed');
+    users.commit([{ kind: 'user', key: 'di', data: { n: 'Di' } }]);
+    assert.deepEqual(t.heard(), [
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 9, changes: [{ kind: 'user', key: 'di', data: { n: 'Di' }, pushed: true }] },
+    ]);
+    assert.equal(t.replayed().violation, null);
+  });
+
+  it('push whole a named doc the connection was never sent when it changes: its list resumed unchanged and the tab did not ask for it', async () => {
+    const { router, nexus } = two_owners([ref('job', 'j1')], [job('j1', { n: 1 })]);
+    const cache = [
+      { kind: 'boards', key: 'all', owner: 'r1', version: { ver_base: 'A', ver_g: 7 }, data: {} },
+      { kind: 'job', key: 'j1', owner: 'nexus', version: { ver_base: 'N', ver_g: 3 }, data: { n: 1 } },
+    ];
+    const t = talk([router, nexus]);
+    assert.equal((await t.ask({ type: 'sub', kind: 'boards', key: 'all', version: { ver_base: 'A', ver_g: 7 } }))[0].unchanged, true);
+    assert.deepEqual([...t.conn.subs], ['boards/all'], 'the resume subscribed no member');
+    nexus.commit([{ kind: 'job', key: 'j1', patch: { n: 2 } }]);
+    assert.deepEqual(t.heard(), [
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 4, changes: [{ kind: 'job', key: 'j1', data: { n: 2 }, pushed: true }] },
+    ], 'the doc, not the patch the connection has no base for');
+    nexus.commit([{ kind: 'job', key: 'j1', patch: { n: 3 } }]);
+    assert.deepEqual(t.heard()[0].changes, [{ kind: 'job', key: 'j1', patch: { n: 3 }, base: 4 }], 'subscribed from then on');
+    await t.ask({ type: 'unsub', kind: 'job', key: 'j1' });
+    nexus.commit([{ kind: 'job', key: 'j1', patch: { n: 4 } }]);
+    assert.deepEqual(t.heard(), [], 'and not pushed back once the tab released it');
+    const seen = t.replayed(cache);
+    assert.deepEqual([seen.violation, seen.docs['job/j1'].data, seen.docs['job/j1'].cached], [null, { n: 3 }, false]);
+  });
+
+  it('push through three owners with each pushed doc before the doc that names it', async () => {
+    const list = { kind: 'cards', key: 'all', data: {}, members: [ref('card', 'c1')] };
+    const lists = new Source({ owner: 'a', ver_base: 'A', ver_g: 3, docs: [list] });
+    const cards = new Source({ owner: 'b', ver_base: 'B', ver_g: 40, docs: [{ kind: 'card', key: 'c1', data: { owner: 'u' } }] });
+    const users = new Source({ owner: 'c', ver_base: 'C', ver_g: 7, docs: [{ kind: 'user', key: 'u', data: { n: 'U' } }] });
+    const t = talk([lists, cards, users], { relations: { card: { owner: { kind: 'user' } } } });
+    const out = await t.ask({ type: 'sub', kind: 'cards', key: 'all' });
+    assert.deepEqual(out.map((m) => [m.owner, m.changes?.map((c) => `${c.key}${c.pushed ? '+' : ''}`)]),
+      [['c', ['u+']], ['b', ['c1+']], ['a', ['all']], [undefined, undefined]]);
+    assert.equal(t.replayed().violation, null);
+  });
+
+  it('keep the actor on a member an action makes and lists in one tx', async () => {
+    const actions = { boards: { add({ name }, tx) {
+      const made = tx.create('board', { name });
+      tx.members(this, [...this.members, made]);
+      return made.key;
+    } } };
+    const { ask } = setup({ docs: [{ kind: 'boards', key: 'all', data: {}, members: [] }], actions });
+    await ask({ type: 'sub', kind: 'boards', key: 'all' });
+    const [tx, result] = await ask({ type: 'method', name: 'add', kind: 'boards', key: 'all', params: { name: 'New' }, version: null });
+    assert.deepEqual(tx.changes, [
+      { kind: 'boards', key: 'all', members: [ref('board', 'board-1')], by: 'ann' },
+      { kind: 'board', key: 'board-1', data: { name: 'New' }, pushed: true, by: 'ann' },
+    ]);
+    assert.equal(result.result, 'board-1');
+  });
+
+  it('keep a member the list drops until the tab unsubscribes it, and never push a doc the tab released', async () => {
+    const list = (...keys) => ({ kind: 'boards', key: 'all', members: keys.map((k) => ref('board', k)) });
+    const { source, conn, ask } = setup({ docs: [{ ...list('b1', 'b2'), data: {} }, board('b1', { n: 1 }), board('b2', { n: 1 })] });
+    const keys = () => conn.take().map((m) => m.changes.map((c) => `${c.key}${c.pushed ? '+' : ''}`));
+    await ask({ type: 'sub', kind: 'boards', key: 'all' });
+    source.commit([list('b2')]);
+    source.commit([{ kind: 'board', key: 'b1', patch: { n: 2 } }]);
+    assert.deepEqual(keys(), [['all'], ['b1']], 'dropped from the list, still subscribed');
+    await ask({ type: 'unsub', kind: 'board', key: 'b1' });
+    source.commit([{ kind: 'board', key: 'b1', patch: { n: 3 } }]);
+    assert.deepEqual(keys(), [], 'nothing after its unsub');
+    source.commit([list('b1', 'b2')]);
+    source.commit([list('b2', 'b1')]);
+    assert.deepEqual(keys(), [['all'], ['all']], 'a list that names it again, or reorders, does not push it back');
+    source.restart('B');
+    assert.deepEqual(keys(), [['all', 'b2']], 'nor does its owner starting again');
+    const [tx] = await ask({ type: 'sub', kind: 'board', key: 'b1' });
+    assert.deepEqual(tx.changes, [{ kind: 'board', key: 'b1', data: { n: 3 } }], 'the tab asks for it again itself');
+    await ask({ type: 'unsub', kind: 'boards', key: 'all' });
+    await ask({ type: 'unsub', kind: 'board', key: 'b1' });
+    await ask({ type: 'unsub', kind: 'board', key: 'b2' });
+    assert.deepEqual([...conn.subs], []);
+    const [again] = await ask({ type: 'sub', kind: 'boards', key: 'all' });
+    assert.deepEqual(again.changes.map((c) => c.key), ['all'], 'a list subscribed again pushes no released member');
   });
 
   it('rewrite a patch base to the version the connection holds', async () => {
@@ -329,13 +591,81 @@ describe('presence, flux and restarts', () => {
     assert.deepEqual(tx.changes, [{ kind: 'board', key: 'b', data: { n: 1 } }, { kind: 'board', key: 'c', data: { n: 2 } }]);
   });
 
-  it('answer a resume unchanged only for the doc and its members unchanged in the same run', async () => {
+  it('answer a resume for the doc alone: a list is unchanged whatever its members did', async () => {
     const docs = [{ kind: 'boards', key: 'all', data: {}, members: [{ kind: 'board', key: 'b' }] }, board('b', {})];
-    const { source, ask } = setup({ docs });
+    const { source, conn, ask } = setup({ docs });
     const v = { ver_base: 'A', ver_g: 1 };
     assert.equal((await ask({ type: 'sub', kind: 'boards', key: 'all', version: v }))[0].unchanged, true);
+    assert.deepEqual([[...conn.held.keys()], [...conn.subs]], [['boards/all'], ['boards/all']], 'the answer records no member as sent and subscribes none');
     source.commit([{ kind: 'board', key: 'b', data: { x: 1 } }]);
-    assert.equal((await ask({ type: 'sub', kind: 'boards', key: 'all', version: v }))[0].type, 'tx');
+    assert.deepEqual(conn.take().map((m) => m.changes), [[{ kind: 'board', key: 'b', data: { x: 1 }, pushed: true }]],
+      'the member it was never sent is pushed when it changes');
+    assert.deepEqual(await ask({ type: 'sub', kind: 'boards', key: 'all', version: v }), [{ type: 'ready', id: 2, version: v, unchanged: true }]);
+    source.commit([{ kind: 'boards', key: 'all', patch: { title: 'All' } }]);
+    conn.take();
+    assert.equal((await ask({ type: 'sub', kind: 'boards', key: 'all', version: v }))[0].type, 'tx', 'the list\'s own change is what ends it');
+  });
+
+  it('never compare a member\'s version with its list\'s: a member changed at its own owner comes by its own resume', async () => {
+    const { router, nexus } = two_owners([ref('job', 'j1')], [job('j1', { n: 1 })], { router_g: 1, nexus_g: 7 });
+    const cache = [
+      { kind: 'boards', key: 'all', owner: 'r1', version: { ver_base: 'A', ver_g: 1 }, data: {} },
+      { kind: 'job', key: 'j1', owner: 'nexus', version: { ver_base: 'N', ver_g: 7 }, data: { n: 1 } },
+    ];
+    nexus.commit([{ kind: 'job', key: 'j1', patch: { n: 2 } }]); // while the tab was away
+    const t = talk([router, nexus]);
+    assert.deepEqual(await t.ask({ type: 'sub', kind: 'boards', key: 'all', version: { ver_base: 'A', ver_g: 1 } }),
+      [{ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 }, unchanged: true }], 'the list did not change');
+    assert.equal(t.replayed(cache).docs['job/j1'].cached, true, 'which confirms nothing about its member');
+    assert.deepEqual(await t.ask({ type: 'sub', kind: 'job', key: 'j1', version: { ver_base: 'N', ver_g: 7 } }), [
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 8, changes: [{ kind: 'job', key: 'j1', data: { n: 2 } }] },
+      { type: 'ready', id: 2, version: { ver_base: 'N', ver_g: 8 } },
+    ]);
+    const seen = t.replayed(cache);
+    assert.deepEqual([seen.violation, seen.docs['job/j1'].data, seen.docs['job/j1'].cached, seen.resync], [null, { n: 2 }, false, []]);
+  });
+
+  it('answer a resume with the doc, never unchanged, when it pushed the doc at another version on this connection', async () => {
+    const { router, nexus } = two_owners([ref('job', 'j1')], [{ ...job('j1', { n: 1 }), ver_g: 3 }], { nexus_g: 8 });
+    const cache = [{ kind: 'job', key: 'j1', owner: 'nexus', version: { ver_base: 'N', ver_g: 5 }, data: { n: 1 } }];
+    const t = talk([router, nexus]);
+    await t.ask({ type: 'sub', kind: 'boards', key: 'all' });
+    assert.deepEqual(t.conn.held.get('job/j1'), { ver_base: 'N', ver_g: 8 }, 'pushed at the owner\'s current ver_g');
+    const out = await t.ask({ type: 'sub', kind: 'job', key: 'j1', version: { ver_base: 'N', ver_g: 5 } });
+    assert.deepEqual(out.map((m) => [m.type, m.unchanged ?? false, m.version?.ver_g ?? m.ver_g]), [['tx', false, 8], ['ready', false, 8]]);
+    nexus.commit([{ kind: 'job', key: 'j1', patch: { n: 2 } }]);
+    assert.equal(t.heard()[0].changes[0].base, 8, 'a later patch is based on what the connection holds');
+    const seen = t.replayed(cache);
+    assert.deepEqual([seen.violation, seen.docs['job/j1'].data, seen.resync], [null, { n: 2 }, []]);
+  });
+
+  it('answer a resume with the doc, never unchanged, when the tab unsubscribed it after its push at another version', async () => {
+    const { router, nexus } = two_owners([ref('job', 'j1')], [{ ...job('j1', { n: 1 }), ver_g: 3 }], { nexus_g: 8 });
+    const cache = [{ kind: 'job', key: 'j1', owner: 'nexus', version: { ver_base: 'N', ver_g: 5 }, data: { n: 1 } }];
+    const t = talk([router, nexus]);
+    await t.ask({ type: 'sub', kind: 'boards', key: 'all' });
+    await t.ask({ type: 'unsub', kind: 'job', key: 'j1' });
+    assert.deepEqual([t.conn.subs.has('job/j1'), t.conn.held.get('job/j1')], [false, { ver_base: 'N', ver_g: 8 }], 'the unsub keeps what it was sent at');
+    const out = await t.ask({ type: 'sub', kind: 'job', key: 'j1', version: { ver_base: 'N', ver_g: 5 } });
+    assert.deepEqual(out.map((m) => [m.type, m.unchanged ?? false, m.version?.ver_g ?? m.ver_g]), [['tx', false, 8], ['ready', false, 8]]);
+    nexus.commit([{ kind: 'job', key: 'j1', patch: { n: 2 } }]);
+    assert.equal(t.heard()[0].changes[0].base, 8, 'a later patch is based on what the connection holds');
+    const seen = t.replayed(cache);
+    assert.deepEqual([seen.violation, seen.docs['job/j1'].data, seen.resync], [null, { n: 2 }, []]);
+  });
+
+  it('answer a resume of a removed doc as gone from the owner whose ver_base it names', async () => {
+    const router = new Source({ owner: 'r1', ver_base: 'A', ver_g: 3, kinds: ['job'] });
+    const nexus = new Source({ owner: 'nexus', ver_base: 'N', ver_g: 7, kinds: ['job'] });
+    const t = talk([router, nexus]);
+    const cache = [{ kind: 'job', key: 'j1', owner: 'nexus', version: { ver_base: 'N', ver_g: 5 }, data: { n: 1 } }];
+    const out = await t.ask({ type: 'sub', kind: 'job', key: 'j1', version: { ver_base: 'N', ver_g: 5 } });
+    assert.deepEqual(out, [
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 7, changes: [{ kind: 'job', key: 'j1', gone: true }] },
+      { type: 'ready', id: 1 },
+    ]);
+    const seen = t.replayed(cache);
+    assert.deepEqual([seen.violation, seen.docs['job/j1'].owner, seen.docs['job/j1'].gone], [null, 'nexus', true]);
   });
 });
 
@@ -393,5 +723,29 @@ describe('request accounting, faults and the drain', () => {
     conn.receive({ type: 'sub', id: 1, kind: 'board', key: 'b' });
     await new Promise((r) => setTimeout(r, 5));
     assert.deepEqual(got.map((m) => m.type), ['welcome', 'tx', 'ready']);
+  });
+
+  it('process what arrives after a flush that had nothing to do', async () => {
+    const { hub, ask } = setup({ docs: [board('b', {})] });
+    await hub.flush();
+    assert.deepEqual((await ask({ type: 'sub', kind: 'board', key: 'b' })).map((m) => m.type), ['tx', 'ready']);
+    assert.equal(hub.running, null, 'no run is kept once it ended');
+  });
+
+  it('answer in auto mode a request sent in reaction to an answer, and the ones after it', async () => {
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', {}), board('c', {})] });
+    const hub = new Hub({ ver_base: 'H', sources: [source], auto: true });
+    const got = [];
+    // The tab asks for a second doc as soon as the first is ready, while the hub is still in the flush that answered it.
+    const conn = hub.connect({ actor: 'ann', send: (m) => {
+      got.push(`${m.type}${m.id ?? ''}`);
+      if (m.type === 'ready' && m.id === 1) conn.receive({ type: 'sub', id: 2, kind: 'board', key: 'c' });
+    } });
+    conn.receive({ type: 'sub', id: 1, kind: 'board', key: 'b' });
+    await new Promise((r) => setTimeout(r, 5));
+    assert.deepEqual(got, ['welcome', 'tx', 'ready1', 'tx', 'ready2']);
+    conn.receive({ type: 'unsub', id: 3, kind: 'board', key: 'b' });
+    await new Promise((r) => setTimeout(r, 5));
+    assert.deepEqual([got.at(-1), [...conn.jobs], hub.queue.length], ['ready3', [], 0]);
   });
 });

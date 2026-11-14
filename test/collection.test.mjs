@@ -28,7 +28,7 @@ function board(s, keys, ver_g = 1) {
   return list;
 }
 
-// Apply a membership change with the members it adds, in one transaction, as the wire sends it.
+// Apply a membership change with the members it adds, in one transaction, as one owner's tx carries them.
 function change(s, list, keys, { by, ver_g, added = [], removed = [] }) {
   transaction(() => {
     for (const key of added) s.apply(s.doc('card', key), { data: { title: key.toUpperCase() }, version: v(ver_g), by });
@@ -38,6 +38,15 @@ function change(s, list, keys, { by, ver_g, added = [], removed = [] }) {
 }
 
 const tags = (shown) => shown.rows.map((r) => `${r.doc.key}:${r.tag}${r.held ? '*' : ''}`);
+
+// A reader that redraws as a draw flush does, and lets go of what it read once disposed.
+function drawing(fn) {
+  const r = { inv: null, disposed: false };
+  const draw = () => { if (!r.disposed) r.inv = world.invalidateOnChange(fn, () => { r.inv.dispose(); queueMicrotask(draw); }); };
+  draw();
+  r.dispose = () => { r.disposed = true; r.inv.dispose(); };
+  return r;
+}
 const live = (s, ...docs) => { for (const doc of docs) s.set_facts(doc, { subscribed: true, live: true }); };
 
 describe('merge patch (RFC 7396)', () => {
@@ -62,7 +71,7 @@ describe('merge patch (RFC 7396)', () => {
 });
 
 describe('membership', () => {
-  it('arrives with its members, acknowledged, and lists them in order', () => {
+  it('arrives acknowledged and lists its members in order', () => {
     const s = store();
     const list = board(s, ['a', 'b']);
     assert.equal(list.acknowledged, true);
@@ -92,14 +101,63 @@ describe('membership', () => {
     assert.throws(() => new Store().register(Bad), /shadows Collection's own combined/);
   });
 
-  it('is undefined while a member has no data, so no unreadable row appears', () => {
+  it('gives a row for every member: one without data is a row whose own state says it is loading or missing', () => {
+    const s = store();
+    transaction(() => { s.net.link = 'up'; });
+    const list = s.doc('cards', 'all');
+    assert.equal(list.combined(), undefined, 'before the membership arrives');
+    s.apply(list, { data: {}, members: [ref('a'), ref('b')], version: v(1) });
+    s.apply(s.doc('card', 'a'), { data: { title: 'A' }, version: v(1) });
+    const b = s.doc('card', 'b');
+    const rows = () => list.combined().rows.map((r) => [r.doc.key, r.tag, r.doc.data?.title, r.doc.state]);
+    assert.deepEqual(rows(), [['a', 'current', 'A', 'normal'], ['b', 'current', undefined, 'initiating']], 'one row without data hides no other');
+    s.set_facts(b, { subscribed: true });
+    assert.deepEqual(rows()[1], ['b', 'current', undefined, 'loading']);
+    assert.equal(list.state, 'normal', 'the list is loaded once its membership is');
+    s.set_facts(b, { error: { class: 'not_found', why: 'no card b' } });
+    assert.deepEqual(rows()[1], ['b', 'current', undefined, 'missing'], 'a member no source has ends as missing');
+    s.apply(b, { data: { title: 'B' }, version: v(2) });
+    assert.deepEqual(rows(), [['a', 'current', 'A', 'normal'], ['b', 'current', 'B', 'normal']], 'and arrives when its owner makes it');
+  });
+
+  it('draws a loading row in place: its data arrives in the same row, and a hold adopts it', () => {
     const s = store();
     const list = s.doc('cards', 'all');
     s.apply(list, { data: {}, members: [ref('a'), ref('b')], version: v(1) });
     s.apply(s.doc('card', 'a'), { data: { title: 'A' }, version: v(1) });
-    assert.equal(list.combined(), undefined);
+    const viewer = list.viewer();
+    const seen = [];
+    const reader = repeat(() => { seen.push(list.combined(viewer).rows.map((r) => r.doc.data?.title ?? '…').join()); });
+    viewer.hold();
+    assert.deepEqual(viewer.adopted.map((r) => r.key), ['a', 'b'], 'the loading row is adopted with the others');
     s.apply(s.doc('card', 'b'), { data: { title: 'B' }, version: v(1) });
-    assert.deepEqual(tags(list.combined()), ['a:current', 'b:current']);
+    reader.dispose();
+    viewer.dispose();
+    assert.deepEqual(seen.filter((f, i) => f !== seen[i - 1]), ['A,…', 'A,B']);
+  });
+
+  it('holds the list and every member for a reader of row ids or of member_docs alone', async () => {
+    const log = [];
+    const source = { sub: (doc) => log.push(`sub ${doc.id}`), unsub: (doc) => log.push(`unsub ${doc.id}`) };
+    const s = new Store({ agent: 'me', source }).register(Card, Cards);
+    const flushed = () => new Promise((r) => setTimeout(r, 5)); // the release checks run after the flush
+    let ids;
+    const reader = drawing(() => { ids = s.doc('cards', 'all').combined()?.rows.map((r) => r.id); });
+    transaction(() => {
+      s.apply(s.peek('cards', 'all'), { data: {}, members: [ref('a'), ref('b')], version: v(1) });
+      s.apply(s.peek('card', 'a'), { data: { title: 'A' }, version: v(1) });
+    });
+    await flushed();
+    assert.deepEqual(ids, ['card#a', 'card#b']);
+    assert.deepEqual(log, ['sub cards#all', 'sub card#a', 'sub card#b'], 'nothing is released while it reads, the row without data included');
+    reader.dispose();
+    await flushed();
+    assert.deepEqual(log.slice(3).sort(), ['unsub card#a', 'unsub card#b', 'unsub cards#all']);
+    let keys;
+    const other = drawing(() => { keys = s.doc('cards', 'all').member_docs?.map((d) => d.key); });
+    await flushed();
+    assert.deepEqual([keys, log.slice(6).filter((l) => l.endsWith('cards#all'))], [['a', 'b'], ['sub cards#all']], 'member_docs holds the list');
+    other.dispose();
   });
 
   it('shows an added member and its data in one transaction to a reader', () => {

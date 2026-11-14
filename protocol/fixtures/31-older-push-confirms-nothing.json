@@ -1,0 +1,179 @@
+{
+  "name": "31-older-push-confirms-nothing",
+  "about": "Fault: an older tx pushing a cached member arrives late. Rule 2 drops its body, and only a pushed body at exactly the version held confirms, so the member stays cached.",
+  "start": {
+    "cache": [
+      {
+        "kind": "job",
+        "key": "j1",
+        "owner": "nexus",
+        "version": {
+          "ver_base": "nx-a",
+          "ver_g": 3
+        },
+        "data": {
+          "state": "queued"
+        }
+      },
+      {
+        "kind": "boards",
+        "key": "all",
+        "owner": "router:r1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        },
+        "data": {
+          "title": "All"
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "boards",
+        "key": "all",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 2,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "waiting"
+            },
+            "pushed": true
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "docs": {
+      "boards/all": {
+        "cached": false
+      },
+      "job/j1": {
+        "cached": true,
+        "data": {
+          "state": "queued"
+        },
+        "version": {
+          "ver_base": "nx-a",
+          "ver_g": 3
+        }
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "kinds": [
+          "boards"
+        ],
+        "docs": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "data": {
+              "title": "All"
+            },
+            "members": [
+              {
+                "kind": "job",
+                "key": "j1"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 3,
+        "kinds": [
+          "job"
+        ],
+        "docs": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued"
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "4": [
+        {
+          "op": "inject",
+          "conn": 1,
+          "tx": {
+            "type": "tx",
+            "owner": "nexus",
+            "ver_base": "nx-a",
+            "ver_g": 2,
+            "changes": [
+              {
+                "kind": "job",
+                "key": "j1",
+                "data": {
+                  "state": "waiting"
+                },
+                "pushed": true
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

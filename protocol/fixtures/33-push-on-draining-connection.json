@@ -1,0 +1,278 @@
+{
+  "name": "33-push-on-draining-connection",
+  "about": "While a hub drains, one tx on the old connection removes a member and pushes another. The pushed doc is subscribed on the connection its tx came on: when that connection closes with its action unanswered, the doc is cached and the action is sent again. The list, whose resume is open on the new connection, is not: that sub is its resume.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "boards",
+        "key": "all"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "data": {},
+            "members": [
+              {
+                "kind": "board",
+                "key": "b1"
+              }
+            ]
+          },
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            },
+            "pushed": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "method",
+        "id": 2,
+        "req": "t1.1",
+        "name": "set",
+        "kind": "boards",
+        "key": "all",
+        "params": {
+          "title": "All"
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ack",
+        "id": 2
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "offline"
+      }
+    },
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-2",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 3,
+        "kind": "boards",
+        "key": "all",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 8,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "gone": true
+          },
+          {
+            "kind": "boards",
+            "key": "all",
+            "members": [
+              {
+                "kind": "board",
+                "key": "b2"
+              }
+            ]
+          },
+          {
+            "kind": "board",
+            "key": "b2",
+            "data": {
+              "name": "Side"
+            },
+            "pushed": true
+          }
+        ]
+      },
+      "conn": 1
+    },
+    {
+      "event": "close",
+      "conn": 1
+    }
+  ],
+  "expect": {
+    "open": [
+      3
+    ],
+    "resend": [
+      2
+    ],
+    "docs": {
+      "board/b1": {
+        "gone": true
+      },
+      "boards/all": {
+        "cached": false,
+        "members": [
+          {
+            "kind": "board",
+            "key": "b2"
+          }
+        ],
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 8
+        }
+      },
+      "board/b2": {
+        "cached": true,
+        "data": {
+          "name": "Side"
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 8
+        }
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "kinds": [
+          "boards",
+          "board"
+        ],
+        "docs": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "data": {},
+            "members": [
+              {
+                "kind": "board",
+                "key": "b1"
+              }
+            ]
+          },
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "7": [
+        {
+          "op": "stop"
+        }
+      ],
+      "8": [
+        {
+          "op": "hub",
+          "ver_base": "hub-2"
+        }
+      ],
+      "11": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b1",
+              "gone": true
+            },
+            {
+              "kind": "boards",
+              "key": "all",
+              "members": [
+                {
+                  "kind": "board",
+                  "key": "b2"
+                }
+              ]
+            },
+            {
+              "kind": "board",
+              "key": "b2",
+              "data": {
+                "name": "Side"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
