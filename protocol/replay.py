@@ -411,6 +411,7 @@ def replay(fixture):
             elif ch.get('gone'):
                 d['gone'] = True
                 c.subs.discard(i)  # on this connection only: another's hub sends its own gone
+            # A field changes only when the change carries it, and None clears it. A hub sends all four with a whole doc.
             for f in DOC_FIELDS:
                 if f in ch:
                     d[f] = ch[f]

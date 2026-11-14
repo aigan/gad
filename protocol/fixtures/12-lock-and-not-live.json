@@ -1,6 +1,6 @@
 {
   "name": "12-lock-and-not-live",
-  "about": "A change with no body sets the doc fields the source owns; null clears them.",
+  "about": "A change with no body sets the doc fields the source owns; null clears them, and a data change that carries no field keeps them.",
   "steps": [
     {
       "event": "connect"
@@ -37,7 +37,11 @@
             "data": {
               "name": "Main",
               "cols": 3
-            }
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
           }
         ]
       }
@@ -89,6 +93,25 @@
           }
         ]
       }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 4
+            }
+          }
+        ]
+      }
     }
   ],
   "expect": {
@@ -100,11 +123,11 @@
         "not_live": null,
         "data": {
           "name": "Main",
-          "cols": 3
+          "cols": 4
         },
         "version": {
           "ver_base": "r1-a",
-          "ver_g": 6
+          "ver_g": 7
         }
       }
     }
@@ -161,6 +184,22 @@
               "kind": "board",
               "key": "b1",
               "not_live": null
+            }
+          ]
+        }
+      ],
+      "7": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b1",
+              "data": {
+                "name": "Main",
+                "cols": 4
+              }
             }
           ]
         }

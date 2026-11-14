@@ -35,7 +35,11 @@
             "kind": "boards",
             "key": "all",
             "data": {},
-            "members": []
+            "members": [],
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
           }
         ]
       }
@@ -86,6 +90,10 @@
             "data": {
               "state": "queued"
             },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
             "pushed": true
           }
         ]

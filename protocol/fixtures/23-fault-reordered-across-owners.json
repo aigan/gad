@@ -45,7 +45,11 @@
             "key": "j1",
             "data": {
               "state": "queued"
-            }
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
           }
         ]
       }
@@ -63,7 +67,11 @@
             "key": "b1",
             "data": {
               "name": "Main"
-            }
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
           }
         ]
       }

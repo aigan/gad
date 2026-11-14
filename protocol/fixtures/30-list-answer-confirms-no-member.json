@@ -74,7 +74,11 @@
                 "kind": "job",
                 "key": "j1"
               }
-            ]
+            ],
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
           }
         ]
       }

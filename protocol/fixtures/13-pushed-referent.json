@@ -40,7 +40,11 @@
               "tags": [
                 "t1"
               ]
-            }
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
           },
           {
             "kind": "user",
@@ -48,6 +52,10 @@
             "data": {
               "name": "Ann"
             },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
             "pushed": true
           }
         ]
@@ -105,6 +113,10 @@
             "data": {
               "name": "Bo"
             },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
             "pushed": true
           }
         ]

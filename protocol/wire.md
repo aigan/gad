@@ -99,6 +99,14 @@ A change with no body changes only the doc's fields below. Optional fields, each
 - `viewers: [actor, …]` — who else is looking at the doc, from presence; `null` clears it;
 - `lock: {why}` — the source or a gate locked the doc; `null` clears it;
 - `not_live: {why}` — the source says it cannot keep the doc live; `null` clears it;
+
+  A tab changes one of these four only when a change carries it, so a `data` change that carries
+  no `lock` leaves a locked doc locked, and `lock: null` unlocks it. A doc the hub sends whole
+  therefore carries all four, `null` for each one its source has not set: the answer to a `sub`,
+  a resume that is not `unchanged` (rule 7), a `pushed` doc, and a whole doc sent in place of a
+  patch (rule 3). The tab may hold one of them from before it lost the doc or the connection: a
+  member that was locked when it went `gone` and is made again, a `not_live` its source cleared
+  while the tab was away. Without the `null` the tab would keep showing it;
 - `by` — the actor whose action made this change;
 - `pushed: true` — the hub sent this doc unasked, whole, because a doc the connection
   subscribes, or one being sent to it, names it: as a member of a collection (rule 6), or

@@ -1,0 +1,231 @@
+{
+  "name": "39-member-made-again-refreshes-fields",
+  "about": "A locked member goes gone and its owner makes it again: it is pushed whole with all four fields, so the lock the tab held from before is cleared.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "jobs",
+        "key": "all"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "jobs",
+            "key": "all",
+            "data": {},
+            "members": [
+              {
+                "kind": "job",
+                "key": "j"
+              }
+            ],
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          },
+          {
+            "kind": "job",
+            "key": "j",
+            "data": {
+              "n": 1
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
+            "pushed": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 8,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j",
+            "lock": {
+              "why": "busy"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 9,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j",
+            "gone": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 10,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j",
+            "data": {
+              "n": 5
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
+            "pushed": true
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+      "job/j": {
+        "data": {
+          "n": 5
+        },
+        "gone": false,
+        "lock": null,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 10
+        }
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "kinds": [
+          "jobs",
+          "job"
+        ],
+        "docs": [
+          {
+            "kind": "jobs",
+            "key": "all",
+            "data": {},
+            "members": [
+              {
+                "kind": "job",
+                "key": "j"
+              }
+            ]
+          },
+          {
+            "kind": "job",
+            "key": "j",
+            "data": {
+              "n": 1
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "5": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "job",
+              "key": "j",
+              "lock": {
+                "why": "busy"
+              }
+            }
+          ]
+        }
+      ],
+      "6": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "job",
+              "key": "j",
+              "gone": true
+            }
+          ]
+        }
+      ],
+      "7": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "job",
+              "key": "j",
+              "data": {
+                "n": 5
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
