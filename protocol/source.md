@@ -166,6 +166,24 @@ The messages of `wire.md` with these changes.
     the next connection is opened, and what happens while no successor answers, are the consumer's
     (*Scope*), within rule 13.
 
+### What the hub tells its tabs
+
+27. **A hub says when it cannot reach a source** (`wire.md`, rule 21). This rule adds no message
+    to this hop: it says what the hub owes the page hop for what happens on this one.
+    - When the connection requests go out on closes, the hub cannot reach the source's owner. It
+      sends `upstream` with `down: {why}` to each tab connection that subscribes a doc it holds
+      of that owner, and to any other before its first `tx` or `ready` about one.
+    - The hub keeps the docs and answers its tabs from them (*While no connection is up* in the
+      `remote-source` concept). It makes no `tx`: `ver_base` and `ver_g` are the owner's alone.
+    - On the next connection the hub sends `hello` and resumes every doc it holds (source rules
+      14, 15 and 18). It relays each doc that comes whole or `gone`. When the last of those
+      resumes is answered, it sends `upstream` with `down: null` to each tab connection it told.
+      A doc whose last reader left meanwhile counts as answered.
+    - A source that hands over (source rule 18) is away from the close of its connection until
+      its successor answered the resumes, so the hub's tabs are told `down` and then `down: null`.
+    - A doc the hub asks for and does not hold, its `sub` open or answered `not_found`, delays
+      nothing: no tab holds data of it.
+
 ### A source that reads
 
 These rules are `proto` 2. On a connection that speaks 1 none of their messages or fields is sent.
@@ -229,7 +247,9 @@ These rules are `proto` 2. On a connection that speaks 1 none of their messages 
 - **A cut of one doc per viewer.** A doc has one content for every actor: the hub holds one
   request for all its tabs. What an actor may read is decided per doc.
 - **A reading source's flux and presence.** A source sends no `flux`, `unflux`, `viewed` or
-  `leaving` of its own, and is not listed among a doc's `viewers`. What is left out above is left
+  `leaving` of its own, and is not listed among a doc's `viewers`. A hub sends a reading source
+  no `upstream` (`wire.md`, rule 21) for another owner it cannot reach: the source holds what it
+  read as the hub sent it. What is left out above is left
   out of a source's reading too: no `offset`, `append` or `tentative` either way (`shape`).
 
 ## Fixtures
@@ -289,7 +309,8 @@ the same conversation. Both replayers ignore them.
   `leaving`, with the message's own fields) and `close` (the tab's connection closes). A hub
   `restart` step ends every tab's connection; a tab that sends afterwards is on a new one.
 - `tabs.sent`, where a fixture is about it, maps a tab to the messages the hub sent it, in order
-  and across its connections, without the `welcome` that opens each (rule 12).
+  and across its connections, without the `welcome` that opens each (rule 12). It holds the
+  `upstream` messages of source rule 27 like any other.
 - The hub's own `proto` and `build` are in no section: a hub is driven with those of the
   fixture's `hello` step.
 - `source.events` also holds what the source's own code asks of it as a reader: `sub`, `unsub`
@@ -425,7 +446,11 @@ Fixtures a replayer accepts:
   again by the successor (source rule 26);
 - `s38` a source of `proto` 2 that would read, with a hub of `proto` 1: it sends nothing of its
   own, and `s39` a hub of `proto` 2 with a source of `proto` 1: its `hello` names no actor
-  (source rules 1, 19 and 21).
+  (source rules 1, 19 and 21);
+- `s47` a connection that drops while a tab reads a doc: the tab is told `down`, the resume is
+  answered `unchanged`, and the tab is told `down: null`, with no `tx` for either (source rule
+  27). `s09`, `s10` and `s26` hold the same `down` in `tabs.sent`, and `s26` the `down: null`
+  behind the `gone` that answers its resume.
 
 Fixtures a replayer must refuse, each for one violation:
 

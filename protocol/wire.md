@@ -117,6 +117,7 @@ connection's unanswered ids are its **jobs**; the tab and the hub count them the
 | `{type: "working", id}` | The hub is still serving request `id`, sent every 20 s while it is open (rule 18). It answers nothing: the answer still follows |
 | `{type: "result", id, result?, error?, versions?}` | Answers `method` (`versions` required unless `error`), `flux` and `unflux` (no `versions`) |
 | `{type: "offline"}` | The hub is stopping; see *Offline and drain* |
+| `{type: "upstream", owner, down}` | The hub cannot reach `owner`, `down` being `{why}`, or reaches it again, `down` being `null` (rule 21). It answers nothing and carries no version |
 
 ### A change
 
@@ -506,6 +507,34 @@ A change with no body changes only the doc's stream and the doc's fields below. 
       appended.
     - Items appended while parts are going out come in those parts, in their place.
 
+### An owner the hub cannot reach
+
+21. A hub that holds an owner's docs and loses that owner says so with `upstream`, and a tab
+    shows every doc it holds of that owner as not kept current, with the hub's `why`. A page must
+    not take a value the hub only retained for live data.
+    - **No version is made.** `upstream` is no `tx`: it names the owner, changes no doc and
+      carries no `ver_base` or `ver_g`. Each doc keeps its data, its version and its fields,
+      `not_live` too, as its owner sent them, so the owner's next `tx` applies by rule 2 as if
+      nothing was said. A hub never sends a change of its own making for this.
+    - **When the hub says `down`.** On each connection that subscribes a doc of that owner, when
+      the hub loses the owner. On any other connection, while the owner is away, before the
+      first `tx` that carries a doc of that owner and before the first `ready` that answers a
+      `sub` of one. A hub says it once per connection and owner. The hub still answers a `sub`
+      of a doc it holds from what it holds (rule 5), and a resume at the version it holds
+      `unchanged` (rule 7).
+    - **When the hub says `down: null`.** On each connection it told, once it reaches the owner
+      again and holds every doc of that owner current. A doc that changed meanwhile comes in
+      its owner's `tx` before that; a doc that did not change is sent nothing else.
+    - **What a tab does.** From `down` until `down: null` on the same connection, each doc the
+      tab holds of that owner is unreachable, one whose owner it learns meanwhile included. Its
+      data stays shown and no action is offered on it. When the connection that said `down`
+      closes, the tab drops what that connection said: the docs are `cached` then (rule 14), and
+      the next hub says it again where it holds. `down: null` for an owner its connection never
+      said `down` for changes nothing.
+    - **What it does not say.** `upstream` says nothing about a doc the tab holds no data of. A
+      `sub` of a doc the hub does not hold stays open while its owner is away, and the hub says
+      `working` for it (rule 18).
+
 **Peers of another build.** `welcome.build` is the protocol's version: a tab of another build
 reloads, and a tab's cache is kept per build. A tab therefore holds a stream only from a hub of
 its own build, and sends `offset` only to such a hub. Until it has reloaded, nothing it holds is
@@ -540,7 +569,7 @@ Each file in `fixtures/` is one conversation, from the tab's side:
   without it a step uses the newest.
 - `expect` lists only what the fixture is about. `docs` maps `kind/key` to fields of the
   replayer's doc model (`owner`, `version`, `data`, `cached`, `gone`, `members`, `flux`,
-  `viewers`, `lock`, `not_live`, `deriving`, `tentative`, `by`, `error`, and `stream`: `null`, or `{id, at, end, items,
+  `viewers`, `lock`, `not_live`, `unreachable` (`null`, or the `{why}` of rule 21), `deriving`, `tentative`, `by`, `error`, and `stream`: `null`, or `{id, at, end, items,
   more}` for the stream held, `at` and `end` the offsets its items run between); `open` is the ids still unanswered; `resync`
   the docs the tab must resume (below); `resend` the ids a close left open, each sent again unless rule 14 ends it; `reload` whether
   `welcome` named another build; `actor` the tab's actor. A listed member has an entry from the
@@ -648,6 +677,15 @@ its own connection's `sub` answered with it again, and its resume on a new conne
 `gone`. They are not fixtures because a fixture a correct hub produces carries a `hub` section
 (below), and that section holds no action, which is what reserves the doc.
 
+Fixtures `89` and `90` are conversations about an owner the hub cannot reach, which a replayer
+accepts (rule 21):
+
+- `89` the hub loses the owner of a held doc and says `down`: the doc keeps its data and version
+  and is unreachable, as is a doc of that owner subscribed meanwhile, which the hub answers from
+  what it holds;
+- `90` the hub says `down` and then `down: null` with no `tx` between: the doc is not
+  unreachable any more, at the version its owner gave it.
+
 Fixtures `40`–`65`, `69`, `71`–`72` and `83`–`86` are conversations a replayer must refuse, each for one violation. `45` is a
 member's data in its list's `tx` without the `pushed` mark (`unsubscribed_change`). `56` is
 fixture `18`'s conversation followed by a change of the gone member without the mark: `gone`
@@ -707,8 +745,9 @@ conversation:
   `restart` (the owner starts again under `ver_base`), `hub` (a new hub process under `ver_base`
   takes every later `connect`), `stop` (the hub says `offline` and drains; a `connect` before the next `hub` is refused, and
   the fixture closes that connection with nothing sent on it), `fault` (`drop`,
-  `duplicate` or `reorder` the next `tx` on connection `conn`) and `inject` (a `tx` arrives on
-  connection `conn` as it is, a fault upstream of the hub).
+  `duplicate` or `reorder` the next `tx` on connection `conn`), `inject` (a `tx` arrives on
+  connection `conn` as it is, a fault upstream of the hub) and `upstream` (the hub loses `owner`,
+  with `down: {why}`, or reaches it again, with `down: null`: rule 21).
 
 The test sends the client steps to the hub in order and processes what the hub has received
 whenever a server step finds nothing waiting on its connection. A `close` drops what the hub has

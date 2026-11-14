@@ -198,6 +198,7 @@ export class Source {
   constructor({ owner, ver_base, ver_g = 0, kinds = [], docs = [], actions = {}, authorize, load, measure = () => 1 } = {}) {
     if (typeof owner !== 'string' || typeof ver_base !== 'string') throw new TypeError('a source needs an owner and a ver_base');
     Object.assign(this, { owner, ver_base, ver_g, actions, authorize, load, measure });
+    this.unreachable = null; // `{why}` while a hub cannot reach this owner (wire rule 21): never, for a source in the hub's process
     this.kinds = new Set(kinds);
     this.docs = new Map();
     this.hubs = new Set();
@@ -450,6 +451,7 @@ class Connection {
     this.abandoned = []; // the ids still open when the connection closed
     this.reader = null; // the source whose own reads this connection carries (source.md, A source that reads), else null
     this.quiet = false; // a reader whose source said `offline`: its open ids are answered, and nothing else is sent
+    this.told = new Set(); // the sources this connection was told the hub cannot reach (wire rule 21)
   }
 
   /** Receives one message from the tab. */
@@ -535,6 +537,31 @@ export class Hub {
     source.hubs.add(this);
     source.attach?.(this);
     return source;
+  }
+
+  /**
+   * Says whether the hub can reach `source`'s owner (wire rule 21): `down` is
+   * `{why}`, or null once it can again and holds every doc current. A source in
+   * another process calls it (gad/hub-source.mjs). Each tab connection that
+   * subscribes a doc of the owner is told now, and any other before the first
+   * `tx` or answer about one of its docs; each one told is told when it ends.
+   * It carries no version: the docs stay as their owner sent them.
+   */
+  reach(source, down) {
+    source.unreachable = down ?? null;
+    for (const conn of this.#tabs()) {
+      if (conn.closed) continue;
+      if (down) {
+        if ([...conn.subs].some((id) => source.docs.has(id))) this.#tell(conn, source);
+      } else if (conn.told.delete(source)) conn.deliver({ type: 'upstream', owner: source.owner, down: null });
+    }
+  }
+
+  // Tells a tab connection, once, that the hub cannot reach a source it is about to hear of.
+  #tell(conn, source) {
+    if (conn.reader || !source.unreachable || conn.told.has(source)) return;
+    conn.told.add(source);
+    conn.deliver({ type: 'upstream', owner: source.owner, down: source.unreachable });
   }
 
   /** The id of the next request this hub sends one of its sources (source rule 13). */
@@ -878,6 +905,7 @@ export class Hub {
       conn.streams.set(id, { stream: offset.stream, end: offset.end });
     } else conn.streams.delete(id);
     if (version && this.#unchanged(conn, source, d, version)) {
+      this.#tell(conn, source);
       conn.subs.add(id);
       conn.held.set(id, { ver_base: version.ver_base, ver_g: version.ver_g });
       return this.#answer(conn, { type: 'ready', id: msg.id, version: { ver_base: version.ver_base, ver_g: version.ver_g }, unchanged: true });
@@ -1042,6 +1070,7 @@ export class Hub {
     for (const [s, changes] of [...groups].reverse()) {
       if (!changes.length) continue;
       const tx = { type: 'tx', owner: s.owner, ver_base: s.ver_base, ver_g: s.ver_g, changes };
+      this.#tell(conn, s);
       this.#sent(conn, tx);
       conn.deliver(tx);
       for (const c of changes) if (c.append?.more) this.#send_parts(conn, id_of(c.kind, c.key));

@@ -311,9 +311,13 @@ describe('one upstream subscription per doc', () => {
     w.take();
     a.take();
     w.link.handle.closed();
+    // Wire rule 21: the tab that holds the doc is told at once, and one that comes later before its answer.
+    const down = { type: 'upstream', owner: 'router:r1', down: { why: 'source unreachable' } };
+    assert.deepEqual(a.take(), [down]);
     const b = w.hub.connect({ actor: 'user:bob' });
+    assert.deepEqual(b.take().map((m) => m.type), ['welcome'], 'a connection that reads nothing of the owner is told nothing');
     tab_sub(b, 1, 'b1');
-    assert.deepEqual(b.take().map((m) => m.type), ['welcome', 'tx', 'ready']);
+    assert.deepEqual(b.take(), [down, w.doc('b1', { name: 'Main' }, 4), { type: 'ready', id: 1, version: { ver_base: 'r1-a', ver_g: 4 } }]);
     // A doc the hub does not hold waits for the next connection, with an action and a flux made meanwhile.
     tab_sub(b, 2, 'b2');
     b.receive({ type: 'method', id: 3, req: 't.1', name: 'set', kind: 'board', key: 'b1', params: { cols: 1 }, version: null });
@@ -330,7 +334,11 @@ describe('one upstream subscription per doc', () => {
       { type: 'method', id: 4, req: 't.1', name: 'set', kind: 'board', key: 'b1', params: { cols: 1 }, version: null, actor: 'user:bob' },
       { type: 'flux', id: 5, kind: 'board', key: 'b1', field: 'name', value: 'x', actor: 'user:bob' },
     ]);
+    assert.deepEqual(a.take(), [], 'a hello alone says nothing: the doc is not resumed yet');
     w.feed({ type: 'ready', id: 2, version: { ver_base: 'r1-a', ver_g: 4 }, unchanged: true });
+    // The one held doc is resumed and answered: both tabs hear the owner is back, with no tx.
+    assert.deepEqual(a.take(), [{ type: 'upstream', owner: 'router:r1', down: null }]);
+    assert.deepEqual(b.take().filter((m) => m.type === 'upstream'), [{ type: 'upstream', owner: 'router:r1', down: null }]);
     w.feed({ type: 'nosub', id: 3, error: { class: 'denied', why: 'not yours' } });
     w.feed({ type: 'ack', id: 4 });
     w.feed({ type: 'result', id: 4, error: { class: 'denied', why: 'no' } });

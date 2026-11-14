@@ -45,6 +45,7 @@ async function drive(fixture) {
       else if (op.op === 'stop') hubs.at(-1).stop();
       else if (op.op === 'fault') conns[op.conn - 1].fault(op.fault);
       else if (op.op === 'inject') conns[op.conn - 1].inject(op.tx);
+      else if (op.op === 'upstream') hubs.at(-1).reach(sources.get(op.owner), op.down);
       else throw new Error(`${fixture.name}: unknown hub op ${op.op}`);
     }
     if (step.event === 'connect') {

@@ -457,6 +457,15 @@ describe('can_act', () => {
     assert.equal(can_act(doc), '');
   });
 
+  it('stops a doc whose owner the hub cannot reach, with the hub\'s why, until the hub reaches it again', () => {
+    const { s } = setup();
+    const doc = live(s, 'session', 'unwatched');
+    s.set_facts(doc, { unreachable: { why: 'source unreachable' } });
+    assert.equal(can_act(doc), 'its source is unreachable: source unreachable');
+    s.set_facts(doc, { unreachable: null });
+    assert.equal(can_act(doc), '');
+  });
+
   it('does not stop on a reconnect alone, a source re-deriving, or the shown state', () => {
     const { s } = setup();
     const doc = live(s, 'session', 'reconnect');

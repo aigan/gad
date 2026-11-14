@@ -171,6 +171,8 @@ export class Doc {
     this.viewers = EMPTY;
     this.lock = null;
     this.not_live = null;
+    // `{why}` while the hub says it cannot reach the doc's owner (wire rule 21), else null.
+    this.unreachable = null;
     this.held = null;
     /** Whether the source only reserved this doc for this tab: a tentative doc, not stored until an action adds it. */
     this.tentative = false;
@@ -210,14 +212,16 @@ export class Doc {
 
   /**
    * Held data that is not live or is in error: a flag beside the state. A doc
-   * its source says it cannot keep live (`not_live`) is not live, whatever the link says.
+   * its source says it cannot keep live (`not_live`), or whose owner the hub
+   * cannot reach (`unreachable`), is not live, whatever the link says.
    */
   get stale() { return this.stale_reason !== ''; }
 
-  /** Why the held data is stale, or `''`: the source's `not_live`, no live subscription, a source error. */
+  /** Why the held data is stale, or `''`: an owner the hub cannot reach, the source's `not_live`, no live subscription, a source error. */
   get stale_reason() {
     if (has_no_source(this)) return '';
     if (this.doc_db === undefined) return '';
+    if (this.unreachable) return this.unreachable.why || 'source unreachable';
     if (this.not_live) return this.not_live.why || 'not live';
     if (!this.live) return 'not live';
     const error = this.error;
@@ -1007,7 +1011,7 @@ function ceiling_warning(docs, ceiling, counts) {
   return `${docs} docs, past the ceiling of ${ceiling}: ${top.map(([kind, n]) => `${kind} ${n}`).join(', ')}`;
 }
 
-const FACTS = new Set(['cached', 'handover', 'live', 'subscribed', 'reading', 'deriving', 'error', 'lock', 'not_live', 'flux', 'viewers', 'jobs', 'held', 'tentative']);
+const FACTS = new Set(['cached', 'handover', 'live', 'subscribed', 'reading', 'deriving', 'error', 'lock', 'not_live', 'unreachable', 'flux', 'viewers', 'jobs', 'held', 'tentative']);
 
 // Call `fn`, turning a synchronous throw into a rejection.
 function call(fn) {
@@ -1037,7 +1041,7 @@ const has_delete_job = (doc) => Object.values(doc.jobs).some((job) => job.kind =
 /**
  * Whether an action may run on `docs` now: `''`, or the first reason it may
  * not. It reads the facts, never the shown state: the page's travel lock, no
- * data, `cached`, not `live`, the source's `not_live`, a source error, the doc's lock (its own, its
+ * data, `cached`, not `live`, an owner the hub cannot reach, the source's `not_live`, a source error, the doc's lock (its own, its
  * kind's, `denied`), a delete job on it or on an ancestor reached through a
  * relation declared `ancestor`, and a `held` row. A reconnect alone, a source
  * re-deriving, an update job and an action's own error stop nothing.
@@ -1058,6 +1062,7 @@ function act_reason(doc) {
   if (doc.data === undefined) return 'it is not read yet';
   if (doc.cached) return 'it is drawn from memory and not yet confirmed';
   if (!doc.live) return 'it is not live';
+  if (doc.unreachable) return `its source is unreachable: ${doc.unreachable.why || 'source unreachable'}`;
   if (doc.not_live) return `its source cannot keep it live: ${doc.not_live.why || 'not live'}`;
   const error = doc.error;
   if (error && error.from !== 'action' && error.class !== 'denied') return `it could not be read: ${error.why}`;
