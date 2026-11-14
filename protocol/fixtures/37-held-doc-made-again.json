@@ -1,0 +1,195 @@
+{
+  "name": "37-held-doc-made-again",
+  "about": "A doc the tab subscribed goes gone, which ends the subscription, and the hub keeps the tab's sub: when the doc's owner makes it again the hub pushes it, and the change that follows is accepted.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "gone": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 6,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Again"
+            },
+            "pushed": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "patch": {
+              "name": "Once more"
+            },
+            "base": 6
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Once more"
+        },
+        "gone": false,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "board"
+        ],
+        "docs": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "5": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b1",
+              "gone": true
+            }
+          ]
+        }
+      ],
+      "6": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b1",
+              "data": {
+                "name": "Again"
+              }
+            }
+          ]
+        }
+      ],
+      "7": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b1",
+              "patch": {
+                "name": "Once more"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

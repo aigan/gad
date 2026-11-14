@@ -1,0 +1,141 @@
+{
+  "name": "36-held-doc-created-later",
+  "about": "A sub for a doc no source has is answered nosub not_found, and the hub keeps it: when the doc's owner creates it the hub pushes it, nothing naming it, which ends the error and subscribes the connection.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "zz"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "nosub",
+        "id": 1,
+        "error": {
+          "class": "not_found",
+          "why": "no board zz"
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "zz",
+            "data": {
+              "name": "New"
+            },
+            "pushed": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 6,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "zz",
+            "patch": {
+              "name": "Newer"
+            },
+            "base": 5
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+      "board/zz": {
+        "data": {
+          "name": "Newer"
+        },
+        "owner": "router:r1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 6
+        },
+        "error": null
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "board"
+        ],
+        "docs": []
+      }
+    ],
+    "events": {
+      "4": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "zz",
+              "data": {
+                "name": "New"
+              }
+            }
+          ]
+        }
+      ],
+      "5": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "zz",
+              "patch": {
+                "name": "Newer"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
