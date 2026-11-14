@@ -159,6 +159,9 @@ export class Doc {
     this.live = false;
     this.subscribed = false;
     this.cached = false;
+    // `cached` because a hub that said it was stopping closed the doc's connection: the one
+    // `cached` whose busy mark waits for the delay. False again once the doc is confirmed.
+    this.handover = false;
     this.reading = false;
     this.waited = false;
     this.deriving = false;
@@ -219,7 +222,9 @@ export class Doc {
   /**
    * The state to show: `state`, except that a read (`reading`) and a load
    * show only once they have run `UPDATING_AFTER_MS`. Jobs, `cached` and a
-   * source's `deriving` show at once. Gating reads the facts, never this.
+   * source's `deriving` show at once, but for a `cached` that an announced
+   * hub restart left (`handover`), which waits the same delay: a restart
+   * shorter than it shows nothing. Gating reads the facts, never this.
    */
   get shown_state() { return derive_state(this, !this.waited); }
 
@@ -439,8 +444,8 @@ function has_no_source(doc) {
   return books.get(doc)?.local === true || doc.constructor.derived;
 }
 
-// § 4. `delay` hides a read-sense `updating` and a `loading` that have not
-// waited yet: loading then shows as initiating, and the read as the row below.
+// § 4. `delay` hides a read-sense `updating`, the `updating` of an announced handover and a
+// `loading` that have not waited yet: loading then shows as initiating, the others as the row below.
 function derive_state(doc, delay) {
   const error = doc.error;
   if (error && error.class === 'not_found') return 'missing';
@@ -464,16 +469,17 @@ function derive_state(doc, delay) {
   }
   if (doc.lock_reason) return 'locked';
   if (Object.keys(doc.flux).length) return 'flux';
-  if (update_job || doc.cached || doc.deriving || (doc.reading && !delay)) return 'updating';
+  if (update_job || (doc.cached && !(doc.handover && delay)) || doc.deriving || (doc.reading && !delay)) return 'updating';
   if (!doc.acknowledged && doc.doc_old !== undefined && !world.sameAsPreviousDeep(doc.doc_old, doc.doc_db)) return 'changed';
   // A collection's membership: the list it accepted against the current one.
   if (!doc.acknowledged && doc.old_members !== undefined && !world.sameAsPreviousDeep(doc.old_members, doc.members)) return 'changed';
   return 'normal';
 }
 
-// Whether a doc is waiting on a read or a load, which is what the delay times.
+// Whether a doc is waiting on a read, a load or the hub that comes after an announced stop,
+// which is what the delay times.
 function waits(doc) {
-  if (doc.reading) return true;
+  if (doc.reading || (doc.cached && doc.handover)) return true;
   return doc.doc_db === undefined && doc.subscribed && !doc.gone && !doc.error;
 }
 
@@ -627,6 +633,7 @@ export class Store {
     transaction(() => {
       doc.subscribed = false;
       doc.live = false;
+      doc.handover = false; // released, not handed over: nothing is on its way to confirm it
       if (doc.doc_db !== undefined) doc.cached = true;
     });
     this.time_wait(doc);
@@ -779,7 +786,7 @@ export class Store {
 
   /**
    * Write facts about `doc` the source, the link or a request learned:
-   * `live`, `subscribed`, `reading`, `deriving`, `error`, `lock`, `not_live`,
+   * `cached`, `handover`, `live`, `subscribed`, `reading`, `deriving`, `error`, `lock`, `not_live`,
    * `flux`, `viewers`, `jobs`, `held`, `tentative`. Plain data is deep-frozen. The one place that
    * times the delay.
    */
@@ -793,10 +800,14 @@ export class Store {
     this.time_wait(doc);
   }
 
-  // The one delay: once a doc waits on a read or a load, `waited` turns true
-  // after UPDATING_AFTER_MS if it still waits; it turns false when it stops.
+  // The one delay: once a doc waits on a read, a load or an announced handover, `waited` turns
+  // true after UPDATING_AFTER_MS if it still waits; it turns false when it stops. The timer runs
+  // from the first moment the doc waits, whatever is written meanwhile: failed connection
+  // attempts during a handover do not start it again.
   time_wait(doc) {
     const book = books.get(doc);
+    // A handover ends with the `cached` it explains, however the doc was confirmed or replaced.
+    if (doc.handover && !doc.cached) transaction(() => { doc.handover = false; });
     if (waits(doc)) {
       if (book.timer !== null || doc.waited) return;
       book.timer = setTimeout(() => {
@@ -973,7 +984,7 @@ function ceiling_warning(docs, ceiling, counts) {
   return `${docs} docs, past the ceiling of ${ceiling}: ${top.map(([kind, n]) => `${kind} ${n}`).join(', ')}`;
 }
 
-const FACTS = new Set(['cached', 'live', 'subscribed', 'reading', 'deriving', 'error', 'lock', 'not_live', 'flux', 'viewers', 'jobs', 'held', 'tentative']);
+const FACTS = new Set(['cached', 'handover', 'live', 'subscribed', 'reading', 'deriving', 'error', 'lock', 'not_live', 'flux', 'viewers', 'jobs', 'held', 'tentative']);
 
 // Call `fn`, turning a synchronous throw into a rejection.
 function call(fn) {

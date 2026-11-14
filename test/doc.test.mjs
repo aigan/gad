@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { world, has_sinks } from '../gad/engine.mjs';
-import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING } from '../gad/doc.mjs';
+import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING, can_act } from '../gad/doc.mjs';
 import { track, settled } from '../gad/track.mjs';
 
 const { repeat, isObservable } = world;
@@ -399,6 +399,82 @@ describe('the one delay: display apart from the facts', () => {
     assert.equal(doc.shown_state, 'updating');
     s.set_facts(doc, { jobs: { a: { kind: 'delete' } } });
     assert.equal(doc.shown_state, 'deleting');
+    t.mock.timers.runAll();
+  });
+
+  // What the link writes when a hub that said `offline` closes the last connection feeding a doc.
+  const handed_over = { cached: true, live: false, handover: true };
+
+  it('holds the busy mark of an announced handover for the delay, while the facts and the gate change at once', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = store();
+    const doc = live(s, s.doc('session', 'k'));
+    s.apply(doc, { data: { title: 'A' } });
+    const reader = repeat(() => doc.data); // observed: a doc nobody reads is released, which ends a handover
+    assert.equal(can_act(doc), '');
+    s.set_facts(doc, handed_over);
+    assert.deepEqual([doc.cached, doc.live, doc.stale], [true, false, true], 'the facts at once');
+    assert.notEqual(can_act(doc), '', 'no action on unconfirmed data');
+    assert.deepEqual([doc.state, doc.shown_state], ['updating', 'normal']);
+    t.mock.timers.tick(UPDATING_AFTER_MS / 2);
+    s.set_facts(doc, handed_over); // a failed attempt later writes nothing new, and restarts nothing
+    s.set_facts(doc, { subscribed: false });
+    t.mock.timers.tick(UPDATING_AFTER_MS / 2 - 1);
+    assert.equal(doc.shown_state, 'normal');
+    t.mock.timers.tick(1);
+    assert.equal(doc.shown_state, 'updating', 'an outage longer than the delay shows');
+    assert.notEqual(can_act(doc), '');
+    s.set_facts(doc, { cached: false, live: true, subscribed: true });
+    assert.deepEqual([doc.shown_state, doc.handover, doc.waited, can_act(doc)], ['normal', false, false, '']);
+    world.retractRepeater(reader);
+    t.mock.timers.runAll();
+  });
+
+  it('shows nothing of a handover confirmed before the delay ends', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = store();
+    const doc = live(s, s.doc('session', 'k'));
+    s.apply(doc, { data: { title: 'A' } });
+    const shown = [];
+    const reader = repeat(() => shown.push(doc.shown_state));
+    s.set_facts(doc, handed_over);
+    t.mock.timers.tick(UPDATING_AFTER_MS / 2);
+    s.set_facts(doc, { cached: false, live: true });
+    t.mock.timers.tick(UPDATING_AFTER_MS);
+    assert.deepEqual([...new Set(shown)], ['normal']);
+    world.retractRepeater(reader);
+    t.mock.timers.runAll();
+  });
+
+  it('delays only the handover: a restored cache, an unannounced loss, a job, deriving and a lock show as before', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = store();
+    const restored = s.doc('session', 'restored');
+    s.apply(restored, { data: { title: 'A' }, cached: true });
+    assert.deepEqual([restored.handover, restored.shown_state], [false, 'updating'], 'a cache read at startup is visibly unconfirmed');
+    const lost = live(s, s.doc('session', 'lost'));
+    s.apply(lost, { data: { title: 'A' } });
+    s.set_facts(lost, { cached: true, live: false, handover: false });
+    assert.equal(lost.shown_state, 'updating', 'a connection lost with no offline');
+    const doc = live(s, s.doc('session', 'k'));
+    s.apply(doc, { data: { title: 'A' } });
+    s.set_facts(doc, handed_over);
+    assert.equal(doc.shown_state, 'normal');
+    s.set_facts(doc, { deriving: true });
+    assert.equal(doc.shown_state, 'updating', 'deriving at once');
+    s.set_facts(doc, { deriving: false, jobs: { a: { kind: 'update' } } });
+    assert.equal(doc.shown_state, 'updating', 'a job at once');
+    s.set_facts(doc, { jobs: { a: { kind: 'delete' } } });
+    assert.equal(doc.shown_state, 'deleting');
+    s.set_facts(doc, { jobs: {}, lock: { why: 'moving' } });
+    assert.equal(doc.shown_state, 'locked', 'the precedence above updating holds');
+    s.set_facts(doc, { lock: null });
+    assert.equal(doc.shown_state, 'normal');
+    s.apply(doc, { data: { title: 'B' }, cached: true });
+    assert.equal(doc.shown_state, 'normal', 'still the same handover');
+    s.apply(doc, { data: { title: 'C' } });
+    s.apply(doc, { data: { title: 'C' }, cached: true });
+    assert.deepEqual([doc.handover, doc.shown_state], [false, 'updating'], 'confirmed once, a later cached is its own');
     t.mock.timers.runAll();
   });
 

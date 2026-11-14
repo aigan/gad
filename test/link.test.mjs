@@ -1028,6 +1028,36 @@ describe('a hub that stops before its successor starts', () => {
     assert.deepEqual([b.cached, b.live], [false, true]);
   });
 
+  it('marks as handed over the docs an announced close leaves unfed, and none that another connection feeds', () => {
+    const { link, conns, board, welcome, tx } = setup({ wait: () => 5 });
+    const [a, b] = [board('a'), board('b')];
+    link.sub(a);
+    tx(4, [{ kind: 'board', key: 'a', data: { n: 1 } }]);
+    conns[0].deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 4 } });
+    conns[0].deliver({ type: 'offline' });
+    welcome(conns[1]); // a second hub beside the first
+    link.sub(b);
+    tx(5, [{ kind: 'board', key: 'b', data: { n: 1 } }], conns[1]);
+    conns[1].deliver({ type: 'ready', id: 3, version: { ver_base: 'A', ver_g: 5 } });
+    conns[1].deliver({ type: 'ready', id: 2, version: { ver_base: 'A', ver_g: 4 }, unchanged: true });
+    conns[0].close();
+    assert.deepEqual([a.live, a.cached, b.live], [true, false, true], 'fed by the other connection: nothing changes');
+    conns[1].deliver({ type: 'offline' });
+    conns[1].close();
+    assert.deepEqual([a.cached, a.live, a.handover, a.state, a.shown_state], [true, false, true, 'updating', 'normal']);
+    assert.equal(b.handover, true);
+  });
+
+  it('marks nothing as handed over when a connection is lost with no offline', () => {
+    const { link, conns, board, tx } = setup({ wait: on_wake });
+    const a = board('a');
+    link.sub(a);
+    tx(4, [{ kind: 'board', key: 'a', data: { n: 1 } }]);
+    conns[0].deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 4 } });
+    conns[0].close();
+    assert.deepEqual([a.cached, a.live, a.handover, a.shown_state], [true, false, false, 'updating']);
+  });
+
   it('closes a connection that is not welcomed in time, with no request open, and tries again under the policy', async () => {
     const { asked, wait } = asking(0);
     const { link, conns, welcome } = setup({ wait, welcome_ms: 20 });

@@ -460,7 +460,10 @@ export class Link {
         if (!m || this.#subscribed_live(id) || m.sub) continue;
         if (this.wants.get(id)) { m.resync = true; owed.push(id); }
         else m.pushed = false;
-        if (m.doc.data !== undefined) this.store.set_facts(m.doc, { cached: true, live: false });
+        // `handover`: the hub said `offline` before this close, so the next one is expected and
+        // the doc holds its shown state for the one delay (gad-doc § The one delay). The facts and
+        // the gate change now either way.
+        if (m.doc.data !== undefined) this.store.set_facts(m.doc, { cached: true, live: false, handover: conn.offline });
         else this.store.set_facts(m.doc, { live: false });
       }
     });
