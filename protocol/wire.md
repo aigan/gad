@@ -9,7 +9,8 @@ until they are made to agree.
 
 The design comes from gux-test's finding *A simplified Gad good enough for the nexus*
 (2026-11-12, §§ 3.1, 3.5–3.7, 3.9) and the nexus signal-grain finding (§§ 3.4, 3.12–3.13).
-The reasons behind the rules are in the `link` concept (`docs/concepts/link.md`).
+The reasons behind the rules are in gux's knowledge base, under its `link` concept, which does
+not travel with this directory.
 
 ## Scope
 
@@ -47,7 +48,7 @@ own.
   unless the hub sets otherwise. The hub closes a connection with 1002 for a framing error, 1003
   for a binary frame, 1007 for text that is not UTF-8 or not a JSON object with a `type`, 1008 for
   an id that is already open or a type the hub does not take, 1009 over the size limit, and 1001
-  when it is stopping. `gad/ws.mjs` implements the hub side (the `transport` concept, `docs/concepts/transport.md`).
+  when it is stopping. gux's own hub implements this side in `gad/`, beside this directory in its repository.
   A hub keeps what it sends within the same limit. One thing may be larger than a message, a
   doc's stream, and it comes in parts (rule 20); any other doc is small enough to send whole,
   and a larger one is its source's to split into docs. A request over the limit is not sent in
@@ -97,7 +98,8 @@ connection's unanswered ids are its **jobs**; the tab and the hub count them the
   the link sends `<tab>.<n>`, with `tab` random for each page load. A resend of the action
   keeps its `req` and takes a new `id` (rule 16).
 - `method.params` is an object; `method.version` is the doc's version the action was decided
-  against, or `null` when the tab holds none. A method whose `params.dry_run` is `true` changes
+  against, or `null` when the tab holds none. An owner refuses a version that is behind its doc
+  (rule 11). A method whose `params.dry_run` is `true` changes
   nothing and may be sent again.
 - `flux` says another field change is about to come from this actor and keeps `value`; `unflux`
   takes it back.
@@ -335,7 +337,16 @@ A change with no body changes only the doc's stream and the doc's fields below. 
     changed; an empty list says it changed nothing. The hub sends that `result` after every
     `tx` of those owners up to those `ver_g` that touches this connection's subscriptions, so
     when the answer arrives the tab already holds the action's effect on what it shows.
-11. A refused method answers `result {id, error}` and changes nothing.
+11. A refused method answers `result {id, error}` and changes nothing. An owner refuses a
+    `method` decided against a version its doc has left. The `version` is **stale** when it
+    names another `ver_base` than the one the owner runs under, or a `ver_g` below the one its
+    doc was last changed at. A `null` version is never stale. The owner refuses a stale
+    version before it asks who may act, with `{class: "denied", why: "stale version"}`, and
+    the answer carries nothing else. The class is final: the tab does not send the action again
+    by itself (*Names and versions*). The hub sends that `result` after every `tx` of the owner,
+    up to the doc's version, that touches this connection's subscriptions, as rule 10 orders a
+    success. So a tab that subscribes the doc holds the version that refused it when the answer
+    arrives, and the user decides again against what they now see (fixture `91`).
 17. Answers come in any order. An answer is paired with its request by `id` alone, and the order
     answers arrive in says nothing about the order the requests were sent in. A hub serves a
     request when it arrives and makes none wait for another: requests take different times, and
@@ -490,7 +501,7 @@ A change with no body changes only the doc's stream and the doc's fields below. 
 20. A stream is sent in **parts**. A part is an `append` in a `tx` of its own, or the `append` of
     the `tx` that carries the doc whole, and it is applied when it arrives: a reader sees the
     stream grow. A hub chooses its part size, far enough below the message limit (*Transport*)
-    that every `tx` stays within it; 64 KiB of items is `gad/hub.mjs`'s. An item is never cut: a
+    that every `tx` stays within it; gux's own hub sends 64 KiB of items. An item is never cut: a
     source keeps each item well within the limit, and a part holds at least one.
     - `more: true` marks a part that is not the last the hub has to send of the stream on that
       connection now. A tab that was last sent `more` holds less than its source has.
@@ -585,7 +596,7 @@ Each file in `fixtures/` is one conversation, from the tab's side:
   close only when a reader holds it then, and never at a `connect`: it leaves out a doc
   restored from the cache, or pushed, that nothing reads.
   So a fixture that ends with such a doc to resume does not list `resync`, and the replayers'
-  tests pin it (`test/protocol.test.mjs`, `test/test_protocol.py`).
+  tests in gux pin it.
 
 Fixtures `01`–`19` are conversations a correct hub produces and a replayer accepts. Those about
 members and pushed docs:
@@ -668,10 +679,10 @@ Fixtures `73`–`82` are conversations about streams that a replayer accepts (ru
 - `82` a resume whose offset names a stream its source does not have at all: the doc comes whole
   without an `append`, and the tab holds no stream.
 
-`test/support/stream-cases.json` holds more such conversations, each ending where one outcome of
+`cases/stream-cases.json` holds more such conversations, each ending where one outcome of
 rule 19 decides; both replayers' tests and the link's replay them.
 
-The accepted conversations about a tentative doc are in `test/support/tentative-cases.json`, replayed
+The accepted conversations about a tentative doc are in `cases/tentative-cases.json`, replayed
 the same way: one pushed before the `result` that names it, the add that creates it under its key,
 its own connection's `sub` answered with it again, and its resume on a new connection answered
 `gone`. They are not fixtures because a fixture a correct hub produces carries a `hub` section
@@ -685,6 +696,14 @@ accepts (rule 21):
   what it holds;
 - `90` the hub says `down` and then `down: null` with no `tx` between: the doc is not
   unreachable any more, at the version its owner gave it.
+
+Two more accepted fixtures show what a source does behind its hub (*Replaying a fixture
+against a hub*, below):
+
+- `91` a `method` decided against a version its doc has left: the `tx` that made the version
+  stale comes first, and the `result` refuses it (rule 11);
+- `92` two owners of one kind on one connection, one of which starts again: its doc comes again
+  under the new `ver_base`, and the other owner's doc stays confirmed (rule 4).
 
 Fixtures `40`–`65`, `69`, `71`–`72` and `83`–`86` are conversations a replayer must refuse, each for one violation. `45` is a
 member's data in its list's `tx` without the `pushed` mark (`unsubscribed_change`). `56` is
@@ -748,6 +767,27 @@ conversation:
   `duplicate` or `reorder` the next `tx` on connection `conn`), `inject` (a `tx` arrives on
   connection `conn` as it is, a fault upstream of the hub) and `upstream` (the hub loses `owner`,
   with `down: {why}`, or reaches it again, with `down: null`: rule 21).
+
+**What a source does.** The fixtures assume the following of every source in a `hub` section,
+and a hub's test gives its sources this behaviour:
+
+- **A doc belongs to the source that lists it.** Several sources may own one kind (fixture
+  `92`). A request about a doc no source lists goes to the first source in `sources` that owns
+  its kind, and to none when no source does.
+- **Every kind has the action `set`.** It merges the method's `params` into the doc's data (RFC
+  7396: a `null` deletes a key) in one transaction at the owner's next `ver_g`. The `tx` carries
+  one change with that `patch`, its `base` (the `ver_g` the doc was last changed at) and `by`,
+  the actor of the connection. The `result` has no `result` field and names that transaction in
+  `versions`. A `set` that leaves the data as it was commits nothing and answers
+  `versions: []`. The fixtures send no other action.
+- **A source refuses in this order**, each with the `why` a fixture compares letter for letter:
+  1. a doc it does not have: `not_found`, `no <kind> <key>`, for a `sub` (`nosub`) and for a
+     `method` alike;
+  2. a stale `method.version` (rule 11): `denied`, `stale version`;
+  3. an action its kind does not have: `not_found`, `no action <kind>.<name>`.
+- **Every other `why` in a fixture is given by its `hub` section.** It is a `lock` or `not_live`
+  field of a doc or of a `commit` op, or the `down` of an `upstream` op, and a hub sends it on
+  as it is. `offline` is the hub's own (rule 13).
 
 The test sends the client steps to the hub in order and processes what the hub has received
 whenever a server step finds nothing waiting on its connection. A `close` drops what the hub has

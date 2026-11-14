@@ -114,7 +114,7 @@ describe('the link replays the wire fixtures', () => {
 // The conversations about append streams no fixture holds (wire rules 19 and 20), the same data both
 // replayers replay: the link ends where they do.
 describe('the link takes an append by its offset, as the replayers do', () => {
-  const { cases } = JSON.parse(readFileSync(new URL('./support/stream-cases.json', import.meta.url), 'utf8'));
+  const { cases } = JSON.parse(readFileSync(new URL('../protocol/cases/stream-cases.json', import.meta.url), 'utf8'));
   for (const c of cases.filter((x) => !x.expect.violation && x.link !== false)) {
     it(c.name, async () => {
       const { outcome } = await drive({ steps: c.steps });
@@ -125,7 +125,7 @@ describe('the link takes an append by its offset, as the replayers do', () => {
 
 // The conversations about tentative docs (wire § A change), the same data both replayers replay.
 describe('the link holds a tentative doc as the replayers do', () => {
-  const { cases } = JSON.parse(readFileSync(new URL('./support/tentative-cases.json', import.meta.url), 'utf8'));
+  const { cases } = JSON.parse(readFileSync(new URL('../protocol/cases/tentative-cases.json', import.meta.url), 'utf8'));
   for (const c of cases) {
     it(c.name, async () => {
       const { outcome } = await drive({ steps: c.steps });

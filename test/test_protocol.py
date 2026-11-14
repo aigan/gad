@@ -205,7 +205,7 @@ class Streams(unittest.TestCase):
     conversations are data, so test/protocol.test.mjs replays the very same ones."""
 
     def test_an_append_is_decided_by_its_offset(self):
-        cases = json.loads((Path(__file__).parent / 'support' / 'stream-cases.json').read_text())['cases']
+        cases = json.loads((Path(__file__).parent.parent / 'protocol' / 'cases' / 'stream-cases.json').read_text())['cases']
         self.assertGreater(len(cases), 10)
         for case in cases:
             with self.subTest(case['name']):
@@ -216,7 +216,7 @@ class Tentative(unittest.TestCase):
     """A tentative doc (wire § A change): the same data test/protocol.test.mjs and the link replay."""
 
     def test_a_tentative_doc_is_marked_and_stored_by_a_whole_doc_without_the_mark(self):
-        cases = json.loads((Path(__file__).parent / 'support' / 'tentative-cases.json').read_text())['cases']
+        cases = json.loads((Path(__file__).parent.parent / 'protocol' / 'cases' / 'tentative-cases.json').read_text())['cases']
         self.assertGreater(len(cases), 3)
         for case in cases:
             with self.subTest(case['name']):

@@ -1,7 +1,7 @@
 // checkExport, the check `npm run check:export` runs on a gux commit: gad/ and
 // protocol/ exported alone load, the Python source library among them, carry
-// their instructions and the engine's licence, and hold the engine
-// provenance.json records. Each case commits this working tree's gad/ and
+// their instructions and the engine's licence, hold the engine
+// provenance.json records, and name no file outside themselves. Each case commits this working tree's gad/ and
 // protocol/ to a temporary repository, so it tests what is here, committed in
 // gux or not.
 import assert from 'node:assert/strict';
@@ -75,6 +75,17 @@ describe('checkExport', () => {
     const r = checkExport(repo, commit('no welcome'));
     assert.equal(r.problems.length, 1, r.problems.join('\n'));
     assert.match(r.problems[0], /^protocol\/source\.py: a new connection has \[\{"type": "alive"\}\] to send, not one welcome$/);
+    git('reset', '-q', '--hard', whole);
+  });
+
+  it('names a file a protocol document points to outside the export, and one that left it', () => {
+    fs.appendFileSync(path.join(repo, 'protocol/wire.md'), '\nMore conversations are in `test/support/more-cases.json`, and `kind/key` names a doc.\n');
+    fs.rmSync(path.join(repo, 'protocol/cases/stream-cases.json'));
+    const r = checkExport(repo, commit('pointers'));
+    assert.deepEqual(r.problems, [
+      'protocol/wire.md: names cases/stream-cases.json, which is not in the export',
+      'protocol/wire.md: names test/support/more-cases.json, which is not in the export',
+    ]);
     git('reset', '-q', '--hard', whole);
   });
 
