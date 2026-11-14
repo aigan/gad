@@ -190,6 +190,17 @@ class Streams(unittest.TestCase):
                 self.assertEqual(replay.compare(case['expect'], replay.replay({'steps': case['steps']})), [])
 
 
+class Tentative(unittest.TestCase):
+    """A tentative doc (wire § A change): the same data test/protocol.test.mjs and the link replay."""
+
+    def test_a_tentative_doc_is_marked_and_stored_by_a_whole_doc_without_the_mark(self):
+        cases = json.loads((Path(__file__).parent / 'support' / 'tentative-cases.json').read_text())['cases']
+        self.assertGreater(len(cases), 3)
+        for case in cases:
+            with self.subTest(case['name']):
+                self.assertEqual(replay.compare(case['expect'], replay.replay({'steps': case['steps']})), [])
+
+
 class MergePatch(unittest.TestCase):
     def test_rfc7396(self):
         keep = {'deep': [1]}

@@ -278,7 +278,7 @@ export class Link {
     return {
       owner: m?.owner ?? null, version: doc.version, data: (doc.gone ? doc.doc_old : doc.data) ?? null,
       cached: doc.cached, gone: doc.gone, members: doc.members ?? null, flux: blank(doc.flux), viewers: blank(doc.viewers),
-      lock: doc.lock, not_live: doc.not_live, by: m?.by ?? null, error: doc.error,
+      lock: doc.lock, not_live: doc.not_live, tentative: doc.tentative, by: m?.by ?? null, error: doc.error,
       stream: doc.stream && { id: doc.stream.id, at: doc.stream.at, end: doc.stream.end, items: [...doc.stream.items], more: doc.stream.more },
     };
   }
@@ -743,6 +743,9 @@ export class Link {
     if (!ch.gone) facts.live = !conn.closed;
     // A field changes only when the change carries it, and null clears it. A hub sends all four with a whole doc.
     for (const f of FIELDS) if (f in ch) facts[f] = ch[f] ?? (f === 'flux' || f === 'viewers' ? EMPTY : null);
+    // Tentative is no kept field: the doc is tentative while the last whole doc said so, and one without the mark is stored.
+    if ('data' in ch) facts.tentative = ch.tentative === true;
+    else if (ch.gone) facts.tentative = false;
     this.store.set_facts(doc, facts);
     this.store.apply(doc, change);
     this.on_doc(doc);

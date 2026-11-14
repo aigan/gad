@@ -123,6 +123,17 @@ describe('the link takes an append by its offset, as the replayers do', () => {
   }
 });
 
+// The conversations about tentative docs (wire § A change), the same data both replayers replay.
+describe('the link holds a tentative doc as the replayers do', () => {
+  const { cases } = JSON.parse(readFileSync(new URL('./support/tentative-cases.json', import.meta.url), 'utf8'));
+  for (const c of cases) {
+    it(c.name, async () => {
+      const { outcome } = await drive({ steps: c.steps });
+      assert.deepEqual(compare(c.expect, outcome), []);
+    });
+  }
+});
+
 // Every link a unit test made is stopped after it, so no timer outlives it.
 const links = [];
 afterEach(() => { for (const l of links.splice(0)) l.stop(); });

@@ -1,0 +1,71 @@
+{
+  "about": "Conversations about tentative docs (protocol/wire.md § A change, `tentative`). No fixture holds an accepted one: a fixture a correct hub produces needs a `hub` section, which cannot hold the action that reserves. Both replayers and the link replay these.",
+  "cases": [
+    {
+      "name": "a tentative doc an action reserved is pushed before the result, and stays tentative until a whole doc without the mark",
+      "steps": [
+        {"event": "connect"},
+        {"from": "server", "msg": {"type": "welcome", "ver_base": "hub-1", "build": "b1", "actor": "user:ann"}},
+        {"from": "client", "msg": {"type": "sub", "id": 1, "kind": "todos", "key": "all"}},
+        {"from": "server", "msg": {"type": "tx", "owner": "router:r1", "ver_base": "r1-a", "ver_g": 4, "changes": [{"kind": "todos", "key": "all", "data": {}, "members": [], "flux": null, "viewers": null, "lock": null, "not_live": null}]}},
+        {"from": "server", "msg": {"type": "ready", "id": 1, "version": {"ver_base": "r1-a", "ver_g": 4}}},
+        {"from": "client", "msg": {"type": "method", "id": 2, "req": "t1.1", "name": "todo_new", "kind": "todos", "key": "all", "params": {}, "version": {"ver_base": "r1-a", "ver_g": 4}}},
+        {"from": "server", "msg": {"type": "ack", "id": 2}},
+        {"from": "server", "msg": {"type": "tx", "owner": "router:r1", "ver_base": "r1-a", "ver_g": 5, "changes": [{"kind": "todo", "key": "todo-1", "data": {"name": ""}, "flux": null, "viewers": null, "lock": null, "not_live": null, "tentative": true, "pushed": true}]}},
+        {"from": "server", "msg": {"type": "result", "id": 2, "result": {"kind": "todo", "key": "todo-1"}, "versions": []}}
+      ],
+      "expect": {"open": [], "docs": {"todo/todo-1": {"tentative": true, "data": {"name": ""}, "version": {"ver_base": "r1-a", "ver_g": 5}, "gone": false},
+                                      "todos/all": {"members": [], "tentative": false}}}
+    },
+    {
+      "name": "the add creates the tentative doc under its key: the creating tx carries no mark, and the doc is stored",
+      "steps": [
+        {"event": "connect"},
+        {"from": "server", "msg": {"type": "welcome", "ver_base": "hub-1", "build": "b1", "actor": "user:ann"}},
+        {"from": "client", "msg": {"type": "sub", "id": 1, "kind": "todos", "key": "all"}},
+        {"from": "server", "msg": {"type": "tx", "owner": "router:r1", "ver_base": "r1-a", "ver_g": 4, "changes": [{"kind": "todos", "key": "all", "data": {}, "members": [], "flux": null, "viewers": null, "lock": null, "not_live": null}]}},
+        {"from": "server", "msg": {"type": "ready", "id": 1, "version": {"ver_base": "r1-a", "ver_g": 4}}},
+        {"from": "client", "msg": {"type": "method", "id": 2, "req": "t1.1", "name": "todo_new", "kind": "todos", "key": "all", "params": {}, "version": {"ver_base": "r1-a", "ver_g": 4}}},
+        {"from": "server", "msg": {"type": "ack", "id": 2}},
+        {"from": "server", "msg": {"type": "tx", "owner": "router:r1", "ver_base": "r1-a", "ver_g": 5, "changes": [{"kind": "todo", "key": "todo-1", "data": {"name": ""}, "flux": null, "viewers": null, "lock": null, "not_live": null, "tentative": true, "pushed": true}]}},
+        {"from": "server", "msg": {"type": "result", "id": 2, "result": {"kind": "todo", "key": "todo-1"}, "versions": []}},
+        {"from": "client", "msg": {"type": "method", "id": 3, "req": "t1.2", "name": "todo_add", "kind": "todos", "key": "all", "params": {"todo": "todo-1", "name": "Buy milk"}, "version": {"ver_base": "r1-a", "ver_g": 4}}},
+        {"from": "server", "msg": {"type": "ack", "id": 3}},
+        {"from": "server", "msg": {"type": "tx", "owner": "router:r1", "ver_base": "r1-a", "ver_g": 6, "changes": [
+          {"kind": "todo", "key": "todo-1", "data": {"name": "Buy milk", "done": false}, "by": "user:ann"},
+          {"kind": "todos", "key": "all", "members": [{"kind": "todo", "key": "todo-1"}], "by": "user:ann"}]}},
+        {"from": "server", "msg": {"type": "result", "id": 3, "versions": [{"owner": "router:r1", "ver_base": "r1-a", "ver_g": 6}]}}
+      ],
+      "expect": {"open": [], "docs": {"todo/todo-1": {"tentative": false, "data": {"name": "Buy milk", "done": false}, "version": {"ver_base": "r1-a", "ver_g": 6}},
+                                      "todos/all": {"members": [{"kind": "todo", "key": "todo-1"}]}}}
+    },
+    {
+      "name": "the connection a tentative doc is reserved for is answered with it again, unpushed, on its own sub",
+      "steps": [
+        {"event": "connect"},
+        {"from": "server", "msg": {"type": "welcome", "ver_base": "hub-1", "build": "b1", "actor": "user:ann"}},
+        {"from": "client", "msg": {"type": "sub", "id": 1, "kind": "todo", "key": "todo-1"}},
+        {"from": "server", "msg": {"type": "tx", "owner": "router:r1", "ver_base": "r1-a", "ver_g": 5, "changes": [{"kind": "todo", "key": "todo-1", "data": {"name": ""}, "flux": null, "viewers": null, "lock": null, "not_live": null, "tentative": true}]}},
+        {"from": "server", "msg": {"type": "ready", "id": 1, "version": {"ver_base": "r1-a", "ver_g": 5}}}
+      ],
+      "expect": {"open": [], "resync": [], "docs": {"todo/todo-1": {"tentative": true, "version": {"ver_base": "r1-a", "ver_g": 5}}}}
+    },
+    {
+      "name": "a tentative doc is not resumed on a new connection: the resume is answered gone, above the version it was sent at",
+      "steps": [
+        {"event": "connect"},
+        {"from": "server", "msg": {"type": "welcome", "ver_base": "hub-1", "build": "b1", "actor": "user:ann"}},
+        {"from": "client", "msg": {"type": "sub", "id": 1, "kind": "todo", "key": "todo-1"}},
+        {"from": "server", "msg": {"type": "tx", "owner": "router:r1", "ver_base": "r1-a", "ver_g": 5, "changes": [{"kind": "todo", "key": "todo-1", "data": {"name": ""}, "flux": null, "viewers": null, "lock": null, "not_live": null, "tentative": true}]}},
+        {"from": "server", "msg": {"type": "ready", "id": 1, "version": {"ver_base": "r1-a", "ver_g": 5}}},
+        {"event": "close", "conn": 1},
+        {"event": "connect"},
+        {"from": "server", "msg": {"type": "welcome", "ver_base": "hub-1", "build": "b1", "actor": "user:ann"}},
+        {"from": "client", "msg": {"type": "sub", "id": 2, "kind": "todo", "key": "todo-1", "version": {"ver_base": "r1-a", "ver_g": 5}}},
+        {"from": "server", "msg": {"type": "tx", "owner": "router:r1", "ver_base": "r1-a", "ver_g": 6, "changes": [{"kind": "todo", "key": "todo-1", "gone": true}]}},
+        {"from": "server", "msg": {"type": "ready", "id": 2}}
+      ],
+      "expect": {"open": [], "resync": [], "docs": {"todo/todo-1": {"tentative": false, "gone": true}}}
+    }
+  ]
+}

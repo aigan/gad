@@ -1209,3 +1209,156 @@ describe('the hub sends a stream by offset and in parts', () => {
     assert.throws(() => source.commit([{ ...LOG, patch: { name: 'x' }, append: ['x'] }]), /beside a patch/);
   });
 });
+
+// A tentative doc (wire § A change, `tentative`; docs/concepts/memory-hub.md): an action reserves
+// it, one connection is sent it, and an add creates it under the same key.
+describe('a tentative doc is reserved for one connection', () => {
+  let release;
+  const actions = { todos: {
+    todo_new(_, tx) { return tx.tentative('todo', { name: '' }); },
+    todo_add({ todo, name }, tx) {
+      tx.create('todo', { name, done: false }, todo);
+      tx.members(this, [...this.members, ref('todo', todo)]);
+    },
+    refused(_, tx) { tx.tentative('todo'); throw new Refusal('denied', 'no'); },
+    async slow(_, tx) { await new Promise((r) => { release = r; }); return tx.tentative('todo'); },
+    touch_and_reserve(_, tx) { tx.set(this, { n: 1 }); return tx.tentative('todo'); },
+  } };
+  const act = (name, params = {}, req = `t.${name}`) => ({ type: 'method', req, name, kind: 'todos', key: 'all', params, version: null });
+  const tentative = (key, data = { name: '' }) => whole({ kind: 'todo', key, data, tentative: true });
+  function lists() {
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['todo'], actions,
+      docs: [{ kind: 'todos', key: 'all', data: {}, members: [] }] });
+    const t = talk([source]);
+    // Another connection of `actor` on the same hub, with `ask` as the first has.
+    const other = (actor) => {
+      const conn = t.hub.connect({ actor });
+      conn.take();
+      let id = 100;
+      const ask = async (msg) => { conn.receive({ id: ++id, ...msg }); await t.hub.flush(); return conn.take().filter((m) => m.type !== 'ack'); };
+      return { conn, ask };
+    };
+    return { source, t, other };
+  }
+
+  it('send the doc an action reserved to its connection alone, marked tentative and pushed, before the result that names it', async () => {
+    const { source, t, other } = lists();
+    const bo = other('bo');
+    await bo.ask({ type: 'sub', kind: 'todos', key: 'all' });
+    assert.deepEqual(await t.ask(act('todo_new')), [
+      { type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 2, changes: [{ ...tentative('todo-1'), pushed: true }] },
+      { type: 'result', id: 1, result: ref('todo', 'todo-1'), versions: [] },
+    ]);
+    assert.equal(source.docs.has('todo/todo-1'), false, 'the source does not hold it as stored');
+    assert.deepEqual(bo.conn.take(), [], 'another connection is sent nothing');
+    assert.deepEqual(await bo.ask({ type: 'sub', kind: 'todo', key: 'todo-1' }),
+      [{ type: 'nosub', id: 102, error: { class: 'not_found', why: 'no todo todo-1' } }], 'and its own sub finds no doc');
+    assert.deepEqual((await bo.ask({ type: 'method', req: 'b.1', name: 'set', kind: 'todo', key: 'todo-1', params: { name: 'x' }, version: null }))[0].error.class, 'not_found');
+    const seen = t.replayed();
+    assert.equal(seen.violation, null);
+    assert.equal(seen.docs['todo/todo-1'].tentative, true);
+  });
+
+  it('create the doc under the same key when the add names it: every reader of the list is sent it, and it is stored', async () => {
+    const { source, t, other } = lists();
+    const bo = other('bo');
+    await bo.ask({ type: 'sub', kind: 'todos', key: 'all' });
+    await t.ask({ type: 'sub', kind: 'todos', key: 'all' });
+    await t.ask(act('todo_new'));
+    const members = [ref('todo', 'todo-1')];
+    assert.deepEqual(await t.ask(act('todo_add', { todo: 'todo-1', name: 'Buy milk' })), [
+      { type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 3, changes: [
+        { kind: 'todo', key: 'todo-1', data: { name: 'Buy milk', done: false }, by: 'ann' },
+        { kind: 'todos', key: 'all', members, by: 'ann' }] },
+      { type: 'result', id: 3, versions: [{ owner: 'r1', ver_base: 'A', ver_g: 3 }] },
+    ]);
+    assert.deepEqual(bo.conn.take(), [{ type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 3, changes: [
+      { kind: 'todos', key: 'all', members, by: 'ann' },
+      whole({ kind: 'todo', key: 'todo-1', data: { name: 'Buy milk', done: false }, pushed: true, by: 'ann' })] }]);
+    assert.equal(source.reserved.size, 0, 'the reservation ended');
+    const seen = t.replayed();
+    assert.equal(seen.violation, null);
+    assert.deepEqual([seen.docs['todo/todo-1'].tentative, seen.docs['todo/todo-1'].data.name], [false, 'Buy milk']);
+  });
+
+  it('refuse another actor that creates under a reserved key, and let the reserving actor on any connection', async () => {
+    const { source, t, other } = lists();
+    await t.ask(act('todo_new'));
+    const [refused] = await other('bo').ask(act('todo_add', { todo: 'todo-1', name: 'mine' }, 'b.1'));
+    assert.deepEqual(refused.error, { class: 'denied', why: 'todo todo-1 is reserved' });
+    assert.equal(source.reserved.size, 1);
+    const [added] = await other('ann').ask(act('todo_add', { todo: 'todo-1', name: 'Buy milk' }, 'a2.1')).then((m) => m.filter((x) => x.type === 'result'));
+    assert.equal(added.error, undefined);
+    assert.equal(source.docs.get('todo/todo-1').data.name, 'Buy milk');
+  });
+
+  it('drop a tentative doc nobody added when its connection closes, and answer its resume on a new one gone above the version it was sent at', async () => {
+    const { source, t, other } = lists();
+    await t.ask(act('todo_new'));
+    t.conn.close();
+    assert.equal(source.reserved.size, 0);
+    const next = other('ann');
+    assert.deepEqual(await next.ask({ type: 'sub', kind: 'todo', key: 'todo-1', version: { ver_base: 'A', ver_g: 2 } }), [
+      { type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 3, changes: [{ kind: 'todo', key: 'todo-1', gone: true }] },
+      { type: 'ready', id: 101 },
+    ]);
+    const [, again] = await next.ask(act('todo_new', {}, 'a2.1'));
+    assert.deepEqual(again.result, ref('todo', 'todo-2'), 'a new ask gets a new key');
+  });
+
+  it('end the reservation when its actor resumes the doc on another connection: a tentative doc lives on one', async () => {
+    const { source, t, other } = lists();
+    await t.ask(act('todo_new'));
+    const [gone] = await other('ann').ask({ type: 'sub', kind: 'todo', key: 'todo-1', version: { ver_base: 'A', ver_g: 2 } });
+    assert.deepEqual([gone.ver_g, gone.changes], [3, [{ kind: 'todo', key: 'todo-1', gone: true }]]);
+    assert.equal(source.reserved.size, 0);
+  });
+
+  it('answer the reserving connection\'s own sub with the doc again, unpushed, also after its unsub', async () => {
+    const { source, t } = lists();
+    await t.ask(act('todo_new'));
+    await t.ask({ type: 'unsub', kind: 'todo', key: 'todo-1' });
+    assert.equal(source.reserved.size, 1, 'an unsub keeps the reservation');
+    assert.deepEqual(await t.ask({ type: 'sub', kind: 'todo', key: 'todo-1', version: { ver_base: 'A', ver_g: 2 } }), [
+      { type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 2, changes: [tentative('todo-1')] },
+      { type: 'ready', id: 3, version: { ver_base: 'A', ver_g: 2 } },
+    ]);
+    assert.equal(t.replayed().violation, null);
+  });
+
+  it('reserve nothing in a dry run, a refused action, or for a connection that closed while the action ran', async () => {
+    const { source, t, other } = lists();
+    const [dry] = await t.ask(act('todo_new', { dry_run: true }));
+    assert.deepEqual(dry, { type: 'result', id: 1, result: ref('todo', 'todo-1'), versions: [] });
+    const [refused] = await t.ask(act('refused'));
+    assert.equal(refused.error.class, 'denied');
+    assert.equal(source.reserved.size, 0);
+    const bo = other('bo');
+    bo.conn.receive({ id: 1, ...act('slow', {}, 'b.1') });
+    const idle = t.hub.flush();
+    bo.conn.close();
+    release();
+    await idle;
+    assert.equal(source.reserved.size, 0);
+  });
+
+  it('run an action that only reserved again when it is sent again, and keep the answer of one that also changed a doc', async () => {
+    const { source, t } = lists();
+    const [, first] = await t.ask(act('todo_new', {}, 't.same'));
+    const [, second] = await t.ask(act('todo_new', {}, 't.same'));
+    assert.deepEqual([first.result.key, second.result.key], ['todo-1', 'todo-2']);
+    const a = (await t.ask(act('touch_and_reserve', {}, 't.both'))).find((m) => m.type === 'result');
+    const b = (await t.ask(act('touch_and_reserve', {}, 't.both'))).find((m) => m.type === 'result');
+    assert.deepEqual(b.result, a.result, 'the recorded answer');
+    assert.equal(source.reserved.size, 3);
+  });
+
+  it('send a tentative doc again under the new ver_base when its owner starts again', async () => {
+    const { source, t } = lists();
+    await t.ask(act('todo_new'));
+    source.restart('B');
+    const again = t.heard().find((m) => m.changes.some((c) => c.kind === 'todo'));
+    assert.deepEqual(again, { type: 'tx', owner: 'r1', ver_base: 'B', ver_g: 1, changes: [tentative('todo-1')] });
+    assert.equal(t.replayed().violation, null);
+  });
+});

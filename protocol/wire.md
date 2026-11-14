@@ -155,12 +155,28 @@ A change with no body changes only the doc's stream and the doc's fields below. 
   patch (rule 3). The tab may hold one of them from before it lost the doc or the connection: a
   member that was locked when it went `gone` and is made again, a `not_live` its source cleared
   while the tab was away. Without the `null` the tab would keep showing it;
+- `tentative: true` — the doc is **tentative**: a doc of its kind with its permanent key, which
+  its source reserved for this connection because an action the connection sent asked for one,
+  and which the source does not hold as stored. It comes only with `data` (`shape` otherwise),
+  and no other connection is sent the doc or answered for it: another tab's `sub` of it is
+  answered `nosub` (`not_found`). It is not one of the four fields above. A doc is tentative
+  exactly while the last change that brought it whole carried the mark, so the `tx` of the
+  action that creates the doc under its key, which carries `data` without the mark, makes it
+  stored on the tab: one doc from the row it was typed into to its place in a list. A page
+  may show a tentative doc and stage changes on it; the source refuses an action on it as
+  `not_found` until it is created. It lives on the connection it was reserved for. When that
+  connection closes without the doc created, the source drops it, and a resume of it on a new
+  connection is answered `gone` (rule 7), in a `tx` above the version the doc was sent at so
+  rule 2 applies it; the page then asks for another. On its own connection a `sub` of it is
+  answered with the doc again, marked;
 - `by` — the actor whose action made this change;
 - `pushed: true` — the hub sent this doc unasked, whole, because a doc the connection
   subscribes, or one being sent to it, names it: as a member of a collection (rule 6), or
   through a relation that is pushed. Membership is always pushed. For a relation pushing is the
   default: a declared relation with no `push` setting is pushed, as is one declaring
-  `push: true`; only `push: false` opts out, and such a relation is never pushed. The hub has
+  `push: true`; only `push: false` opts out, and such a relation is never pushed. A tentative
+  doc is pushed too, named by nothing: the hub sends it, marked `tentative` and `pushed`, before
+  the `result` of the action that reserved it, whose `result` gives its `{kind, key}`. The hub has
   subscribed the connection to a pushed doc: it counts as subscribed until the tab sends `unsub`
   for it. A doc the tab sent `sub` for and the connection does not subscribe, its `sub` answered
   `not_found` or the doc `gone` since, is pushed the same way when its owner makes it (rule 8).
@@ -172,7 +188,7 @@ A change with no body changes only the doc's stream and the doc's fields below. 
   how one the tab did not resume arrives when it changes after its naming doc was resumed
   `unchanged` (rule 7). A hub must not push a doc the connection already subscribes, one the
   tab unsubscribed on that connection until the tab sends `sub` for it, or one that the tab did
-  not send `sub` for and no doc the connection subscribes names: once the naming doc stops
+  not send `sub` for, no doc the connection subscribes names and no action on it reserved: once the naming doc stops
   naming it, or the tab unsubscribes the naming doc, nothing more is pushed for it. Releasing a pushed doc nobody read is the tab's
   choice, after its grace.
 
@@ -263,7 +279,8 @@ A change with no body changes only the doc's stream and the doc's fields below. 
    The hub never answers `unchanged` for a doc it sent on this connection at another version; it
    sends the doc again.
 8. A tab receives changes only for docs it subscribed, has a `sub` in flight for, or is pushed
-   in that change, marked `pushed` (`unsubscribed_change`). Being listed in `members` subscribes
+   in that change, marked `pushed` (`unsubscribed_change`): a named doc, or a tentative doc an
+   action on this connection reserved. Being listed in `members` subscribes
    nothing: a member the tab has not subscribed needs the mark like any pushed doc, in its
    list's own `tx` too. After `unsub` is answered, by `ready {id}` with no `version`
    (`ready_version` when it carries one), nothing more comes for that doc on that connection
@@ -482,7 +499,7 @@ Each file in `fixtures/` is one conversation, from the tab's side:
   without it a step uses the newest.
 - `expect` lists only what the fixture is about. `docs` maps `kind/key` to fields of the
   replayer's doc model (`owner`, `version`, `data`, `cached`, `gone`, `members`, `flux`,
-  `viewers`, `lock`, `not_live`, `by`, `error`, and `stream`: `null`, or `{id, at, end, items,
+  `viewers`, `lock`, `not_live`, `tentative`, `by`, `error`, and `stream`: `null`, or `{id, at, end, items,
   more}` for the stream held, `at` and `end` the offsets its items run between); `open` is the ids still unanswered; `resync`
   the docs the tab must resume (below); `resend` the ids a close left open, each sent again unless rule 14 ends it; `reload` whether
   `welcome` named another build; `actor` the tab's actor. A listed member has an entry from the
@@ -581,7 +598,13 @@ Fixtures `73`–`82` are conversations about streams that a replayer accepts (ru
 `test/support/stream-cases.json` holds more such conversations, each ending where one outcome of
 rule 19 decides; both replayers' tests and the link's replay them.
 
-Fixtures `40`–`65`, `69`, `71`–`72` and `83`–`85` are conversations a replayer must refuse, each for one violation. `45` is a
+The accepted conversations about a tentative doc are in `test/support/tentative-cases.json`, replayed
+the same way: one pushed before the `result` that names it, the add that creates it under its key,
+its own connection's `sub` answered with it again, and its resume on a new connection answered
+`gone`. They are not fixtures because a fixture a correct hub produces carries a `hub` section
+(below), and that section holds no action, which is what reserves the doc.
+
+Fixtures `40`–`65`, `69`, `71`–`72` and `83`–`86` are conversations a replayer must refuse, each for one violation. `45` is a
 member's data in its list's `tx` without the `pushed` mark (`unsubscribed_change`). `56` is
 fixture `18`'s conversation followed by a change of the gone member without the mark: `gone`
 ended the subscription the hub made (`unsubscribed_change`). `57` is a drain during which both
@@ -598,8 +621,8 @@ at the version a doc that is not gone holds, and data at the version of the `gon
 `71` is a `working` for a `sub` already answered (`working_not_open`), and `72` one for a
 `method` the hub has not acked (`working_before_ack`). `83` is a `ready` while the last part of
 the doc's stream said `more` (`ready_before_end`), `84` an `unchanged` for a doc whose stream the
-tab holds only part of (`unchanged_mismatch`), and `85` an `append` whose `end` is below its `at`
-(`shape`).
+tab holds only part of (`unchanged_mismatch`), `85` an `append` whose `end` is below its `at`
+(`shape`), and `86` a change marked `tentative` that carries no `data` (`shape`).
 A listed member without data is no violation, and no fixture refuses one.
 
 A drain during which both connections subscribe one doc takes two hubs that answer at the same
