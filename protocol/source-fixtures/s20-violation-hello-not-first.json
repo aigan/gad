@@ -32,5 +32,23 @@
       "code": "hello_not_first",
       "step": 2
     }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 1,
+    "build": "s1",
+    "actor": "hub",
+    "docs": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+          "name": "Main",
+          "cols": 3
+        }
+      }
+    ]
   }
 }

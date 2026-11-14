@@ -12,7 +12,8 @@ library, and a consumer uses it by copying it. It comes from the gux repository,
    commit's export is complete.
 2. Copy `gad/` whole into the web tree and serve it as `/gad/`. Every import inside it is relative
    and stays inside it, so a partial copy does not load. A hub copies `protocol/` whole the same
-   way and replays its fixtures in its own tests.
+   way and replays its fixtures in its own tests. A source written in Python copies `protocol/`
+   whole too and imports `protocol/source.py` (`protocol/README.md`, *A source in Python*).
 3. Record in the consumer the gux commit you copied. The engine's version is already recorded in
    the copy: `cascade/provenance.json` names the cascade.reactive version and the liquefy commit
    it was built from, with the sha256 of each upstream file.
@@ -157,6 +158,8 @@ Never edit the copy; the next replacement loses the change.
 - `cascade/provenance.json`, the engine's version, source commit and file hashes.
 - `protocol/README.md` and `protocol/wire.md`, the messages and rules of the wire protocol.
 - `protocol/source.md`, the messages and rules of the hop between a hub and its sources.
+- `protocol/source.py`, the source's end of that hop as a Python library, with `protocol/replay.py`,
+  which it uses.
 
 gux's knowledge base under `docs/` (the concepts and the setup guide) is not in any commit and
 does not travel. Read it in a gux working tree.
