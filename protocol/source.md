@@ -1,10 +1,10 @@
 # The Gad source hop
 
 This document defines the link between a hub and a *source*: a process that owns docs, such as a
-router. It is the hop behind the hub that `wire.md` leaves out (`wire.md`, *Scope*). gux owns it
+router. This is the hub-to-source connection described separately from the page connection in `wire.md` (`wire.md`, *Scope*). gux owns it
 by the owner's agreement of 2026-11-14.
 
-**The source plays the hub's part, and the hub plays the tab's.** The messages, their shapes and
+**On this connection, the source serves requests and the hub sends them.** The messages, their shapes and
 the rules are those of `wire.md`, read with *source* for hub and *hub* for tab, except where this
 document says otherwise. A rule cited as *rule N* is a rule of `wire.md`; a rule of this document
 is cited as *source rule N*. The fixtures in
@@ -21,7 +21,7 @@ until they are made to agree.
   hub, with each source connection, which docs that source serves. The hub sends a doc's `sub` and
   its actions to that source alone. A tab's `sub` of a doc no source is configured for is answered
   `nosub` (`not_found`) by the hub itself, which keeps the request (rule 8).
-- **How the two are connected is the consumer's**: who dials, the socket, a relay through ssh, who
+- **The consumer configures the connection**: who dials, the socket, a relay through ssh, who
   may connect, and when a closed connection is opened again. The roles do not follow from who
   dialled: the source sends `welcome`.
 - **A source may read as well as own.** From `proto` 2 a source subscribes to docs of other owners,
@@ -32,8 +32,7 @@ until they are made to agree.
 ## Transport
 
 - One JSON object per line. A line is the object as JSON text in UTF-8, with no line feed inside
-  it, followed by one line feed (`\n`). A string's own line feed is written `\n` as JSON does. How
-  the object is spelled is free: the order of keys, spaces, whether a character above ASCII is
+  it, followed by one line feed (`\n`). A string's own line feed is written `\n` as JSON does. The sender may choose the JSON representation: the order of keys, spaces, whether a character above ASCII is
   written raw or as `\u` escapes, and how a number is written: `1.0` and `1e0` are the integer 1.
   A receiver parses the line and compares values.
 - A line is at most 16 MiB. A line that is longer, is not UTF-8, or is not a JSON object with a
@@ -44,16 +43,16 @@ until they are made to agree.
   closes it. `alive` carries no `id`, answers nothing and changes nothing. The hub sends it from
   its `hello` on and the source from its `welcome` on, until the connection closes, also on a
   connection that said `offline`: rule 13 does not count it as sending.
-- `working` (rule 18) stays what it is: the sign that one request is still served. `alive` says
-  only that the connection lives.
+- `working` (rule 18) reports that a particular request is still being served. `alive` reports
+  that the connection is active, without referring to any request.
 
 ## Messages
 
-The messages of `wire.md` with these changes.
+Use the messages defined in `wire.md`, with the changes below.
 
 | Message | Change on this hop |
 |---|---|
-| `welcome` | Adds `proto`, an integer of 1 or more, and `owner`, the source's owner. `ver_base` is that owner's. `actor` names who the source takes its peer for |
+| `welcome` | Adds `proto`, an integer of 1 or more, and `owner`, the owner represented by the source. `ver_base` is that owner's. `actor` names the identity the source assigned to its peer |
 | `{type: "hello", proto, build, actor?}` | New, from the hub: its first message on every connection, sent once (`hello_not_first`). `build` is a non-empty string naming the hub's code. `actor` comes from `proto` 2 (source rule 21) |
 | `{type: "alive"}` | New, from either side: the heartbeat (*Transport*) |
 | `method`, `flux`, `unflux`, `viewed`, `leaving` | Each adds `actor`: the actor of the tab that sent it |
@@ -61,46 +60,49 @@ The messages of `wire.md` with these changes.
 | `sub` | No `offset` (*Left out*) |
 | a change | No `append` and no `tentative` (*Left out*) |
 | `sub`, `unsub`, `method` from the source | New in `proto` 2: the source's own requests, in the shapes a tab sends them, so a `method` carries no `actor` and a `sub` no `offset` (source rule 19) |
-| `tx`, `ready`, `nosub`, `ack`, `working`, `result` from the hub | New in `proto` 2: what answers them, in the shapes a hub sends a tab, so a `nosub` carries no `version` (source rule 19) |
+| `tx`, `ready`, `nosub`, `ack`, `working`, `result` from the hub | New in `proto` 2: the hub's answers to the source's requests, with the same shapes as its answers to a tab, so a `nosub` carries no `version` (source rule 19) |
 
 ## Rules
 
 ### The version of the hop
 
-1. `proto` is the version of this document a peer speaks: this is version 2. The source says its
-   own in `welcome`, the hub its own in `hello`, and both then speak the lower of the two. A peer
+1. `proto` identifies the supported version of this protocol; this document defines version 2.
+   The source sends its version in `welcome`, and the hub sends its version in `hello`.
+   Both then use the lower of the two versions. A peer
    speaks every version from 1 to its own, so a newer source and an older hub, or the reverse,
    hold the conversation the older one knows. A peer never sends a message or a field of a
    version above the one spoken (`above_proto`). The hub has read `welcome` before it sends
    `hello`, so it knows the version spoken when it writes its `hello`; the source knows it when
    that `hello` arrives.
-2. `welcome.build` and `hello.build` name each side's code, for the other to show. Neither makes a
-   peer reload or close: on this hop only `proto` decides what is spoken.
+2. `welcome.build` and `hello.build` name each side's code, for the other to show. A difference in build does not cause either peer to reload or close the connection.
+   Only `proto` determines which protocol version the peers use.
 
 ### Identity
 
-3. `welcome.actor` is the identity the source gave the connection, as on the page hop. Admitting a
-   hub is the consumer's (*Scope*); a source acts on the `actor` of a message only because it
+3. `welcome.actor` is the identity the source gave the connection, as on the page hop. The consumer decides whether to admit a
+   hub (*Scope*); a source acts on the `actor` of a message only because it
    admitted its peer as a hub.
 4. A message's `actor` is the actor of the tab the hub received it from, the one that tab's own
    `welcome` named. The source runs the action, sets the flux or counts the presence for that
    actor: `by` on the changes an action makes is that actor.
-5. The request record of rule 16 is kept per `actor` and `req`. The same `req` from two actors is
-   two actions.
+5. The request record of rule 16 is kept per `actor` and `req`. Requests with the same `req` from two different actors represent
+   two separate actions.
 
 ### Subscriptions
 
-6. **One request per doc, whatever the number of tabs.** A doc's request *stands* on a connection
+6. **One request per doc, whatever the number of tabs.** A doc's request remains registered on a connection
    from the hub's `sub` of it until the hub sends `unsub` for it, the connection closes, or the
-   `sub` is answered `nosub` with another class than `not_found`. It stands while the `sub` is
+   `sub` is answered `nosub` with another class than `not_found`. It remains registered while the `sub` is
    open, after its `ready`, and after `not_found` or `gone` (rule 8). A `sub` without `version`
-   for a doc whose request stands is an error (`double_sub`). A `sub` with `version` is a resume
+   for a doc whose request remains registered is an error (`double_sub`). A `sub` with `version` is a resume
    (rules 3 and 7) and never that error. So a hub sends one `sub` at its first tab's `sub` and one
    `unsub` after its last tab's, and answers the tabs between from what it holds; a `sub` sent
    behind the `unsub` of its doc leaves the connection subscribed (rule 17).
-7. **A source pushes nothing a doc names.** A hub subscribes each member and referent its tabs are
-   owed with a `sub` of its own. One push remains, rule 8's: a doc whose request stands after
-   `not_found` or `gone` comes whole and marked `pushed` when its owner makes it.
+7. **The hub subscribes to each member and referent separately.** The source does not push docs
+   merely because another doc names them. The hub must send a separate `sub` for each member
+   or referent its tabs need. There is one exception: when a request remains registered after
+   `not_found` or `gone`, the source sends that doc whole and marked `pushed` when its owner
+   creates it (wire rule 8).
 8. **A doc the source has not derived yet.** A source that has to read or compute a doc before it
    can send it leaves the `sub` open until it has the doc, and says `working` for it as rule 18
    says. It answers the other requests meanwhile (rule 17). The hub in turn leaves its tabs' `sub`
@@ -112,14 +114,14 @@ The messages of `wire.md` with these changes.
    know that takes its next `ver_g` for the answer. A `sub` with `version`, a resume, is never
    answered `not_found` (`wrong_answer`): the source answers it with a `gone` `tx` and `ready {id}`
    (rule 7). The hub needs the `version` when it holds nothing of the doc and a tab resumes it
-   (source rule 16): that tab is owed a `gone` `tx`, which the hub makes as `{owner, ver_base,
+   (source rule 16): the hub must send that tab a `gone` `tx`, using `{owner, ver_base,
    ver_g}` from `welcome.owner` and that `version`, then `ready {id}`. A tab's `sub` without
    `version` is answered `nosub` under the tab's own `id` with the source's `error` and no
    `version`, which the page hop's `nosub` does not have.
 10. A doc the source sends whole carries all four of `flux`, `viewers`, `lock` and `not_live`, as
     a hub's does (`wire.md`, *A change*). A source that is reading a doc again says so with
     `deriving: true` on each change of the doc until the one that brings the new version, as
-    `wire.md` has it; the hub holds the doc as deriving meanwhile, passes the mark on with each
+    required by `wire.md`; the hub holds the doc as deriving meanwhile, passes the mark on with each
     change, and sends it with the doc whole (`s29`).
 
 ### Presence
@@ -132,9 +134,9 @@ The messages of `wire.md` with these changes.
     `unchanged`.
 12. The hub forwards each tab's `viewed` and `leaving`, one for one. When a tab's connection
     closes, the hub sends `leaving` for each count that tab still held. After every `welcome` of a
-    source, the hub sends its tabs' standing `viewed` again, behind its subs.
+    source, the hub sends its tabs' standing `viewed` again, after sending its subscriptions.
 
-    A `flux` has no such lifetime: it stands until its `unflux`, as on the page hop.
+    A `flux` remains in effect until its `unflux`, including across a connection close, as on the page hop.
 
 ### When either side starts again
 
@@ -147,32 +149,33 @@ The messages of `wire.md` with these changes.
     under it when the source no longer has the doc, never `unchanged` (rule 7). Every open request
     is sent again with a new id, an action under its `req` and `actor` (rules 14 and 16): the
     source's record of it outlived the start.
-15. **A connection that drops** while both sides live is the same without the new `ver_base`: a
-    resume at exactly the version the source holds is answered `unchanged`.
+15. **A connection that drops while both processes keep running.** Reconnect and resend requests
+    as in source rule 14, but keep the existing `ver_base`. The source answers a resume with
+    `unchanged` when it names exactly the version the source holds.
 16. **A hub that starts again** holds nothing. It sends `sub` without `version` for each doc its
     tabs resume or ask for, and answers each tab from what the source sends: `unchanged` when the
     tab's `version` is the version the doc came at, the doc otherwise, `gone` by source rule 9.
 17. **A source keeps a closed connection's docs wanted for 60 s.** A doc is *wanted* while a
-    request for it stands. A source derives and watches only wanted docs, so it must not drop them
-    the moment a hub goes: for 60 s after a connection closes, the docs whose requests stood on it
-    stay wanted, and a request on a later connection takes them over. After that they are not
-    wanted. The presence counts are not kept (source rule 11).
+    request for it remains registered. A source derives and watches only wanted docs, so it must not drop them
+    as soon as the hub disconnects: for 60 s after a connection closes, the docs requested on that connection
+    stay wanted. A request on a later connection keeps the doc wanted. Without such a request,
+    the doc stops being wanted when the 60 s expires. The presence counts are not kept (source rule 11).
 18. **A source that hands over** says `offline`, answers the ids open on that connection and closes
     it (rule 13). The hub sends nothing more there but `alive`. An owner has one writer, so the
     successor sends its `welcome` only after the old source has closed its connection. The hub
     sends `hello` on the next connection only when that connection is welcomed and the old one has
     closed at the hub's end too (`hello_before_close`), so no `tx` under the old `ver_base` reaches
     it after one under the new. It then resumes its docs and sends every new request there. When
-    the next connection is opened, and what happens while no successor answers, are the consumer's
-    (*Scope*), within rule 13.
+    the next connection is opened, and what happens while no successor answers, are decisions for the consumer
+    (*Scope*), subject to rule 13.
 
 ### What the hub tells its tabs
 
 27. **A hub says when it cannot reach a source** (`wire.md`, rule 21). This rule adds no message
-    to this hop: it says what the hub owes the page hop for what happens on this one.
-    - When the connection requests go out on closes, the hub cannot reach the source's owner. It
+    to this hop: it specifies what the hub must tell its tabs when the source connection changes.
+    - When the connection the hub uses to send requests closes, the hub cannot reach the owner represented by the source. It
       sends `upstream` with `down: {why}` to each tab connection that subscribes a doc it holds
-      of that owner, and to any other before its first `tx` or `ready` about one.
+      of that owner, and to any other tab connection before sending its first `tx` or `ready` about such a doc.
     - The hub keeps the docs and answers its tabs from them (*While no connection is up* in the
       `remote-source` concept). It makes no `tx`: `ver_base` and `ver_g` are the owner's alone.
     - On the next connection the hub sends `hello` and resumes every doc it holds (source rules
@@ -181,14 +184,14 @@ The messages of `wire.md` with these changes.
       A doc whose last reader left meanwhile counts as answered.
     - A source that hands over (source rule 18) is away from the close of its connection until
       its successor answered the resumes, so the hub's tabs are told `down` and then `down: null`.
-    - A doc the hub asks for and does not hold, its `sub` open or answered `not_found`, delays
-      nothing: no tab holds data of it.
+    - The hub does not wait for a doc it has requested but does not hold, whether its `sub` is
+      open or was answered `not_found`: no tab holds data for that doc.
 
 ### A source that reads
 
 These rules are `proto` 2. On a connection that speaks 1 none of their messages or fields is sent.
 
-19. **The connection carries a second conversation, the other way.** A source reads docs of other
+19. **The source can send its own requests to the hub on the same connection.** A source reads docs of other
     owners through its hub as a tab does: it sends `sub`, `unsub` and `method`, and the hub
     answers with `tx`, `ready`, `nosub`, `ack`, `working` and `result`. `wire.md` holds for that
     conversation as written, the source being the tab, with the changes of rules 20 to 26. A
@@ -196,16 +199,16 @@ These rules are `proto` 2. On a connection that speaks 1 none of their messages 
     for a doc of the source's, a `sub` from the source for a doc of another owner. The source
     sends none of its requests before the hub's `hello`, which is what tells it the version
     spoken, nor on a connection that speaks 1 (`above_proto`).
-20. **An id names a request of the side that sent it.** An answer travels against its request, so
-    the hub's ids and the source's never meet: `ready {id: 1}` from the source answers the hub's
+20. **Each side has its own request ids.** Answers travel in the opposite direction from their
+    requests, so the receiver can distinguish the two sets of ids: `ready {id: 1}` from the source answers the hub's
     request 1, and `ready {id: 1}` from the hub the source's. Equal values are normal (`s30`,
     `s31`), and each side counts as it likes. A source's ids are unique for the life of the source
     process, across its connections, as a hub's are (source rule 13). A hub keeps no id of a
     source beyond the connection it came on.
-21. **The hub says who it serves the source as.** From `proto` 2 `hello` carries `actor`, a
+21. **The hub assigns an actor to the source's own requests.** From `proto` 2 `hello` carries `actor`, a
     non-empty string: the identity the hub gave the source, as `welcome.actor` is the one the
-    source gave the hub. It is the same on every connection of that source; which one a source
-    gets is the consumer's, with its admission (*Scope*). A `hello` without it on a connection
+    source gave the hub. It is the same on every connection of that source; the consumer chooses this identity
+    when admitting the source (*Scope*). A `hello` without it on a connection
     that speaks 2 or more is an error (`shape`), as is one with it on a connection that speaks 1
     (`above_proto`). A source's `method` carries no `actor`: the hub hands the action to the
     doc's owner with this one, so `by` on its changes is this actor and the request record
@@ -215,26 +218,25 @@ These rules are `proto` 2. On a connection that speaks 1 none of their messages 
     `owner`, `ver_base` and `ver_g` of the doc's owner, never the hub's, and rules 1 to 4 hold
     per owner. A source reads only docs of other owners: a `tx` of its own owner sent to it is an
     error (`shape`), and its `sub` or `method` of a doc it serves itself is answered `denied`.
-23. **One request per doc, and nothing a doc names is pushed.** Source rules 6 and 7 hold this
-    way round too. A source sends one `sub` per doc whatever number of its parts read it
+23. **The source subscribes to each doc separately.** Source rules 6 and 7 also apply when
+    the source reads docs from the hub. A source sends one `sub` per doc whatever number of its parts read it
     (`double_sub`), and subscribes each member or referent it needs with a `sub` of its own. The
-    hub pushes a source one thing: a doc whose request stands after `not_found` or `gone`, whole
+    hub pushes a doc only in this case: a doc whose request remains registered after `not_found` or `gone`, whole
     and marked `pushed`, when its owner makes it (rule 8).
 24. **A connection that drops, or a hub that starts again.** On the next connection, after the
     hub's `hello`, the source resumes every doc it reads with the `version` it holds and sends
     every request the close left open again, each with a new id and a `method` under its `req`
     (rules 14 and 16). The hub dropped the source's requests with the connection, as a tab's.
-    A hub that kept running answers a resume at the version it holds `unchanged`. A hub that
-    started again holds nothing and has lost the source's ids, which go on where its own start at
-    1: it reads the doc from its owner first, then answers `unchanged`, the doc whole, or a
+    A hub that kept running answers a resume at the version it holds `unchanged`. A restarted hub holds no docs and has forgotten the source's ids. The source continues
+    its existing id sequence, while the hub starts its own at 1. To answer a resume, it reads the doc from its owner first, then answers `unchanged`, the doc whole, or a
     `gone` `tx` (rule 7). The two sides resume in any order: neither waits for the other.
 25. **A source that starts again** holds nothing of what it read, unless it kept a cache, and
     counts its ids from 1. It subscribes what it reads without `version`. A cache is resumed as
-    a tab's is (rule 15). An action it had open is its own code's to send again, under the same
+    a tab's is (rule 15). An action it had open is for the source's application code to send again, under the same
     `req` only if it kept that `req`.
 26. **A source that hands over** (source rule 18) sends no request of its own on the connection
     it said `offline` on (`send_on_offline`). The hub still answers the source's ids open there,
-    and that is all it sends there but `alive`. The successor reads on its own connection: as a
+    and sends only those answers and `alive` on that connection. The successor reads on its own connection: as a
     source that started (source rule 25), or resuming what the old one handed it.
 
 ## Left out of `proto` 2
@@ -332,7 +334,7 @@ way: the source's `sub` is a server step the source sends, and the hub's answer 
 step the hub sends. A `close` drops what either end sent on that
 connection and the other had not received: the `result` of the first `method` in `s13` and `s14`.
 An `alive` or `working` step is left out of both comparisons: each is sent by a clock, and a replay
-passes no time.
+does not advance time.
 
 **Driving a source.** A fixture's server steps are in one order the rules allow, and a source may
 send them in another: its own requests and its answers to the hub's are two conversations (source
@@ -358,24 +360,24 @@ to the fixture's `expect` with no violation.
   record: an action that already ran is answered from the record, whatever version it is sent
   again with (`s13`, `s14`).
 - A fixture refused at a server step is a conversation no correct source produces. Its `source`
-  section holds what tempts one: a read asked while 1 is spoken (`s40`), a read asked after `stop`
-  (`s44`), a second request, which takes the next id (`s45`), a doc that went while the hub was
-  away (`s27`), a commit marked `tentative`, which the source refuses (`s24`). Driven so, a source
+  section provides the inputs that could cause an incorrect implementation to send it: a read requested under protocol 1 (`s40`), a read asked after `stop`
+  (`s44`), a second request, which takes the next id (`s45`), a doc removed while the hub was
+  disconnected (`s27`), a commit marked `tentative`, which the source refuses (`s24`). Driven so, a source
   sends the server steps before the refused one and never that one, and what it sent in its place
   replays with no violation.
 - A fixture refused at a client step is the hub's violation. Fed the client steps up to it, a
-  source has sent the server steps before it. What a source does with the refused message is its
-  own, within *Transport*; gux's Python source ends the connection and sends nothing for it. In
+  source has sent the server steps before it. The source chooses how to handle the refused message,
+  subject to *Transport*; gux's Python source ends the connection and sends nothing for it. In
   `s23` the source has already ended the connection it said `offline` on, with nothing open there.
 - `s28` has no `source` section: its violation is the hub's toward a successor, and no one source
   sees both connections.
 
 **Driving a hub.** A hub is compared the same way. It is fed each server step when the fixture
-reaches it, and it passes when it has sent each client step by the time the fixture holds it,
+reaches it, and it passes when it has sent each client step by the time the fixture reaches that step,
 has sent nothing else, and the conversation it produced, in the order it happened, replays to the
 fixture's `expect` with no violation. A hub may send a message sooner than the fixture lists it:
 it answers a source's `sub` when it arrives (`s37` lists that answer behind the source's
-`offline`), and sends its tabs' `viewed` again right behind its resumes (`s17`).
+`offline`), and sends its tabs' `viewed` again immediately after its resumes (`s17`).
 
 - The other owners of the `hub` section answer at once, and their `set` is the action above: a
   `patch` with its `base` and `by`. A doc one of them sends whole is as a tab gets it
@@ -391,7 +393,8 @@ it answers a source's `sub` when it arrives (`s37` lists that answer behind the 
 - A fixture refused at a client step is a message no correct hub sends. Driven to that step, a
   hub has sent something else, and what it sent replays with no violation: in `s20` the same
   `sub`, behind its `hello`.
-- A refused fixture without a `tabs` section needs the tabs that put the hub in its situation:
+- For a refused fixture without a `tabs` section, the test must create the tab requests needed
+  for that scenario:
   one tab that subscribes `board` `b1` at step 3, a second one that does at step 6 (`s04`), the
   action of step 6 (`s15`), and a `sub` of `b2` where the fixture has one (`s23`, `s28`).
 
