@@ -1,0 +1,230 @@
+{
+  "name": "67-method-answered-after-a-later-request",
+  "about": "An action that takes its time is answered after a sub sent behind it: answers come in any order, each paired with its request by id, and its tx still comes before its result (rules 17 and 10).",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "method",
+        "id": 2,
+        "req": "t1.1",
+        "name": "set",
+        "kind": "board",
+        "key": "b1",
+        "params": {
+          "cols": 4
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ack",
+        "id": 2
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 3,
+        "kind": "job",
+        "key": "j1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 3,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 3,
+        "version": {
+          "ver_base": "nx-a",
+          "ver_g": 3
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 4
+            },
+            "by": "user:ann"
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "result",
+        "id": 2,
+        "versions": [
+          {
+            "owner": "router:r1",
+            "ver_base": "r1-a",
+            "ver_g": 5
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Main",
+          "cols": 4
+        },
+        "by": "user:ann",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 5
+        }
+      },
+      "job/j1": {
+        "data": {
+          "state": "queued"
+        },
+        "version": {
+          "ver_base": "nx-a",
+          "ver_g": 3
+        },
+        "cached": false
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "board"
+        ],
+        "docs": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            }
+          }
+        ]
+      },
+      {
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 3,
+        "kinds": [
+          "job"
+        ],
+        "docs": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

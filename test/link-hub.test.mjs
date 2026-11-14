@@ -4,8 +4,9 @@
 // recover, and an upgrade with requests in flight loses nothing. A collection
 // is drawn through Store, Link and Hub with its members on two owners, a held
 // referent is resumed before the doc that names it, a doc a stopping hub
-// answered is resumed on the next one, and the conversation each tab had is
-// replayed through the reference replayer.
+// answered is resumed on the next one, a doc read, left and read again while
+// its source still loads it ends subscribed, and the conversation each tab had
+// is replayed through the reference replayer.
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { afterEach, describe, it } from 'node:test';
@@ -99,18 +100,17 @@ describe('links on the in-memory hub', () => {
     await until(() => live(t.b), 'subscribed');
     const slow = t.b.action('slow', {});
     await new Promise((r) => setTimeout(r, 5));
-    const dry = t.link.method(t.b, 'set', { n: 3, dry_run: true }, { version: null }); // queued behind slow at the hub
-    await new Promise((r) => setTimeout(r, 5));
+    const dry = await t.link.method(t.b, 'set', { n: 3, dry_run: true }, { version: null });
+    assert.equal(dry.versions.length, 0, 'a dry run sent behind the slow action is answered while it runs');
     const old = w.hub();
     w.swap('H2');
     for (const c of [...old.conns]) old.close(c, { code: 1006 });
     await until(() => live(t.b), 'resumed on the new hub');
     release();
     assert.equal(await slow, 'slow', 'the resent action waited for the run already going');
-    assert.equal((await dry).versions.length, 0, 'the dry run answered on the new hub');
     assert.equal(runs, 1, 'its req kept it from running twice');
     await until(n_is(t.b, 9), 'its effect');
-    assert.equal(t.link.resent.length, 2);
+    assert.equal(t.link.resent.length, 1, 'the one request the old connection left open');
   });
 
   it('resends an action still in transit when the hub stops, and it runs once on the new hub', async () => {
@@ -623,6 +623,49 @@ describe('a doc held directly through Store, Link and Hub', () => {
     assert.equal(t.replayed().violation, null);
     missing.dispose();
     removed.dispose();
+  });
+
+  it('ends subscribed a doc read, left and read again while its source still loads it: the hub serves the unsub after the sub ahead of it', async () => {
+    const w = lists_world([], { jobs: [job('j', 1)] });
+    const loaded = Promise.withResolvers();
+    w.nexus.load = () => loaded.promise;
+    const t = list_tab(w);
+    let page = job_reader(t, 'j');
+    await until(() => t.conns[0]?.jobs.size === 1, 'the sub at the hub');
+    page.dispose();
+    await until(() => t.conns[0].jobs.size === 2, 'the unsub behind it');
+    page = job_reader(t, 'j');
+    await sleep(5);
+    assert.deepEqual([t.sent('sub'), t.sent('unsub'), t.link.open.size], [['job/j'], ['job/j'], 2],
+      'the reader that came back sends nothing: the first sub is still open');
+    loaded.resolve();
+    await until(() => page.last() === '1' && t.link.open.size === 0, 'the doc');
+    assert.deepEqual([t.sent('sub'), [...t.conns[0].subs], page.doc.live, page.doc.state], [['job/j', 'job/j'], ['job/j'], true, 'normal'],
+      'the unsub released what the first sub subscribed, and its answer sent the sub the reader is owed');
+    w.nexus.commit([{ kind: 'job', key: 'j', patch: { n: 2 } }]);
+    await until(() => page.last() === '2', 'and its later changes');
+    assert.equal(t.replayed().violation, null, 'no unsub answered before the sub ahead of it (answer_order)');
+    page.dispose();
+  });
+
+  it('ends released a doc read and left while its source still loads it: the hub does not subscribe it', async () => {
+    const w = lists_world([], { jobs: [job('j', 1)] });
+    const loaded = Promise.withResolvers();
+    w.nexus.load = () => loaded.promise;
+    const t = list_tab(w);
+    const page = job_reader(t, 'j');
+    await until(() => t.conns[0]?.jobs.size === 1, 'the sub at the hub');
+    page.dispose();
+    await until(() => t.conns[0].jobs.size === 2, 'the unsub behind it');
+    loaded.resolve();
+    await until(() => t.link.open.size === 0, 'both answered');
+    const doc = t.store.peek('job', 'j');
+    assert.deepEqual([[...t.conns[0].subs], doc.live, doc.cached, t.link.resync], [[], false, true, []],
+      'unsubscribed at the hub, and not read as current in the tab');
+    w.nexus.commit([{ kind: 'job', key: 'j', patch: { n: 2 } }]);
+    await sleep(10);
+    assert.deepEqual([t.bodies('job/j'), doc.data], [1, { n: 1 }], 'no later change reaches the tab');
+    assert.equal(t.replayed().violation, null);
   });
 
   it('takes its sub back when the reader of a missing doc leaves: the doc its owner then makes is not sent', async () => {

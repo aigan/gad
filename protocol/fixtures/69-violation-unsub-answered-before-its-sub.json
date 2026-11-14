@@ -1,0 +1,49 @@
+{
+  "name": "69-violation-unsub-answered-before-its-sub",
+  "about": "Violation: an unsub is answered while the sub of the same doc sent before it on the connection is still open.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "unsub",
+        "id": 2,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "answer_order",
+      "step": 4
+    }
+  }
+}

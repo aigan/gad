@@ -56,6 +56,7 @@ const DRAIN = [
   { event: 'connect' }, welcome(2), client(2, { type: 'sub', id: 3, ...B1, version: at(4) }),
 ];
 const PATCH = { patch: { cols: 5 }, base: 4 };
+const PATCH_ON_5 = { patch: { cols: 5 }, base: 5 };
 
 describe('a doc patched and then removed while two connections subscribe it', () => {
   it('is not resumed when the new connection closes before its own gone', () => {
@@ -69,6 +70,53 @@ describe('a doc patched and then removed while two connections subscribe it', ()
       tx(2, 5, { data: { cols: 5 } }), server(2, { type: 'ready', id: 3, version: at(5) }), tx(2, 6, { gone: true })] });
     const want = { open: [2], resync: [], docs: { 'board/b1': { gone: true, cached: false, data: { cols: 5 }, version: at(6) } } };
     assert.deepEqual(compare(want, got), []);
+  });
+});
+
+// Wire rule 17: answers come in any order, except that requests of one order class about one doc are
+// served in the order sent on their connection. test/test_protocol.py holds the same conversations.
+const B2 = { kind: 'board', key: 'b2' };
+const START = [{ event: 'connect' }, welcome(1)];
+const method = (id) => ({ type: 'method', id, req: `t1.${id}`, name: 'set', ...B1, params: { cols: 1 }, version: null });
+
+describe('requests of one order class about one doc keep their order', () => {
+  it('refuses an unflux answered while the flux sent ahead of it is open', () => {
+    const got = replay({ steps: [...START, client(1, { type: 'flux', id: 1, ...B1, field: 'cols', value: 4 }),
+      client(1, { type: 'unflux', id: 2, ...B1, field: 'cols' }), server(1, { type: 'result', id: 2 })] });
+    assert.deepEqual(compare({ violation: { code: 'answer_order', step: 4 } }, got), []);
+  });
+
+  it('accepts every other order: a method, another class, another doc and another connection', () => {
+    const got = replay({ steps: [...START,
+      client(1, { type: 'sub', id: 1, ...B1 }), client(1, method(2)), server(1, { type: 'ack', id: 2 }),
+      client(1, { type: 'flux', id: 3, ...B1, field: 'cols', value: 4 }), client(1, { type: 'unsub', id: 4, ...B2 }),
+      server(1, { type: 'result', id: 3 }), server(1, { type: 'ready', id: 4 }), server(1, { type: 'result', id: 2, versions: [] }),
+      { event: 'connect' }, welcome(2), client(2, { type: 'unsub', id: 5, ...B1 }), server(2, { type: 'ready', id: 5 }),
+      tx(1, 4, { data: { cols: 3 } }), server(1, { type: 'ready', id: 1, version: at(4) })] });
+    assert.deepEqual(compare({ open: [], docs: { 'board/b1': { version: at(4), cached: false } } }, got), []);
+  });
+});
+
+// Wire rule 5: `ready` names the version of the tx that answered the sub, and a live tx may pass it.
+describe('a ready beside a live tx of its doc', () => {
+  const SUB = [...START, client(1, { type: 'sub', id: 1, ...B1 })];
+
+  it('accepts a live whole-doc tx that arrives ahead of the answering tx, which rule 2 then drops', () => {
+    const got = replay({ steps: [...SUB, tx(1, 6, { data: { cols: 5 } }), tx(1, 5, { data: { cols: 3 } }),
+      server(1, { type: 'ready', id: 1, version: at(5) })] });
+    assert.deepEqual(compare({ open: [], resync: [], docs: { 'board/b1': { version: at(6), data: { cols: 5 }, cached: false } } }, got), []);
+  });
+
+  it('refuses a ready naming a version the doc came at only as a patch', () => {
+    const got = replay({ steps: [...SUB, tx(1, 5, { data: { cols: 3 } }), tx(1, 6, PATCH_ON_5),
+      server(1, { type: 'ready', id: 1, version: at(6) })] });
+    assert.deepEqual(compare({ violation: { code: 'ready_version', step: 5 } }, got), []);
+  });
+
+  it('accepts a ready without a version after gone, though the doc was made again before it', () => {
+    const got = replay({ steps: [...START, client(1, { type: 'sub', id: 1, ...B1, version: at(4) }), tx(1, 5, { gone: true }),
+      tx(1, 6, { data: { cols: 1 }, pushed: true }), server(1, { type: 'ready', id: 1 }), tx(1, 7, { patch: { cols: 2 }, base: 6 })] });
+    assert.deepEqual(compare({ open: [], docs: { 'board/b1': { version: at(7), data: { cols: 2 }, gone: false } } }, got), []);
   });
 });
 

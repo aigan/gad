@@ -11,6 +11,7 @@ _spec.loader.exec_module(replay)
 
 class Fixtures(unittest.TestCase):
     def test_every_fixture(self):
+        # @tt-exercises protocol/replay.py
         fixtures = replay.load_fixtures()
         self.assertGreater(len(fixtures), 20)
         for f in fixtures:
@@ -73,6 +74,7 @@ DRAIN = [
     {'event': 'connect'}, welcome(2), client(2, {'type': 'sub', 'id': 3, **B1, 'version': at(4)}),
 ]
 PATCH = {'patch': {'cols': 5}, 'base': 4}
+PATCH_ON_5 = {'patch': {'cols': 5}, 'base': 5}
 
 
 class GoneOnTwoConnections(unittest.TestCase):
@@ -90,6 +92,61 @@ class GoneOnTwoConnections(unittest.TestCase):
             tx(1, 5, PATCH), tx(1, 6, {'gone': True}),
             tx(2, 5, {'data': {'cols': 5}}), server(2, {'type': 'ready', 'id': 3, 'version': at(5)}), tx(2, 6, {'gone': True})]})
         want = {'open': [2], 'resync': [], 'docs': {'board/b1': {'gone': True, 'cached': False, 'data': {'cols': 5}, 'version': at(6)}}}
+        self.assertEqual(replay.compare(want, got), [])
+
+
+# Wire rule 17: answers come in any order, except that requests of one order class about one doc are
+# served in the order sent on their connection. test/protocol.test.mjs holds the same conversations.
+B2 = {'kind': 'board', 'key': 'b2'}
+START = [{'event': 'connect'}, welcome(1)]
+
+
+def method(i):
+    return {'type': 'method', 'id': i, 'req': f't1.{i}', 'name': 'set', **B1, 'params': {'cols': 1}, 'version': None}
+
+
+class AnswerOrder(unittest.TestCase):
+    """Requests of one order class about one doc keep their order."""
+
+    def test_unflux_answered_while_the_flux_ahead_of_it_is_open(self):
+        got = replay.replay({'steps': START + [
+            client(1, {'type': 'flux', 'id': 1, **B1, 'field': 'cols', 'value': 4}),
+            client(1, {'type': 'unflux', 'id': 2, **B1, 'field': 'cols'}), server(1, {'type': 'result', 'id': 2})]})
+        self.assertEqual(replay.compare({'violation': {'code': 'answer_order', 'step': 4}}, got), [])
+
+    def test_every_other_order_is_accepted(self):
+        got = replay.replay({'steps': START + [
+            client(1, {'type': 'sub', 'id': 1, **B1}), client(1, method(2)), server(1, {'type': 'ack', 'id': 2}),
+            client(1, {'type': 'flux', 'id': 3, **B1, 'field': 'cols', 'value': 4}), client(1, {'type': 'unsub', 'id': 4, **B2}),
+            server(1, {'type': 'result', 'id': 3}), server(1, {'type': 'ready', 'id': 4}),
+            server(1, {'type': 'result', 'id': 2, 'versions': []}),
+            {'event': 'connect'}, welcome(2), client(2, {'type': 'unsub', 'id': 5, **B1}), server(2, {'type': 'ready', 'id': 5}),
+            tx(1, 4, {'data': {'cols': 3}}), server(1, {'type': 'ready', 'id': 1, 'version': at(4)})]})
+        self.assertEqual(replay.compare({'open': [], 'docs': {'board/b1': {'version': at(4), 'cached': False}}}, got), [])
+
+
+class ReadyBesideALiveTx(unittest.TestCase):
+    """Wire rule 5: `ready` names the version of the tx that answered the sub, and a live tx may pass it."""
+
+    SUB = START + [client(1, {'type': 'sub', 'id': 1, **B1})]
+
+    def test_live_whole_doc_tx_ahead_of_the_answering_tx(self):
+        got = replay.replay({'steps': self.SUB + [
+            tx(1, 6, {'data': {'cols': 5}}), tx(1, 5, {'data': {'cols': 3}}), server(1, {'type': 'ready', 'id': 1, 'version': at(5)})]})
+        want = {'open': [], 'resync': [], 'docs': {'board/b1': {'version': at(6), 'data': {'cols': 5}, 'cached': False}}}
+        self.assertEqual(replay.compare(want, got), [])
+
+    def test_ready_naming_a_version_the_doc_came_at_only_as_a_patch(self):
+        got = replay.replay({'steps': self.SUB + [
+            tx(1, 5, {'data': {'cols': 3}}), tx(1, 6, PATCH_ON_5), server(1, {'type': 'ready', 'id': 1, 'version': at(6)})]})
+        self.assertEqual(replay.compare({'violation': {'code': 'ready_version', 'step': 5}}, got), [])
+
+    def test_ready_without_a_version_after_gone_though_the_doc_was_made_again(self):
+        got = replay.replay({'steps': START + [
+            client(1, {'type': 'sub', 'id': 1, **B1, 'version': at(4)}), tx(1, 5, {'gone': True}),
+            tx(1, 6, {'data': {'cols': 1}, 'pushed': True}), server(1, {'type': 'ready', 'id': 1}),
+            tx(1, 7, {'patch': {'cols': 2}, 'base': 6})]})
+        want = {'open': [], 'docs': {'board/b1': {'version': at(7), 'data': {'cols': 2}, 'gone': False}}}
         self.assertEqual(replay.compare(want, got), [])
 
 

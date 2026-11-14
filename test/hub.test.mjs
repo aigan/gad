@@ -2,8 +2,9 @@
 // produce is replayed against it from its `hub` section (protocol/wire.md,
 // *Replaying a fixture against a hub*), and its source-side contracts are
 // tested directly: actions, collections and pushed relations, presence and
-// flux, restarts, transport faults, request accounting and the drain. The
-// member tests replay what the hub itself said through the reference replayer.
+// flux, restarts, transport faults, request accounting, the drain, and serving
+// requests as they arrive. The member tests and the serving tests replay what
+// the hub itself said through the reference replayer.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { compare, load_fixtures, replay } from '../protocol/replay.mjs';
@@ -104,9 +105,10 @@ const whole = (c) => ({ flux: null, viewers: null, lock: null, not_live: null, .
 
 /**
  * A hub over `sources` with one connection for user:ann whose conversation is
- * recorded as fixture steps. `ask` sends a request and returns what the hub
- * sent since; `heard` returns what it sent by itself; `replayed(cache)` is the
- * reference replayer's outcome for the conversation so far.
+ * recorded as fixture steps. `send` sends a request and returns its id; `ask`
+ * sends one, waits until the hub is idle and returns what it sent since;
+ * `heard` returns what it sent by itself; `replayed(cache)` is the reference
+ * replayer's outcome for the conversation so far.
  */
 function talk(sources, { relations } = {}) {
   const hub = new Hub({ ver_base: 'H', sources, relations });
@@ -114,14 +116,18 @@ function talk(sources, { relations } = {}) {
   const steps = [{ event: 'connect' }];
   let id = 0;
   const heard = () => { const out = conn.take(); for (const msg of out) steps.push({ from: 'server', msg }); return out; };
-  const ask = async (msg) => {
+  const send = (msg) => {
     steps.push({ from: 'client', msg: { id: ++id, ...msg } });
     conn.receive({ id, ...msg });
+    return id;
+  };
+  const ask = async (msg) => {
+    send(msg);
     await hub.flush();
     return heard().filter((m) => m.type !== 'ack');
   };
   heard();
-  return { hub, conn, ask, heard, replayed: (cache = []) => replay({ start: { cache }, steps }) };
+  return { hub, conn, send, ask, heard, replayed: (cache = []) => replay({ start: { cache }, steps }) };
 }
 
 // A router owning the list `boards/all` with `members`, and a nexus owning `jobs`.
@@ -857,5 +863,158 @@ describe('request accounting, faults and the drain', () => {
     conn.receive({ type: 'unsub', id: 3, kind: 'board', key: 'b' });
     await new Promise((r) => setTimeout(r, 5));
     assert.deepEqual([got.at(-1), [...conn.jobs], hub.queue.length], ['ready3', [], 0]);
+  });
+});
+
+// Wire rule 17. `answers` are a conversation's answers as `type id`, without acks and tx.
+const answers = (msgs) => msgs.filter((m) => 'id' in m && m.type !== 'ack').map((m) => `${m.type} ${m.id}`);
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const method = (name, key, params = {}, req = `t.${name}.${key}`) => ({ type: 'method', req, name, kind: 'board', key, params, version: null });
+
+describe('requests are served as they arrive', () => {
+  // `slow` waits for `held`; a `sub` of board `b` waits for what `loading.wait` holds, when it holds a promise.
+  function slow_world() {
+    const held = Promise.withResolvers();
+    const loading = { wait: null };
+    const actions = { board: {
+      async slow(_, tx) { await held.promise; tx.set(this, { slow: true }); return 'slow'; },
+      inc(_, tx) { tx.set(this, { n: this.data.n + 1 }); return this.data.n + 1; },
+    } };
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', { n: 0 }), board('c', { n: 0 })], actions,
+      load: ({ key }) => (key === 'b' ? loading.wait : undefined) });
+    return { held, loading, source, t: talk([source]) };
+  }
+
+  it('answer the requests sent behind a slow action while it runs, and the action when it ends', async () => {
+    const { held, t } = slow_world();
+    await t.ask({ type: 'sub', kind: 'board', key: 'b' });
+    const slow = t.send(method('slow', 'b'));
+    t.send({ type: 'sub', kind: 'board', key: 'c' });
+    t.send({ type: 'flux', kind: 'board', key: 'b', field: 'n', value: 5 });
+    t.send(method('set', 'c', { n: 1 }));
+    let idle = false;
+    t.hub.flush().then(() => { idle = true; });
+    await tick();
+    assert.deepEqual(answers(t.heard()), ['ready 3', 'result 4', 'result 5'], 'a sub, a flux and another action, all sent behind it');
+    assert.deepEqual([[...t.conn.jobs], idle, t.hub.running instanceof Promise], [[slow], false, true], 'only the slow action is open, and the hub is not idle');
+    held.resolve();
+    await t.hub.flush();
+    const end = t.heard();
+    assert.deepEqual(end.map((m) => m.type), ['tx', 'result'], 'its tx before its result (rule 10)');
+    assert.deepEqual([end[0].changes[0].data, end[1].id, idle, t.hub.running], [{ n: 0, slow: true }, slow, true, null]);
+    assert.equal(t.replayed().violation, null);
+  });
+
+  it('answer a sub of another doc, and run an action on the same doc, while a sub its source loads is open', async () => {
+    const { loading, source, t } = slow_world();
+    const loaded = Promise.withResolvers();
+    loading.wait = loaded.promise;
+    const sub = t.send({ type: 'sub', kind: 'board', key: 'b' });
+    t.send({ type: 'sub', kind: 'board', key: 'c' });
+    t.send(method('set', 'b', { n: 7 }));
+    t.hub.flush();
+    await tick();
+    const first = t.heard();
+    assert.deepEqual(answers(first), ['ready 2', 'result 3']);
+    assert.deepEqual(first.filter((m) => m.type === 'tx').map((m) => m.changes[0].key), ['c'], 'nothing of the doc still loading, though the action changed it');
+    assert.deepEqual([[...t.conn.jobs], [...t.conn.subs], source.docs.get('board/b').data], [[sub], ['board/c'], { n: 7 }]);
+    loaded.resolve();
+    await t.hub.flush();
+    assert.deepEqual(t.heard(), [
+      { type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 2, changes: [whole({ kind: 'board', key: 'b', data: { n: 7 } })] },
+      { type: 'ready', id: sub, version: { ver_base: 'A', ver_g: 2 } },
+    ], 'the doc as it is when the load ends');
+    assert.equal(t.replayed().violation, null);
+  });
+
+  it('serve an unsub behind a slow sub of its doc after it, and a sub behind that unsub last', async () => {
+    const { loading, source, t } = slow_world();
+    let loaded = Promise.withResolvers();
+    loading.wait = loaded.promise;
+    t.send({ type: 'sub', kind: 'board', key: 'b' });
+    t.send({ type: 'unsub', kind: 'board', key: 'b' });
+    t.send({ type: 'unsub', kind: 'board', key: 'c' });
+    t.hub.flush();
+    await tick();
+    assert.deepEqual([answers(t.heard()), [...t.conn.jobs]], [['ready 3'], [1, 2]], 'the unsub of another doc is answered; the one behind the sub waits');
+    loaded.resolve();
+    await t.hub.flush();
+    assert.deepEqual([answers(t.heard()), [...t.conn.subs]], [['ready 1', 'ready 2'], []], 'in the order sent: the connection ends unsubscribed');
+    source.commit([{ kind: 'board', key: 'b', patch: { n: 1 } }]);
+    assert.deepEqual(t.heard(), [], 'and is sent nothing more of the doc');
+
+    loaded = Promise.withResolvers();
+    loading.wait = loaded.promise;
+    t.send({ type: 'sub', kind: 'board', key: 'b' });
+    t.send({ type: 'unsub', kind: 'board', key: 'b' });
+    t.send({ type: 'sub', kind: 'board', key: 'b' });
+    t.hub.flush();
+    await tick();
+    assert.deepEqual(t.heard(), []);
+    loaded.resolve();
+    await t.hub.flush();
+    assert.deepEqual([answers(t.heard()), [...t.conn.subs], t.conn.turns.size], [['ready 4', 'ready 5', 'ready 6'], ['board/b'], 0],
+      'sub, unsub, sub: the connection ends subscribed');
+    const seen = t.replayed();
+    assert.deepEqual([seen.violation, seen.open, seen.docs['board/b'].data], [null, [], { n: 1 }]);
+  });
+
+  it('start in auto mode a request that arrives while a slow one is being served', async () => {
+    const held = Promise.withResolvers();
+    const actions = { board: { async slow() { await held.promise; return 'slow'; } } };
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', {}), board('c', {})], actions });
+    const hub = new Hub({ ver_base: 'H', sources: [source], auto: true });
+    const got = [];
+    const conn = hub.connect({ actor: 'ann', send: (m) => got.push(m) });
+    conn.receive({ id: 1, ...method('slow', 'b') });
+    await tick();
+    conn.receive({ type: 'sub', id: 2, kind: 'board', key: 'c' });
+    await tick();
+    await tick();
+    assert.deepEqual([answers(got), [...conn.jobs]], [['ready 2'], [1]], 'answered while the action runs');
+    held.resolve();
+    await hub.flush();
+    assert.deepEqual([answers(got), [...conn.jobs], hub.running], [['ready 2', 'result 1'], [], null]);
+  });
+
+  it('run the actions that do not wait in the order they came, each on what the one before committed', async () => {
+    const { source, t } = slow_world();
+    t.send(method('inc', 'b', {}, 't.1'));
+    t.send(method('inc', 'b', {}, 't.2'));
+    await t.hub.flush();
+    assert.deepEqual(t.heard().filter((m) => m.type === 'result').map((m) => [m.id, m.result, m.versions[0].ver_g]), [[1, 1, 2], [2, 2, 3]]);
+    assert.equal(source.docs.get('board/b').data.n, 2, 'two increments started in one pass make two');
+  });
+
+  it('refuse a sub whose load fails with the refusal\'s class, and keep nothing of it', async () => {
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', {}), board('c', {})],
+      load: ({ key }) => (key === 'b' ? Promise.reject(new Refusal('denied', 'not yours')) : Promise.reject(new Error('disk'))) });
+    const t = talk([source]);
+    assert.deepEqual(await t.ask({ type: 'sub', kind: 'board', key: 'b' }), [{ type: 'nosub', id: 1, error: { class: 'denied', why: 'not yours' } }]);
+    assert.deepEqual(await t.ask({ type: 'sub', kind: 'board', key: 'c' }), [{ type: 'nosub', id: 2, error: { class: 'internal', why: 'disk' } }]);
+    assert.deepEqual([[...t.conn.subs], [...t.conn.asked], [...t.conn.jobs]], [[], [], []]);
+    source.commit([{ kind: 'board', key: 'b', data: { n: 1 } }]);
+    assert.deepEqual(t.heard(), [], 'a refused sub is not kept: nothing is pushed for it');
+    assert.equal(t.replayed().violation, null);
+  });
+
+  it('keep a draining connection open until a sub its source loads is answered, and refuse in its turn a late request behind it', async () => {
+    const { loading, t } = slow_world();
+    const loaded = Promise.withResolvers();
+    loading.wait = loaded.promise;
+    t.send({ type: 'sub', kind: 'board', key: 'b' });
+    t.hub.flush();
+    t.hub.stop();
+    // In transit when the hub said offline: recorded ahead of `offline`, as the tab sent it.
+    t.send({ type: 'sub', kind: 'board', key: 'b' });
+    t.send({ type: 'sub', kind: 'board', key: 'c' });
+    t.hub.flush();
+    await tick();
+    assert.deepEqual([answers(t.heard()), t.conn.closed, [...t.conn.jobs]], [['nosub 3'], false, [1, 2]],
+      'the late sub of another doc is refused at once; the one behind the loading sub waits its turn');
+    loaded.resolve();
+    await t.hub.flush();
+    assert.deepEqual([answers(t.heard()), t.conn.closed], [['ready 1', 'nosub 2'], true]);
+    assert.equal(t.replayed().violation, null);
   });
 });

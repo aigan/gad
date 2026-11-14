@@ -106,12 +106,16 @@ export const KEEP_REQS = 10_000;
  * An in-memory owner. `docs` are `{kind, key, data, members?, ver_g?, …fields}`;
  * `actions` are `{kind: {name(params, tx)}}`, called with a frozen view of the
  * doc as `this`; `authorize({actor, kind, key, name, params, doc})` returns a
- * reason to refuse, or nothing.
+ * reason to refuse, or nothing. `load({kind, key, actor, version})` makes a
+ * `sub` slow, as a source that has to read the doc first: a hub answers the
+ * `sub` of one of this source's docs only once the promise it returns has
+ * settled, with the doc as it is then, and answers `nosub` when it rejects (a
+ * `Refusal` gives the class). Returning anything but a promise waits for nothing.
  */
 export class Source {
-  constructor({ owner, ver_base, ver_g = 0, kinds = [], docs = [], actions = {}, authorize } = {}) {
+  constructor({ owner, ver_base, ver_g = 0, kinds = [], docs = [], actions = {}, authorize, load } = {}) {
     if (typeof owner !== 'string' || typeof ver_base !== 'string') throw new TypeError('a source needs an owner and a ver_base');
-    Object.assign(this, { owner, ver_base, ver_g, actions, authorize });
+    Object.assign(this, { owner, ver_base, ver_g, actions, authorize, load });
     this.kinds = new Set(kinds);
     this.docs = new Map();
     this.hubs = new Set();
@@ -245,7 +249,11 @@ export class Source {
    * With `req`, a run of the same actor and `req` happens once: a repeat gets
    * the first run's answer, or waits for it (wire rule 16). A refusal and a
    * dry run keep nothing, since they changed nothing. Memory has no separate
-   * commit to join, so the key is kept with the run itself.
+   * commit to join, so the key is kept with the run itself. An action that
+   * returns no promise has run and committed when this returns, so actions
+   * that reach the source together run in the order they came, each on what
+   * the one before committed. One that waits commits when it ends, and others
+   * run meanwhile.
    */
   run(name, kind, key, params = {}, { actor, version = null, req } = {}) {
     if (req === undefined || params.dry_run === true) return this.#run(name, kind, key, params, actor, version);
@@ -269,7 +277,10 @@ export class Source {
       ?? (Object.hasOwn(BUILTIN, name) ? BUILTIN[name] : undefined);
     if (!fn) throw new Refusal('not_found', `no action ${kind}.${name}`);
     const tx = new Tx(this);
-    const result = await fn.call(doc, params, tx);
+    // No wait for an action that did not ask for one: a hub starts every action as it arrives
+    // (wire rule 17), and one that yielded here would let the next read the doc before this commit.
+    const out = fn.call(doc, params, tx);
+    const result = typeof out?.then === 'function' ? await out : out;
     const changes = params.dry_run === true ? [] : tx.changes(actor);
     const version_out = changes.length ? this.commit(changes) : null;
     return { result, versions: version_out ? [version_out] : [] };
@@ -277,6 +288,9 @@ export class Source {
 }
 
 const REQUESTS = new Set(['sub', 'unsub', 'method', 'flux', 'unflux']);
+// Wire rule 17: on one connection, the messages of one class about one doc are served in the order
+// sent. A method has no class: it waits for nothing and holds nothing back.
+const ORDER_CLASS = Object.freeze({ sub: 'sub', unsub: 'sub', flux: 'flux', unflux: 'flux', viewed: 'presence', leaving: 'presence' });
 
 /** One tab's connection to a hub. Messages it sends land in `out`, or go to `send` when given. */
 class Connection {
@@ -288,6 +302,7 @@ class Connection {
     this.released = new Set(); // doc ids the tab unsubscribed and has not asked for again: never pushed
     this.asked = new Set(); // doc ids the tab sent `sub` for and has not unsubscribed since, served or not
     this.jobs = new Set(); // ids received and not yet answered
+    this.turns = new Map(); // order class + doc id → the last message of that class still being served
     this.viewing = new Map(); // doc id → count of viewed without leaving
     this.faults = [];
     this.later = null; // a tx held back by a reorder fault
@@ -335,8 +350,10 @@ class Connection {
 /**
  * The hub over in-memory `sources`. `relations` are the kinds' relation
  * declarations, `{kind: {field: {kind, many, push}}}` (`relations_of(Kind)`
- * gives a kind's); `auto` processes what arrives on a macrotask, for live use,
- * where tests call `flush()` themselves.
+ * gives a kind's); `auto` starts what arrives on a macrotask, for live use,
+ * where tests call `flush()` themselves. Requests are served as they arrive:
+ * a slow one holds back only the later ones of its own order class and doc on
+ * its connection (wire rule 17).
  */
 export class Hub {
   constructor({ ver_base, build = 'dev', sources = [], relations = {}, auto = false } = {}) {
@@ -346,7 +363,10 @@ export class Hub {
     this.conns = new Set();
     this.queue = [];
     this.stopping = false;
-    this.running = null;
+    this.work = 0; // requests being served that take time: actions, and subs their source loads
+    this.running = null; // while `work` is not 0, the promise that settles when the hub is idle again
+    this.idle = null; // resolves `running`
+    this.pumping = false;
     this.timer = null;
     this.stopped = null; // {promise, resolve, forced} once stop() ran
   }
@@ -380,32 +400,79 @@ export class Hub {
     if (this.auto && !this.timer) this.timer = setTimeout(() => { this.timer = null; this.flush(); }, 0);
   }
 
-  /** Processes everything received, in order, then commits pending presence and closes drained connections. */
+  /**
+   * Starts everything received and resolves once the hub is idle: nothing
+   * queued and nothing being served. A request is served when it is started,
+   * whatever is still being served, except behind an earlier one of its order
+   * class and doc on its connection (wire rule 17). After each pass, and each
+   * time a request that took time ends, pending presence is committed and
+   * drained connections are closed.
+   */
   flush() {
-    if (this.running) return this.running;
-    let ended = false;
-    const run = (async () => {
-      try {
+    this.#pump();
+    return this.running ?? Promise.resolve();
+  }
+
+  #pump() {
+    if (this.pumping) return; // called from an answer's `send`: the loop below takes what that queued
+    this.pumping = true;
+    try {
+      do {
         while (this.queue.length) {
           const [conn, msg, late] = this.queue.shift();
-          if (conn.closed) continue;
-          try {
-            if (late && msg.type !== 'unsub' && REQUESTS.has(msg.type)) this.#refuse(conn, msg, { class: 'transient', why: 'offline' });
-            else await this.#handle(conn, msg);
-          } catch (e) {
-            // A request that fails unexpectedly is still answered once; a
-            // failed presence message has nothing to answer.
-            if (msg.id !== undefined && conn.jobs.has(msg.id)) this.#refuse(conn, msg, error_of(e));
-            else console.error('gad hub:', e);
-          }
+          if (!conn.closed) this.#start(conn, msg, late);
         }
         for (const s of this.sources) s.commit_pending();
-        this.#drain();
-      } finally { ended = true; this.running = null; }
-    })();
-    // A run that awaited nothing has ended already: kept, it would stop every later flush.
-    if (!ended) this.running = run;
-    return run;
+      } while (this.queue.length);
+      this.#drain();
+    } finally {
+      this.pumping = false;
+      if (!this.work && this.idle) {
+        const idle = this.idle;
+        this.idle = this.running = null;
+        idle();
+      }
+    }
+  }
+
+  // Serves one message now, or behind the earlier one of its order class and doc on its connection
+  // while that is still being served. What takes time is counted as work until it ends.
+  #start(conn, msg, late) {
+    const order = ORDER_CLASS[msg.type];
+    const key = order && `${order} ${id_of(msg.kind, msg.key)}`;
+    const before = key && conn.turns.get(key);
+    const run = before ? before.then(() => this.#serve(conn, msg, late)) : this.#serve(conn, msg, late);
+    if (!(run instanceof Promise)) return;
+    if (key) {
+      conn.turns.set(key, run);
+      run.then(() => { if (conn.turns.get(key) === run) conn.turns.delete(key); });
+    }
+    this.work++;
+    this.running ??= new Promise((resolve) => { this.idle = resolve; });
+    run.then(() => { this.work--; this.#pump(); });
+  }
+
+  // One message, answered once whatever happens: a request after `offline` is refused unrun (wire
+  // rule 13), and one that fails unexpectedly is answered `internal`. Returns a promise, which
+  // never rejects, only when the request takes time.
+  #serve(conn, msg, late) {
+    if (conn.closed) return undefined;
+    const failed = (e) => {
+      // A failed presence message has nothing to answer.
+      if (msg.id !== undefined && conn.jobs.has(msg.id)) this.#refuse(conn, msg, error_of(e));
+      else console.error('gad hub:', e);
+    };
+    try {
+      if (late && msg.type !== 'unsub' && REQUESTS.has(msg.type)) {
+        this.#refuse(conn, msg, { class: 'transient', why: 'offline' });
+        return undefined;
+      }
+      const run = this.#handle(conn, msg);
+      return run instanceof Promise ? run.catch(failed) : undefined;
+    } catch (e) {
+      failed(e);
+      return undefined;
+    }
   }
 
   /**
@@ -483,7 +550,9 @@ export class Hub {
     this.#answer(conn, msg.type === 'sub' ? { type: 'nosub', id: msg.id, error } : { type: 'result', id: msg.id, error });
   }
 
-  async #handle(conn, msg) {
+  // Runs one message. Returns a promise only for a request that takes time: an action, and a `sub`
+  // its source loads first.
+  #handle(conn, msg) {
     const { kind, key } = msg;
     const id = id_of(kind, key);
     if (msg.type === 'viewed' || msg.type === 'leaving') {
@@ -494,7 +563,12 @@ export class Hub {
       this.#source_of(kind, key)?.presence(kind, key, conn.actor, on);
       return;
     }
-    if (msg.type === 'sub') return this.#sub(conn, msg);
+    if (msg.type === 'sub') {
+      const loading = this.#source_of(kind, key)?.load?.({ kind, key, actor: conn.actor, version: msg.version ?? null });
+      if (typeof loading?.then !== 'function') return this.#sub(conn, msg);
+      // Nothing is kept of the request while it loads: the doc is answered as it is when the load ends.
+      return Promise.resolve(loading).then(() => { if (!conn.closed) this.#sub(conn, msg); });
+    }
     if (msg.type === 'unsub') {
       conn.subs.delete(id);
       conn.asked.delete(id);
@@ -511,11 +585,12 @@ export class Hub {
       } catch (e) { return this.#answer(conn, { type: 'result', id: msg.id, error: error_of(e) }); }
     }
     if (msg.type === 'method') {
-      try {
-        if (!source) throw new Refusal('not_found', `no ${kind} ${key}`);
-        const { result, versions } = await source.run(msg.name, kind, key, msg.params, { actor: conn.actor, version: msg.version, req: msg.req });
-        return this.#answer(conn, { type: 'result', id: msg.id, ...(result === undefined ? {} : { result }), versions });
-      } catch (e) { return this.#answer(conn, { type: 'result', id: msg.id, error: error_of(e) }); }
+      if (!source) return this.#answer(conn, { type: 'result', id: msg.id, error: { class: 'not_found', why: `no ${kind} ${key}` } });
+      // The owner commits, and `relay` sends the tx, before this answer (wire rule 10).
+      return source.run(msg.name, kind, key, msg.params, { actor: conn.actor, version: msg.version, req: msg.req }).then(
+        ({ result, versions }) => this.#answer(conn, { type: 'result', id: msg.id, ...(result === undefined ? {} : { result }), versions }),
+        (e) => this.#answer(conn, { type: 'result', id: msg.id, error: error_of(e) }),
+      );
     }
     throw new Error(`the hub receives no ${msg.type}`);
   }
