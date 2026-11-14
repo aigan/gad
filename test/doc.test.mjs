@@ -351,6 +351,35 @@ describe('state: the first row of § 4 that holds wins', () => {
     assert.equal(doc.stale, false);
   });
 
+  it('held data its source cannot keep live is stale with the source\'s why, and no state of its own', () => {
+    const s = store();
+    const doc = live(s, s.doc('session', 'k'));
+    s.apply(doc, { data: { title: 'A' } });
+    assert.deepEqual([doc.stale, doc.stale_reason, doc.shown_stale], [false, '', false]);
+    s.set_facts(doc, { not_live: { why: 'watch refused' } });
+    assert.deepEqual([doc.live, doc.stale, doc.stale_reason, doc.shown_stale], [true, true, 'watch refused', true]);
+    assert.deepEqual([doc.state, doc.shown_state], ['normal', 'normal'], 'stale is not a state');
+    s.set_facts(doc, { not_live: null });
+    assert.deepEqual([doc.stale, doc.stale_reason, doc.shown_stale], [false, '', false]);
+    s.set_facts(doc, { live: false });
+    assert.equal(doc.stale_reason, 'not live');
+    s.set_facts(doc, { live: true, error: gad_error('internal', 'bug') });
+    assert.equal(doc.stale_reason, 'bug');
+  });
+
+  it('shows no stale inside the delay of an announced handover, and shows it after', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = store();
+    const doc = live(s, s.doc('session', 'k'));
+    s.apply(doc, { data: { title: 'A' } });
+    const reader = repeat(() => doc.data);
+    s.set_facts(doc, { cached: true, live: false, handover: true });
+    assert.deepEqual([doc.stale, doc.shown_stale], [true, false]);
+    t.mock.timers.tick(UPDATING_AFTER_MS);
+    assert.deepEqual([doc.stale, doc.shown_stale], [true, true]);
+    reader.dispose();
+  });
+
   it('lists the states in precedence order', () => {
     assert.deepEqual(STATES, ['missing', 'deleted', 'deleting', 'unavailable', 'initiating', 'loading', 'locked', 'flux', 'updating', 'changed', 'normal']);
   });

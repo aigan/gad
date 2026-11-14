@@ -17,8 +17,9 @@ export const REASONS_KEPT = 16;
 
 // The `data-state` ladder: a host shows the highest rung any doc it drew holds.
 // an earlier app's state vocabulary (locked < flux < updating < error) with
-// `loading`, the doc state a WAIT shows after the one delay, below error.
-const RUNGS = Object.freeze({ locked: 1, flux: 2, updating: 3, loading: 4, error: 5 });
+// `loading`, the doc state a WAIT shows after the one delay, below error, and
+// `stale`, held data its source does not keep current (`doc.shown_stale`), below updating.
+const RUNGS = Object.freeze({ locked: 1, flux: 2, stale: 3, updating: 4, loading: 5, error: 6 });
 const RUNG_OF_STATE = Object.freeze({
   missing: 'error', unavailable: 'error', loading: 'loading',
   updating: 'updating', deleting: 'updating', flux: 'flux', locked: 'locked',
@@ -230,8 +231,9 @@ function show_state(handle) {
   handle.state_recorder = world.invalidateOnChange(`state ${handle.name}`, () => {
     for (const doc of docs) {
       if (rung === 'error') break;
-      const r = RUNG_OF_STATE[doc.shown_state];
-      if (r !== undefined && (rung === '' || RUNGS[r] > RUNGS[rung])) rung = r;
+      for (const r of [RUNG_OF_STATE[doc.shown_state], doc.shown_stale ? 'stale' : undefined]) {
+        if (r !== undefined && (rung === '' || RUNGS[r] > RUNGS[rung])) rung = r;
+      }
     }
   }, () => { if (handle.connected) { restate.add(handle); schedule(); } });
   handle.state = rung;

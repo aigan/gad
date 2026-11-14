@@ -281,6 +281,9 @@ export class Source {
       }
       if ('members' in ch) c.members = d.members = freeze(ch.members);
       for (const f of DOC_FIELDS) if (f in ch) c[f] = d.fields[f] = freeze(ch[f]);
+      // Deriving is no kept field: the doc is deriving while its last change said so.
+      d.deriving = ch.deriving === true;
+      if (d.deriving) c.deriving = true;
       d.ver_g = g;
     }
     if ('by' in ch) c.by = ch.by;
@@ -298,7 +301,7 @@ export class Source {
       const fields = Object.fromEntries(Object.entries(now).filter(([f, v]) => !same(v, d.fields[f] ?? null)));
       if (!Object.keys(fields).length) continue;
       const c = out.find((x) => id_of(x.kind, x.key) === id);
-      if (c) { for (const [f, v] of Object.entries(fields)) if (!(f in c)) c[f] = v; } else out.push({ kind: d.kind, key: d.key, ...fields });
+      if (c) { for (const [f, v] of Object.entries(fields)) if (!(f in c)) c[f] = v; } else out.push({ kind: d.kind, key: d.key, ...fields, ...(d.deriving ? { deriving: true } : {}) });
     }
     this.pending.clear();
     return out;
@@ -852,6 +855,8 @@ export class Hub {
   // and never for a doc this connection was sent at another version.
   #unchanged(conn, source, d, version) {
     if (version.ver_base !== source.ver_base || version.ver_g > source.ver_g || version.ver_g < d.ver_g) return false;
+    // Nor for a doc its source is reading again: the tab dropped `deriving` with its connection.
+    if (d.deriving) return false;
     // Nor for a stream the tab holds less of than its source has (rule 19).
     if (d.stream && conn.streams.get(id_of(d.kind, d.key))?.end !== stream_end(d.stream)) return false;
     const h = conn.held.get(id_of(d.kind, d.key));
@@ -864,6 +869,8 @@ export class Hub {
   // change already carries stays.
   #with_fields(c, d) {
     for (const f of DOC_FIELDS) if (!(f in c)) c[f] = d.fields[f] ?? null;
+    // A doc its source is reading again says so each time it is sent whole.
+    if (d.deriving) c.deriving = true;
     return c;
   }
 

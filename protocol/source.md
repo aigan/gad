@@ -110,7 +110,10 @@ The messages of `wire.md` with these changes.
    `version` is answered `nosub` under the tab's own `id` with the source's `error` and no
    `version`, which the page hop's `nosub` does not have.
 10. A doc the source sends whole carries all four of `flux`, `viewers`, `lock` and `not_live`, as
-    a hub's does (`wire.md`, *A change*).
+    a hub's does (`wire.md`, *A change*). A source that is reading a doc again says so with
+    `deriving: true` on each change of the doc until the one that brings the new version, as
+    `wire.md` has it; the hub holds the doc as deriving meanwhile, passes the mark on with each
+    change, and sends it with the doc whole (`s29`).
 
 ### Presence
 

@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { afterEach, describe, it } from 'node:test';
 import { Collection } from '../gad/collection.mjs';
-import { Doc, Store, relations_of } from '../gad/doc.mjs';
+import { Doc, Store, can_act, relations_of } from '../gad/doc.mjs';
 import { detached, world } from '../gad/engine.mjs';
 import { Hub, Source } from '../gad/hub.mjs';
 import { attach } from '../gad/hub-ws.mjs';
@@ -924,6 +924,24 @@ describe('a doc sent whole shows its source\'s fields through Store, Link and Hu
     await until(() => a.not_live, 'not live');
     await reconnect(w, t, () => w.router.commit([{ kind: 'card', key: 'a', not_live: null }]));
     assert.deepEqual([t.bodies('card/a', 2), fields(a)], [1, blank], 'sent whole, with the cleared field');
+    assert.equal(t.replayed().violation, null);
+  });
+
+  it('shows a held doc its source is reading again as updating at once, until the next change of it, and across a reconnect', async () => {
+    const w = lists_world([], { cards: [card('a')] });
+    const t = list_tab(w);
+    const a = t.store.peek('card', 'a');
+    t.link.sub(a);
+    await until(() => a.data?.n === 1 && a.live, 'the card');
+    w.router.commit([{ kind: 'card', key: 'a', deriving: true }]);
+    await until(() => a.deriving, 'deriving');
+    assert.deepEqual([a.data.n, a.shown_state, can_act(a)], [1, 'updating', ''], 'the value is kept and nothing is stopped');
+    await reconnect(w, t, () => {});
+    await until(() => a.live && !a.cached, 'resumed');
+    assert.equal(a.deriving, true, 'the source still derives: the resume is answered whole and says so');
+    w.router.commit([{ kind: 'card', key: 'a', data: { n: 2 } }]);
+    await until(() => a.data.n === 2, 'the new value');
+    assert.deepEqual([a.deriving, a.shown_state], [false, 'normal']);
     assert.equal(t.replayed().violation, null);
   });
 

@@ -1,0 +1,191 @@
+{
+  "name": "s29-deriving",
+  "about": "A source says it is reading a doc again with deriving: true on a change, as on the page hop: a whole doc sent while it still derives says so again, and the hub holds the doc as deriving until a change of it that does not.",
+  "hop": "source",
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 1,
+    "build": "s1",
+    "actor": "hub",
+    "docs": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+          "name": "Main",
+          "cols": 3
+        }
+      }
+    ],
+    "events": {
+      "6": [
+        {
+          "op": "commit",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b1",
+              "deriving": true
+            }
+          ]
+        }
+      ],
+      "7": [
+        {
+          "op": "commit",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b1",
+              "data": {
+                "name": "Main",
+                "cols": 4
+              },
+              "deriving": true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "tabs": {
+    "actors": {
+      "1": "user:ann"
+    },
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "tab": 1,
+          "id": 1,
+          "kind": "board",
+          "key": "b1"
+        }
+      ]
+    }
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s1",
+        "actor": "hub",
+        "proto": 1,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 1,
+        "build": "h1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "deriving": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 6,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 4
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
+            "deriving": true
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "docs": {
+      "board/b1": {
+        "deriving": true,
+        "data": {
+          "name": "Main",
+          "cols": 4
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 6
+        }
+      }
+    }
+  }
+}

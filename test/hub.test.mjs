@@ -657,6 +657,28 @@ describe('a doc sent whole carries its source\'s fields', () => {
     ]);
   });
 
+  it('relay deriving with the change that says it, repeat it with a whole doc, and answer no resume unchanged meanwhile', async () => {
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 30, kinds: ['card'], docs: [{ kind: 'card', key: 'a', data: { n: 1 } }] });
+    const hub = new Hub({ ver_base: 'H', sources: [source] });
+    const first = hub.connect({ actor: 'ann' });
+    first.receive({ type: 'sub', id: 1, kind: 'card', key: 'a' });
+    await hub.flush();
+    first.take();
+    source.commit([{ kind: 'card', key: 'a', deriving: true }]);
+    assert.deepEqual(first.take(), [{ type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 31, changes: [{ kind: 'card', key: 'a', deriving: true }] }]);
+    first.close();
+    const second = hub.connect({ actor: 'ann' });
+    second.take();
+    second.receive({ type: 'sub', id: 2, kind: 'card', key: 'a', version: { ver_base: 'A', ver_g: 31 } });
+    await hub.flush();
+    assert.deepEqual(second.take(), [
+      { type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 31, changes: [{ kind: 'card', key: 'a', data: { n: 1 }, flux: null, viewers: null, lock: null, not_live: null, deriving: true }] },
+      { type: 'ready', id: 2, version: { ver_base: 'A', ver_g: 31 } },
+    ]);
+    source.commit([{ kind: 'card', key: 'a', data: { n: 2 } }]);
+    assert.equal('deriving' in second.take()[0].changes[0], false, 'the next change ends it');
+  });
+
   it('send the fields that are set with a whole doc, and the others as null', async () => {
     const { source, ask } = setup({ docs: [board('b', { n: 1 })] });
     source.commit([{ kind: 'board', key: 'b', lock: { why: 'closing' } }]);
