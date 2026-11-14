@@ -391,3 +391,111 @@ describe("a viewer's pointer hold", () => {
     assert.equal(viewer.adopted, null);
   });
 });
+
+describe("the reader's own addition", () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const turn = async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); };
+  function acting_store() {
+    const calls = [];
+    const source = {
+      sub() {}, unsub() {}, read() {},
+      method: (doc, name, params) => new Promise((resolve, reject) => calls.push({ doc, name, params, resolve, reject })),
+    };
+    return { s: store({ agent: 'me', source }), calls };
+  }
+  const card = (s, key) => { const doc = s.doc('card', key); s.apply(doc, { data: { title: key.toUpperCase() }, version: v(1) }); return doc; };
+
+  it('shows the row at once tagged new, and as the stored member once the membership lists it', async () => {
+    const { s, calls } = acting_store();
+    const list = board(s, ['a']);
+    live(s, list);
+    const b = card(s, 'b');
+    const done = list.add(b, 'add', { key: 'b' });
+    assert.deepEqual(list.new_members, [ref('b')]);
+    assert.deepEqual(tags(list.combined()), ['a:current', 'b:new']);
+    await turn();
+    assert.deepEqual([calls[0].doc, calls[0].name, calls[0].params], [list, 'add', { key: 'b' }]);
+    s.apply(list, { members: [ref('b'), ref('a')], version: v(2), by: 'me' });
+    assert.deepEqual(list.new_members, []);
+    assert.deepEqual(tags(list.combined()), ['b:current', 'a:current'], 'one row, where the source put it');
+    calls[0].resolve({ result: 'ok', versions: [{ owner: 'router:r1', ...v(2) }] });
+    await turn();
+    s.apply(list, { data: {}, version: v(3) });
+    await done;
+    assert.equal(list.error, null);
+  });
+
+  it('adds nothing to the new list for a member the list already holds', async () => {
+    const { s, calls } = acting_store();
+    const list = board(s, ['a']);
+    live(s, list);
+    const done = list.add(ref('a'), 'add', { key: 'a' });
+    assert.deepEqual(tags(list.combined()), ['a:current']);
+    await turn();
+    calls[0].resolve({ result: 'ok', versions: [] });
+    await done;
+  });
+
+  it("keeps the row when the action ran on another owner's doc and its answer has no version of the list", async () => {
+    const { s, calls } = acting_store();
+    const list = board(s, ['a']);
+    const x = card(s, 'x');
+    live(s, list, x);
+    const done = list.add(x, 'join', { list: 'all' }, { via: x });
+    await turn();
+    assert.equal(calls[0].doc, x);
+    calls[0].resolve({ result: 'ok', versions: [{ owner: 'nexus:n1', ver_base: 'n1', ver_g: 7 }] });
+    await turn();
+    s.apply(x, { patch: { listed: true }, version: v(2), by: 'me' });
+    await done;
+    assert.deepEqual(x.jobs, {}, 'the job has settled');
+    assert.deepEqual(tags(list.combined()), ['a:current', 'x:new'], 'and the row waits for the list');
+    s.apply(list, { members: [ref('a'), ref('x')], version: v(5), by: 'me' });
+    assert.deepEqual(tags(list.combined()), ['a:current', 'x:current']);
+    assert.equal(list.error, null);
+  });
+
+  it('takes the row away when the source refuses the add, the error on the acted doc', async () => {
+    const { s, calls } = acting_store();
+    const list = board(s, ['a']);
+    live(s, list);
+    const done = list.add(card(s, 'b'), 'add', { key: 'b' });
+    await turn();
+    calls[0].reject({ class: 'denied', why: 'not yours' });
+    await assert.rejects(done, { class: 'denied' });
+    assert.deepEqual(list.new_members, []);
+    assert.deepEqual(tags(list.combined()), ['a:current']);
+    assert.equal(list.error.why, 'not yours');
+  });
+
+  it('takes the row away with an error on the list when an answered add never shows in it', async () => {
+    const { s, calls } = acting_store();
+    const list = board(s, ['a']);
+    live(s, list);
+    const done = list.add(card(s, 'b'), 'add', { key: 'b' }, { deadline: 20 });
+    await turn();
+    calls[0].resolve({ result: 'ok', versions: [] });
+    await done;
+    assert.deepEqual(tags(list.combined()), ['a:current', 'b:new']);
+    await sleep(60);
+    assert.deepEqual(tags(list.combined()), ['a:current']);
+    assert.deepEqual({ ...list.error }, { class: 'transient', why: 'addition not seen in 0 s', from: 'action' });
+  });
+
+  it('shows the row in the action window of a holding viewer and keeps its place when confirmed', async () => {
+    const { s, calls } = acting_store();
+    const list = board(s, ['a', 'c']);
+    live(s, list);
+    const viewer = list.viewer();
+    viewer.hold();
+    viewer.mark_action();
+    const done = list.add(card(s, 'b'), 'add', { key: 'b' });
+    assert.deepEqual(tags(list.combined(viewer)), ['a:current', 'c:current', 'b:new']);
+    await turn();
+    s.apply(list, { members: [ref('a'), ref('c'), ref('b')], version: v(2), by: 'me' });
+    assert.deepEqual(tags(list.combined(viewer)), ['a:current', 'c:current', 'b:current']);
+    calls[0].resolve({ result: 'ok', versions: [] });
+    await done;
+    viewer.dispose();
+  });
+});

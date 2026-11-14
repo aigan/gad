@@ -251,6 +251,32 @@ describe('a collection through Store, Link and Hub', () => {
     page.dispose();
   });
 
+  it("shows the reader's own addition as a new row across owners: the job settles on the nexus's answer, the row waits for the router's list", async () => {
+    const w = lists_world([card('a')], { cards: [card('a')], jobs: [job('j')] });
+    w.nexus.actions = { job: { join(params, tx) { tx.set(this, { n: 5 }); } } };
+    const t = list_tab(w);
+    const list = t.store.doc('cards', 'all');
+    const j = t.store.doc('job', 'j');
+    const frames = [];
+    const page = detached(() => {
+      const frame = list.combined()?.rows.map((r) => `${r.doc.key}=${r.doc.data?.n ?? r.doc.state}:${r.tag}`).join() ?? 'no list';
+      if (frame !== frames.at(-1)) frames.push(frame);
+    });
+    const holder = detached(() => j.data);
+    await until(() => frames.at(-1) === 'a=1:current' && j.data?.n === 1, 'the list and the job');
+    await list.add(j, 'join', { list: 'all' }, { via: j });
+    assert.deepEqual(j.jobs, {}, 'the job has settled');
+    assert.equal(frames.at(-1), 'a=1:current,j=5:new');
+    assert.ok(frames.includes('a=1:current,j=1:new'), `the row showed at once: ${frames}`);
+    w.router.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j')].map(ref) }]);
+    await until(() => frames.at(-1) === 'a=1:current,j=5:current', 'the stored member');
+    assert.deepEqual(list.new_members, []);
+    assert.equal(list.acknowledged, true);
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+    holder.dispose();
+  });
+
   it('keeps the list and its rows subscribed for a reader of combined() alone', async () => {
     const w = lists_world([card('a'), job('j')], { cards: [card('a'), card('b')], jobs: [job('j')] });
     const t = list_tab(w);

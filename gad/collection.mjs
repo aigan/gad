@@ -2,14 +2,15 @@
 // other docs, and the reader's view of it. `combined(viewer)` gives a row for
 // every member, tagged added, changed, removed or current from the list the tab
 // accepted and the members' own versions; a member whose data has not arrived
-// is a row whose doc says it is loading. A viewer's pointer hold keeps rows
-// where they were while the reader is in the list. Design: gux-test's finding
+// is a row whose doc says it is loading. The reader's own addition is a row of
+// the new list, tagged new, until the source's membership lists it. A viewer's
+// pointer hold keeps rows where they were while the reader is in the list. Design: gux-test's finding
 // *A simplified Gad good enough for the nexus* § 3.5, as the landed wire
 // carries it (protocol/wire.md, `members`); concept docs/concepts/collection.md.
 //
 // @tt-about collection
 import { world } from './engine.mjs';
-import { Doc, reserve_names } from './doc.mjs';
+import { ACTION_DEADLINE_MS, Doc, gad_error, reserve_names } from './doc.mjs';
 
 const { observable, transaction, withoutRecording } = world;
 
@@ -24,6 +25,9 @@ const hold = (doc) => doc.doc_db;
 // action-window timer. Plain, so no reader depends on them.
 const held_by = new WeakMap();
 const timers = new WeakMap();
+// Per collection, the additions that wait for the source's membership: row id to `{timer}`.
+const adding = new WeakMap();
+const NONE = Object.freeze([]);
 
 /**
  * The base class of a collection kind: a doc whose `members` the source sends
@@ -40,6 +44,64 @@ export class Collection extends Doc {
     this.members = undefined;
     /** The members the tab accepted: moved to the replaced list only while acknowledged. */
     this.old_members = undefined;
+    /** The reader's own additions the source's membership does not list yet, `[{kind, key}]` frozen. */
+    this.new_members = NONE;
+  }
+
+  /**
+   * Add `member` (a doc or `{kind, key}`) to this list by action `name` on
+   * `via`, this list unless another doc runs it. The row shows at once, tagged
+   * `new`, and stays until the source's membership lists the member, whatever
+   * owner answers the action. A refused action takes the row away, its error on
+   * `via`; an answered one the list still does not show after the action's
+   * deadline takes it away with a `transient` error on this list. Returns the
+   * action's promise.
+   */
+  add(member, name, params = {}, { via = this, ...options } = {}) {
+    const ref = Object.freeze({ kind: member.kind, key: member.key });
+    const id = id_of(ref);
+    let pending = adding.get(this);
+    if (!pending) adding.set(this, pending = new Map());
+    clearTimeout(pending.get(id)?.timer);
+    const entry = { timer: null };
+    const listed = withoutRecording(() => this.members?.some((m) => id_of(m) === id) ?? false);
+    if (listed) pending.delete(id);
+    else {
+      pending.set(id, entry);
+      transaction(() => { this.new_members = Object.freeze([...this.new_members.filter((m) => id_of(m) !== id), ref]); });
+    }
+    const drop = (error) => {
+      if (pending.get(id) !== entry) return;
+      pending.delete(id);
+      transaction(() => {
+        this.new_members = Object.freeze(this.new_members.filter((m) => id_of(m) !== id));
+        if (error) this.store.set_facts(this, { error });
+      });
+    };
+    const deadline = options.deadline ?? ACTION_DEADLINE_MS;
+    const done = via.action(name, params, options);
+    done.then(() => {
+      if (pending.get(id) !== entry) return;
+      entry.timer = setTimeout(() => drop(gad_error('transient', `addition not seen in ${Math.round(deadline / 1000)} s`, 'action')), deadline);
+      entry.timer.unref?.();
+    }, () => drop());
+    return done;
+  }
+
+  // The source's membership lists these: they are stored members now, no longer new.
+  confirm_new(next) {
+    if (this.new_members.length === 0) return;
+    const ids = new Set(next.map(id_of));
+    const left = this.new_members.filter((m) => !ids.has(id_of(m)));
+    if (left.length === this.new_members.length) return;
+    const pending = adding.get(this);
+    for (const m of this.new_members) {
+      const id = id_of(m);
+      if (!ids.has(id)) continue;
+      clearTimeout(pending?.get(id)?.timer);
+      pending?.delete(id);
+    }
+    this.new_members = Object.freeze(left);
   }
 
   /**
@@ -50,6 +112,7 @@ export class Collection extends Doc {
   apply_members(members, { surprise, was_acknowledged }) {
     const before = this.members;
     const next = Object.freeze((members ?? []).map((m) => Object.freeze({ kind: m.kind, key: m.key })));
+    this.confirm_new(next);
     if (before === undefined) {
       this.members = next;
       if (this.doc_db === undefined) this.acknowledged = true;
@@ -98,7 +161,9 @@ export class Collection extends Doc {
   /**
    * The rows to draw, `{rows, held}`, or `undefined` before the membership
    * arrives. There is a row for every member, `{id, doc, tag, held}`, tag
-   * `added`, `changed`, `removed` or `current`; a member without data is a row
+   * `added`, `changed`, `removed` or `current`, and after them a row tagged
+   * `new` for each of the reader's own additions the source's membership does
+   * not list yet; a member without data is a row
    * too, and `row.doc.state` says whether it is loading or missing. Its reader
    * holds the list and every member. While the collection is unacknowledged,
    * the list it accepted and the current one merge: a member only in the
@@ -131,6 +196,13 @@ export class Collection extends Doc {
           rows.push(row(id, doc, old_ids.has(id) ? tag_of(doc) : 'added'));
         } else rows.push(row(id, store.doc(ref.kind, ref.key), 'removed'));
       }
+    }
+    for (const ref of this.new_members) {
+      const id = id_of(ref);
+      if (docs.has(id)) continue;
+      const doc = store.doc(ref.kind, ref.key);
+      hold(doc);
+      rows.push(row(id, doc, 'new'));
     }
     let held = 0;
     const adopted = viewer?.adopted;
