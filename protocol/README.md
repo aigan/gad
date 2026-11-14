@@ -22,5 +22,12 @@ beside `gad/`, the page library. A hub in any language takes this directory with
 Never edit the copy. A change to the protocol goes to gux, where `wire.md`, the fixtures and both
 replayers change together, and is copied again.
 
+## What a hub speaks to its sources
+
+This directory covers the page and its hub, nothing behind the hub (`wire.md`, *Scope*). The
+contract between a hub and its sources, and that contract's fixtures, are the consumer's. Keep
+them in a directory of their own beside this copy, never inside it, so replacing the copy removes
+nothing of yours.
+
 `wire.md` and this file are the documentation that travels. gux's knowledge base under `docs/` is
 not in any commit.
