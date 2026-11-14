@@ -1,12 +1,12 @@
 // Reads that stay requests (gad/request.mjs): the three read modes, deadline,
-// abort, stale completion, retry with backoff, `active` holding a hidden
+// abort, stale completion, retry with backoff or at the host's `wake`, `active` holding a hidden
 // host's reads, and the state a request-fed doc shows. Every load here is a
 // deferred the test answers, so each async step is controlled.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { world } from '../gad/engine.mjs';
 import { Doc, Store, UPDATING_AFTER_MS } from '../gad/doc.mjs';
-import { request, active, MODES, READ_DEADLINE_MS, RETRY_MS } from '../gad/request.mjs';
+import { request, active, wake, backoff, on_wake, MODES, READ_DEADLINE_MS, RETRY_MS } from '../gad/request.mjs';
 import { track, settled, configure } from '../gad/track.mjs';
 
 class Quota extends Doc {
@@ -413,5 +413,102 @@ describe('active', () => {
     await drain();
     assert.equal(calls.length, 1, 'its read is held');
     handle.disconnect();
+  });
+});
+
+describe('a host decides when a read is tried again', () => {
+  const busy = { class: 'transient', why: 'busy' };
+
+  it('holds a transient retry with no timer until wake, which makes it once', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { s } = store();
+    const { load, calls } = loader();
+    const seen = [];
+    const cpu = request(Cpu, load, { wait: (asked) => { seen.push(asked); return null; } });
+    const doc = s.doc('cpu', 'c');
+    const read = cpu.read(doc);
+    await drain();
+    calls[0].reject(busy);
+    await drain();
+    t.mock.timers.runAll();
+    await drain();
+    assert.equal(calls.length, 1, 'no timer retries a held read');
+    assert.equal(doc.reading, true);
+    assert.deepEqual(seen.map(({ what, attempt, error }) => ({ what, attempt, why: error.why })),
+      [{ what: 'read', attempt: 1, why: 'busy' }]);
+    wake();
+    wake();
+    await drain();
+    assert.equal(calls.length, 2, 'repeated wakes make one attempt');
+    calls[1].resolve({ pct: 3 });
+    await read;
+    assert.equal(doc.data.pct, 3);
+    assert.equal(doc.error, null);
+  });
+
+  it('wake makes a timed retry early', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { s } = store();
+    const { load, calls } = loader();
+    const cpu = request(Cpu, load);
+    const doc = s.doc('cpu', 'c');
+    cpu.read(doc);
+    await drain();
+    calls[0].reject(busy);
+    await drain();
+    wake();
+    await drain();
+    assert.equal(calls.length, 2);
+    t.mock.timers.tick(RETRY_MS);
+    await drain();
+    assert.equal(calls.length, 2, 'its timer was cleared');
+    calls[1].resolve({ pct: 1 });
+    await drain();
+  });
+
+  it('cancel ends a held wait: its callers go and wake reads nothing', async () => {
+    const { s } = store();
+    const { load, calls } = loader();
+    const cpu = request(Cpu, load, { wait: on_wake });
+    const doc = s.doc('cpu', 'c');
+    const read = cpu.read(doc);
+    await drain();
+    calls[0].reject(busy);
+    await drain();
+    cpu.cancel(doc);
+    await read;
+    assert.equal(doc.reading, false);
+    wake();
+    await drain();
+    assert.equal(calls.length, 1);
+  });
+
+  it('a latest read supersedes a held one, and its callers wait for the newest', async () => {
+    const { s } = store();
+    const { load, calls } = loader();
+    const cpu = request(Cpu, load, { wait: on_wake });
+    const doc = s.doc('cpu', 'c');
+    let done = false;
+    const first = cpu.read(doc).then(() => { done = true; });
+    await drain();
+    calls[0].reject(busy);
+    await drain();
+    cpu.read(doc, { mode: 'latest' });
+    await drain();
+    assert.equal(calls.length, 2);
+    assert.equal(done, false);
+    calls[1].resolve({ pct: 9 });
+    await first;
+    assert.equal(doc.data.pct, 9);
+    wake();
+    await drain();
+    assert.equal(calls.length, 2, 'the superseded retry is not made');
+  });
+
+  it('backoff keeps the old timing and refuses a wait that is no function', () => {
+    const wait = backoff();
+    assert.deepEqual([1, 2, 3].map((attempt) => wait({ what: 'read', attempt })), [RETRY_MS, 2 * RETRY_MS, 4 * RETRY_MS]);
+    assert.equal(backoff({ retry_ms: 10 })({ attempt: 2 }), 20);
+    assert.throws(() => request(Cpu, () => null, { wait: 0 }), /wait is not a function/);
   });
 });
