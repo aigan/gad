@@ -13,7 +13,7 @@ const ERROR_CLASSES = ['not_found', 'denied', 'transient', 'internal'];
 const REQUESTS = { sub: ['ready', 'nosub'], unsub: ['ready'], method: ['result'], flux: ['result'], unflux: ['result'] };
 // Rule 17: requests of one class about one doc are served in the order sent on their connection. A method has none.
 const ORDER_CLASS = { sub: 'sub', unsub: 'sub', flux: 'flux', unflux: 'flux' };
-const CHANGE_FIELDS = ['kind', 'key', 'data', 'patch', 'base', 'gone', 'append', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live', 'pushed'];
+const CHANGE_FIELDS = ['kind', 'key', 'data', 'patch', 'base', 'gone', 'append', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live', 'pushed', 'tentative'];
 const DOC_FIELDS = ['flux', 'viewers', 'lock', 'not_live'];
 
 class Violation extends Error {
@@ -135,6 +135,7 @@ function check_change(c) {
   if (bodies.length > 1) fail('shape', 'a change carries at most one of data, patch and gone');
   if ('gone' in c && c.gone !== true) fail('shape', 'gone is true or absent');
   if ('pushed' in c && c.pushed !== true) fail('shape', 'pushed is true or absent');
+  if ('tentative' in c && (c.tentative !== true || !('data' in c))) fail('shape', 'tentative is true, on a change with data, or absent');
   if ('patch' in c) { if (!is_obj(c.patch)) fail('shape', 'a patch is an object'); if (!is_int(c.base)) fail('shape', 'a patch needs its base ver_g'); }
   else if ('base' in c) fail('shape', 'base belongs to a patch');
   if ('append' in c) {
@@ -168,7 +169,7 @@ const same_version = (a, b) => !!a && !!b && a.ver_base === b.ver_base && a.ver_
 
 function new_doc() {
   return { owner: null, version: null, data: null, cached: false, gone: false, members: null,
-    flux: null, viewers: null, lock: null, not_live: null, by: null, error: null, stream: null };
+    flux: null, viewers: null, lock: null, not_live: null, tentative: false, by: null, error: null, stream: null };
 }
 
 // What a tab holds of a stream: its id, the offsets its items run between, and whether more was on its way.
@@ -350,10 +351,13 @@ export function replay(fixture) {
         d.data = merge_patch(d.data, ch.patch);
       } else if ('data' in ch) {
         d.data = ch.data; d.gone = false; d.error = null;
+        // Tentative while the last whole doc said so: one without the mark is stored.
+        d.tentative = ch.tentative === true;
         // A whole doc carries its stream: what does not continue the held one replaces it, and none clears it.
         if (!continues) d.stream = a ? new_stream(a) : null;
       } else if (ch.gone) {
         d.gone = true;
+        d.tentative = false;
         c.subs.delete(id); // on this connection only: another's hub sends its own gone
       }
       if (continues) extend();

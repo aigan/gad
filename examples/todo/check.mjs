@@ -6,6 +6,7 @@ import { configure, track, settled } from '../../gad/track.mjs';
 import { UPDATING_AFTER_MS } from '../../gad/doc.mjs';
 import { make_world } from './world.mjs';
 import './der.mjs';
+import './list.mjs';
 
 const reported = [];
 configure({ development: true, report: (error, handle) => reported.push(`${handle?.name}: ${error.message}`) });
@@ -200,6 +201,58 @@ const scenarios = {
     done(w);
     return { ok: answers.length === 4 && answers.every((a) => !a.error) && out.runs.hold === 1 && out.runs.set === 3 && out.forced.length === 0
       && out.net.ann.join() === 'up' && out.net.bo.join() === 'up', ...out };
+  },
+
+  // The tentative way to add: the entry row is a doc the source reserved for this tab alone. On a
+  // slow hub what ann types is a row of the list in the first draw after the add, as the same
+  // doc, with the next entry row already there; bo sees nothing of it before, and the row after.
+  async tentative_add() {
+    const world = make_world();
+    const ann = world.tab('ann');
+    const bo = world.tab('bo');
+    const list_of = (tab) => {
+      const el = document.createElement('example-todo-list');
+      el.id = `${tab.name}-list`;
+      el.store = tab.store;
+      stage.append(el);
+      return el;
+    };
+    const a = list_of(ann);
+    const b = list_of(bo);
+    const entry = (el) => el.querySelector('li.entry');
+    const item = (el, key) => el.querySelector(`li[data-key="${key}"]:not(.entry)`);
+    // Both pages hold an entry doc and a spare before anybody types.
+    const ready = (el) => entry(el) && el.slots.data.spare;
+    await until(() => ready(a) && ready(b), 'an entry row and a spare in both tabs');
+    const add = async (text) => {
+      // One spare covers one add for each round trip to the hub: the next is asked for at the add.
+      await until(() => ready(a), 'the entry row and its spare');
+      const key = entry(a).dataset.key;
+      const doc = ann.store.doc('todo', key);
+      const before = { tentative: doc.tentative, stored: world.source.docs.has(`todo/${key}`), in_bo: bo.store.docs.get(`todo#${key}`)?.data !== undefined };
+      const input = entry(a).querySelector('input');
+      input.value = text;
+      input.dispatchEvent(new Event('input'));
+      entry(a).querySelector('form').requestSubmit();
+      await settled();
+      const at_once = { tag: item(a, key)?.dataset.tag, name: item(a, key)?.querySelector('.name').textContent, next: entry(a)?.dataset.key };
+      await until(() => item(a, key)?.dataset.tag === 'current' && item(b, key), `${key} stored and in both tabs`);
+      return { key, before, at_once, same: ann.store.doc('todo', key) === doc, tentative_after: doc.tentative,
+        name: item(b, key).querySelector('.name').textContent };
+    };
+    world.slow(150);
+    const first = await add('Buy oat milk');
+    const second = await add('Call the plumber');
+    world.slow(0);
+    const good = (r, text) => r.before.tentative === true && r.before.stored === false && r.before.in_bo === false
+      && r.at_once.tag === 'new' && r.at_once.name === text && !!r.at_once.next && r.at_once.next !== r.key
+      && r.same && r.tentative_after === false && r.name === text;
+    const out = { first, second, members: world.source.docs.get('todo_list/main').members.map((m) => m.key), runs: { ...world.runs } };
+    for (const tab of world.tabs) tab.link.stop();
+    a.remove();
+    b.remove();
+    return { ok: good(first, 'Buy oat milk') && good(second, 'Call the plumber') && second.key === first.at_once.next
+      && out.members.join() === `${first.key},${second.key}` && out.runs.todo_add === 2, ...out };
   },
 
   // The developer's view: stats, why each host drew, and why a value is what it is.

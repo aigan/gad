@@ -80,9 +80,11 @@ export class Refusal extends Error {
 // and committed as one transaction only once the action returns.
 class Tx {
   #source;
+  #actor;
   #work = new Map();
+  #tentative = [];
 
-  constructor(source) { this.#source = source; }
+  constructor(source, actor) { this.#source = source; this.#actor = actor; }
 
   /** The doc's current state in this transaction: `{kind, key, data, members}`, or undefined. */
   get(ref) {
@@ -95,9 +97,27 @@ class Tx {
   /** A new doc of `kind` with `data`; the key is the source's next unless given. Returns `{kind, key}`. */
   create(kind, data, key = this.#source.new_key(kind)) {
     if (this.get({ kind, key })) throw new Refusal('denied', `${kind} ${key} exists`);
+    const reserved = this.#source.reserved.get(id_of(kind, key));
+    if (reserved && reserved.actor !== this.#actor) throw new Refusal('denied', `${kind} ${key} is reserved`);
     this.#work.set(id_of(kind, key), { kind, key, data: freeze(data), members: null });
     return { kind, key };
   }
+
+  /**
+   * Reserves a tentative doc of `kind` for the client that sent this action: a
+   * doc of that kind with its permanent key, the source's next, and `data` to
+   * show meanwhile. Only that client is sent it, and the source does not hold it
+   * as stored until an action creates it with `create(kind, data, key)` under
+   * the same key. Returns `{kind, key}`.
+   */
+  tentative(kind, data = {}) {
+    const ref = { kind, key: this.#source.new_key(kind) };
+    this.#tentative.push({ ...ref, data: freeze(data) });
+    return ref;
+  }
+
+  /** The docs this transaction reserved, `[{kind, key, data}]`. */
+  reservations() { return [...this.#tentative]; }
 
   /** Merges `patch` into the doc's data (RFC 7396: `null` deletes a key). */
   set(ref, patch) {
@@ -169,6 +189,9 @@ export const PART_BYTES = 64 * 1024;
  * `sub` of one of this source's docs only once the promise it returns has
  * settled, with the doc as it is then, and answers `nosub` when it rejects (a
  * `Refusal` gives the class). Returning anything but a promise waits for nothing.
+ * `reserved` holds the tentative docs, `id → {kind, key, data, actor, client}`:
+ * each reserved by an action (`tx.tentative`) for the one client that sent it,
+ * and never among `docs`, so no other reader is answered for it.
  */
 export class Source {
   constructor({ owner, ver_base, ver_g = 0, kinds = [], docs = [], actions = {}, authorize, load, measure = () => 1 } = {}) {
@@ -181,6 +204,7 @@ export class Source {
     this.viewing = new Map(); // doc id → Map(actor → count)
     this.fluxes = new Map(); // doc id → {field: {by, value}}
     this.pending = new Set(); // doc ids whose presence or flux changed since the last commit
+    this.reserved = new Map(); // doc id → {kind, key, data, actor, client}: tentative docs, never in `docs`
     this.done = new Map(); // actor + req → the answer of that run, or the run in progress (wire rule 16)
     for (const d of docs) {
       const fields = Object.fromEntries(DOC_FIELDS.filter((f) => f in d).map((f) => [f, freeze(d[f])]));
@@ -233,6 +257,8 @@ export class Source {
         d = { kind: ch.kind, key: ch.key, data: undefined, members: null, fields: {}, ver_g: g, stream: null };
         this.docs.set(id, d);
         this.kinds.add(ch.kind);
+        // A tentative doc that is created is stored: its reservation ends, under the same key.
+        this.reserved.delete(id);
       }
       if ('data' in ch) c.data = d.data = freeze(ch.data);
       else if ('patch' in ch) {
@@ -305,13 +331,37 @@ export class Source {
     this.pending.add(id);
   }
 
-  /** The owner starts again under `ver_base`: every doc is published anew in its first transaction. */
+  /**
+   * The owner starts again under `ver_base`: every doc is published anew in its first transaction,
+   * and each tentative doc is sent again to the client it is reserved for.
+   */
   restart(ver_base) {
     this.ver_base = ver_base;
     this.ver_g = 0;
     const all = [...this.docs.values()].map((d) => ({ kind: d.kind, key: d.key, data: d.data,
       ...(d.members ? { members: d.members } : {}), ...d.fields }));
-    return this.commit(all);
+    const version = this.commit(all);
+    for (const r of this.reserved.values()) for (const hub of this.hubs) hub.tentative(this, r);
+    return version;
+  }
+
+  // Reserving and releasing each take a `ver_g` and publish nothing: a `gone` that later answers a
+  // resume of the tentative doc is then above the version it was sent at, so a tab applies it (rule 2).
+  #reserve(list, actor, client) {
+    for (const t of list) this.reserved.set(id_of(t.kind, t.key), { ...t, actor, client });
+    this.ver_g++;
+  }
+
+  /** Ends every reservation of `client`, as when its connection closes: nobody added those docs. */
+  release(client) {
+    let any = false;
+    for (const [id, r] of this.reserved) if (r.client === client) { this.reserved.delete(id); any = true; }
+    if (any) this.ver_g++;
+  }
+
+  /** Ends the reservation of one tentative doc. */
+  unreserve(kind, key) {
+    if (this.reserved.delete(id_of(kind, key))) this.ver_g++;
   }
 
   /**
@@ -326,21 +376,25 @@ export class Source {
    * returns no promise has run and committed when this returns, so actions
    * that reach the source together run in the order they came, each on what
    * the one before committed. One that waits commits when it ends, and others
-   * run meanwhile.
+   * run meanwhile. `client` is whoever the docs the action reserves
+   * (`tx.tentative`) are for, an opaque token: a hub gives its connection. The
+   * answer lists them as `tentative: [{kind, key, data}]` when it reserved any. A run that reserved
+   * and changed nothing keeps no `req` either: sent again, it reserves anew.
    */
-  run(name, kind, key, params = {}, { actor, version = null, req } = {}) {
-    if (req === undefined || params.dry_run === true) return this.#run(name, kind, key, params, actor, version);
+  run(name, kind, key, params = {}, { actor, version = null, req, client } = {}) {
+    if (req === undefined || params.dry_run === true) return this.#run(name, kind, key, params, actor, version, client);
     const k = `${actor}\n${req}`;
     const had = this.done.get(k);
     if (had) return had;
-    const run = this.#run(name, kind, key, params, actor, version);
+    const run = this.#run(name, kind, key, params, actor, version, client);
     this.done.set(k, run);
-    run.catch(() => { if (this.done.get(k) === run) this.done.delete(k); });
+    const forget = () => { if (this.done.get(k) === run) this.done.delete(k); };
+    run.then((answer) => { if (!answer.versions.length && answer.tentative) forget(); }, forget);
     if (this.done.size > KEEP_REQS) this.done.delete(this.done.keys().next().value);
     return run;
   }
 
-  async #run(name, kind, key, params, actor, version) {
+  async #run(name, kind, key, params, actor, version, client) {
     const doc = this.view(kind, key);
     if (!doc) throw new Refusal('not_found', `no ${kind} ${key}`);
     if (version && (version.ver_base !== this.ver_base || version.ver_g < doc.version.ver_g)) throw new Refusal('denied', 'stale version');
@@ -349,14 +403,17 @@ export class Source {
     const fn = (Object.hasOwn(this.actions, kind) && Object.hasOwn(this.actions[kind], name) ? this.actions[kind][name] : undefined)
       ?? (Object.hasOwn(BUILTIN, name) ? BUILTIN[name] : undefined);
     if (!fn) throw new Refusal('not_found', `no action ${kind}.${name}`);
-    const tx = new Tx(this);
+    const tx = new Tx(this, actor);
     // No wait for an action that did not ask for one: a hub starts every action as it arrives
     // (wire rule 17), and one that yielded here would let the next read the doc before this commit.
     const out = fn.call(doc, params, tx);
     const result = typeof out?.then === 'function' ? await out : out;
     const changes = params.dry_run === true ? [] : tx.changes(actor);
     const version_out = changes.length ? this.commit(changes) : null;
-    return { result, versions: version_out ? [version_out] : [] };
+    // Reserved only now: a dry run, a refusal and a failure reserve nothing.
+    const tentative = params.dry_run === true ? [] : tx.reservations();
+    if (tentative.length) this.#reserve(tentative, actor, client);
+    return { result, versions: version_out ? [version_out] : [], ...(tentative.length ? { tentative } : {}) };
   }
 }
 
@@ -627,6 +684,8 @@ export class Hub {
       const [kind, key] = split(id);
       for (let i = 0; i < n; i++) this.#source_of(kind)?.presence(kind, key, conn.actor, false);
     }
+    // The tentative docs it reserved and nobody added end with it.
+    for (const s of this.sources) s.release(conn);
     this.conns.delete(conn);
     conn.on_close?.(how.code ?? (this.stopping ? 1001 : 1000), how.why ?? '');
     this.#settled();
@@ -697,8 +756,16 @@ export class Hub {
       if (!source) return this.#answer(conn, { type: 'result', id: msg.id, error: { class: 'not_found', why: `no ${kind} ${key}` } });
       // The owner commits, and `relay` sends the tx, before this answer (wire rule 10).
       // A stream the action appended to may still be going out in parts: the answer follows the last (rule 20).
-      return source.run(msg.name, kind, key, msg.params, { actor: conn.actor, version: msg.version, req: msg.req }).then(
-        async ({ result, versions }) => {
+      return source.run(msg.name, kind, key, msg.params, { actor: conn.actor, version: msg.version, req: msg.req, client: conn }).then(
+        async ({ result, versions, tentative }) => {
+          // A connection that closed while the action ran holds nothing: what the run reserved for it ends.
+          if (conn.closed) return source.release(conn);
+          // The docs the action reserved go to this connection alone, before the answer that names
+          // them. A run answered from its `req` record names ones reserved for another connection.
+          for (const t of tentative ?? []) {
+            const r = source.reserved.get(id_of(t.kind, t.key));
+            if (r?.client === conn) this.tentative(source, r);
+          }
           if (conn.parts.size) await Promise.all(conn.parts.values());
           this.#answer(conn, { type: 'result', id: msg.id, ...(result === undefined ? {} : { result }), versions });
         },
@@ -719,6 +786,14 @@ export class Hub {
     if (!source) return this.#answer(conn, { type: 'nosub', id: msg.id, error: { class: 'not_found', why: `no ${kind} ${key}` } });
     const d = source.docs.get(id);
     if (!d) {
+      const r = source.reserved.get(id);
+      // The connection a tentative doc is reserved for is answered with it again.
+      if (r?.client === conn) {
+        this.tentative(source, r, { pushed: false });
+        return this.#answer(conn, { type: 'ready', id: msg.id, version: { ver_base: source.ver_base, ver_g: source.ver_g } });
+      }
+      // A tentative doc lives on one connection: its actor's resume on another ends it, and is answered `gone`.
+      if (r && version && r.actor === conn.actor) source.unreserve(kind, key);
       if (!version) return this.#answer(conn, { type: 'nosub', id: msg.id, error: { class: 'not_found', why: `no ${kind} ${key}` } });
       // A resume of a doc its source no longer has: gone, then ready, from the
       // source whose ver_base the resume names when several own the kind.
@@ -750,6 +825,26 @@ export class Hub {
     const parts = conn.parts.get(id);
     if (!parts) return this.#answer(conn, ready);
     return parts.then(() => { if (!conn.closed) this.#answer(conn, ready); });
+  }
+
+  /**
+   * Sends a tentative doc to the connection it is reserved for, whole and marked `tentative`, and
+   * subscribes it: `pushed` unless the connection subscribes it already or it answers that connection's own `sub`. A connection of another
+   * hub, a closed one, and one that unsubscribed the doc are sent nothing.
+   */
+  tentative(source, r, { pushed = true } = {}) {
+    const conn = r.client;
+    const id = id_of(r.kind, r.key);
+    if (!this.conns.has(conn) || conn.closed || (pushed && conn.released.has(id))) return;
+    if (source.ver_g < 1) source.ver_g = 1;
+    const c = this.#with_fields({ kind: r.kind, key: r.key, data: r.data }, { fields: {} });
+    c.tentative = true;
+    // A doc the connection subscribes already is no push: a restarted owner sends it again as its own.
+    if (pushed && !conn.subs.has(id)) c.pushed = true;
+    const tx = { type: 'tx', owner: source.owner, ver_base: source.ver_base, ver_g: source.ver_g, changes: [c] };
+    conn.subs.add(id);
+    this.#sent(conn, tx);
+    conn.deliver(tx);
   }
 
   // Unchanged only for exactly a version of this run at or after the doc's

@@ -224,7 +224,8 @@ export class Cache {
         continue;
       }
       // Only what a live answer confirmed: a cached doc is never written back as live.
-      if (!fresh(doc) || !doc.version) continue;
+      // Nor a tentative doc: its source holds it for this connection only, so a reload asks for a new one.
+      if (!fresh(doc) || !doc.version || doc.tentative) continue;
       const { entry, meta: m } = this.#entry(doc, at);
       store.put(entry);
       meta.put(m);
@@ -237,7 +238,7 @@ export class Cache {
       const listed = await done(meta.index('member').count(this.#in_scope(id)));
       if (listed) continue;
       const doc = this.store.docs.get(id.replace('/', '#'));
-      if (doc && this.link?.wants.get(id) && fresh(doc) && doc.version) {
+      if (doc && this.link?.wants.get(id) && fresh(doc) && doc.version && !doc.tentative) {
         const { entry, meta: m } = this.#entry(doc, at);
         store.put(entry);
         meta.put(m);

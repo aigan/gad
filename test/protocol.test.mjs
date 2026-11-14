@@ -154,6 +154,12 @@ describe('an append is decided by its offset', () => {
   for (const c of cases) it(c.name, () => assert.deepEqual(compare(c.expect, replay({ steps: c.steps })), []));
 });
 
+// A tentative doc (wire § A change): the same data test/test_protocol.py and the link replay.
+describe('a tentative doc is marked, pushed to one connection and stored by a whole doc without the mark', () => {
+  const { cases } = JSON.parse(readFileSync(new URL('./support/tentative-cases.json', import.meta.url), 'utf8'));
+  for (const c of cases) it(c.name, () => assert.deepEqual(compare(c.expect, replay({ steps: c.steps })), []));
+});
+
 describe('merge_patch', () => {
   it('merges objects, deletes on null, replaces arrays, and shares untouched subtrees', () => {
     const keep = { deep: [1] };

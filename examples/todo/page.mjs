@@ -8,6 +8,7 @@ import { formatter_doc } from '../../gad/devtools.mjs';
 import { make_world } from './world.mjs';
 import { h } from '../lib/h.mjs';
 import './der.mjs';
+import './list.mjs';
 
 configure({ development: true, report: (error, handle) => console.warn(`${handle?.name}:`, error) });
 
@@ -31,6 +32,10 @@ function mount(tab) {
   const el = document.createElement('example-todo-der');
   el.id = tab.name;
   el.store = tab.store;
+  // The same tab's list with a tentative entry row: the other way to add (list.mjs).
+  const list = document.createElement('example-todo-list');
+  list.id = `${tab.name}-list`;
+  list.store = tab.store;
   const dev = h('pre', { class: 'dev' });
   const logged = h('div', {});
   const show = () => {
@@ -45,7 +50,7 @@ function mount(tab) {
       stats: tab.store.stats(),
     }, null, 1);
   };
-  document.getElementById('tabs').append(h('section', { class: 'tab' }, h('h2', {}, `Tab ${tab.name} (${tab.actor})`), el,
+  document.getElementById('tabs').append(h('section', { class: 'tab' }, h('h2', {}, `Tab ${tab.name} (${tab.actor})`), el, list,
     h('details', {}, h('summary', { onclick: show }, 'Developer view: console view of a doc, stats, draw reasons, explain'), h('button', { onclick: show }, 'Refresh'), logged, dev)));
   return el;
 }

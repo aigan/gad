@@ -169,6 +169,8 @@ export class Doc {
     this.lock = null;
     this.not_live = null;
     this.held = null;
+    /** Whether the source only reserved this doc for this tab: a tentative doc, not stored until an action adds it. */
+    this.tentative = false;
     this.gone = false;
     // What the doc holds of its append stream (wire rule 19), or null: `{id, at, end, items, more}`, frozen.
     this.stream = null;
@@ -778,7 +780,7 @@ export class Store {
   /**
    * Write facts about `doc` the source, the link or a request learned:
    * `live`, `subscribed`, `reading`, `deriving`, `error`, `lock`, `not_live`,
-   * `flux`, `viewers`, `jobs`. Plain data is deep-frozen. The one place that
+   * `flux`, `viewers`, `jobs`, `held`, `tentative`. Plain data is deep-frozen. The one place that
    * times the delay.
    */
   set_facts(doc, facts) {
@@ -971,7 +973,7 @@ function ceiling_warning(docs, ceiling, counts) {
   return `${docs} docs, past the ceiling of ${ceiling}: ${top.map(([kind, n]) => `${kind} ${n}`).join(', ')}`;
 }
 
-const FACTS = new Set(['cached', 'live', 'subscribed', 'reading', 'deriving', 'error', 'lock', 'not_live', 'flux', 'viewers', 'jobs', 'held']);
+const FACTS = new Set(['cached', 'live', 'subscribed', 'reading', 'deriving', 'error', 'lock', 'not_live', 'flux', 'viewers', 'jobs', 'held', 'tentative']);
 
 // Call `fn`, turning a synchronous throw into a rejection.
 function call(fn) {

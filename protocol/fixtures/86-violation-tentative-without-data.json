@@ -1,0 +1,49 @@
+{
+  "name": "86-violation-tentative-without-data",
+  "about": "Violation: a change marked tentative without data; the mark comes only with the doc whole.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "todo",
+        "key": "todo-1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "todo",
+            "key": "todo-1",
+            "tentative": true
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "shape",
+      "step": 3
+    }
+  }
+}

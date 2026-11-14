@@ -15,7 +15,7 @@ REQUESTS = {'sub': ('ready', 'nosub'), 'unsub': ('ready',), 'method': ('result',
 # Rule 17: requests of one class about one doc are served in the order sent on their connection. A method has none.
 ORDER_CLASS = {'sub': 'sub', 'unsub': 'sub', 'flux': 'flux', 'unflux': 'flux'}
 CHANGE_FIELDS = ('kind', 'key', 'data', 'patch', 'base', 'gone', 'append', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live',
-                 'pushed')
+                 'pushed', 'tentative')
 DOC_FIELDS = ('flux', 'viewers', 'lock', 'not_live')
 FIXTURES = Path(__file__).parent / 'fixtures'
 
@@ -214,6 +214,8 @@ def check_change(c):
         fail('shape', 'gone is true or absent')
     if 'pushed' in c and c['pushed'] is not True:
         fail('shape', 'pushed is true or absent')
+    if 'tentative' in c and (c['tentative'] is not True or 'data' not in c):
+        fail('shape', 'tentative is true, on a change with data, or absent')
     if 'patch' in c:
         if not is_obj(c['patch']):
             fail('shape', 'a patch is an object')
@@ -269,7 +271,7 @@ def same_version(a, b):
 
 def new_doc():
     return {'owner': None, 'version': None, 'data': None, 'cached': False, 'gone': False, 'members': None,
-            'flux': None, 'viewers': None, 'lock': None, 'not_live': None, 'by': None, 'error': None, 'stream': None}
+            'flux': None, 'viewers': None, 'lock': None, 'not_live': None, 'tentative': False, 'by': None, 'error': None, 'stream': None}
 
 
 def new_stream(a):
@@ -513,11 +515,14 @@ def replay(fixture):
                 d['data'] = ch['data']
                 d['gone'] = False
                 d['error'] = None
+                # Tentative while the last whole doc said so: one without the mark is stored.
+                d['tentative'] = ch.get('tentative') is True
                 # A whole doc carries its stream: what does not continue the held one replaces it, and none clears it.
                 if not continues:
                     d['stream'] = new_stream(a) if a else None
             elif ch.get('gone'):
                 d['gone'] = True
+                d['tentative'] = False
                 c.subs.discard(i)  # on this connection only: another's hub sends its own gone
             if continues:
                 extend()

@@ -1056,3 +1056,120 @@ describe('a log through Store, Link and Hub', () => {
     assert.deepEqual(seen.at(-1), [400, false, true]);
   });
 });
+
+// A tentative doc through Store, Link and Hub (docs/concepts/collection.md § Invariants, "A
+// collection has new, db and old"): the page asks, types into the doc it is given, and adds it.
+describe('a tentative doc through Store, Link and Hub', () => {
+  class Todo extends Doc { static kind = 'todo'; }
+  class Todos extends Collection { static kind = 'todos'; }
+  const actions = { todos: {
+    todo_new(_, tx) { return tx.tentative('todo', { name: '' }); },
+    todo_add({ todo, name }, tx) {
+      tx.create('todo', { name, done: false }, todo);
+      tx.members(this, [...this.members, { kind: 'todo', key: todo }]);
+    },
+  } };
+  function todo_world() {
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['todo'], actions,
+      docs: [{ kind: 'todos', key: 'all', data: {}, members: [] }] });
+    const hub = new Hub({ ver_base: 'H1', sources: [source], auto: true });
+    return { source, hub };
+  }
+  // A tab as `actor`, its conversation recorded as fixture steps; `frames` are the list's rows as its page drew them.
+  function todo_tab(w, actor) {
+    const { transport, conns } = in_memory(() => w.hub, { actor });
+    const steps = [];
+    let opened = 0;
+    const recorded = ({ on_message, on_close }) => {
+      const conn = ++opened;
+      steps.push({ event: 'connect' });
+      const t = transport({
+        on_message: (msg) => { steps.push({ from: 'server', msg, conn }); on_message(msg); },
+        on_close: (e) => { steps.push({ event: 'close', conn }); on_close(e); },
+      });
+      return { send: (msg) => { steps.push({ from: 'client', msg, conn }); t.send(msg); }, close: () => t.close() };
+    };
+    const store = new Store().register(Todo, Todos);
+    const link = new Link({ store, transport: recorded, retry_ms: 1 });
+    links.push(link);
+    link.start();
+    const list = store.doc('todos', 'all');
+    const frames = [];
+    const page = detached(() => {
+      const frame = list.combined()?.rows.map((r) => `${r.doc.key}=${r.doc.doc_new?.name ?? r.doc.data?.name ?? r.doc.state}:${r.tag}`).join() ?? 'no list';
+      if (frame !== frames.at(-1)) frames.push(frame);
+    });
+    // Asks the source for a tentative doc and holds it, as an entry row does.
+    const ask = async () => {
+      const got = await list.action('todo_new');
+      const entry = store.doc(got.kind, got.key);
+      const holder = detached(() => entry.data);
+      return { entry, holder };
+    };
+    return { store, link, list, frames, page, ask, conns, replayed: () => replay({ steps }) };
+  }
+
+  it('gives the page a doc with its permanent key that only its tab holds, and the add shows it at once as the same object', async () => {
+    const w = todo_world();
+    const ann = todo_tab(w, 'user:ann');
+    const bo = todo_tab(w, 'user:bo');
+    await until(() => ann.frames.at(-1) === '' && bo.frames.at(-1) === '', 'both lists');
+    const { entry, holder } = await ann.ask();
+    assert.deepEqual([entry.key, entry.tentative, entry.state, entry.data], ['todo-1', true, 'normal', { name: '' }]);
+    // Another reader's tab asks for the same key and finds no doc; its list has no row.
+    const peeked = bo.store.doc('todo', 'todo-1');
+    const peek = detached(() => peeked.data);
+    await until(() => peeked.state === 'missing', 'no doc for bo');
+    assert.equal(bo.frames.at(-1), '');
+    assert.equal(w.source.docs.has('todo/todo-1'), false);
+
+    entry.stage({ name: 'Buy milk' });
+    const staged = entry.doc_new;
+    const added = ann.list.add(entry, 'todo_add', { todo: entry.key, ...staged });
+    assert.equal(ann.frames.at(-1), 'todo-1=Buy milk:new', 'the row shows at once, before any answer');
+    assert.equal(ann.list.combined().rows[0].doc, entry, 'and is the entry doc itself');
+    await added;
+    if (entry.doc_new === staged) entry.unstage();
+    await until(() => ann.frames.at(-1) === 'todo-1=Buy milk:current', 'the stored member');
+    assert.equal(ann.list.combined().rows[0].doc, entry, 'the row the hub\'s membership lists is the same doc');
+    assert.deepEqual([entry.tentative, entry.data, entry.acknowledged], [false, { name: 'Buy milk', done: false }, true]);
+    assert.deepEqual(ann.list.new_members, []);
+    assert.ok(!ann.frames.some((f) => f.includes('loading') || f.includes('missing')), `the row never lost its text: ${ann.frames}`);
+    await until(() => bo.frames.at(-1) === 'todo-1=Buy milk:added', 'the row in bo\'s tab');
+    assert.equal(ann.replayed().violation, null);
+    assert.equal(bo.replayed().violation, null);
+    for (const d of [holder, peek, ann.page, bo.page]) d.dispose();
+  });
+
+  it('drops a tentative doc nobody added when its tab closes, and gives a page that asks again a new one', async () => {
+    const w = todo_world();
+    const ann = todo_tab(w, 'user:ann');
+    await until(() => ann.frames.at(-1) === '', 'the list');
+    const first = await ann.ask();
+    assert.equal(w.source.reserved.size, 1);
+    ann.link.stop();
+    await until(() => w.source.reserved.size === 0, 'the reservation gone with the tab');
+    const again = todo_tab(w, 'user:ann');
+    await until(() => again.frames.at(-1) === '', 'the reloaded list');
+    const old = again.store.doc('todo', 'todo-1');
+    const peek = detached(() => old.data);
+    await until(() => old.state === 'missing', 'the old key names no doc');
+    const second = await again.ask();
+    assert.deepEqual([second.entry.key, second.entry.tentative], ['todo-2', true]);
+    for (const d of [first.holder, second.holder, peek, ann.page, again.page]) d.dispose();
+  });
+
+  it('shows a tentative doc deleted after its connection was lost, so the page asks again', async () => {
+    const w = todo_world();
+    const ann = todo_tab(w, 'user:ann');
+    await until(() => ann.frames.at(-1) === '', 'the list');
+    const { entry, holder } = await ann.ask();
+    ann.conns[0].close();
+    await until(() => entry.state === 'deleted', 'the resume answered gone');
+    assert.equal(entry.tentative, false);
+    const next = await ann.ask();
+    assert.deepEqual([next.entry.key, next.entry.tentative], ['todo-2', true]);
+    assert.equal(ann.replayed().violation, null);
+    for (const d of [holder, next.holder, ann.page]) d.dispose();
+  });
+});
