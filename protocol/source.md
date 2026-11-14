@@ -322,8 +322,8 @@ the same conversation. Both replayers ignore them.
   is the one the hub serves this source as, `null` for a hub that knows none.
 - **The action a fixture sends is `set`.** It merges its `params` into the doc's data (RFC 7396) in
   one transaction: one `tx` whose change carries that `patch`, its `base` and `by`, the message's
-  `actor`, and a `result` with no `result` field and that transaction in `versions`. No source
-  fixture compares the `why` of a refusal.
+  `actor`, and a `result` with no `result` field and that transaction in `versions`. One source
+  fixture compares the `why` of a refusal: `s48`, where the source refuses a stale version.
 
 The hub passes a fixture when, driven by `tabs.events` and fed the server steps, it sends the
 client steps, and `tabs.sent` where given. A source passes when, driven by `source.events` and fed
@@ -353,6 +353,10 @@ to the fixture's `expect` with no violation.
   so the `close` step that follows a `stop` is the source's (`s22`, `s37`).
 - A source says `no <kind> <key>` as the `why` of `not_found`, where `expect` holds an error
   (`s10`).
+- A source refuses a `method` whose `version` is stale itself, as `wire.md` rule 11 says, with
+  `denied` and the `why` `stale version` (`s48`). It does so after it looked in its request
+  record: an action that already ran is answered from the record, whatever version it is sent
+  again with (`s13`, `s14`).
 - A fixture refused at a server step is a conversation no correct source produces. Its `source`
   section holds what tempts one: a read asked while 1 is spoken (`s40`), a read asked after `stop`
   (`s44`), a second request, which takes the next id (`s45`), a doc that went while the hub was
@@ -450,7 +454,9 @@ Fixtures a replayer accepts:
 - `s47` a connection that drops while a tab reads a doc: the tab is told `down`, the resume is
   answered `unchanged`, and the tab is told `down: null`, with no `tx` for either (source rule
   27). `s09`, `s10` and `s26` hold the same `down` in `tabs.sent`, and `s26` the `down: null`
-  behind the `gone` that answers its resume.
+  behind the `gone` that answers its resume;
+- `s48` an action decided on a doc before the source changed it: the source refuses it as
+  `denied`, `stale version`, and changes nothing (`wire.md`, rule 11).
 
 Fixtures a replayer must refuse, each for one violation:
 
