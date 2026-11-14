@@ -15,6 +15,7 @@ import { Collection } from '../gad/collection.mjs';
 import { Doc, Store, can_act, relations_of } from '../gad/doc.mjs';
 import { detached, world } from '../gad/engine.mjs';
 import { Hub, Source } from '../gad/hub.mjs';
+import { RemoteSource, decode, encode } from '../gad/hub-source.mjs';
 import { attach } from '../gad/hub-ws.mjs';
 import { Link, websocket_transport } from '../gad/link.mjs';
 import { replay } from '../protocol/replay.mjs';
@@ -733,6 +734,95 @@ describe('a doc held directly through Store, Link and Hub', () => {
 
 // Wire rule 18, with the times shortened: the wire's 20 s between two `working` and 60 s of silence are 20 ms and
 // 200 ms in the first test, and in the second the hub says nothing inside a limit of 40 ms.
+describe('a doc whose source is in another process, through Store, Link, Hub and RemoteSource', () => {
+  const whole = (ver_g, n, not_live = null) => ({ type: 'tx', owner: 'r1', ver_base: 'A', ver_g,
+    changes: [{ kind: 'board', key: 'b', data: { n }, flux: null, viewers: null, lock: null, not_live }] });
+  const version = (ver_g) => ({ ver_base: 'A', ver_g });
+
+  // A hub over one router in another process, and the router's end of the hop as the test speaks it.
+  function remote_world() {
+    const remote = new RemoteSource({ kinds: ['board'] });
+    const hub = new Hub({ ver_base: 'H1', sources: [remote], auto: true });
+    const sent = [];
+    let handle = null;
+    const open = () => {
+      handle = remote.connect({ send: (line) => sent.push(decode(line)) });
+      handle.receive(encode({ type: 'welcome', ver_base: 'A', build: 's', actor: 'hub', proto: 1, owner: 'r1' }));
+    };
+    const say = (msg) => handle.receive(encode(msg));
+    // The id of the hub's next `sub` of board b, once it is sent.
+    const asked = async () => {
+      let msg;
+      await until(() => (msg = sent.find((m) => m.type === 'sub')), 'the hub\'s sub');
+      sent.length = 0;
+      return msg;
+    };
+    return { hub: () => hub, open, say, asked, drop: () => handle.closed() };
+  }
+
+  // Ann holds board b at version 4, live, through a hub whose router then drops.
+  async function held() {
+    const w = remote_world();
+    w.open();
+    const ann = tab(in_memory(w.hub).transport);
+    const { id } = await w.asked();
+    w.say(whole(4, 0));
+    w.say({ type: 'ready', id, version: version(4) });
+    await until(() => live(ann.b), 'the doc from the router');
+    assert.deepEqual([ann.b.stale, ann.b.unreachable, can_act(ann.b)], [false, null, '']);
+    return { w, ann };
+  }
+
+  it('shows a held doc as stale with a reason while the hub cannot reach its source, and live again once the hub resumed it', async () => {
+    const { w, ann } = await held();
+    w.drop();
+    await until(() => ann.b.unreachable, 'the hub\'s word that the router is gone');
+    assert.deepEqual([ann.b.stale, ann.b.stale_reason, ann.b.shown_stale], [true, 'source unreachable', true]);
+    assert.equal(can_act(ann.b), 'its source is unreachable: source unreachable');
+    assert.deepEqual([ann.b.data, ann.b.version, ann.b.live, ann.b.cached, ann.store.net.link], [{ n: 0 }, version(4), true, false, 'up'],
+      'the tab\'s own link is up, and the doc keeps the data and the version its owner gave it');
+    w.open();
+    const resume = await w.asked();
+    assert.deepEqual(resume.version, version(4));
+    assert.equal(ann.b.stale, true, 'not live again before the resume is answered');
+    w.say({ type: 'ready', id: resume.id, version: version(4), unchanged: true });
+    await until(() => !ann.b.unreachable, 'the hub\'s word that the router is back');
+    assert.deepEqual([ann.b.stale, can_act(ann.b), ann.b.data, ann.b.version], [false, '', { n: 0 }, version(4)]);
+  });
+
+  it('takes what changed while the router was away before it shows the doc live, and stays stale by the source\'s own word', async () => {
+    const { w, ann } = await held();
+    w.drop();
+    await until(() => ann.b.unreachable, 'the router gone');
+    w.open();
+    const resume = await w.asked();
+    w.say(whole(5, 1, { why: 'watch refused' }));
+    w.say({ type: 'ready', id: resume.id, version: version(5) });
+    await until(() => !ann.b.unreachable, 'the router back');
+    assert.deepEqual([ann.b.data, ann.b.version], [{ n: 1 }, version(5)]);
+    assert.deepEqual([ann.b.stale, ann.b.stale_reason], [true, 'watch refused'], 'live again only as far as its source says');
+  });
+
+  it('tells a tab that comes while the router is away, and a tab that reconnects', async () => {
+    const { w, ann } = await held();
+    w.drop();
+    await until(() => ann.b.unreachable, 'the router gone');
+    const mem = in_memory(w.hub, { actor: 'user:bo' });
+    const bo = tab(mem.transport);
+    await until(() => bo.b.data !== undefined && bo.b.unreachable, 'the held doc, with the hub\'s word');
+    assert.deepEqual([bo.b.data, bo.b.stale_reason], [{ n: 0 }, 'source unreachable']);
+    // Bo's connection drops: what that hub connection said ends with it, and the next says it again.
+    mem.conns.at(-1).close();
+    await until(() => mem.conns.length === 2 && live(bo.b) && bo.b.unreachable, 'the resume on the next connection');
+    assert.equal(bo.b.stale_reason, 'source unreachable');
+    w.open();
+    const resume = await w.asked();
+    w.say({ type: 'ready', id: resume.id, version: version(4), unchanged: true });
+    await until(() => !ann.b.unreachable && !bo.b.unreachable, 'both told the router is back');
+    assert.deepEqual([ann.b.stale, bo.b.stale], [false, false]);
+  });
+});
+
 describe('a request slower than the silence limit, through Store, Link and Hub', () => {
   // The nexus loads job `j` until `loaded`, and its action `slow` waits for `held`; `count` is how often each started.
   function slow_world(hub) {

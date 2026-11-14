@@ -367,6 +367,21 @@ describe('state: the first row of § 4 that holds wins', () => {
     assert.equal(doc.stale_reason, 'bug');
   });
 
+  it('held data whose owner the hub cannot reach is stale with the hub\'s why, ahead of the source\'s own word', () => {
+    const s = store();
+    const doc = live(s, s.doc('session', 'k'));
+    s.apply(doc, { data: { title: 'A' } });
+    s.set_facts(doc, { unreachable: { why: 'source unreachable' } });
+    assert.deepEqual([doc.live, doc.stale, doc.stale_reason, doc.shown_stale], [true, true, 'source unreachable', true]);
+    assert.deepEqual([doc.state, doc.data], ['normal', { title: 'A' }], 'the data stays, and stale is not a state');
+    s.set_facts(doc, { not_live: { why: 'watch refused' } });
+    assert.equal(doc.stale_reason, 'source unreachable');
+    s.set_facts(doc, { unreachable: null });
+    assert.equal(doc.stale_reason, 'watch refused', 'live again only as far as its source says');
+    s.set_facts(doc, { not_live: null });
+    assert.deepEqual([doc.stale, doc.stale_reason], [false, '']);
+  });
+
   it('shows no stale inside the delay of an announced handover, and shows it after', (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const s = store();

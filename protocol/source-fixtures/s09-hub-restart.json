@@ -238,6 +238,13 @@
           }
         },
         {
+          "type": "upstream",
+          "owner": "router:r1",
+          "down": {
+            "why": "source unreachable"
+          }
+        },
+        {
           "type": "ready",
           "id": 2,
           "version": {

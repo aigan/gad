@@ -226,6 +226,13 @@
           }
         },
         {
+          "type": "upstream",
+          "owner": "router:r1",
+          "down": {
+            "why": "source unreachable"
+          }
+        },
+        {
           "type": "tx",
           "owner": "router:r1",
           "ver_base": "r1-a",

@@ -126,6 +126,7 @@ export class Link {
     this.viewing = new Map(); // doc id → viewed without leaving
     this.meta = new Map(); // doc id → {doc, owner, by, pushed, resync, sub, grace}
     this.owners = new Map(); // owner → its ver_base last seen
+    this.down = new Map(); // owner → {why, conn}: the hub on `conn` said it cannot reach it (rule 21)
     this.resent = []; // ids a dead connection left open (rule 14): each sent again, but a sub nobody holds
     this.reload = false;
     this.actor = null;
@@ -275,6 +276,7 @@ export class Link {
         let doc;
         try { doc = this.store.peek(e.kind, e.key); } catch { this.skipped++; continue; }
         this.#meta(doc).owner = e.owner;
+        this.#mark(this.#meta(doc));
         const change = { data: e.data, version: e.version, cached: true };
         if (e.members) change.members = e.members;
         if (e.stream) change.append = { stream: e.stream.id, at: e.stream.at, end: e.stream.end, items: e.stream.items, more: e.stream.more };
@@ -295,7 +297,7 @@ export class Link {
     return {
       owner: m?.owner ?? null, version: doc.version, data: (doc.gone ? doc.doc_old : doc.data) ?? null,
       cached: doc.cached, gone: doc.gone, members: doc.members ?? null, flux: blank(doc.flux), viewers: blank(doc.viewers),
-      lock: doc.lock, not_live: doc.not_live, deriving: doc.deriving, tentative: doc.tentative, by: m?.by ?? null, error: doc.error,
+      lock: doc.lock, not_live: doc.not_live, unreachable: doc.unreachable, deriving: doc.deriving, tentative: doc.tentative, by: m?.by ?? null, error: doc.error,
       stream: doc.stream && { id: doc.stream.id, at: doc.stream.at, end: doc.stream.end, items: [...doc.stream.items], more: doc.stream.more },
     };
   }
@@ -366,6 +368,7 @@ export class Link {
       this.failures = 0;
     }
     if (msg.type === 'tx') return this.#tx(conn, msg);
+    if (msg.type === 'upstream') return this.#upstream(conn, msg);
     if (msg.type === 'ack') return this.#acked(conn, msg.id);
     // Rule 18: the hub is still serving that request. It answers nothing: `#watch` above counted
     // it, as it counts every message, as this connection being alive.
@@ -438,9 +441,39 @@ export class Link {
     return waiting.filter((entry) => !sent.has(entry));
   }
 
+  // Rule 21: the hub cannot reach an owner, or can again. It is said once for the owner, with no
+  // version, and every doc held of that owner shows it. `down: null` clears only what its own
+  // connection said.
+  #upstream(conn, msg) {
+    if (msg.down) this.down.set(msg.owner, { why: msg.down.why ?? '', conn });
+    else if (this.down.get(msg.owner)?.conn === conn) this.down.delete(msg.owner);
+    else return;
+    this.#reach(msg.owner);
+  }
+
+  #reach(owner) {
+    transaction(() => {
+      for (const m of this.meta.values()) if (m.owner === owner) this.#mark(m);
+    });
+  }
+
+  // Writes `unreachable` on a doc from what the hub said of its owner, only when it differs.
+  #mark(m) {
+    const why = this.down.get(m.owner)?.why;
+    const held = world.withoutRecording(() => m.doc.unreachable);
+    if (why === undefined ? held === null : held?.why === why) return;
+    this.store.set_facts(m.doc, { unreachable: why === undefined ? null : { why } });
+  }
+
   #closed(conn) {
     if (conn.closed) return;
     conn.closed = true;
+    // What this connection's hub said of an owner ends with it: the next hub says it again.
+    for (const [owner, d] of [...this.down]) {
+      if (d.conn !== conn) continue;
+      this.down.delete(owner);
+      this.#reach(owner);
+    }
     clearTimeout(conn.watch);
     clearTimeout(conn.ack);
     clearTimeout(conn.hello);
@@ -806,6 +839,7 @@ export class Link {
     if ('members' in ch) change.members = ch.members ?? [];
     if ('by' in ch) { change.by = ch.by; m.by = ch.by; }
     m.owner = tx.owner;
+    this.#mark(m);
     // Deriving is no kept field: the doc is deriving while its last change said so.
     const facts = { cached: false, deriving: ch.deriving === true };
     if (!ch.gone) facts.live = !conn.closed;

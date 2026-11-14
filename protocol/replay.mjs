@@ -153,6 +153,12 @@ export function check_message(from, msg, hop = 'page') {
       msg.changes.forEach((c) => check_change(c, hop));
     }
     else if (t === 'offline') fields(msg, []);
+    else if (hop === 'page' && t === 'upstream') {
+      // Rule 21: the hub cannot reach an owner, or can again.
+      fields(msg, ['owner', 'down']);
+      if (!is_str(msg.owner)) fail('shape', 'upstream names an owner');
+      check_reason(msg.down, 'upstream down');
+    }
     else if (source && t === 'alive') fields(msg, []);
     else fail('shape', `the server sends no ${t}`);
   } else fail('shape', `unknown sender ${from}`);
@@ -202,7 +208,7 @@ const same_version = (a, b) => !!a && !!b && a.ver_base === b.ver_base && a.ver_
 
 function new_doc() {
   return { owner: null, version: null, data: null, cached: false, gone: false, members: null,
-    flux: null, viewers: null, lock: null, not_live: null, deriving: false, tentative: false, by: null, error: null, stream: null };
+    flux: null, viewers: null, lock: null, not_live: null, unreachable: null, deriving: false, tentative: false, by: null, error: null, stream: null };
 }
 
 // What a tab holds of a stream: its id, the offsets its items run between, and whether more was on its way.
@@ -227,11 +233,12 @@ export function from_line(line) {
 // version at which a tx on its connection carried the doc whole since the sub; `gone` says one carried it gone;
 // `mark` is where the stream stood when a resume carried its offset: `{stream, end, count}` (rule 19).
 function new_model(key, conns, source, strict) {
-  return { key, conns, source, strict, docs: {}, owners: {}, open: new Map(), used: new Set(), resync: new Set(), resend: [] };
+  return { key, conns, source, strict, docs: {}, owners: {}, down: new Map(), open: new Map(), used: new Set(), resync: new Set(), resend: [] };
 }
 
 function clear_model(m) {
   m.docs = {}; m.owners = {}; m.resend = [];
+  m.down.clear();
   m.open.clear(); m.used.clear(); m.resync.clear();
 }
 
@@ -342,6 +349,17 @@ function answered(m, c, msg) {
   m.resync.delete(o.doc);
 }
 
+// Rule 21: what the hub said of an owner, as each doc held of that owner shows it.
+const unreachable = (m, owner) => (m.down.has(owner) ? { why: m.down.get(owner).why } : null);
+
+// `upstream`: the hub cannot reach an owner, or can again. `down: null` clears only what its own connection said.
+function apply_upstream(m, c, msg) {
+  if (msg.down) m.down.set(msg.owner, { why: msg.down.why, conn: c });
+  else if (m.down.get(msg.owner)?.conn === c) m.down.delete(msg.owner);
+  else return;
+  for (const d of Object.values(m.docs)) if (d.owner === msg.owner) d.unreachable = unreachable(m, msg.owner);
+}
+
 function apply_tx(m, c, tx) {
   const { docs, open, resync } = m;
   const part = c[m.key];
@@ -432,6 +450,7 @@ function apply_tx(m, c, tx) {
     }
     if ('by' in ch) d.by = ch.by;
     d.owner = tx.owner;
+    d.unreachable = unreachable(m, tx.owner);
     d.version = { ver_base: tx.ver_base, ver_g: tx.ver_g };
     d.cached = false;
     resync.delete(id);
@@ -450,6 +469,12 @@ function close_model(m, c) {
     if (!subscribed(m, id) && !pending_sub(m, id) && m.docs[id] && !m.docs[id].gone) { m.docs[id].cached = true; m.docs[id].deriving = false; m.resync.add(id); }
   }
   s.subs.clear();
+  // What this connection's hub said of an owner ends with the connection (rule 21).
+  for (const [owner, down] of [...m.down]) {
+    if (down.conn !== c) continue;
+    m.down.delete(owner);
+    for (const d of Object.values(m.docs)) if (d.owner === owner) d.unreachable = null;
+  }
 }
 
 // A connection opened: held docs not subscribed on a live connection need a resume on this one.
@@ -533,6 +558,7 @@ export function replay(fixture) {
       return request(reads, c, msg);
     }
     if (msg.type === 'tx' && source && msg.owner !== c.owner) fail('shape', `a tx of ${msg.owner} on the connection of ${c.owner}`);
+    if (msg.type === 'upstream') return apply_upstream(near, c, msg);
     answered(near, c, msg);
   }
 

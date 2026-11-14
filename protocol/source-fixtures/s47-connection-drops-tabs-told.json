@@ -1,0 +1,220 @@
+{
+  "name": "s47-connection-drops-tabs-told",
+  "about": "The connection drops while a tab reads a doc through the hub. The hub tells the tab it cannot reach the owner, in a message with no version (wire rule 21), resumes the doc on the next connection, and tells the tab the owner is back once the source answered unchanged. The tab is sent no tx for either.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s1",
+        "actor": "hub",
+        "proto": 1,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 1,
+        "build": "h1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "event": "close"
+    },
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s1",
+        "actor": "hub",
+        "proto": 1,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 1,
+        "build": "h1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "board",
+        "key": "b1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "unchanged": true
+      }
+    }
+  ],
+  "expect": {
+    "proto": 1,
+    "open": [],
+    "resend": [],
+    "resync": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Main",
+          "cols": 3
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "cached": false,
+        "owner": "router:r1"
+      }
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 1,
+    "build": "s1",
+    "actor": "hub",
+    "docs": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+          "name": "Main",
+          "cols": 3
+        }
+      }
+    ]
+  },
+  "tabs": {
+    "actors": {
+      "1": "user:ann"
+    },
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "tab": 1,
+          "id": 1,
+          "kind": "board",
+          "key": "b1"
+        }
+      ]
+    },
+    "sent": {
+      "1": [
+        {
+          "type": "tx",
+          "owner": "router:r1",
+          "ver_base": "r1-a",
+          "ver_g": 4,
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b1",
+              "data": {
+                "name": "Main",
+                "cols": 3
+              },
+              "flux": null,
+              "viewers": null,
+              "lock": null,
+              "not_live": null
+            }
+          ]
+        },
+        {
+          "type": "ready",
+          "id": 1,
+          "version": {
+            "ver_base": "r1-a",
+            "ver_g": 4
+          }
+        },
+        {
+          "type": "upstream",
+          "owner": "router:r1",
+          "down": {
+            "why": "source unreachable"
+          }
+        },
+        {
+          "type": "upstream",
+          "owner": "router:r1",
+          "down": null
+        }
+      ]
+    }
+  }
+}

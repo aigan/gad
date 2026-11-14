@@ -132,6 +132,8 @@ export class RemoteSource {
     this.viewing = new Map(); // actor + doc id → {kind, key, actor, n}: presence the tabs hold
     this.conns = []; // the open connections, oldest first
     this.conn = null; // the one requests go out on: the last that got its `hello`
+    this.unreachable = null; // `{why}` from a connection's close until the resumes of the next are answered (wire rule 21)
+    this.resumes = new Set(); // the resumes of held docs sent with the last `hello` and not yet answered
   }
 
   /** Called by the hub this source was added to. A remote source serves one hub: its ids are that hub's. */
@@ -300,6 +302,7 @@ export class RemoteSource {
     const e = r.entry;
     const unsent = e && e.id === null;
     if (unsent) this.requests.splice(this.requests.indexOf(e), 1);
+    if (e) this.#resumed(e);
     const c = unsent ? null : e?.conn ?? r.conn;
     if (c && !c.closed && !c.offline) {
       const u = { type: 'unsub', doc: id, id: this.hub.next_id(), conn: c, body: { type: 'unsub', kind: r.kind, key: r.key } };
@@ -440,11 +443,25 @@ export class RemoteSource {
     }
     for (const [id, r] of this.reqs) if (!this.docs.has(id)) again(id, r);
     this.requests = [...subs, ...this.requests];
+    this.resumes = new Set(subs.filter((e) => this.docs.has(e.doc)));
     this.#flush();
     for (const v of this.viewing.values()) {
       for (let i = 0; i < v.n; i++) this.#write(c, { type: 'viewed', kind: v.kind, key: v.key, actor: v.actor });
     }
     this.on_state('up');
+    if (!this.resumes.size) this.#reach(null);
+  }
+
+  // Wire rule 21: the hub's tabs are told the owner cannot be reached, and told it can once every
+  // doc the hub holds was resumed and answered, so what they hold is current when they hear it.
+  #reach(down) {
+    if (!down === !this.unreachable) return;
+    for (const hub of this.hubs) hub.reach(this, down);
+  }
+
+  // A resume sent with the last `hello` is answered, or its doc was released.
+  #resumed(e) {
+    if (this.resumes.delete(e) && !this.resumes.size && this.conn && !this.conn.closed) this.#reach(null);
   }
 
   // The source's own `sub`, `unsub` or `method` (source rules 19 to 21), served by the hub as a tab's.
@@ -466,6 +483,7 @@ export class RemoteSource {
     if (e.type === 'unsub') return;
     if (e.type === 'sub') {
       this.#sub_answered(e, msg);
+      this.#resumed(e);
       return;
     }
     if (msg.error) e.reject(new Refusal(msg.error.class, msg.error.why));
@@ -595,6 +613,10 @@ export class RemoteSource {
       if (once) e.reject(new Refusal('transient', 'the connection to the source closed'));
     }
     for (const r of this.reqs.values()) if (r.conn === c) r.conn = null;
+    if (!this.conn) {
+      this.resumes.clear();
+      this.#reach({ why: 'source unreachable' });
+    }
     this.on_state('down');
     // A successor that welcomed while this one was open has waited for this (source rule 18).
     this.#hello();

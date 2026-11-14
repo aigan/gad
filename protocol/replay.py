@@ -240,6 +240,12 @@ def check_message(sender, msg, hop='page'):
                 check_change(c, hop)
         elif t == 'offline':
             fields(msg, ())
+        elif hop == 'page' and t == 'upstream':
+            # Rule 21: the hub cannot reach an owner, or can again.
+            fields(msg, ('owner', 'down'))
+            if not is_str(msg['owner']):
+                fail('shape', 'upstream names an owner')
+            check_reason(msg['down'], 'upstream down')
         elif source and t == 'alive':
             fields(msg, ())
         else:
@@ -324,7 +330,7 @@ def same_version(a, b):
 
 def new_doc():
     return {'owner': None, 'version': None, 'data': None, 'cached': False, 'gone': False, 'members': None,
-            'flux': None, 'viewers': None, 'lock': None, 'not_live': None, 'deriving': False, 'tentative': False, 'by': None, 'error': None, 'stream': None}
+            'flux': None, 'viewers': None, 'lock': None, 'not_live': None, 'unreachable': None, 'deriving': False, 'tentative': False, 'by': None, 'error': None, 'stream': None}
 
 
 def new_stream(a):
@@ -384,6 +390,7 @@ def new_model(key, conns, rules, strict):
     hop's rules for it, and `strict` those only a hub's requests have."""
     docs = {}
     owners = {}
+    down = {}  # owner → {why, conn}: the hub on `conn` said it cannot reach it (rule 21)
     # id → request record, in the order sent. A sub's `sent` is every version at which a tx on its
     # connection carried the doc whole since the sub; `gone` says one carried it gone; `mark` is where
     # the stream stood when a resume carried its offset: `{stream, end, count}` (rule 19).
@@ -637,9 +644,27 @@ def new_model(key, conns, rules, strict):
             if 'by' in ch:
                 d['by'] = ch['by']
             d['owner'] = owner
+            d['unreachable'] = unreachable(owner)
             d['version'] = {'ver_base': vb, 'ver_g': g}
             d['cached'] = False
             resync.discard(i)
+
+    def unreachable(owner):
+        """Rule 21: what the hub said of an owner, as each doc held of that owner shows it."""
+        return {'why': down[owner]['why']} if owner in down else None
+
+    def upstream(c, msg):
+        """The hub cannot reach an owner, or can again. `down: null` clears only what its own connection said."""
+        owner = msg['owner']
+        if msg['down']:
+            down[owner] = {'why': msg['down']['why'], 'conn': c}
+        elif owner in down and down[owner]['conn'] is c:
+            del down[owner]
+        else:
+            return
+        for d in docs.values():
+            if d['owner'] == owner:
+                d['unreachable'] = unreachable(owner)
 
     def close(c):
         """A connection closed: what was open on it is to send again, what only it subscribed to resume."""
@@ -655,6 +680,12 @@ def new_model(key, conns, rules, strict):
                 docs[i]['deriving'] = False
                 resync.add(i)
         part.subs.clear()
+        # What this connection's hub said of an owner ends with the connection (rule 21).
+        for owner in [o for o, v in down.items() if v['conn'] is c]:
+            del down[owner]
+            for d in docs.values():
+                if d['owner'] == owner:
+                    d['unreachable'] = None
 
     def connect():
         """A connection opened: held docs not subscribed on a live connection need a resume on this one."""
@@ -663,13 +694,13 @@ def new_model(key, conns, rules, strict):
                 resync.add(i)
 
     def clear():
-        for kept in (docs, owners, resend, open_, used, resync):
+        for kept in (docs, owners, down, resend, open_, used, resync):
             kept.clear()
 
     def held():
         return {'docs': docs, 'open': sorted(open_), 'resync': sorted(resync), 'resend': sorted(resend)}
 
-    return SimpleNamespace(docs=docs, request=request, answered=answered, close=close, connect=connect,
+    return SimpleNamespace(docs=docs, request=request, answered=answered, upstream=upstream, close=close, connect=connect,
                            clear=clear, held=held)
 
 
@@ -770,6 +801,9 @@ def replay(fixture):
             return
         if t == 'tx' and source and msg['owner'] != c.owner:
             fail('shape', f"a tx of {msg['owner']} on the connection of {c.owner}")
+        if t == 'upstream':
+            near.upstream(c, msg)
+            return
         near.answered(c, msg)
 
     step_no = -1
