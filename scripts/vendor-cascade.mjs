@@ -99,6 +99,11 @@ export function build({ pkgDir, outDir, commit, repository }) {
 
 /** Extracts `paths` of the liquefy checkout `repo` as they are at `commit` into `dir`. */
 export function exportAt(repo, commit, dir, paths) {
+  try {
+    execFileSync('git', ['-c', `safe.directory=${repo}`, '-C', repo, 'cat-file', '-e', `${commit}^{commit}`], { stdio: 'ignore' });
+  } catch {
+    throw new Error(`${repo} holds no commit ${commit}; fetch it (git -C ${repo} fetch) or set $CASCADE_REPO to a liquefy checkout that does`);
+  }
   fs.mkdirSync(dir, { recursive: true });
   const tar = execFileSync('git', ['-c', `safe.directory=${repo}`, '-C', repo, 'archive', '--format=tar', commit, ...paths]);
   execFileSync('tar', ['-x', '-C', dir], { input: tar });
