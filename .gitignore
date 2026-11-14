@@ -13,6 +13,3 @@ CLAUDE.md
 /node_modules/
 __pycache__/
 
-# app
-/gad/cascade
-

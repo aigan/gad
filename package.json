@@ -13,6 +13,7 @@
     "test:py": "python3 -m unittest discover -s test -p 'test_*.py'",
     "vendor": "node scripts/vendor-cascade.mjs",
     "check:vendor": "node scripts/check-vendor.mjs",
+    "check:export": "node scripts/check-export.mjs",
     "serve": "node scripts/serve.mjs",
     "smoke": "node scripts/smoke.mjs",
     "smoke:track": "node scripts/smoke.mjs track",
