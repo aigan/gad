@@ -1235,6 +1235,50 @@ class Actions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 source.Refusal(cls, why)
 
+    def test_a_version_the_doc_no_longer_has_is_refused_and_the_host_is_not_called(self):
+        ran = []
+        src, _, _ = make(on_method=lambda action: (ran.append(action.req), action.done()))
+        hub = Hub(src)
+        src.commit([{**B1, 'patch': {'name': 'Renamed'}}])  # another actor's change: the doc is at ver_g 5
+        hub.say(method(1, version=r1(4)))
+        hub.say(method(2, req='t1.2', version={'ver_base': 'r1-0', 'ver_g': 9}))  # decided before this start
+        hub.say(method(3, req='t1.3', version=r1(4), params={'dry_run': True}))
+        hub.say(method(4, req='t1.4', **B2, version={'ver_base': 'r1-0', 'ver_g': 1}))  # a doc the library does not hold
+        stale = {'class': 'denied', 'why': 'stale version'}
+        self.assertEqual(hub.take(), [m for i in (1, 2, 3, 4) for m in ({'type': 'ack', 'id': i}, {'type': 'result', 'id': i, 'error': stale})])
+        self.assertEqual((ran, src.ver_g), ([], 5))
+        hub.say(method(5, version=r1(5)))  # the refusal recorded nothing: the same req runs once its version is the doc's
+        self.assertEqual((hub.take()[-1], ran), ({'type': 'result', 'id': 5, 'versions': []}, ['t1.1']))
+        self.assertEqual((hub.code(), hub.replayed()['violation']), (None, None))
+
+    def test_a_version_the_doc_has_no_version_and_a_doc_the_library_does_not_hold_reach_the_host(self):
+        ran = []
+        src, _, _ = make(on_method=lambda action: (ran.append((action.key, action.version)), action.done()))
+        hub = Hub(src)
+        hub.say(method(1, version=r1(4)))
+        hub.say(method(2, req='t1.2'))
+        hub.say(method(3, req='t1.3', **B2, version=r1(1)))  # nothing to compare its ver_g with: the host decides
+        self.assertEqual([m.get('error') for m in hub.take()], [None] * 6)
+        self.assertEqual(ran, [('b1', r1(4)), ('b1', None), ('b2', r1(1))])
+
+    def test_an_action_that_ran_is_answered_from_the_record_also_when_its_version_is_stale_by_then(self):
+        ran = []
+
+        def run(action):
+            ran.append(action.req)
+            action.commit([{**B1, 'patch': action.params}])
+            action.done()
+
+        src, _, _ = make(on_method=run)
+        hub = Hub(src)
+        hub.say(method(1, version=r1(4)))
+        first = hub.take()[-1]
+        self.assertEqual(first, {'type': 'result', 'id': 1, 'versions': [{'owner': 'router:r1', **r1(5)}]})
+        hub.say(method(2, version=r1(4)))  # sent again after a lost answer: the doc is at 5 because this action ran
+        self.assertEqual((hub.take()[-1], ran), ({**first, 'id': 2}, ['t1.1']))
+        hub.say(method(3, req='t1.2', version=r1(4)))  # another action decided on the old doc
+        self.assertEqual((hub.take()[-1]['error'], ran), ({'class': 'denied', 'why': 'stale version'}, ['t1.1']))
+
     def test_an_action_nobody_runs_or_whose_host_code_fails_is_answered_with_an_error(self):
         src, _, _ = make()
         hub = Hub(src)

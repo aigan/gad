@@ -98,8 +98,8 @@ connection's unanswered ids are its **jobs**; the tab and the hub count them the
   the link sends `<tab>.<n>`, with `tab` random for each page load. A resend of the action
   keeps its `req` and takes a new `id` (rule 16).
 - `method.params` is an object; `method.version` is the doc's version the action was decided
-  against, or `null` when the tab holds none. An owner refuses a version that is behind its doc
-  (rule 11). A method whose `params.dry_run` is `true` changes
+  against, or `null` when the tab holds none. When the doc has changed since that version,
+  its owner refuses the method (rule 11). A method whose `params.dry_run` is `true` changes
   nothing and may be sent again.
 - `flux` says another field change is about to come from this actor and keeps `value`; `unflux`
   takes it back.
@@ -337,16 +337,24 @@ A change with no body changes only the doc's stream and the doc's fields below. 
     changed; an empty list says it changed nothing. The hub sends that `result` after every
     `tx` of those owners up to those `ver_g` that touches this connection's subscriptions, so
     when the answer arrives the tab already holds the action's effect on what it shows.
-11. A refused method answers `result {id, error}` and changes nothing. An owner refuses a
-    `method` decided against a version its doc has left. The `version` is **stale** when it
-    names another `ver_base` than the one the owner runs under, or a `ver_g` below the one its
-    doc was last changed at. A `null` version is never stale. The owner refuses a stale
-    version before it asks who may act, with `{class: "denied", why: "stale version"}`, and
-    the answer carries nothing else. The class is final: the tab does not send the action again
-    by itself (*Names and versions*). The hub sends that `result` after every `tx` of the owner,
-    up to the doc's version, that touches this connection's subscriptions, as rule 10 orders a
-    success. So a tab that subscribes the doc holds the version that refused it when the answer
-    arrives, and the user decides again against what they now see (fixture `91`).
+11. A refused method answers `result {id, error}` and changes nothing.
+
+    An owner refuses a method when the doc has changed since the version the method names. A
+    `version` is **stale** in two cases:
+
+    - Its `ver_base` is not the `ver_base` the owner runs under now. The owner has started again
+      since the tab was sent the doc.
+    - Its `ver_g` is lower than the `ver_g` of the transaction that last changed the doc.
+
+    The owner does not check a method whose `version` is `null`. It checks the version before it
+    checks whether the actor may run the action. It answers a stale version with the error
+    `{class: "denied", why: "stale version"}` and nothing else. A tab does not send a `denied`
+    method again by itself (*Names and versions*), so the user has to decide again.
+
+    Before the hub sends this `result` on a connection, it sends that connection every `tx` of
+    the owner that changes a doc the connection subscribes, up to the transaction that last
+    changed the doc. A tab that subscribes the doc therefore holds the doc's current version
+    when the refusal arrives, and the user sees what changed (fixture `91`).
 17. Answers come in any order. An answer is paired with its request by `id` alone, and the order
     answers arrive in says nothing about the order the requests were sent in. A hub serves a
     request when it arrives and makes none wait for another: requests take different times, and
@@ -697,13 +705,15 @@ accepts (rule 21):
 - `90` the hub says `down` and then `down: null` with no `tx` between: the doc is not
   unreachable any more, at the version its owner gave it.
 
-Two more accepted fixtures show what a source does behind its hub (*Replaying a fixture
-against a hub*, below):
+Two more accepted fixtures show what a source does (*Replaying a fixture against a hub*,
+below):
 
-- `91` a `method` decided against a version its doc has left: the `tx` that made the version
-  stale comes first, and the `result` refuses it (rule 11);
-- `92` two owners of one kind on one connection, one of which starts again: its doc comes again
-  under the new `ver_base`, and the other owner's doc stays confirmed (rule 4).
+- `91` a tab sends a `method` with the version it holds of a doc, and the doc changes just
+  before the hub receives the method. The tab is sent the `tx` of that change first, and then
+  the `result` that refuses the method (rule 11);
+- `92` two owners have docs of the same kind, and one connection subscribes a doc of each. One
+  owner starts again, and its doc is sent again under the new `ver_base`. The other owner's doc
+  is not sent again, and the tab still holds it as confirmed (rule 4).
 
 Fixtures `40`–`65`, `69`, `71`–`72` and `83`–`86` are conversations a replayer must refuse, each for one violation. `45` is a
 member's data in its list's `tx` without the `pushed` mark (`unsubscribed_change`). `56` is
@@ -768,26 +778,32 @@ conversation:
   connection `conn` as it is, a fault upstream of the hub) and `upstream` (the hub loses `owner`,
   with `down: {why}`, or reaches it again, with `down: null`: rule 21).
 
-**What a source does.** The fixtures assume the following of every source in a `hub` section,
-and a hub's test gives its sources this behaviour:
+**What a source does.** A hub that replays a fixture needs sources that behave as the fixtures
+expect. In the hub's test, give every source of the `hub` section this behaviour:
 
-- **A doc belongs to the source that lists it.** Several sources may own one kind (fixture
-  `92`). A request about a doc no source lists goes to the first source in `sources` that owns
-  its kind, and to none when no source does.
-- **Every kind has the action `set`.** It merges the method's `params` into the doc's data (RFC
-  7396: a `null` deletes a key) in one transaction at the owner's next `ver_g`. The `tx` carries
-  one change with that `patch`, its `base` (the `ver_g` the doc was last changed at) and `by`,
-  the actor of the connection. The `result` has no `result` field and names that transaction in
-  `versions`. A `set` that leaves the data as it was commits nothing and answers
-  `versions: []`. The fixtures send no other action.
-- **A source refuses in this order**, each with the `why` a fixture compares letter for letter:
-  1. a doc it does not have: `not_found`, `no <kind> <key>`, for a `sub` (`nosub`) and for a
-     `method` alike;
-  2. a stale `method.version` (rule 11): `denied`, `stale version`;
-  3. an action its kind does not have: `not_found`, `no action <kind>.<name>`.
-- **Every other `why` in a fixture is given by its `hub` section.** It is a `lock` or `not_live`
-  field of a doc or of a `commit` op, or the `down` of an `upstream` op, and a hub sends it on
-  as it is. `offline` is the hub's own (rule 13).
+- **Which source a doc belongs to.** A doc belongs to the source that lists it under `docs`.
+  Several sources may own the same kind (fixture `92`). When a request names a doc that no
+  source lists, the request goes to the first source in `sources` that owns the doc's kind. When
+  no source owns the kind, the hub itself answers `not_found` with the `why` `no <kind> <key>`.
+- **The action `set`.** Every kind has it, and the fixtures send no other action. `set` merges
+  the method's `params` into the doc's data as an RFC 7396 merge patch, so a `null` value
+  deletes a key. The source commits the result as one transaction at its next `ver_g`. The `tx`
+  has one change. That change carries the `params` as `patch`, the `ver_g` the doc had before
+  as `base`, and the actor of the connection as `by`. The `result` has no `result` field and
+  lists the transaction in `versions`. When the merge leaves the data as it was, the source
+  commits nothing and answers `versions: []`.
+- **The refusals.** A source makes the checks below in this order and refuses at the first one
+  that fails. A fixture compares the `why` letter for letter, so use these texts:
+  1. The source does not have the doc. It answers `not_found` with the `why` `no <kind> <key>`.
+     This holds for a `sub`, which is answered `nosub`, and for a `method`.
+  2. The method's `version` is stale (rule 11). The source answers `denied` with the `why`
+     `stale version`.
+  3. The doc's kind has no action of that name. The source answers `not_found` with the `why`
+     `no action <kind>.<name>`.
+- **Every other `why`.** A fixture's `hub` section gives it: as the value of a `lock` or
+  `not_live` field, on a doc or in a `commit` op, or as the `down` of an `upstream` op. The hub
+  sends each of these on unchanged. The `why` `offline` is the hub's own, in the answer to a
+  request that arrives after the hub said `offline` (rule 13).
 
 The test sends the client steps to the hub in order and processes what the hub has received
 whenever a server step finds nothing waiting on its connection. A `close` drops what the hub has

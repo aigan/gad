@@ -139,7 +139,11 @@ What the library does for you:
   answer once with `action.done(result)` or `action.refuse('denied', why)`, then or later; raising
   `source.Refusal('denied', why)` refuses too. When `action.dry_run` is set the hub asks what the
   action would do: change nothing. The library answers a repeated `req` of the same actor from
-  its record without calling you. The record is a dict of the last 10 000 answers unless you
+  its record without calling you. After that it compares `action.version` with the doc it holds.
+  When the doc has changed since that version, or the version is from an earlier start of your
+  source, the library refuses the action as `denied`, `stale version`, and does not call you
+  (`wire.md`, rule 11). An action that names no version is not checked, and for a doc the library
+  does not hold it checks only that the version is from this start. The record is a dict of the last 10 000 answers unless you
   pass `record=`, a mapping from `(actor, req)` to the answer. Back it with the store that holds
   the action's effect, written in the same commit, so a repeat after your restart finds it
   (`wire.md`, rule 16). When your record cannot be written, `done` raises and the action is

@@ -279,6 +279,9 @@ class Source:
     `on_method(action)` for each action to run, `on_violation(connection, violation)`. A hook may call
     back into the library. One that raises does not stop the library's own work: its exception is
     raised from the call into the library that was running, once that call has finished.
+
+    The library refuses an action whose version is stale (wire rule 11) and does not call `on_method`
+    for it.
     """
 
     def __init__(self, owner, *, build, ver_base=None, ver_g=0, actor='hub', proto=PROTO, docs=(), record=None, start=None,
@@ -821,6 +824,8 @@ class Source:
             if a:
                 a.waiters.append((c, msg['id']))  # wire rule 16: one still running is answered when that run ends
                 return None
+        if self._stale(msg):
+            return self._reply(c, {'type': 'result', 'id': msg['id'], 'error': {'class': 'denied', 'why': 'stale version'}})
         a = Action(self, key, msg)
         a.waiters.append((c, msg['id']))
         if key is not None:
@@ -832,6 +837,22 @@ class Source:
         except Exception as e:
             self._fail_action(a, e)
         return None
+
+    def _stale(self, msg):
+        """Whether a method names a version that its doc no longer has (wire rule 11). The library
+        refuses such a method itself, so the host's `on_method` never runs an action the user decided
+        on older data. `_method` asks this after it looked in the request record: an action that already
+        ran is answered from the record, whatever version it is sent again with. A version from an
+        earlier start of this source is stale for any doc. A `ver_g` is compared only for a doc the
+        library holds; for a doc it does not hold, the host decides.
+        returns False for a method that names no version."""
+        version = msg['version']
+        if version is None:
+            return False
+        if version['ver_base'] != self.ver_base:
+            return True
+        d = self.docs.get(doc_id(msg['kind'], msg['key']))
+        return d is not None and version['ver_g'] < d['ver_g']
 
     def _fail_action(self, a, e):
         """The host's code raised while it ran an action. The hub is owed one answer, and a true one: an
