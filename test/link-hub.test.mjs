@@ -42,8 +42,11 @@ function tab(transport, { hold = ['b'], cache } = {}) {
   return { store, link, ...docs, docs };
 }
 
-function world_of({ docs = [{ kind: 'board', key: 'b', data: { n: 0 } }], actions } = {}) {
-  const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'], docs, actions });
+// A kind's handler that lets every actor run every action: each source names its kinds' handlers itself.
+const open = () => true;
+
+function world_of({ docs = [{ kind: 'board', key: 'b', data: { n: 0 } }], actions, authorize = { board: open } } = {}) {
+  const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'], docs, actions, authorize });
   let hub = new Hub({ ver_base: 'H1', sources: [source], auto: true });
   return { source, hub: () => hub, swap: (ver_base) => (hub = new Hub({ ver_base, sources: [source], auto: true })) };
 }
@@ -91,6 +94,14 @@ describe('links on the in-memory hub', () => {
     assert.deepEqual([t.b.cached, t.c.cached], [false, false]);
     w.source.commit([{ kind: 'board', key: 'c', patch: { n: 7 } }]);
     await until(n_is(t.c, 7), 'a patch under the new ver_base');
+  });
+
+  it('shows a refusal by a source with no handler for the kind as the action\'s own error, and the doc stays usable', async () => {
+    const w = world_of({ authorize: {} });
+    const t = tab(in_memory(w.hub).transport);
+    await until(() => live(t.b), 'subscribed');
+    await assert.rejects(t.b.action('set', { n: 5 }), (e) => e.class === 'denied' && e.why === 'no handler allows board.set' && e.from === 'action');
+    assert.deepEqual([t.b.data.n, t.b.lock_reason, live(t.b), w.source.ver_g], [0, '', true, 1], 'nothing changed, and a refused action locks nothing');
   });
 
   it('survives a hub restart: resumes what it held and resends every request, running an action once', async () => {
@@ -190,7 +201,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function lists_world(members, { cards = [], jobs = [], hub: hub_options = {} } = {}) {
   const router = new Source({ owner: 'r1', ver_base: 'A', ver_g: 30, kinds: ['cards', 'card'],
     docs: [{ kind: 'cards', key: 'all', data: {}, members: members.map(ref) }, ...cards] });
-  const nexus = new Source({ owner: 'nexus', ver_base: 'N', ver_g: 7, kinds: ['job', 'jobs'], docs: jobs });
+  const nexus = new Source({ owner: 'nexus', ver_base: 'N', ver_g: 7, kinds: ['job', 'jobs'], docs: jobs, authorize: { job: open } });
   const make = (ver_base) => new Hub({ ver_base, sources: [router, nexus], relations: { card: relations_of(Card) }, auto: true, ...hub_options });
   let hub = make('H1');
   return { router, nexus, hub: () => hub, swap: (ver_base) => (hub = make(ver_base)) };
@@ -1054,7 +1065,7 @@ describe('links over WebSocket', () => {
   it('two stores and an upgrade with an action in flight, over Node\'s WebSocket client', async () => {
     let release;
     const gate = new Promise((r) => { release = r; });
-    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'], docs: [{ kind: 'board', key: 'b', data: { n: 0 } }],
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'], docs: [{ kind: 'board', key: 'b', data: { n: 0 } }], authorize: { board: open },
       actions: { board: { async hold(_, tx) { await gate; tx.set(this, { held: true }); return 'done'; } } } });
     const server = http.createServer((req, res) => res.end());
     const old_hub = new Hub({ ver_base: 'H1', sources: [source], auto: true });
@@ -1196,7 +1207,7 @@ describe('a tentative doc through Store, Link and Hub', () => {
     },
   } };
   function todo_world() {
-    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['todo'], actions,
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['todo'], authorize: { todo: open, todos: open }, actions,
       docs: [{ kind: 'todos', key: 'all', data: {}, members: [] }] });
     const hub = new Hub({ ver_base: 'H1', sources: [source], auto: true });
     return { source, hub };

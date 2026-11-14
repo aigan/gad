@@ -14,8 +14,8 @@ import { TodoGroup } from './model/todo_group.mjs';
 import { TodoList } from './model/todo_list.mjs';
 import { Filter } from './der.mjs';
 import { Entry } from './list.mjs';
-import { actions as sandbox_actions } from './hub/sandbox.mjs';
-import { actions as list_actions } from './hub/todo_list.mjs';
+import { actions as sandbox_actions, authorize as sandbox_open } from './hub/sandbox.mjs';
+import { actions as list_actions, authorize as list_open } from './hub/todo_list.mjs';
 
 export const KINDS = [Server, Sandbox, Todo, TodoGroup, Filter, TodoList, Entry];
 
@@ -41,6 +41,8 @@ export function make_world() {
   }]));
   const source = new Source({ owner: 'sandbox', ver_base: 'A', ver_g: 1, kinds: ['server', 'sandbox', 'todo', 'todo_list'],
     actions: { sandbox: count(sandbox_actions), todo: count(todo_actions), todo_list: count(list_actions) },
+    // Handlers by kind: a kind with none refuses every action, so `server` takes none.
+    authorize: { sandbox: sandbox_open, todo: () => true, todo_list: list_open },
     docs: [
       { kind: 'server', key: 'main', data: { sandbox: 'main' } },
       { kind: 'sandbox', key: 'main', data: { todos: ['t1', 't2', 't3', 't4'] } },

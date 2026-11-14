@@ -13,6 +13,9 @@ import { Hub, Refusal, Source, WORKING_MS } from '../gad/hub.mjs';
 
 const fixtures = load_fixtures();
 
+// A kind's handler that lets every actor run every action: each source names its kinds' handlers itself.
+const open = () => true;
+
 // Canonical JSON, so messages compare whatever their key order.
 const canon = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x)
   ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
@@ -25,7 +28,7 @@ const canon = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && 
  */
 async function drive(fixture) {
   const spec = fixture.hub;
-  const sources = new Map(spec.sources.map((s) => [s.owner, new Source(s)]));
+  const sources = new Map(spec.sources.map((s) => [s.owner, new Source({ ...s, authorize: Object.fromEntries((s.allow ?? []).map((kind) => [kind, open])) })]));
   const make = (ver_base) => new Hub({ ver_base, build: spec.build, sources: [...sources.values()], relations: spec.relations ?? {},
     part_items: spec.part_items ?? Infinity });
   const hubs = [make(spec.ver_base)];
@@ -94,8 +97,10 @@ describe('the in-memory hub replays the wire fixtures', () => {
   }
 });
 
-// A source and a hub with one connection for user:ann, subscribed to nothing.
-function setup({ docs = [], actions, authorize, relations, kinds = [] } = {}) {
+// A source and a hub with one connection for user:ann, subscribed to nothing. Unless a test
+// gives its own handlers, every kind of the source is open.
+function setup({ docs = [], actions, relations, kinds = [],
+  authorize = Object.fromEntries([...kinds, ...docs.map((d) => d.kind)].map((kind) => [kind, open])) } = {}) {
   const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds, docs, actions, authorize });
   const hub = new Hub({ ver_base: 'H', sources: [source], relations });
   const conn = hub.connect({ actor: 'ann' });
@@ -161,7 +166,7 @@ describe('actions run in the source', () => {
     let release;
     const gate = new Promise((r) => { release = r; });
     const actions = { board: { async inc(_, tx) { runs++; await gate; tx.set(this, { n: this.data.n + 1 }); return this.data.n + 1; } } };
-    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', { n: 0 })], actions });
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, authorize: { board: open }, docs: [board('b', { n: 0 })], actions });
     const first = source.run('inc', 'board', 'b', {}, { actor: 'ann', req: 't.1' });
     const again = source.run('inc', 'board', 'b', {}, { actor: 'ann', req: 't.1' });
     release();
@@ -176,7 +181,7 @@ describe('actions run in the source', () => {
   it('keep no req for a refusal or a dry run, which changed nothing', async () => {
     let fail = true;
     const actions = { board: { flaky(_, tx) { if (fail) throw new Refusal('transient', 'busy'); tx.set(this, { ok: true }); return 'ok'; } } };
-    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', {})], actions });
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, authorize: { board: open }, docs: [board('b', {})], actions });
     await assert.rejects(source.run('flaky', 'board', 'b', {}, { actor: 'ann', req: 't.1' }), /busy/);
     fail = false;
     assert.equal((await source.run('flaky', 'board', 'b', {}, { actor: 'ann', req: 't.1' })).result, 'ok', 'the resend runs');
@@ -187,7 +192,7 @@ describe('actions run in the source', () => {
   it('answer a resent req on another hub with the stored answer, without running it again', async () => {
     let runs = 0;
     const actions = { board: { inc(_, tx) { runs++; tx.set(this, { n: this.data.n + 1 }); return 'inc'; } } };
-    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', { n: 0 })], actions });
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, authorize: { board: open }, docs: [board('b', { n: 0 })], actions });
     const msg = { type: 'method', req: 't.1', name: 'inc', kind: 'board', key: 'b', params: {}, version: null };
     const h1 = new Hub({ ver_base: 'H1', sources: [source] });
     const c1 = h1.connect({ actor: 'ann' });
@@ -244,7 +249,7 @@ describe('actions run in the source', () => {
 
   it('refuse a stale version, what authorize refuses, a missing doc or action, and pass a Refusal on', async () => {
     const actions = { board: { close() { throw new Refusal('transient', 'router busy'); }, boom() { throw new Error('bug'); } } };
-    const authorize = ({ actor, name }) => (name === 'paid' ? `${actor} may not` : undefined);
+    const authorize = { board: ({ actor, name }) => (name === 'paid' ? `${actor} may not` : true) };
     const { source, ask } = setup({ docs: [board('b', { n: 1 })], actions, authorize });
     source.commit([{ kind: 'board', key: 'b', patch: { n: 2 } }]);
     const err = async (msg) => (await ask({ type: 'method', kind: 'board', key: 'b', params: {}, version: null, ...msg }))[0].error;
@@ -256,6 +261,43 @@ describe('actions run in the source', () => {
     assert.deepEqual(await err({ name: 'close' }), { class: 'transient', why: 'router busy' });
     assert.deepEqual(await err({ name: 'boom' }), { class: 'internal', why: 'bug' });
     assert.equal(source.ver_g, 2, 'no refusal committed anything');
+  });
+
+  it('refuse every action of a source given no handlers, the built-in set too', async () => {
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', { n: 1 })], actions: { board: { inc(_, tx) { tx.set(this, { n: 2 }); } } } });
+    const conn = new Hub({ ver_base: 'H', sources: [source] }).connect({ actor: 'ann' });
+    conn.take();
+    for (const [id, name] of [[1, 'set'], [2, 'inc'], [3, 'nope']]) conn.receive({ type: 'method', id, name, kind: 'board', key: 'b', params: { n: 9 }, version: null });
+    await conn.hub.flush();
+    assert.deepEqual(conn.take().filter((m) => m.type === 'result').map((m) => m.error),
+      ['set', 'inc', 'nope'].map((name) => ({ class: 'denied', why: `no handler allows board.${name}` })), 'refused before the action is looked up');
+    assert.deepEqual([source.ver_g, source.view('board', 'b').data], [1, { n: 1 }], 'nothing ran');
+  });
+
+  it('ask the handler of the doc\'s kind, so one actor is allowed on one kind and refused on another', async () => {
+    const seen = [];
+    const authorize = {
+      board: (asked) => { seen.push(asked); return asked.actor === 'ann'; },
+      job: ({ actor }) => actor === 'bo',
+    };
+    const { source, ask } = setup({ docs: [board('b', { n: 1 }), job('j', { n: 1 }), { kind: 'card', key: 'c', data: {} }], authorize });
+    const method = (kind, key) => ask({ type: 'method', name: 'set', kind, key, params: { n: 2 }, version: null });
+    assert.deepEqual((await method('board', 'b'))[0].versions, [{ owner: 'r1', ver_base: 'A', ver_g: 2 }], 'ann may change a board');
+    assert.deepEqual((await method('job', 'j'))[0].error, { class: 'denied', why: 'no handler allows job.set' }, 'and not a job');
+    assert.deepEqual((await method('card', 'c'))[0].error, { class: 'denied', why: 'no handler allows card.set' }, 'a kind with no handler is closed');
+    assert.equal(source.view('job', 'j').data.n, 1);
+    assert.deepEqual(seen.map((a) => ({ ...a, doc: { ...a.doc } })), [{ actor: 'ann', kind: 'board', key: 'b', name: 'set', params: { n: 2 },
+      doc: { kind: 'board', key: 'b', data: { n: 1 }, members: null, version: { ver_base: 'A', ver_g: 1 } } }], 'the handler is given the actor, the action and the doc as it was');
+  });
+
+  it('allow only on true: a promise, a truthy value and an inherited name refuse, and a function is no handlers', async () => {
+    const authorize = { board: ({ name }) => ({ later: Promise.resolve(true), yes: 1, empty: '' })[name] };
+    const { source, ask } = setup({ docs: [board('b', {}), { kind: 'toString', key: 't', data: {} }], authorize });
+    const err = async (name, kind = 'board', key = 'b') => (await ask({ type: 'method', name, kind, key, params: {}, version: null }))[0].error;
+    for (const name of ['later', 'yes', 'empty']) assert.deepEqual(await err(name), { class: 'denied', why: `no handler allows board.${name}` });
+    assert.deepEqual(await err('set', 'toString', 't'), { class: 'denied', why: 'no handler allows toString.set' });
+    assert.equal(source.ver_g, 1);
+    assert.throws(() => new Source({ owner: 'r1', ver_base: 'A', authorize: () => true }), TypeError);
   });
 
   it('publish nothing from an action that throws after writing, or from a dry run', async () => {
@@ -911,7 +953,7 @@ describe('requests are served as they arrive', () => {
       async slow(_, tx) { await held.promise; tx.set(this, { slow: true }); return 'slow'; },
       inc(_, tx) { tx.set(this, { n: this.data.n + 1 }); return this.data.n + 1; },
     } };
-    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', { n: 0 }), board('c', { n: 0 })], actions,
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, authorize: { board: open }, docs: [board('b', { n: 0 }), board('c', { n: 0 })], actions,
       load: ({ key }) => (key === 'b' ? loading.wait : undefined) });
     return { held, loading, source, t: talk([source]) };
   }
@@ -993,7 +1035,7 @@ describe('requests are served as they arrive', () => {
   it('start in auto mode a request that arrives while a slow one is being served', async () => {
     const held = Promise.withResolvers();
     const actions = { board: { async slow() { await held.promise; return 'slow'; } } };
-    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', {}), board('c', {})], actions });
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, authorize: { board: open }, docs: [board('b', {}), board('c', {})], actions });
     const hub = new Hub({ ver_base: 'H', sources: [source], auto: true });
     const got = [];
     const conn = hub.connect({ actor: 'ann', send: (m) => got.push(m) });
@@ -1058,7 +1100,7 @@ describe('a request that takes time says it is working', () => {
     const held = Promise.withResolvers();
     const loaded = Promise.withResolvers();
     const actions = { board: { async slow(_, tx) { await held.promise; tx.set(this, { slow: true }); return 'slow'; } } };
-    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', { n: 0 }), board('c', { n: 0 })], actions,
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, authorize: { board: open }, docs: [board('b', { n: 0 }), board('c', { n: 0 })], actions,
       load: ({ key }) => (key === 'b' ? loaded.promise : undefined) });
     const t = talk([source], { working_ms: 10 });
     const got = [];
@@ -1120,7 +1162,7 @@ describe('the hub sends a stream by offset and in parts', () => {
   const appends = (msgs) => msgs.filter((m) => m.type === 'tx').map((m) => m.changes[0].append);
   // A source that measures offsets in bytes, as one that tails a file does: each item and its newline.
   function logs({ n = 100, part_bytes = 512, actions } = {}) {
-    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, measure: (item) => Buffer.byteLength(item) + 1, actions,
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, measure: (item) => Buffer.byteLength(item) + 1, authorize: { board: open, log: open }, actions,
       docs: [{ ...LOG, data: { name: 'build' }, stream: { id: 's1', items: lines(0, n) } }, board('b', { n: 0 })] });
     const hub = new Hub({ ver_base: 'H', sources: [source], part_bytes });
     const conn = hub.connect({ actor: 'ann' });
@@ -1253,7 +1295,7 @@ describe('a tentative doc is reserved for one connection', () => {
   const act = (name, params = {}, req = `t.${name}`) => ({ type: 'method', req, name, kind: 'todos', key: 'all', params, version: null });
   const tentative = (key, data = { name: '' }) => whole({ kind: 'todo', key, data, tentative: true });
   function lists() {
-    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['todo'], actions,
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['todo'], authorize: { todo: open, todos: open }, actions,
       docs: [{ kind: 'todos', key: 'all', data: {}, members: [] }] });
     const t = talk([source]);
     // Another connection of `actor` on the same hub, with `ask` as the first has.

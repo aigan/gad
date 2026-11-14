@@ -706,7 +706,7 @@ accepts (rule 21):
 - `90` the hub says `down` and then `down: null` with no `tx` between: the doc is not
   unreachable any more, at the version its owner gave it.
 
-Two more accepted fixtures show what a source does (*Replaying a fixture against a hub*,
+Three more accepted fixtures show what a source does (*Replaying a fixture against a hub*,
 below):
 
 - `91` a tab sends a `method` with the version it holds of a doc, and the doc changes just
@@ -714,7 +714,9 @@ below):
   the `result` that refuses the method (rule 11);
 - `92` two owners have docs of the same kind, and one connection subscribes a doc of each. One
   owner starts again, and its doc is sent again under the new `ver_base`. The other owner's doc
-  is not sent again, and the tab still holds it as confirmed (rule 4).
+  is not sent again, and the tab still holds it as confirmed (rule 4);
+- `93` a tab sends a `method` for a doc whose kind the source has no handler for. The source
+  refuses it as `denied` and sends no `tx`, and the doc is as it was.
 
 Fixtures `40`–`65`, `69`, `71`–`72` and `83`–`86` are conversations a replayer must refuse, each for one violation. `45` is a
 member's data in its list's `tx` without the `pushed` mark (`unsubscribed_change`). `56` is
@@ -765,6 +767,9 @@ conversation:
   and their docs, each with `data` and optionally `members`, `ver_g` (the transaction that last
   changed it, the owner's `ver_g` when absent), the fields of a change, and `stream: {id, at?,
   items}`, a stream whose offsets are row numbers: each item is one, from `at`, 0 when absent.
+  `allow` lists the kinds whose actions the source lets every actor run. The source refuses
+  every action on a doc of a kind that `allow` does not list, and every action when `allow` is
+  absent (*The refusals*, below).
 - `part_items` is the maximum number of items the hub sends in one part (rule 20). If omitted,
   the hub sends the stream in one part.
 - `relations` are the kinds' relation declarations, `{field: {kind, many?, push?}}`; `push`
@@ -799,7 +804,10 @@ expect. In the hub's test, give every source of the `hub` section this behaviour
      This holds for a `sub`, which is answered `nosub`, and for a `method`.
   2. The method's `version` is stale (rule 11). The source answers `denied` with the `why`
      `stale version`.
-  3. The doc's kind has no action of that name. The source answers `not_found` with the `why`
+  3. The source's `allow` does not list the doc's kind. The source answers `denied` with the
+     `why` `no handler allows <kind>.<name>` (fixture `93`). A source refuses unless a rule for
+     the kind allows the action, so a kind nobody wrote a rule for is closed.
+  4. The doc's kind has no action of that name. The source answers `not_found` with the `why`
      `no action <kind>.<name>`.
 - **Every other `why`.** A fixture's `hub` section gives it: as the value of a `lock` or
   `not_live` field, on a doc or in a `commit` op, or as the `down` of an `upstream` op. The hub

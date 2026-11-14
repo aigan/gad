@@ -71,7 +71,7 @@ function ws_hubs(server) {
   const held = Promise.withResolvers();
   let holding = Promise.withResolvers();
   const actions = { board: { async hold(params, tx) { holding.resolve(); await held.promise; tx.set(this, { held: true }); return 'done'; } } };
-  const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'], actions, docs: [{ kind: 'board', key: 'b', data: { n: 0 } }] });
+  const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'], actions, authorize: { board: () => true }, docs: [{ kind: 'board', key: 'b', data: { n: 0 } }] });
   const opts = split_and_join();
   const old = attach(server, new Hub({ ver_base: 'H1', sources: [source], auto: true }), { ...opts, path: '/gad' });
   attach(server, new Hub({ ver_base: 'H2', sources: [source], auto: true }), { ...opts, path: '/gad-next' });

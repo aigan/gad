@@ -30,7 +30,7 @@ export const close_frame = (code, reason = '') => {
 
 /** A server on an ephemeral port with an auto hub over one source; `hub` are more options of the Hub. */
 export async function serve_hub({ actions = {}, ws = {}, docs, hub: hub_opts = {} } = {}) {
-  const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'], actions, docs: docs ?? [{ kind: 'board', key: 'b', data: { n: 0 } }] });
+  const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'], actions, authorize: { board: () => true }, docs: docs ?? [{ kind: 'board', key: 'b', data: { n: 0 } }] });
   const hub = new Hub({ ver_base: 'H', sources: [source], auto: true, ...hub_opts });
   const server = http.createServer((req, res) => res.end('plain'));
   const link = attach(server, hub, ws);
