@@ -78,6 +78,39 @@ one of these:
   those, and after a connection lost with no `offline`, the link waits for `wake()`. It is a few timed tries for a hub that said it was stopping, not a
   loop that looks again for ever; whether your host's rules allow it is yours to decide.
 
+## An action sent by another path
+
+`doc.action(name, params)` sends the action as a method over the link. A page whose hub still
+takes one action as an HTTP POST sends that one action by its own function, with no edit to the
+copy and no subclass of `Link`:
+
+```js
+async function post(doc, name, params, { version, signal }) {
+  const res = await fetch(`/api/${doc.kind}/${doc.key}/${name}`, {
+    method: 'POST', signal, body: JSON.stringify({ params, version }),
+  });
+  const body = await res.json();
+  if (!res.ok) throw { class: body.class, why: body.why };
+  return { result: body.result, versions: body.versions };
+}
+
+await doc.action('rename', { title }, { via: post });
+await doc.save('set', { via: post });
+```
+
+- `via` gets what the link's `method` gets and answers the same way: it resolves `{result,
+  versions}` and throws `{class, why}` with a class of the protocol (`denied`, `not_found`,
+  `transient`, `internal`). Anything else it throws shows as `internal`.
+- `versions` lists `{owner, ver_base, ver_g}` for every owner the action changed, as a method's
+  `result` does (`protocol/wire.md` rule 10), and `[]` when it changed nothing. The POST must
+  answer them: they are how the job knows what to wait for.
+- The answer may arrive before the change does on the WebSocket. The job, the `updating` state
+  and a staged `doc_new` stay until the doc holds the answered version, or one of a newer
+  `ver_base`, and clear in the same transaction as the data. An answer without `versions`
+  names nothing to wait for, and its job clears at once.
+- Everything else is the same job: one queue per doc, `can_act`, the deadline, `job.late`.
+- Pass `via` where the action is called. Which actions are still POSTs is the page's own table.
+
 ## Changing it
 
 Never edit the copy; the next replacement loses the change.

@@ -271,6 +271,10 @@ export class Doc {
    * actions have settled, with the doc's version then. It resolves with the
    * answer's `result` once settled, and rejects with the action's error. A
    * `params.dry_run` is no job: sent at once, its body is its caller's alone.
+   * `options.via(doc, name, params, {version, signal})` sends this one action
+   * by another path than the source's `method`, an HTTP POST for one; it
+   * resolves `{result, versions}` or throws `{class, why}` as `method` does,
+   * and the job then waits until the doc holds the version the answer names.
    * Refused while `can_act(this)` gives a reason, and on a derived or local doc.
    */
   action(name, params = {}, options = {}) {
@@ -843,7 +847,9 @@ export class Store {
   /**
    * Run action `name` on `doc` through the source's `method(doc, name, params,
    * {version})`, which resolves `{result, versions}` or throws (a dry run also
-   * gets a `signal`, aborted at its deadline). `doc.action`
+   * gets a `signal`, aborted at its deadline). `via` is another path of the
+   * same shape for this one action; its answer did not come on the doc's
+   * connection, so `settled` is told `{outside: true}`. `doc.action`
    * is the way in; it has checked `can_act`. A job clears on an answer whose
    * `versions` is empty; else when the source's `settled(doc, versions)` says
    * the doc shows them (the link), or, for a doc no source settles, with the
@@ -853,20 +859,20 @@ export class Store {
    * nobody sends it again under a new `req`. An answered action whose change
    * the doc never shows reports at the deadline counted from then.
    */
-  act(doc, name, params, { kind, label = name, deadline = ACTION_DEADLINE_MS, staged } = {}) {
+  act(doc, name, params, { kind, label = name, deadline = ACTION_DEADLINE_MS, staged, via } = {}) {
     const source = this.source;
-    if (typeof source?.method !== 'function') {
+    if (typeof (via ?? source?.method) !== 'function') {
       return Promise.reject(new Error(`${doc.id}: the source has no method path for action ${name}`));
     }
     params = deep_freeze({ ...params });
-    if (params.dry_run === true) return this.dry_run(doc, name, params, deadline);
+    if (params.dry_run === true) return this.dry_run(doc, name, params, deadline, via);
     const book = books.get(doc);
     const id = String(++this.job_ids);
     const job = { kind: kind ?? (name === 'delete' ? 'delete' : 'update'), label, deadline: null };
     write_job(doc, id, job);
     return new Promise((resolve, reject) => {
       const send = () => new Promise((done) => {
-        this.send(doc, id, job, name, params, { deadline, staged }, (error, ok, result) => {
+        this.send(doc, id, job, name, params, { deadline, staged, via }, (error, ok, result) => {
           if (ok) resolve(result); else reject(error);
           done();
         });
@@ -876,7 +882,7 @@ export class Store {
   }
 
   // Send one queued job and settle it: `finish(error, ok, result)` once.
-  send(doc, id, job, name, params, { deadline, staged }, finish) {
+  send(doc, id, job, name, params, { deadline, staged, via }, finish) {
     const book = books.get(doc);
     const seconds = Math.round(deadline / 1000);
     let answered = false;
@@ -909,7 +915,7 @@ export class Store {
       write_job(doc, id, { ...job, deadline: due, late: true });
     }, deadline);
     const version = world.withoutRecording(() => doc.version);
-    call(() => this.source.method(doc, name, params, { version })).then((answer) => {
+    call(() => (via ? via(doc, name, params, { version }) : this.source.method(doc, name, params, { version }))).then((answer) => {
       if (settled) return;
       answered = true;
       // A late answer's change gets a wait of its own before it reports as unseen.
@@ -920,9 +926,10 @@ export class Store {
       if (Array.isArray(versions) && versions.length === 0) return settle(null, true);
       // A source that settles on the answer's versions (the link) says when the
       // doc shows the action's effect: true, false until then, or undefined for
-      // a doc it does not feed, which keeps the interim rule.
+      // a doc it does not feed, which keeps the interim rule. An answer that
+      // came by `via` is outside the doc's connection, and the source is told.
       const shows = typeof this.source.settled === 'function'
-        ? () => this.source.settled(doc, Array.isArray(versions) ? versions : []) : () => undefined;
+        ? () => this.source.settled(doc, Array.isArray(versions) ? versions : [], { outside: via !== undefined }) : () => undefined;
       const verdict = shows();
       if (verdict === true) return settle(null, true);
       if (verdict === false) { book.answered.set(id, () => { if (shows()) settle(null, true); }); return; }
@@ -932,7 +939,7 @@ export class Store {
   }
 
   // A dry run changes nothing: no job, no queue, and its body is its caller's.
-  dry_run(doc, name, params, deadline) {
+  dry_run(doc, name, params, deadline, via) {
     const abort = new AbortController();
     let timer;
     const late = new Promise((_, reject) => {
@@ -942,7 +949,8 @@ export class Store {
       }, deadline);
     });
     const version = world.withoutRecording(() => doc.version);
-    const answer = call(() => this.source.method(doc, name, params, { version, signal: abort.signal }));
+    const options = { version, signal: abort.signal };
+    const answer = call(() => (via ? via(doc, name, params, options) : this.source.method(doc, name, params, options)));
     return Promise.race([answer, late]).then(
       (reply) => reply?.result,
       (thrown) => { throw thrown?.from === 'action' ? thrown : action_error(thrown); },

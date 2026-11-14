@@ -250,12 +250,15 @@ export class Link {
    * owner is not among them, or no resume of the doc is owed (rule 10: the
    * answer follows every `tx` it caused on this connection), or the doc holds
    * that version or one of a newer `ver_base`; `false` until its resume lands.
+   * An answer that came `outside` this connection (an action sent by
+   * `doc.action`'s `via`) has no such order, so only the version held counts:
+   * `false` until the `tx` or a resume brings it.
    */
-  settled(doc, versions) {
+  settled(doc, versions, { outside = false } = {}) {
     const m = this.meta.get(id_of(doc));
     if (!m || m.owner === null) return undefined;
     const v = versions.find((x) => x.owner === m.owner);
-    if (!v || !m.resync) return true;
+    if (!v || (!outside && !m.resync)) return true;
     const held = doc.version;
     if (held && held.ver_base === v.ver_base && held.ver_g >= v.ver_g) return true;
     return !!held && held.ver_base !== v.ver_base && held.ver_base === this.owners.get(m.owner);
