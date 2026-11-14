@@ -10,6 +10,8 @@ takes this directory without `gad/`.
 - `source.md` defines the hop between a hub and a source, as its differences from `wire.md`.
 - `source-fixtures/` holds conversations of the source hop as JSON. A fixture's `source` and `tabs`
   sections let a hub and a source replay it.
+- `cases/` holds more conversations, for the replayers and a link client: ones a `hub` section
+  cannot produce (`wire.md`, *Fixtures*).
 - `replay.mjs` and `replay.py` are reference replayers. They agree on every fixture.
 - `source.py` is the source's end of `source.md` as a Python library (*A source in Python*, below).
 
@@ -175,4 +177,4 @@ caused, once that call has finished. An `on_method` that raises before it change
 anything refuses its action as `internal` instead.
 
 `wire.md`, `source.md` and this file are the documentation that travels. gux's knowledge base
-under `docs/` is not in any commit.
+is not in any commit you copy, so no file here points into it.

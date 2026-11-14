@@ -12,6 +12,8 @@
 //    and no module is unrecorded.
 // 4. The Python source library loads from the export as `protocol.source`, the
 //    path a consumer imports it by, and a connection it opens has `welcome` to send.
+// 5. Every file or directory a protocol document names is in the export: under
+//    protocol/, or under gad/ when the document says so.
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -73,6 +75,27 @@ print(json.dumps([json.loads(line) for line in conn.take()]))
   return welcome ? [] : [`protocol/source.py: a new connection has ${res.stdout.trim()} to send, not one welcome`];
 }
 
+/**
+ * Problems with what the protocol documents name: in each protocol/*.md, a
+ * backticked word that ends in `/` or in a file extension is a path, read from
+ * protocol/, or from the export's root when it starts with `gad/`. A consumer
+ * holds the export alone, so a path that is not in it leads nowhere. `known`
+ * are the missing files already reported, which are not reported per document.
+ */
+function checkPointers(dir, known = []) {
+  const protocol = path.join(dir, 'protocol');
+  const problems = [];
+  for (const doc of fs.readdirSync(protocol).filter((f) => f.endsWith('.md')).sort()) {
+    const text = fs.readFileSync(path.join(protocol, doc), 'utf8');
+    const named = new Set([...text.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]).filter((w) => /^[\w.\/-]+(\/|\.(md|json|mjs|js|py))$/.test(w)));
+    for (const word of [...named].sort()) {
+      const rel = word.startsWith('gad/') ? word : `protocol/${word}`;
+      if (!known.includes(rel) && !fs.existsSync(path.join(dir, rel))) problems.push(`protocol/${doc}: names ${word}, which is not in the export`);
+    }
+  }
+  return problems;
+}
+
 /** Problems with gad/cascade/ against the provenance.json exported beside it. */
 function checkProvenance(dir) {
   const cascade = path.join(dir, 'gad/cascade');
@@ -110,9 +133,10 @@ export function checkExport(repo, commit = 'HEAD') {
   try {
     const tar = execFileSync('git', ['-c', `safe.directory=${repo}`, '-C', repo, 'archive', '--format=tar', full, ...PATHS], { maxBuffer: 256 * 1024 * 1024 });
     execFileSync('tar', ['-x', '-C', dir], { input: tar });
-    const problems = TRAVELS.filter((rel) => !fs.existsSync(path.join(dir, rel))).map((rel) => `${rel}: missing`);
+    const missing = TRAVELS.filter((rel) => !fs.existsSync(path.join(dir, rel)));
+    const problems = missing.map((rel) => `${rel}: missing`);
     const { problems: vendored, provenance } = checkProvenance(dir);
-    problems.push(...vendored, ...checkImports(dir), ...checkPython(dir));
+    problems.push(...vendored, ...checkImports(dir), ...checkPython(dir), ...checkPointers(dir, missing));
     return { commit: full, provenance, problems };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

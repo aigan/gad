@@ -172,13 +172,13 @@ describe('a working names a request that is still open', () => {
 // Wire rules 19 and 20: an append is decided by its offset, and a stream comes in parts. The
 // conversations are data, so test/test_protocol.py replays the very same ones.
 describe('an append is decided by its offset', () => {
-  const { cases } = JSON.parse(readFileSync(new URL('./support/stream-cases.json', import.meta.url), 'utf8'));
+  const { cases } = JSON.parse(readFileSync(new URL('../protocol/cases/stream-cases.json', import.meta.url), 'utf8'));
   for (const c of cases) it(c.name, () => assert.deepEqual(compare(c.expect, replay({ steps: c.steps })), []));
 });
 
 // A tentative doc (wire § A change): the same data test/test_protocol.py and the link replay.
 describe('a tentative doc is marked, pushed to one connection and stored by a whole doc without the mark', () => {
-  const { cases } = JSON.parse(readFileSync(new URL('./support/tentative-cases.json', import.meta.url), 'utf8'));
+  const { cases } = JSON.parse(readFileSync(new URL('../protocol/cases/tentative-cases.json', import.meta.url), 'utf8'));
   for (const c of cases) it(c.name, () => assert.deepEqual(compare(c.expect, replay({ steps: c.steps })), []));
 });
 
