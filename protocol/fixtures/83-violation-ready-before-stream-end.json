@@ -1,0 +1,76 @@
+{
+  "name": "83-violation-ready-before-stream-end",
+  "about": "Violation: a ready while the last part of the doc's stream on that connection said more was to follow.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "log",
+        "key": "l1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "data": {
+              "name": "build"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
+            "append": {
+              "stream": "s1",
+              "at": 0,
+              "end": 2,
+              "items": [
+                "a",
+                "b"
+              ],
+              "more": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "ready_before_end",
+      "step": 4
+    }
+  }
+}

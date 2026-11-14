@@ -28,10 +28,10 @@ export const close_frame = (code, reason = '') => {
   return client_frame(0x8, p);
 };
 
-/** A server on an ephemeral port with an auto hub over one source. */
-export async function serve_hub({ actions = {}, ws = {}, docs } = {}) {
+/** A server on an ephemeral port with an auto hub over one source; `hub` are more options of the Hub. */
+export async function serve_hub({ actions = {}, ws = {}, docs, hub: hub_opts = {} } = {}) {
   const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'], actions, docs: docs ?? [{ kind: 'board', key: 'b', data: { n: 0 } }] });
-  const hub = new Hub({ ver_base: 'H', sources: [source], auto: true });
+  const hub = new Hub({ ver_base: 'H', sources: [source], auto: true, ...hub_opts });
   const server = http.createServer((req, res) => res.end('plain'));
   const link = attach(server, hub, ws);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));

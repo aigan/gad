@@ -1,0 +1,63 @@
+{
+  "name": "85-violation-append-shape",
+  "about": "Violation: an append whose end is below its at; an offset runs forward along its stream.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "log",
+        "key": "l1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "data": {
+              "name": "build"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
+            "append": {
+              "stream": "s1",
+              "at": 2,
+              "end": 1,
+              "items": [
+                "a"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "shape",
+      "step": 3
+    }
+  }
+}

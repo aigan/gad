@@ -46,6 +46,13 @@ from.
   for a binary frame, 1007 for text that is not UTF-8 or not a JSON object with a `type`, 1008 for
   an id that is already open or a type the hub does not take, 1009 over the size limit, and 1001
   when it is stopping. `gad/ws.mjs` implements the hub side (the `transport` concept, `docs/concepts/transport.md`).
+  A hub keeps what it sends within the same limit. One thing may be larger than a message, a
+  doc's stream, and it comes in parts (rule 20); any other doc is small enough to send whole,
+  and a larger one is its source's to split into docs. A request over the limit is not sent in
+  parts: the connection is closed with 1009.
+- **Fragments are not parts.** A WebSocket message may arrive in fragments, which the framing
+  joins before anything reads it: the protocol sees one message, whole, however it was framed,
+  and the limit is the joined message's. A part (rule 20) is a message of its own.
 - Every message has a `type`. A field this document does not name is an error (`shape`).
 
 ## Names and versions
@@ -76,7 +83,7 @@ connection's unanswered ids are its **jobs**; the tab and the hub count them the
 
 | Message | Answered by |
 |---|---|
-| `{type: "sub", id, kind, key, version?}` | `tx` carrying the doc, then `ready {id, version}`; or `ready {id, version, unchanged: true}`; or, for a resume of a doc its source no longer has, a `gone` `tx`, then `ready {id}`; or `nosub {id, error}` |
+| `{type: "sub", id, kind, key, version?, offset?}` | `tx` carrying the doc, then `ready {id, version}`; or `ready {id, version, unchanged: true}`; or, for a resume of a doc its source no longer has, a `gone` `tx`, then `ready {id}`; or `nosub {id, error}` |
 | `{type: "unsub", id, kind, key}` | `ready {id}` |
 | `{type: "method", id, req, name, kind, key, params, version}` | `ack {id}` at once, then `result {id, result?, versions}` or `result {id, error}` |
 | `{type: "flux", id, kind, key, field, value}` | `result {id}` |
@@ -91,6 +98,9 @@ connection's unanswered ids are its **jobs**; the tab and the hub count them the
   nothing and may be sent again.
 - `flux` says another field change is about to come from this actor and keeps `value`; `unflux`
   takes it back.
+- `sub.offset` is `{stream, end}`: the stream the tab holds of the doc and the offset after its
+  last item (rule 19). It comes only with `version`, in a resume of a doc the tab holds a stream
+  of.
 
 ## Hub to client
 
@@ -107,7 +117,7 @@ connection's unanswered ids are its **jobs**; the tab and the hub count them the
 
 ### A change
 
-Each entry of `tx.changes` is `{kind, key, …}` with at most one body:
+Each entry of `tx.changes` is `{kind, key, …}` with at most one body of `data`, `patch` and `gone`:
 
 - `data` — the doc's whole data, replacing what the tab holds;
 - `patch` with `base` — an RFC 7396 merge patch (objects merge, `null` deletes a key, anything
@@ -119,7 +129,16 @@ Each entry of `tx.changes` is `{kind, key, …}` with at most one body:
   the doc gets its own `gone`, as two do while a hub drains (rule 13), and a doc that is `gone`
   is not resumed (rule 14).
 
-A change with no body changes only the doc's fields below. Optional fields, each replaced whole:
+Beside `data`, or with no body, a change may carry items for the doc's stream:
+
+- `append: {stream, at, end, items, more?}` — `items`, a list of JSON values in order, are the
+  doc's stream from offset `at` to offset `end`. `stream` is a non-empty string naming the stream;
+  `at` and `end` are integers of 0 or more, `end` at or above `at`; `more: true` says more of the
+  stream follows on this connection (rule 20). Rule 19 says when a tab adds the items. A doc sent
+  whole carries its stream, and a whole doc with no `append` has none: the tab drops any it held.
+  An `append` never comes with `patch` or `gone`.
+
+A change with no body changes only the doc's stream and the doc's fields below. Optional fields, each replaced whole:
 
 - `members: [{kind, key}, …]` — on a collection, pointers to its member docs, in order. It is
   always a list, `[]` for an empty collection, and carries nothing of a member: a member's data
@@ -169,6 +188,7 @@ A change with no body changes only the doc's fields below. Optional fields, each
    hub sends the pushed doc's first where it can (rule 6).
 2. A tab applies a change only when its `tx`'s `ver_g` is above the doc's held `ver_g` under the
    same `ver_base`. An older or equal one is dropped. A repeated `tx` therefore changes nothing.
+   One part of a change is decided another way: its `append`, by its offset (rule 19).
 3. A patch whose `base` is not the doc's held `ver_g` (or whose `ver_base` differs) is not
    applied: a `tx` that touched the doc was lost. The tab resumes the doc (sends `sub` with its
    held `version`). A tab does not detect loss from gaps in `ver_g`: a connection receives only
@@ -228,8 +248,11 @@ A change with no body changes only the doc's fields below. Optional fields, each
 7. A `sub` with the tab's held `version` is a **resume**. The hub answers:
    - `ready {id, version, unchanged: true}` with no `tx`, only when `version` is exactly the one
      the tab sent and still holds (`unchanged_mismatch` otherwise, so data from an old
-     `ver_base` is never confirmed this way);
-   - the doc again in a `tx`, then `ready`;
+     `ver_base` is never confirmed this way), and, for a doc with a stream, only when the
+     `offset` the tab sent is the stream's end (rule 19);
+   - the doc again in a `tx`, then `ready`. A doc with a stream comes with its items from the
+     `offset` the resume carried, and no others, when that offset is a place in the stream its
+     source has (rule 19);
    - a `tx` with `{kind, key, gone: true}`, then `ready {id}` with no `version`
      (`ready_version` when it carries one).
 
@@ -351,6 +374,87 @@ A change with no body changes only the doc's fields below. Optional fields, each
     answer about a list confirms none of its members. A cache written under an old `ver_base` is
     answered with fresh data or `gone`, never `unchanged`.
 
+### Streams
+
+19. A doc may have a **stream**: a list of items its source only ever adds to at the end, such as
+    the lines of a log, the entries of a feed or the events of a trace. An item, once sent, never
+    changes. The stream is the one part of a doc that may be large, and it is never sent again
+    for a change elsewhere in the doc, nor for a connection that was lost.
+    - **Offsets.** An offset is a place in a stream between two items, an integer of 0 or more in
+      the source's own unit: bytes of the file it reads, the number of a row. The protocol gives
+      it no unit. A tab holds the offsets it was sent and sends one back; it compares them and
+      never computes one, so `end` is not `at` plus the number of items. Offsets rise along a
+      stream. `at` need not be 0: a source may send a stream from where it chooses, as the last
+      lines of a long log, and the tab then holds the stream from there.
+    - **The stream's identity.** `stream` names one run of the stream, and an offset means
+      something only within it. The source chooses a new one whenever it starts the stream over:
+      a file truncated, rotated or made again. It is the source's and not the owner's: the same
+      stream goes on under a new `ver_base` when its owner starts again, so a tab's offset holds
+      across that start.
+    - **What a tab holds.** Per doc, the stream it was sent: its `stream`, its items, and the
+      offsets they run between, `end` being the offset after the last.
+    - **An append is decided by its offset**, not by rule 2: the parts of one transfer share a
+      `ver_g` (rule 20), and an offset says exactly what the items are. For an `append` of the
+      doc's stream:
+      1. `at` is the tab's `end` of the same `stream`: the items are added, and its `end` becomes
+         the append's. This holds whatever the `tx`'s `ver_g`.
+      2. The same `stream`, its `end` at or below the tab's, in a change without `data`: a
+         repeat. The items are dropped; the rest of the change goes by rule 2.
+      3. Any other, in a change that carries `data` and that rule 2 applies: the doc is replaced
+         whole, its stream too. The tab holds `items` from `at`, whatever it held.
+      4. Any other, in a change without `data` that rule 2 would apply: an append was lost, or
+         the stream started over. Nothing of the change is applied, and the tab resumes the doc
+         (rule 3's way), with its `version` and its `offset`.
+      5. Any other, in a change rule 2 drops: dropped.
+
+      So no item a tab holds is ever rewritten: an append adds at the tab's own `end` or changes
+      nothing.
+    - **Resume.** A resume of a doc the tab holds a stream of carries `offset: {stream, end}`.
+      When the source has that stream and `end` is a place in it, the answer is the doc whole
+      with the items after `end` and no others (`at` is that `end`; `items` is empty when
+      nothing was added), or `unchanged` when the version is the one held and `end` is the
+      stream's end. When the source has no such stream, or no such place in it, the answer is
+      the doc whole with its stream from where the source chooses to start it, or with no
+      `append` when the doc has no stream. A resume without `offset` is answered that way too,
+      and never `unchanged` for a doc with a stream.
+    - **The answer starts at the offset the resume carried.** Appends sent before the hub read
+      the resume may reach the tab ahead of its answer, and the answer brings their items again.
+      So when a whole doc on a connection with a resume of that doc open has `at` equal to the
+      offset that resume carried, the tab goes back to that offset, dropping what it added since,
+      and adds the answer's items there. Each item is held once.
+    - **A hub's side.** A hub keeps, per connection and doc, the offset it has sent the stream
+      to, and sends each append from there. A change of the doc's data goes out as any change
+      does; a doc sent whole, also by an owner that started again (rule 4), carries
+      `append` at that offset, so nothing the connection was sent is sent again.
+    - `unchanged` for a doc whose stream the tab holds only part of, a part marked `more` being
+      the last it was sent, is an error (`unchanged_mismatch`).
+20. A stream is sent in **parts**. A part is an `append` in a `tx` of its own, or the `append` of
+    the `tx` that carries the doc whole, and it is applied when it arrives: a reader sees the
+    stream grow. A hub chooses its part size, far enough below the message limit (*Transport*)
+    that every `tx` stays within it; 64 KiB of items is `gad/hub.mjs`'s. An item is never cut: a
+    source keeps each item well within the limit, and a part holds at least one.
+    - `more: true` marks a part that is not the last the hub has to send of the stream on that
+      connection now. A tab that was last sent `more` holds less than its source has.
+    - Parts of one stream go out in the order of their offsets, each starting where the one
+      before ended, and other messages go between them: a hub sends a part when the connection
+      has room, so a small answer is not held behind a large stream.
+    - A `sub` is answered `ready` after the last part (`ready_before_end` for one while the
+      connection's last part of that doc said `more`). The request stays a job until then: a
+      stopping hub waits for it, `working` covers a long one (rule 18), and when the connection
+      closes first the tab sends the `sub` again with the offset it holds (rule 14), so the
+      transfer goes on from there. The `ready` names the version of the `tx` that carried the
+      doc whole, as rule 5 says; the parts after it may carry a later `ver_g`.
+    - Rule 10 holds for parts: a method's `result` follows the last part of what the action
+      appended.
+    - Items appended while parts are going out come in those parts, in their place.
+
+**Peers of another build.** `welcome.build` is the protocol's version: a tab of another build
+reloads, and a tab's cache is kept per build. A tab therefore holds a stream only from a hub of
+its own build, and sends `offset` only to such a hub. Until it has reloaded, nothing it holds is
+made wrong: a hub that knows no streams sends no `append`, and its whole doc clears the tab's
+stream (rule 19, outcome 3); a tab that knows none sends no `offset`, and is sent each stream
+from its start.
+
 ## Fixtures
 
 Each file in `fixtures/` is one conversation, from the tab's side:
@@ -371,20 +475,22 @@ Each file in `fixtures/` is one conversation, from the tab's side:
 }
 ```
 
-- `start` is optional: the tab's build, and docs restored from its cache.
+- `start` is optional: the tab's build, and docs restored from its cache. A cache entry may
+  carry `stream: {id, at, end, items, more?}`, the stream the tab held of the doc.
 - A step is a message `from` the `client` or the `server`, or an `event`: `connect` opens a new
   connection, `close` closes one. `conn` names a connection by its number (1 for the first);
   without it a step uses the newest.
 - `expect` lists only what the fixture is about. `docs` maps `kind/key` to fields of the
   replayer's doc model (`owner`, `version`, `data`, `cached`, `gone`, `members`, `flux`,
-  `viewers`, `lock`, `not_live`, `by`, `error`); `open` is the ids still unanswered; `resync`
+  `viewers`, `lock`, `not_live`, `by`, `error`, and `stream`: `null`, or `{id, at, end, items,
+  more}` for the stream held, `at` and `end` the offsets its items run between); `open` is the ids still unanswered; `resync`
   the docs the tab must resume (below); `resend` the ids a close left open, each sent again unless rule 14 ends it; `reload` whether
   `welcome` named another build; `actor` the tab's actor. A listed member has an entry from the
   `members` change that names it: `data: null` and `version: null` say it is loading. A fixture
   of a refused conversation expects `{"violation": {"code", "step"}}`, with `step` the
   zero-based index of the step the replayer refuses.
 - `resync` is what the replayers compute. A doc joins it when a patch does not apply to it
-  (rule 3), when the only connection that subscribes it closes (rule 14), and at each `connect`
+  (rule 3), when an append is left out (rule 19, outcome 4), when the only connection that subscribes it closes (rule 14), and at each `connect`
   when it is `cached` and no open connection subscribes it, as a doc of the start cache is. It
   leaves when its `sub` is answered `ready`, when a change applies to it, and when a pushed body
   confirms it (rule 15). A doc that is `gone` never joins. In a link client a doc joins at a
@@ -452,7 +558,30 @@ Fixture `70` is a conversation a replayer accepts: a `sub` and an acked `method`
 long enough to say `working`, twice, before their answers, beside a `sub` answered at once,
 which says nothing (rule 18).
 
-Fixtures `40`–`65`, `69` and `71`–`72` are conversations a replayer must refuse, each for one violation. `45` is a
+Fixtures `73`–`82` are conversations about streams that a replayer accepts (rules 19 and 20):
+
+- `73` a log: the doc whole with the items so far, then appends at the offset held;
+- `74` a connection that closes while the source appends: the resume carries the offset, and its
+  answer brings the items after it, none missing and none twice;
+- `75` a resume at the stream's end, answered `unchanged`;
+- `76` a stream in parts, `more` on each but the last, the `ready` after the last;
+- `77` a connection that closes between two parts: the `sub` is sent again with the offset held
+  and the transfer goes on from there;
+- `78` a stream that starts over under a new `stream`, and a resume whose offset names a stream
+  the source no longer has;
+- `79` an owner that starts again: the doc comes whole under the new `ver_base` with an empty
+  `append` at the offset held;
+- `80` a lost append: the next one starts past the offset held, is left out, and the resume
+  brings both;
+- `81` an append that arrives twice, and two that arrive the wrong way round, with the answer
+  to the resume going back to the offset it carried;
+- `82` a resume whose offset names a stream its source does not have at all: the doc comes whole
+  without an `append`, and the tab holds no stream.
+
+`test/support/stream-cases.json` holds more such conversations, each ending where one outcome of
+rule 19 decides; both replayers' tests and the link's replay them.
+
+Fixtures `40`–`65`, `69`, `71`–`72` and `83`–`85` are conversations a replayer must refuse, each for one violation. `45` is a
 member's data in its list's `tx` without the `pushed` mark (`unsubscribed_change`). `56` is
 fixture `18`'s conversation followed by a change of the gone member without the mark: `gone`
 ended the subscription the hub made (`unsubscribed_change`). `57` is a drain during which both
@@ -467,7 +596,10 @@ ended that is not the `gone` the doc went by (`unsubscribed_change`): an older `
 at the version a doc that is not gone holds, and data at the version of the `gone`. `69` is an
 `unsub` answered while the `sub` of its doc, sent ahead of it, is still open (`answer_order`).
 `71` is a `working` for a `sub` already answered (`working_not_open`), and `72` one for a
-`method` the hub has not acked (`working_before_ack`).
+`method` the hub has not acked (`working_before_ack`). `83` is a `ready` while the last part of
+the doc's stream said `more` (`ready_before_end`), `84` an `unchanged` for a doc whose stream the
+tab holds only part of (`unchanged_mismatch`), and `85` an `append` whose `end` is below its `at`
+(`shape`).
 A listed member without data is no violation, and no fixture refuses one.
 
 A drain during which both connections subscribe one doc takes two hubs that answer at the same
@@ -496,11 +628,15 @@ conversation:
 
 - `sources` are the owners at the start: their `ver_base`, current `ver_g`, the kinds they own,
   and their docs, each with `data` and optionally `members`, `ver_g` (the transaction that last
-  changed it, the owner's `ver_g` when absent) and the fields of a change.
+  changed it, the owner's `ver_g` when absent), the fields of a change, and `stream: {id, at?,
+  items}`, a stream whose offsets are row numbers: each item is one, from `at`, 0 when absent.
+- `part_items` is the most items the hub sends in one part (rule 20); absent, a stream goes in
+  one.
 - `relations` are the kinds' relation declarations, `{field: {kind, many?, push?}}`; `push`
   absent means pushed, and only `push: false` opts out, as for `pushed: true` above.
 - `events` maps a step's index to the operations that happen just before it: `commit` (the owner
-  commits `changes`, at `ver_g` when given, else its next), `viewed` (another actor's presence),
+  commits `changes`, at `ver_g` when given, else its next; a change's `append: [item, …]` adds
+  items to the doc's stream, and `stream: {id, at?, items}` starts it over), `viewed` (another actor's presence),
   `restart` (the owner starts again under `ver_base`), `hub` (a new hub process under `ver_base`
   takes every later `connect`), `stop` (the hub says `offline` and drains), `fault` (`drop`,
   `duplicate` or `reorder` the next `tx` on connection `conn`) and `inject` (a `tx` arrives on
@@ -508,7 +644,8 @@ conversation:
 
 The test sends the client steps to the hub in order and processes what the hub has received
 whenever a server step finds nothing waiting on its connection. A `close` drops what the hub has
-not yet processed on that connection. The hub passes the fixture when the conversation it produced
+not yet processed on that connection, and what it sent there that the fixture's tab had not
+received: the rest of a stream's parts, in fixture `77`. The hub passes the fixture when the conversation it produced
 replays to the fixture's `expect` with no violation, and each connection received the same server
 messages as the fixture, in an order the rules allow. A `working` step is left out of that
 comparison: a hub sends it by its clock (rule 18), and a replay passes no time.

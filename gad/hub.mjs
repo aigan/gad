@@ -23,6 +23,50 @@ function deep_freeze(v) {
   return v;
 }
 
+const utf8 = new TextEncoder();
+
+// An append stream as a source holds it: `id` names this run of it, `at` is the offset of its first
+// item and `ends[i]` the offset after item `i`, in the source's own unit (wire rule 19).
+function new_stream({ id, at = 0, items = [] }, measure) {
+  if (typeof id !== 'string' || !id) throw new TypeError('a stream needs an id');
+  const st = { id, at, items: [], ends: [] };
+  stream_add(st, items, measure);
+  return st;
+}
+
+function stream_add(st, items, measure) {
+  let end = stream_end(st);
+  for (const item of items) {
+    end += measure(item);
+    st.items.push(freeze(item));
+    st.ends.push(end);
+  }
+}
+
+const stream_end = (st) => (st.ends.length ? st.ends.at(-1) : st.at);
+// Whether `offset` is one an item of the stream starts or ends at: the only places a tab can hold.
+const stream_holds = (st, offset) => offset === st.at || st.ends.includes(offset);
+
+// One part of a stream from `from` (wire rule 20): `{stream, at, end, items}` with at most
+// `part_items` items of at most `part_bytes` bytes as JSON, and always one item when any is left;
+// `more: true` when items follow it.
+function stream_part(st, from, { part_bytes, part_items }) {
+  let i = from === st.at ? 0 : st.ends.indexOf(from) + 1;
+  const items = [];
+  let bytes = 0;
+  let end = from;
+  for (; i < st.items.length; i++) {
+    const size = utf8.encode(JSON.stringify(st.items[i])).length + 1;
+    if (items.length && (items.length >= part_items || bytes + size > part_bytes)) break;
+    items.push(st.items[i]);
+    bytes += size;
+    end = st.ends[i];
+  }
+  const part = { stream: st.id, at: from, end, items };
+  if (i < st.items.length) part.more = true;
+  return part;
+}
+
 /** An action's refusal, answered as `{class, why}` (`not_found`, `denied`, `transient` or `internal`). */
 export class Refusal extends Error {
   constructor(error_class, why) {
@@ -67,6 +111,12 @@ class Tx {
     this.#work.set(id_of(cur.kind, cur.key), { ...cur, members: freeze(list.map(({ kind, key }) => ({ kind, key }))) });
   }
 
+  /** Adds `items` to the end of the doc's stream (wire rule 19). */
+  append(ref, items) {
+    const cur = this.#must(ref);
+    this.#work.set(id_of(cur.kind, cur.key), { ...cur, appended: [...(cur.appended ?? []), ...items] });
+  }
+
   /** Removes the doc; tabs holding it get it `gone`. */
   remove(ref) {
     const cur = this.#must(ref);
@@ -88,6 +138,7 @@ class Tx {
       const c = { kind: w.kind, key: w.key };
       if (!d || !same(d.data, w.data)) c.data = w.data;
       if (w.members !== (d?.members ?? null) && !same(w.members, d?.members ?? null)) c.members = w.members;
+      if (w.appended?.length) c.append = w.appended;
       if (Object.keys(c).length > 2) out.push({ ...c, by });
     }
     return out;
@@ -103,9 +154,14 @@ const BUILTIN = Object.freeze({
 export const KEEP_REQS = 10_000;
 /** How long a request is open before its hub says `working`, and how often it says so again (ms; wire rule 18). */
 export const WORKING_MS = 20_000;
+/** The most bytes of items, as JSON, a hub sends of a stream in one part (wire rule 20). */
+export const PART_BYTES = 64 * 1024;
 
 /**
- * An in-memory owner. `docs` are `{kind, key, data, members?, ver_g?, …fields}`;
+ * An in-memory owner. `docs` are `{kind, key, data, members?, stream?, ver_g?, …fields}`,
+ * `stream` being `{id, at?, items}`: an append stream (wire rule 19), whose
+ * offsets count what `measure(item)` returns for each item, 1 by default, so
+ * they are row numbers; a source that tails a file measures bytes.
  * `actions` are `{kind: {name(params, tx)}}`, called with a frozen view of the
  * doc as `this`; `authorize({actor, kind, key, name, params, doc})` returns a
  * reason to refuse, or nothing. `load({kind, key, actor, version})` makes a
@@ -115,9 +171,9 @@ export const WORKING_MS = 20_000;
  * `Refusal` gives the class). Returning anything but a promise waits for nothing.
  */
 export class Source {
-  constructor({ owner, ver_base, ver_g = 0, kinds = [], docs = [], actions = {}, authorize, load } = {}) {
+  constructor({ owner, ver_base, ver_g = 0, kinds = [], docs = [], actions = {}, authorize, load, measure = () => 1 } = {}) {
     if (typeof owner !== 'string' || typeof ver_base !== 'string') throw new TypeError('a source needs an owner and a ver_base');
-    Object.assign(this, { owner, ver_base, ver_g, actions, authorize, load });
+    Object.assign(this, { owner, ver_base, ver_g, actions, authorize, load, measure });
     this.kinds = new Set(kinds);
     this.docs = new Map();
     this.hubs = new Set();
@@ -129,7 +185,7 @@ export class Source {
     for (const d of docs) {
       const fields = Object.fromEntries(DOC_FIELDS.filter((f) => f in d).map((f) => [f, freeze(d[f])]));
       this.docs.set(id_of(d.kind, d.key), { kind: d.kind, key: d.key, data: freeze(d.data), members: freeze(d.members ?? null),
-        fields, ver_g: d.ver_g ?? ver_g });
+        fields, ver_g: d.ver_g ?? ver_g, stream: d.stream ? new_stream(d.stream, measure) : null });
       this.kinds.add(d.kind);
     }
   }
@@ -146,7 +202,9 @@ export class Source {
   /**
    * Commits one transaction of wire-form changes (`data`, `patch` or `gone`, and
    * the fields), with any pending presence and flux, and publishes it to every
-   * attached hub. Returns its `{owner, ver_base, ver_g}`, or null when there was
+   * attached hub. A change's `append: [item, …]` adds items to the doc's
+   * stream, and `stream: {id, at?, items}` starts its stream over under a new
+   * id, as a truncated or rotated log does; neither goes with a `patch`. Returns its `{owner, ver_base, ver_g}`, or null when there was
    * nothing to commit.
    */
   commit(changes = [], { ver_g } = {}) {
@@ -172,7 +230,7 @@ export class Source {
     } else {
       if (!d) {
         if (!('data' in ch)) throw new Error(`${this.owner} changes ${id}, which it does not have, without data`);
-        d = { kind: ch.kind, key: ch.key, data: undefined, members: null, fields: {}, ver_g: g };
+        d = { kind: ch.kind, key: ch.key, data: undefined, members: null, fields: {}, ver_g: g, stream: null };
         this.docs.set(id, d);
         this.kinds.add(ch.kind);
       }
@@ -181,6 +239,19 @@ export class Source {
         c.patch = freeze(ch.patch);
         c.base = d.ver_g;
         d.data = merge_patch(d.data, ch.patch);
+      }
+      if (('append' in ch || 'stream' in ch) && 'patch' in ch) throw new Error(`${this.owner} appends to ${id} beside a patch`);
+      if ('stream' in ch) {
+        // The stream starts over: the doc goes out whole, since no tab's offset holds in the new one.
+        d.stream = new_stream(ch.stream, this.measure);
+        c.data = d.data;
+        c.append = { stream: d.stream.id, at: d.stream.at, end: stream_end(d.stream), items: [...d.stream.items] };
+      } else if ('append' in ch) {
+        if (!d.stream) throw new Error(`${this.owner} appends to ${id}, which has no stream`);
+        const at = stream_end(d.stream);
+        const from = d.stream.items.length;
+        stream_add(d.stream, ch.append, this.measure);
+        c.append = { stream: d.stream.id, at, end: stream_end(d.stream), items: d.stream.items.slice(from) };
       }
       if ('members' in ch) c.members = d.members = freeze(ch.members);
       for (const f of DOC_FIELDS) if (f in ch) c[f] = d.fields[f] = freeze(ch[f]);
@@ -296,10 +367,12 @@ const ORDER_CLASS = Object.freeze({ sub: 'sub', unsub: 'sub', flux: 'flux', unfl
 
 /** One tab's connection to a hub. Messages it sends land in `out`, or go to `send` when given. */
 class Connection {
-  constructor(hub, actor, send, on_close) {
-    Object.assign(this, { hub, actor, send_fn: send, on_close });
+  constructor(hub, actor, send, on_close, drained) {
+    Object.assign(this, { hub, actor, send_fn: send, on_close, drained_fn: drained });
     this.out = [];
     this.subs = new Set(); // doc ids subscribed, pushed ones included
+    this.streams = new Map(); // doc id → {stream, end}: how far this connection was sent the doc's stream
+    this.parts = new Map(); // doc id → the transfer still sending the rest of its stream in parts (wire rule 20)
     this.held = new Map(); // doc id → the {ver_base, ver_g} this connection was sent it at, kept after an unsub
     this.released = new Set(); // doc ids the tab unsubscribed and has not asked for again: never pushed
     this.asked = new Set(); // doc ids the tab sent `sub` for and has not unsubscribed since, served or not
@@ -358,12 +431,16 @@ class Connection {
  * a slow one holds back only the later ones of its own order class and doc on
  * its connection (wire rule 17). A request still open after `working_ms` is
  * said to be `working`, and again every `working_ms` until its answer, so a
- * page can tell it from a dead connection (wire rule 18).
+ * page can tell it from a dead connection (wire rule 18). A doc's stream goes
+ * out in parts of at most `part_bytes` bytes of items, and `part_items` items:
+ * the first with the doc, the rest one `tx` each with other messages free to
+ * go between, and the `ready` of a `sub` after the last (wire rule 20).
  */
 export class Hub {
-  constructor({ ver_base, build = 'dev', sources = [], relations = {}, auto = false, working_ms = WORKING_MS } = {}) {
+  constructor({ ver_base, build = 'dev', sources = [], relations = {}, auto = false, working_ms = WORKING_MS,
+    part_bytes = PART_BYTES, part_items = Infinity } = {}) {
     if (typeof ver_base !== 'string') throw new TypeError('a hub needs a ver_base');
-    Object.assign(this, { ver_base, build, sources, relations, auto, working_ms });
+    Object.assign(this, { ver_base, build, sources, relations, auto, working_ms, part_bytes, part_items });
     for (const s of sources) s.hubs.add(this);
     this.conns = new Set();
     this.queue = [];
@@ -376,10 +453,14 @@ export class Hub {
     this.stopped = null; // {promise, resolve, forced} once stop() ran
   }
 
-  /** Opens a connection for `actor`; its first message is `welcome`. */
-  connect({ actor, send, on_close } = {}) {
+  /**
+   * Opens a connection for `actor`; its first message is `welcome`. `drained()`,
+   * when given, resolves once the transport has room again: the hub waits for
+   * it between the parts of a stream.
+   */
+  connect({ actor, send, on_close, drained } = {}) {
     if (this.stopping) throw new Error('the hub is stopping');
-    const conn = new Connection(this, actor, send, on_close);
+    const conn = new Connection(this, actor, send, on_close, drained);
     this.conns.add(conn);
     conn.deliver({ type: 'welcome', ver_base: this.ver_base, build: this.build, actor });
     return conn;
@@ -467,6 +548,11 @@ export class Hub {
       conn.turns.set(key, run);
       run.then(() => { if (conn.turns.get(key) === run) conn.turns.delete(key); });
     }
+    this.#track(run);
+  }
+
+  // Counts `run`, a promise that never rejects, as work until it ends: the hub is not idle before.
+  #track(run) {
     this.work++;
     this.running ??= new Promise((resolve) => { this.idle = resolve; });
     run.then(() => { this.work--; this.#pump(); });
@@ -595,6 +681,7 @@ export class Hub {
       conn.subs.delete(id);
       conn.asked.delete(id);
       conn.released.add(id);
+      conn.streams.delete(id);
       return this.#answer(conn, { type: 'ready', id: msg.id });
     }
     const source = this.#source_of(kind, key);
@@ -609,8 +696,12 @@ export class Hub {
     if (msg.type === 'method') {
       if (!source) return this.#answer(conn, { type: 'result', id: msg.id, error: { class: 'not_found', why: `no ${kind} ${key}` } });
       // The owner commits, and `relay` sends the tx, before this answer (wire rule 10).
+      // A stream the action appended to may still be going out in parts: the answer follows the last (rule 20).
       return source.run(msg.name, kind, key, msg.params, { actor: conn.actor, version: msg.version, req: msg.req }).then(
-        ({ result, versions }) => this.#answer(conn, { type: 'result', id: msg.id, ...(result === undefined ? {} : { result }), versions }),
+        async ({ result, versions }) => {
+          if (conn.parts.size) await Promise.all(conn.parts.values());
+          this.#answer(conn, { type: 'result', id: msg.id, ...(result === undefined ? {} : { result }), versions });
+        },
         (e) => this.#answer(conn, { type: 'result', id: msg.id, error: error_of(e) }),
       );
     }
@@ -636,8 +727,15 @@ export class Hub {
       conn.deliver({ type: 'tx', owner: was.owner, ver_base: was.ver_base, ver_g: was.ver_g, changes: [{ kind, key, gone: true }] });
       conn.subs.delete(id);
       conn.held.delete(id);
+      conn.streams.delete(id);
       return this.#answer(conn, { type: 'ready', id: msg.id });
     }
+    // Rule 19: the offset the tab holds says where the stream goes on for it, when it names this
+    // stream and a place in it. Any other, and none, gets the stream from its start.
+    const offset = msg.offset;
+    if (d.stream && offset && offset.stream === d.stream.id && stream_holds(d.stream, offset.end)) {
+      conn.streams.set(id, { stream: offset.stream, end: offset.end });
+    } else conn.streams.delete(id);
     if (version && this.#unchanged(conn, source, d, version)) {
       conn.subs.add(id);
       conn.held.set(id, { ver_base: version.ver_base, ver_g: version.ver_g });
@@ -647,7 +745,11 @@ export class Hub {
     const groups = new Map([[source, []]]);
     this.#gather(conn, id, groups, 'sub', new Set());
     this.#send_groups(conn, groups);
-    return this.#answer(conn, { type: 'ready', id: msg.id, version: { ver_base: source.ver_base, ver_g: source.ver_g } });
+    const ready = { type: 'ready', id: msg.id, version: { ver_base: source.ver_base, ver_g: source.ver_g } };
+    // Rule 20: the answer follows the last part of the doc's stream, so the sub stays a job meanwhile.
+    const parts = conn.parts.get(id);
+    if (!parts) return this.#answer(conn, ready);
+    return parts.then(() => { if (!conn.closed) this.#answer(conn, ready); });
   }
 
   // Unchanged only for exactly a version of this run at or after the doc's
@@ -655,6 +757,8 @@ export class Hub {
   // and never for a doc this connection was sent at another version.
   #unchanged(conn, source, d, version) {
     if (version.ver_base !== source.ver_base || version.ver_g > source.ver_g || version.ver_g < d.ver_g) return false;
+    // Nor for a stream the tab holds less of than its source has (rule 19).
+    if (d.stream && conn.streams.get(id_of(d.kind, d.key))?.end !== stream_end(d.stream)) return false;
     const h = conn.held.get(id_of(d.kind, d.key));
     return !h || (h.ver_base === version.ver_base && h.ver_g === version.ver_g);
   }
@@ -668,8 +772,48 @@ export class Hub {
     return c;
   }
 
+  // A doc sent whole carries its stream (rule 19): from where this connection was sent it, when that
+  // is a place in the stream the source has now, and from the stream's start otherwise. One part
+  // at most: `#send_groups` starts the transfer of what `more` says is left.
+  #with_stream(conn, c, d) {
+    const id = id_of(d.kind, d.key);
+    if (!d.stream) { conn.streams.delete(id); return c; }
+    const sent = conn.streams.get(id);
+    const from = sent && sent.stream === d.stream.id && stream_holds(d.stream, sent.end) ? sent.end : d.stream.at;
+    c.append = stream_part(d.stream, from, this);
+    conn.streams.set(id, { stream: d.stream.id, end: c.append.end });
+    return c;
+  }
+
+  // Sends the rest of a doc's stream to this connection, one part a `tx` (rule 20), each after the
+  // transport has room or, with none to ask, after a turn in which other messages go out. It reads
+  // the source anew for each part, so what was appended meanwhile is in it, and ends with the part
+  // that reaches the stream's end, at an `unsub`, or when the connection closes.
+  #send_parts(conn, id) {
+    if (conn.parts.has(id)) return;
+    const [kind, key] = split(id);
+    const run = (async () => {
+      for (;;) {
+        await conn.drained_fn?.();
+        if (conn.closed || !conn.subs.has(id)) return;
+        const source = this.#source_of(kind, key);
+        const d = source?.docs.get(id);
+        const sent = conn.streams.get(id);
+        if (!d?.stream || !sent || sent.stream !== d.stream.id || sent.end === stream_end(d.stream)) return;
+        const append = stream_part(d.stream, sent.end, this);
+        sent.end = append.end;
+        const tx = { type: 'tx', owner: source.owner, ver_base: source.ver_base, ver_g: source.ver_g, changes: [{ kind, key, append }] };
+        this.#sent(conn, tx);
+        conn.deliver(tx);
+        if (!append.more) return;
+      }
+    })().catch((e) => console.error('gad hub:', e)).then(() => { conn.parts.delete(id); });
+    conn.parts.set(id, run);
+    this.#track(run);
+  }
+
   // The changes that bring a doc to this connection, grouped by owner: the doc
-  // whole (`#with_fields`), then its members and the referents of its pushed
+  // whole (`#with_fields`, `#with_stream`), then its members and the referents of its pushed
   // relations, each marked `pushed` and subscribed. One no source has adds nothing: `relay` pushes it
   // when its owner makes it, as it does a doc the tab asked for itself.
   #gather(conn, id, groups, how, seen) {
@@ -682,6 +826,7 @@ export class Hub {
     const c = { kind, key, data: d.data };
     if (d.members) c.members = d.members;
     this.#with_fields(c, d);
+    this.#with_stream(conn, c, d);
     if (how === 'pushed') { c.pushed = true; conn.subs.add(id); }
     if (!groups.has(source)) groups.set(source, []);
     groups.get(source).push(c);
@@ -730,13 +875,14 @@ export class Hub {
       const tx = { type: 'tx', owner: s.owner, ver_base: s.ver_base, ver_g: s.ver_g, changes };
       this.#sent(conn, tx);
       conn.deliver(tx);
+      for (const c of changes) if (c.append?.more) this.#send_parts(conn, id_of(c.kind, c.key));
     }
   }
 
   #sent(conn, tx) {
     for (const c of tx.changes) {
       const id = id_of(c.kind, c.key);
-      if (c.gone) { conn.held.delete(id); conn.subs.delete(id); } else conn.held.set(id, { ver_base: tx.ver_base, ver_g: tx.ver_g });
+      if (c.gone) { conn.held.delete(id); conn.subs.delete(id); conn.streams.delete(id); } else conn.held.set(id, { ver_base: tx.ver_base, ver_g: tx.ver_g });
     }
   }
 
@@ -753,6 +899,8 @@ export class Hub {
    *   connection does not subscribe: its `sub` was answered `not_found`, or
    *   the doc went `gone` since.
    * - the members and pushed referents a change here names.
+   * A change's `append` is cut to one part for the connection, and the rest
+   * follows in parts (wire rule 20).
    */
   relay(source, tx) {
     const by = new Map(tx.changes.filter((ch) => 'by' in ch).map((ch) => [id_of(ch.kind, ch.key), ch.by]));
@@ -767,10 +915,20 @@ export class Hub {
         // A patch goes out on the version the connection holds, else as the whole doc. A whole doc
         // is always enough: `patch` is an optimisation, to remove if it ever complicates things.
         const h = conn.held.get(id);
+        const d = source.docs.get(id);
         if ('patch' in c && h && h.ver_base === tx.ver_base && h.ver_g >= c.base) c.base = h.ver_g;
-        else if ('patch' in c) { delete c.patch; delete c.base; const d = source.docs.get(id); c.data = d.data; this.#with_fields(c, d); }
-        changes.push(c);
+        else if ('patch' in c) { delete c.patch; delete c.base; c.data = d.data; this.#with_fields(c, d); }
+        // An append goes out from where this connection was sent the stream (rule 19). While its
+        // parts are still going out they bring these items too, so the append is left to them; a
+        // connection that was sent another place, or none, gets the doc whole.
+        const sent = conn.streams.get(id);
+        if (c.append && !('data' in c) && conn.parts.has(id)) delete c.append;
+        else if (c.append && !('data' in c) && !(sent && sent.stream === c.append.stream && sent.end === c.append.at)) { c.data = d.data; this.#with_fields(c, d); }
+        if ('data' in c) { delete c.append; this.#with_stream(conn, c, d); }
+        else if (c.append) { c.append = stream_part(d.stream, sent.end, this); sent.end = c.append.end; }
         seen.add(id);
+        // Nothing is left of a change that was only an append its parts will bring.
+        if (Object.keys(c).some((f) => f !== 'kind' && f !== 'key' && f !== 'by')) changes.push(c);
       }
       const direct = changes.length;
       const groups = new Map([[source, changes]]);

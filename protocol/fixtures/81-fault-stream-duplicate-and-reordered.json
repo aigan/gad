@@ -1,0 +1,335 @@
+{
+  "name": "81-fault-stream-duplicate-and-reordered",
+  "about": "Fault: an append arrives twice, and two appends arrive the wrong way round. The repeat is dropped. The append that starts past the offset held is left out and the doc resumed; the one before it then arrives and is added; the answer starts at the offset the resume carried, so the tab goes back to it and no item comes twice.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "log",
+        "key": "l1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "data": {
+              "name": "build"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
+            "append": {
+              "stream": "s1",
+              "at": 0,
+              "end": 2,
+              "items": [
+                "a",
+                "b"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "append": {
+              "stream": "s1",
+              "at": 2,
+              "end": 3,
+              "items": [
+                "c"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "append": {
+              "stream": "s1",
+              "at": 2,
+              "end": 3,
+              "items": [
+                "c"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "append": {
+              "stream": "s1",
+              "at": 4,
+              "end": 5,
+              "items": [
+                "e"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "log",
+        "key": "l1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 5
+        },
+        "offset": {
+          "stream": "s1",
+          "end": 3
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 6,
+        "changes": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "append": {
+              "stream": "s1",
+              "at": 3,
+              "end": 4,
+              "items": [
+                "d"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "data": {
+              "name": "build"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
+            "append": {
+              "stream": "s1",
+              "at": 3,
+              "end": 5,
+              "items": [
+                "d",
+                "e"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+      "log/l1": {
+        "stream": {
+          "id": "s1",
+          "at": 0,
+          "end": 5,
+          "items": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "more": false
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        },
+        "cached": false,
+        "data": {
+          "name": "build"
+        }
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "log"
+        ],
+        "docs": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "data": {
+              "name": "build"
+            },
+            "stream": {
+              "id": "s1",
+              "items": [
+                "a",
+                "b"
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "5": [
+        {
+          "op": "fault",
+          "conn": 1,
+          "fault": "duplicate"
+        },
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "log",
+              "key": "l1",
+              "append": [
+                "c"
+              ]
+            }
+          ]
+        }
+      ],
+      "7": [
+        {
+          "op": "fault",
+          "conn": 1,
+          "fault": "reorder"
+        },
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "log",
+              "key": "l1",
+              "append": [
+                "d"
+              ]
+            }
+          ]
+        },
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "log",
+              "key": "l1",
+              "append": [
+                "e"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

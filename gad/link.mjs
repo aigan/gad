@@ -4,7 +4,10 @@
 // transaction, resumes what it holds on every new connection, sends again
 // every request a dead connection left open (an action under its own `req`,
 // so it runs once; a `sub` nobody holds any more is ended instead), and
-// settles action jobs on the answer's versions. When it opens a connection
+// settles action jobs on the answer's versions. A doc's append stream is taken
+// by offset: an append that continues what the doc holds is added, a repeat
+// is dropped, and any other is left out and the doc resumed from the offset
+// held, so no held item is ever rewritten. When it opens a connection
 // again and when it tries a refused request again is the host's to decide
 // (`wait`, `wake`); the default is a backoff.
 // Design: gux-test's finding *A simplified Gad good enough for the nexus*
@@ -246,7 +249,7 @@ export class Link {
 
   /**
    * Docs restored from a local cache, `[{kind, key, owner, version, data,
-   * members?}]`: shown `cached`, never acted on, each until its own resume is
+   * members?, stream?}]`, `stream` being `{id, at, end, items, more?}`: shown `cached`, never acted on, each until its own resume is
    * answered or a `tx` carries it (rule 15). A list's answer confirms no member.
    */
   restore(entries) {
@@ -257,6 +260,7 @@ export class Link {
         this.#meta(doc).owner = e.owner;
         const change = { data: e.data, version: e.version, cached: true };
         if (e.members) change.members = e.members;
+        if (e.stream) change.append = { stream: e.stream.id, at: e.stream.at, end: e.stream.end, items: e.stream.items, more: e.stream.more };
         this.store.apply(doc, change);
       }
     });
@@ -275,6 +279,7 @@ export class Link {
       owner: m?.owner ?? null, version: doc.version, data: (doc.gone ? doc.doc_old : doc.data) ?? null,
       cached: doc.cached, gone: doc.gone, members: doc.members ?? null, flux: blank(doc.flux), viewers: blank(doc.viewers),
       lock: doc.lock, not_live: doc.not_live, by: m?.by ?? null, error: doc.error,
+      stream: doc.stream && { id: doc.stream.id, at: doc.stream.at, end: doc.stream.end, items: [...doc.stream.items], more: doc.stream.more },
     };
   }
 
@@ -508,6 +513,10 @@ export class Link {
       const version = doc.data !== undefined && !doc.gone && doc.version ? doc.version : null;
       const { type, kind, key } = entry.msg;
       entry.msg = version ? { type, kind, key, version: { ver_base: version.ver_base, ver_g: version.ver_g } } : { type, kind, key };
+      // Rule 19: the offset held of the doc's stream goes with the version, so the hub sends only what follows it.
+      // `mark` keeps where the stream stood then: the answer starts there, whatever arrives meanwhile.
+      entry.mark = version && doc.stream ? { stream: doc.stream.id, end: doc.stream.end, count: doc.stream.items.length } : null;
+      if (entry.mark) entry.msg.offset = { stream: entry.mark.stream, end: entry.mark.end };
     }
     this.#write(conn, { ...entry.msg, id });
     this.#watch(conn);
@@ -572,8 +581,9 @@ export class Link {
         this.store.set_facts(doc, { error: { class: msg.error.class, why: msg.error.why }, live: false });
         return;
       }
-      if (msg.unchanged && !(same(msg.version, entry.msg.version) && same(doc.version, entry.msg.version))) {
-        // An unchanged answer for another version than the one held confirms nothing.
+      if (msg.unchanged && !(same(msg.version, entry.msg.version) && same(doc.version, entry.msg.version) && !doc.stream?.more)) {
+        // An unchanged answer for another version than the one held confirms nothing, nor does one
+        // for a stream the doc holds only part of (rule 19).
         m.resync = true;
         this.#subscribe(doc);
         return;
@@ -677,6 +687,21 @@ export class Link {
       conn.subs.add(id);
       if (!this.wants.get(id) && !m.sub) { m.pushed = true; this.#grace(doc); }
     }
+    // Rule 19: an append is decided by its offset, not by rule 2. It continues the stream the doc
+    // holds, at the held `end` of the same stream, or repeats what the doc already holds, or neither.
+    const a = ch.append;
+    const s = doc.stream;
+    // The answer to a resume starts at the offset the resume carried. What the doc took of the
+    // stream since then the answer brings again, so the doc goes back to that offset and adds from it.
+    const mark = a && 'data' in ch && s !== null && m.sub?.conn === conn ? m.sub.mark : null;
+    const rewinds = !!mark && mark.stream === a.stream && s.id === a.stream && mark.end === a.at && a.at < s.end;
+    const append = () => {
+      if (!rewinds) return { append: a };
+      m.sub.mark = null;
+      return { append: a, rewind: mark.count };
+    };
+    const continues = rewinds || (!!a && s !== null && s.id === a.stream && a.at === s.end);
+    const repeats = !!a && s !== null && s.id === a.stream && a.end <= s.end && !continues;
     const held = doc.version;
     if (held && held.ver_base === tx.ver_base && tx.ver_g <= held.ver_g) {
       // Rule 2: a change older than, or equal to, what the doc holds is dropped. A pushed doc
@@ -686,8 +711,13 @@ export class Link {
         this.store.set_facts(doc, { cached: false, live: !conn.closed });
         this.on_doc(doc);
       }
+      // The parts of one transfer share a ver_g (rule 20): one that continues is added all the same.
+      if (continues) { this.store.apply(doc, append()); this.on_doc(doc); }
       return;
     }
+    // An append that neither continues nor repeats, outside a whole doc: one was lost, or the stream
+    // started over. Nothing of it is applied, so no held item changes; the doc is resumed from its offset.
+    if (a && !('data' in ch) && !continues && !repeats) { this.#resync(doc); return; }
     const version = { ver_base: tx.ver_base, ver_g: tx.ver_g };
     const change = { version };
     if ('patch' in ch) {
@@ -698,12 +728,14 @@ export class Link {
     } else if ('data' in ch) {
       change.data = ch.data;
       m.resync = false;
+      // A whole doc carries its stream: one that does not continue the held stream replaces it, and none clears it.
+      if (a) Object.assign(change, append()); else change.stream = null;
     } else if (ch.gone) {
       change.gone = true;
       m.resync = false;
       m.pushed = false;
       for (const c of this.conns) c.subs.delete(id);
-    }
+    } else if (continues) Object.assign(change, append());
     if ('members' in ch) change.members = ch.members ?? [];
     if ('by' in ch) { change.by = ch.by; m.by = ch.by; }
     m.owner = tx.owner;

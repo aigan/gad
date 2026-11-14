@@ -183,6 +183,63 @@ describe('the bridge with a real client', () => {
   });
 });
 
+// Two things that both cut a body up, on two layers. A WebSocket message may arrive in fragments,
+// which the framing joins: the protocol sees one message. A stream larger than a part is sent as
+// several protocol messages (wire rule 20), each a whole WebSocket message within the limit.
+describe('a stream over a real socket', () => {
+  const LOG = { kind: 'log', key: 'l' };
+  const items = Array.from({ length: 300 }, (_, i) => `line ${i} ${'x'.repeat(60)}`);
+  const docs = [{ ...LOG, data: { name: 'build' }, stream: { id: 's1', items } }];
+  const LIMIT = 4096;
+  const serve = () => serve_hub({ docs, ws: { max_message: LIMIT }, hub: { part_bytes: LIMIT / 2 } });
+
+  it('carries a body several times the message limit as messages each within it', async () => {
+    const s = await serve();
+    const c = client(s.url);
+    const sizes = [];
+    c.ws.addEventListener('message', (e) => sizes.push(Buffer.byteLength(e.data)));
+    await c.open;
+    c.send({ type: 'sub', id: 1, ...LOG });
+    await c.until((g) => g.some((m) => m.type === 'ready'));
+    const parts = c.got.filter((m) => m.type === 'tx').map((m) => m.changes[0].append);
+    assert.ok(Buffer.byteLength(JSON.stringify(items)) > 4 * LIMIT, 'the body would not fit one message');
+    assert.ok(parts.length > 8 && Math.max(...sizes) <= LIMIT, `${parts.length} parts, the largest message ${Math.max(...sizes)} bytes`);
+    assert.deepEqual(parts.flatMap((p) => p.items), items);
+    assert.equal(c.got.at(-1).type, 'ready', 'answered after the last part');
+    c.ws.close();
+    await c.closed;
+    await s.end();
+  });
+
+  it('reads a request that came in WebSocket fragments as one message, and answers it in parts all the same', async () => {
+    const s = await serve();
+    const { sock, rest } = await raw(s.port);
+    const sub = JSON.stringify({ type: 'sub', id: 1, ...LOG });
+    sock.write(Buffer.concat([client_frame(0x1, sub.slice(0, 7), { fin: false }), client_frame(0x0, sub.slice(7, 20), { fin: false }), client_frame(0x0, sub.slice(20))]));
+    // The server's frames are unmasked and whole messages: its lengths are read as they come.
+    const messages = () => {
+      const b = rest();
+      const out = [];
+      for (let at = 0; at + 2 <= b.length;) {
+        const short = b[at + 1] & 0x7f;
+        const head = short < 126 ? 2 : short === 126 ? 4 : 10;
+        if (at + head > b.length) break;
+        const len = short < 126 ? short : short === 126 ? b.readUInt16BE(at + 2) : Number(b.readBigUInt64BE(at + 2));
+        if (at + head + len > b.length) break;
+        if ((b[at] & 0x0f) === 0x1) { assert.ok(b[at] & 0x80, 'the hub sends no fragment'); out.push(JSON.parse(b.subarray(at + head, at + head + len).toString())); }
+        at += head + len;
+      }
+      return out;
+    };
+    while (!messages().some((m) => m.type === 'ready')) await new Promise((r) => setTimeout(r, 2));
+    const got = messages();
+    assert.deepEqual([got[0].type, got.at(-1)], ['welcome', { type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } }]);
+    assert.deepEqual(got.filter((m) => m.type === 'tx').flatMap((m) => m.changes[0].append.items), items);
+    sock.destroy();
+    await s.end();
+  });
+});
+
 describe('backpressure', () => {
   it("report a full buffer from send and resolve drained() on the socket's drain", async () => {
     const sock = Object.assign(new EventEmitter(), { writableLength: 0, destroyed: false, setNoDelay() {}, write() { this.writableLength = 10; return false; }, end() {}, destroy() {} });

@@ -68,4 +68,9 @@ does not travel. Read it in a gux working tree.
   browser's IndexedDB.
 - `hub.mjs` is an in-memory hub for tests and demos. `ws.mjs` and `hub-ws.mjs` serve a hub over
   WebSocket in Node.
+- A log, a feed or a trace is a doc with a stream: read it as `doc.stream`, `{id, at, end, items,
+  more}` or `null`, where `more` says more of it is still arriving. The link adds each append at
+  the offset the doc holds and resumes from that offset after a lost connection
+  (`protocol/wire.md`, rules 19 and 20). The in-memory hub sends a stream in parts: its
+  `part_bytes` (64 KiB of items) and `part_items` options bound one.
 - `cascade/` is the vendored engine.

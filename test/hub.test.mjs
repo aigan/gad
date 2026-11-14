@@ -26,7 +26,8 @@ const canon = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && 
 async function drive(fixture) {
   const spec = fixture.hub;
   const sources = new Map(spec.sources.map((s) => [s.owner, new Source(s)]));
-  const make = (ver_base) => new Hub({ ver_base, build: spec.build, sources: [...sources.values()], relations: spec.relations ?? {} });
+  const make = (ver_base) => new Hub({ ver_base, build: spec.build, sources: [...sources.values()], relations: spec.relations ?? {},
+    part_items: spec.part_items ?? Infinity });
   const hubs = [make(spec.ver_base)];
   const conns = [];
   const steps = [];
@@ -50,7 +51,9 @@ async function drive(fixture) {
       conns.push(hubs.at(-1).connect({ actor: spec.actor }));
       steps.push(step);
     } else if (step.event === 'close') {
-      conns[conn_no(step) - 1].close();
+      const conn = conns[conn_no(step) - 1];
+      conn.close();
+      conn.out.length = 0; // what the hub sent and the tab did not receive before the close is lost with it
       steps.push(step);
     } else if (step.from === 'client') {
       conns[conn_no(step) - 1].receive(step.msg);
@@ -1080,5 +1083,129 @@ describe('a request that takes time says it is working', () => {
   it('wait 20 s before the first, unless told otherwise', () => {
     const source = new Source({ owner: 'r1', ver_base: 'A', docs: [board('b', {})] });
     assert.deepEqual([WORKING_MS, new Hub({ ver_base: 'H', sources: [source] }).working_ms], [20_000, 20_000]);
+  });
+});
+
+describe('the hub sends a stream by offset and in parts', () => {
+  const LOG = { kind: 'log', key: 'l' };
+  const line = (n) => `line ${String(n).padStart(4, '0')} ${'x'.repeat(40)}`;
+  const lines = (from, to) => Array.from({ length: to - from }, (_, i) => line(from + i));
+  const bytes = (msg) => Buffer.byteLength(JSON.stringify(msg));
+  const appends = (msgs) => msgs.filter((m) => m.type === 'tx').map((m) => m.changes[0].append);
+  // A source that measures offsets in bytes, as one that tails a file does: each item and its newline.
+  function logs({ n = 100, part_bytes = 512, actions } = {}) {
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, measure: (item) => Buffer.byteLength(item) + 1, actions,
+      docs: [{ ...LOG, data: { name: 'build' }, stream: { id: 's1', items: lines(0, n) } }, board('b', { n: 0 })] });
+    const hub = new Hub({ ver_base: 'H', sources: [source], part_bytes });
+    const conn = hub.connect({ actor: 'ann' });
+    conn.take();
+    return { source, hub, conn };
+  }
+
+  it('sends a body larger than a part in parts no larger than one, each a tx, and answers ready after the last', async () => {
+    const { hub, conn } = logs();
+    conn.receive({ type: 'sub', id: 1, ...LOG });
+    await hub.flush();
+    const out = conn.take();
+    const parts = appends(out.slice(0, -1));
+    const body = lines(0, 100);
+    assert.ok(bytes(body) > 10 * 512, 'the body is many times the part size');
+    assert.ok(parts.length > 10);
+    assert.deepEqual(out.at(-1), { type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } });
+    assert.deepEqual(out.slice(0, -1).map((m) => m.type), parts.map(() => 'tx'));
+    assert.deepEqual(parts.flatMap((p) => p.items), body, 'every item once, in order');
+    for (const m of out) assert.ok(bytes(m) <= 512 + 256, `a message of ${bytes(m)} bytes`);
+    for (const p of parts) assert.ok(bytes(p.items) <= 512);
+    assert.deepEqual(parts.map((p) => p.more === true), parts.map((_, i) => i < parts.length - 1), 'more on every part but the last');
+    assert.deepEqual(parts.slice(1).map((p) => p.at), parts.slice(0, -1).map((p) => p.end), 'each part starts where the one before ended');
+    assert.equal(parts.at(-1).end, body.length * (line(0).length + 1), 'offsets are bytes of the source, not items');
+    assert.ok('data' in out[0].changes[0] && !('data' in out[1].changes[0]), 'the doc comes whole once, with the first part');
+    assert.equal(replay({ steps: [{ event: 'connect' }, { from: 'server', msg: { type: 'welcome', ver_base: 'H', build: 'dev', actor: 'ann' } },
+      { from: 'client', msg: { type: 'sub', id: 1, ...LOG } }, ...out.map((msg) => ({ from: 'server', msg }))] }).violation, null);
+  });
+
+  it('answers a small request between the parts of a large stream', async () => {
+    const { hub, conn } = logs();
+    conn.receive({ type: 'sub', id: 1, ...LOG });
+    conn.receive({ type: 'sub', id: 2, kind: 'board', key: 'b' });
+    await hub.flush();
+    const out = conn.take();
+    const board_ready = out.findIndex((m) => m.type === 'ready' && m.id === 2);
+    const parts_after = out.slice(board_ready).filter((m) => m.type === 'tx').length;
+    assert.ok(board_ready > 0 && parts_after > 5, `the board was answered with ${parts_after} parts of the log still to come`);
+    assert.equal(out.at(-1).id, 1, 'the log is answered last');
+  });
+
+  it('keeps the sub a job for the whole transfer, and ends the transfer at an unsub or a close', async () => {
+    const { hub, conn } = logs();
+    conn.receive({ type: 'sub', id: 1, ...LOG });
+    hub.flush();
+    assert.deepEqual([...conn.jobs], [1], 'open after the first part');
+    assert.equal(conn.out.length, 1);
+    conn.close();
+    await hub.flush();
+    assert.equal(conn.out.length, 1, 'nothing more goes to a closed connection');
+    const two = hub.connect({ actor: 'ann' });
+    two.take();
+    two.receive({ type: 'sub', id: 2, ...LOG });
+    two.receive({ type: 'unsub', id: 3, ...LOG });
+    await hub.flush();
+    const out = two.take();
+    assert.deepEqual(out.slice(-2).map((m) => [m.type, m.id]), [['ready', 2], ['ready', 3]], 'the unsub is served behind its sub (rule 17)');
+    assert.equal(appends(out).flatMap((p) => p.items).length, 100, 'and that sub was served whole');
+  });
+
+  it('goes on from the offset a resume carries, and from the start for one it does not have', async () => {
+    const { hub, conn, source } = logs({ n: 4, part_bytes: 1e6 });
+    const end = 4 * (line(0).length + 1);
+    const ask = async (msg) => { conn.receive(msg); await hub.flush(); return conn.take(); };
+    const version = { ver_base: 'A', ver_g: 1 };
+    assert.deepEqual(await ask({ type: 'sub', id: 1, ...LOG, version, offset: { stream: 's1', end } }),
+      [{ type: 'ready', id: 1, version, unchanged: true }]);
+    source.commit([{ ...LOG, append: lines(4, 6) }]);
+    conn.take();
+    const half = 2 * (line(0).length + 1);
+    const [tx] = await ask({ type: 'sub', id: 2, ...LOG, version, offset: { stream: 's1', end: half } });
+    assert.deepEqual([tx.changes[0].append.at, tx.changes[0].append.items, 'data' in tx.changes[0]], [half, lines(2, 6), true]);
+    for (const offset of [undefined, { stream: 's0', end: half }, { stream: 's1', end: half + 1 }]) {
+      const [whole] = await ask({ type: 'sub', id: 10 + (offset?.end ?? 0), ...LOG, version: { ver_base: 'A', ver_g: 2 }, ...(offset ? { offset } : {}) });
+      assert.deepEqual([whole.type, whole.changes?.[0].append.at, whole.changes?.[0].append.items.length], ['tx', 0, 6],
+        `whole from the start for ${JSON.stringify(offset)}: never unchanged, never from a place between two items`);
+    }
+  });
+
+  it('cuts a large live append into parts, leaves later appends to them, and answers the action after the last', async () => {
+    const actions = { log: { write(params, tx) { tx.append(this, lines(params.from, params.to)); return 'written'; } } };
+    const { hub, conn, source } = logs({ n: 2, part_bytes: 512, actions });
+    conn.receive({ type: 'sub', id: 1, ...LOG });
+    await hub.flush();
+    conn.take();
+    conn.receive({ type: 'method', id: 2, req: 't.1', name: 'write', ...LOG, params: { from: 2, to: 60 }, version: null });
+    hub.flush();
+    await Promise.resolve();
+    source.commit([{ ...LOG, append: lines(60, 62) }]); // while the parts of the action's append go out
+    await hub.flush();
+    const out = conn.take().filter((m) => m.type !== 'ack');
+    const parts = appends(out.slice(0, -1));
+    assert.deepEqual(out.at(-1), { type: 'result', id: 2, result: 'written', versions: [{ owner: 'r1', ver_base: 'A', ver_g: 2 }] });
+    assert.ok(parts.length > 5);
+    assert.deepEqual(parts.flatMap((p) => p.items), lines(2, 62), 'the action\'s items and the later ones, each once, in order');
+    for (const p of parts) assert.ok(bytes(p.items) <= 512);
+  });
+
+  it('sends a stream that starts over whole under its new id, and a doc sent again by a restarted owner with no item', async () => {
+    const { hub, conn, source } = logs({ n: 3, part_bytes: 1e6 });
+    conn.receive({ type: 'sub', id: 1, ...LOG });
+    await hub.flush();
+    conn.take();
+    source.restart('B');
+    const [again] = conn.take().filter((m) => m.changes.some((c) => c.kind === 'log'));
+    const end = 3 * (line(0).length + 1);
+    assert.deepEqual(again.changes.find((c) => c.kind === 'log').append, { stream: 's1', at: end, end, items: [] });
+    source.commit([{ ...LOG, stream: { id: 's2', items: ['fresh'] } }]);
+    const [over] = conn.take();
+    assert.deepEqual([over.changes[0].append, over.changes[0].data], [{ stream: 's2', at: 0, end: 6, items: ['fresh'] }, { name: 'build' }]);
+    assert.throws(() => source.commit([{ kind: 'board', key: 'b', append: ['x'] }]), /has no stream/);
+    assert.throws(() => source.commit([{ ...LOG, patch: { name: 'x' }, append: ['x'] }]), /beside a patch/);
   });
 });

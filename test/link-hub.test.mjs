@@ -966,3 +966,93 @@ describe('links over WebSocket', () => {
     }
   });
 });
+
+// A log on the link (wire rules 19 and 20): a doc with a stream, read while its source appends.
+describe('a log through Store, Link and Hub', () => {
+  class Log extends Doc { static kind = 'log'; }
+  const LOG = { kind: 'log', key: 'l' };
+  const line = (n) => `line ${n} ${'x'.repeat(30)}`;
+  const lines = (from, to) => Array.from({ length: to - from }, (_, i) => line(from + i));
+
+  // A source that measures offsets in bytes, a hub with small parts, and a tab holding the log and
+  // board b, with every message each way recorded.
+  function log_world({ n = 3, part_bytes = 64 * 1024 } = {}) {
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, measure: (item) => Buffer.byteLength(item) + 1,
+      docs: [{ ...LOG, data: { name: 'build' }, stream: { id: 's1', items: lines(0, n) } }, { kind: 'board', key: 'b', data: { n: 0 } }] });
+    const make = (ver_base) => new Hub({ ver_base, sources: [source], auto: true, part_bytes });
+    let hub = make('H1');
+    const inner = in_memory(() => hub).transport;
+    const sent = [];
+    const got = [];
+    const transport = ({ on_message, on_close }) => {
+      const t = inner({ on_message: (m) => { got.push(m); on_message(m); }, on_close });
+      return { send: (m) => { sent.push(m); t.send(m); }, close: t.close };
+    };
+    const store = new Store().register(Log, Board);
+    const link = new Link({ store, transport, retry_ms: 1 });
+    links.push(link);
+    link.start();
+    const log = store.peek('log', 'l');
+    link.sub(log);
+    const held = () => log.stream?.items ?? [];
+    const all = () => source.docs.get('log/l').stream.items;
+    const caught_up = () => live(log) && !log.stream.more && held().length === all().length;
+    return { source, hub: () => hub, swap: (ver_base) => (hub = make(ver_base)), store, link, log, sent, got, held, all, caught_up };
+  }
+
+  it('holds a log through its offset, loses its connection while the source appends, and goes on from that offset', async () => {
+    const w = log_world();
+    await until(w.caught_up, 'the log');
+    let n = 3;
+    const write = () => { w.source.commit([{ ...LOG, append: lines(n, n + 2) }]); n += 2; };
+    const writer = setInterval(write, 1);
+    // Something happens to the link's world; then the log has to arrive at its end again, with `back()` true.
+    const cut = async (how, what, back = ((before) => () => w.sent.length > before)(w.sent.length)) => {
+      how();
+      await until(() => back() && w.caught_up(), what);
+    };
+    try {
+      await until(() => n > 10, 'some appends');
+      await cut(() => { for (const c of [...w.hub().conns]) w.hub().close(c, { code: 1006 }); }, 'a closed connection');
+      await cut(() => { const old = w.hub(); w.swap('H2'); for (const c of [...old.conns]) old.close(c, { code: 1006 }); }, 'a hub that died');
+      await cut(() => { w.source.restart('B'); }, 'an owner that started again', () => w.log.version.ver_base === 'B');
+      await cut(() => { const old = w.hub(); w.swap('H3'); old.stop({ timeout: 500 }); }, 'a hub that stopped and drained');
+      await until(() => n > 60, 'appends after the last cut');
+    } finally { clearInterval(writer); }
+    await until(w.caught_up, 'the end of the log');
+    assert.deepEqual(w.held(), lines(0, n), 'every line once, in order: no gap and no repeat');
+    assert.equal(w.log.version.ver_base, 'B');
+    const resumes = w.sent.filter((m) => m.type === 'sub' && m.version);
+    assert.ok(resumes.length >= 3, `${resumes.length} resumes`);
+    assert.equal(w.sent.filter((m) => m.type === 'sub' && m.kind === 'log' && !m.version).length, 1, 'and only the first sub came without one');
+    for (const m of resumes) assert.ok(m.offset?.stream === 's1' && m.offset.end > 0, 'each resume carries the offset held');
+    const from_start = w.got.filter((m) => m.type === 'tx').flatMap((m) => m.changes).filter((c) => c.kind === 'log' && c.append?.at === 0);
+    assert.equal(from_start.length, 1, 'the body was sent from its start once: every answer after it began at the offset held');
+  });
+
+  it('takes a body many parts long while a small doc is answered between the parts', async () => {
+    const w = log_world({ n: 400, part_bytes: 512 });
+    const b = w.store.peek('board', 'b');
+    w.link.sub(b);
+    await until(() => w.caught_up() && live(b), 'the log and the board');
+    assert.deepEqual(w.held(), lines(0, 400));
+    const parts = w.got.filter((m) => m.type === 'tx' && m.changes[0].kind === 'log');
+    assert.ok(parts.length > 20);
+    for (const m of parts) assert.ok(Buffer.byteLength(JSON.stringify(m)) <= 512 + 256, 'each message within a part and its envelope');
+    const board_ready = w.got.findIndex((m) => m.type === 'ready' && m.id === w.sent.find((x) => x.kind === 'board').id);
+    const log_ready = w.got.findIndex((m) => m.type === 'ready' && m.id === w.sent[0].id);
+    assert.ok(board_ready > 0 && board_ready < log_ready - 10, 'the board was answered long before the log\'s last part');
+  });
+
+  it('shows the log growing while it arrives: readable from the first part, and `more` until the last', async () => {
+    const w = log_world({ n: 400, part_bytes: 512 });
+    const seen = [];
+    const reader = world.repeat(() => { seen.push([w.log.stream?.items.length ?? 0, w.log.stream?.more ?? null, w.log.live]); });
+    await until(w.caught_up, 'the log');
+    reader.dispose();
+    const partial = seen.filter(([count, more]) => count > 0 && more === true);
+    assert.ok(partial.length > 0, 'a reader saw the log with part of its body, marked as having more to come');
+    assert.deepEqual(partial.map(([count]) => count), [...partial.map(([count]) => count)].sort((x, y) => x - y), 'and only ever growing');
+    assert.deepEqual(seen.at(-1), [400, false, true]);
+  });
+});

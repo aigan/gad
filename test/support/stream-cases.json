@@ -1,0 +1,1777 @@
+{
+ "about": "Conversations about append streams (wire rules 19 and 20) that no fixture holds. Both replayers replay each: test/protocol.test.mjs and test/test_protocol.py. test/link.test.mjs replays the accepted ones through the link, but one marked `link: false`: its resume is one a link sends only for a reason of its own, and a unit test there holds it.",
+ "cases": [
+  {
+   "name": "an append that overlaps what the tab holds is left out, and the doc resumed",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s1",
+         "at": 1,
+         "end": 3,
+         "items": [
+          "b",
+          "c"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "resync": [
+     "log/l1"
+    ],
+    "docs": {
+     "log/l1": {
+      "stream": {
+       "id": "s1",
+       "at": 0,
+       "end": 2,
+       "items": [
+        "a",
+        "b"
+       ],
+       "more": false
+      },
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "an append of another stream, outside a whole doc, is left out, and the doc resumed",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s2",
+         "at": 0,
+         "end": 1,
+         "items": [
+          "x"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "resync": [
+     "log/l1"
+    ],
+    "docs": {
+     "log/l1": {
+      "stream": {
+       "id": "s1",
+       "at": 0,
+       "end": 2,
+       "items": [
+        "a",
+        "b"
+       ],
+       "more": false
+      },
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "a repeat under a newer ver_g adds nothing, and the rest of its change applies",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        },
+        "lock": {
+         "why": "busy"
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "resync": [],
+    "docs": {
+     "log/l1": {
+      "stream": {
+       "id": "s1",
+       "at": 0,
+       "end": 2,
+       "items": [
+        "a",
+        "b"
+       ],
+       "more": false
+      },
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 5
+      },
+      "lock": {
+       "why": "busy"
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "an older whole doc of another stream replaces nothing",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 6,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s1",
+         "at": 2,
+         "end": 3,
+         "items": [
+          "c"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s0",
+         "at": 0,
+         "end": 1,
+         "items": [
+          "z"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "resync": [],
+    "docs": {
+     "log/l1": {
+      "stream": {
+       "id": "s1",
+       "at": 0,
+       "end": 3,
+       "items": [
+        "a",
+        "b",
+        "c"
+       ],
+       "more": false
+      },
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 6
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "a whole doc without an append leaves the tab with no stream",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "resync": [],
+    "docs": {
+     "log/l1": {
+      "stream": null,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 5
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "an empty append at the offset held continues the stream",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 2,
+         "end": 2,
+         "items": []
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "resync": [],
+    "docs": {
+     "log/l1": {
+      "stream": {
+       "id": "s1",
+       "at": 0,
+       "end": 2,
+       "items": [
+        "a",
+        "b"
+       ],
+       "more": false
+      },
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 5
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "the parts of one transfer share a ver_g, and each is added",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 1,
+         "items": [
+          "a"
+         ],
+         "more": true
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s1",
+         "at": 1,
+         "end": 2,
+         "items": [
+          "b"
+         ],
+         "more": true
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s1",
+         "at": 2,
+         "end": 3,
+         "items": [
+          "c"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    }
+   ],
+   "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+     "log/l1": {
+      "stream": {
+       "id": "s1",
+       "at": 0,
+       "end": 3,
+       "items": [
+        "a",
+        "b",
+        "c"
+       ],
+       "more": false
+      },
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "a tab holds that more follows until a part comes without it",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 1,
+         "items": [
+          "a"
+         ],
+         "more": true
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "open": [
+     1
+    ],
+    "docs": {
+     "log/l1": {
+      "stream": {
+       "id": "s1",
+       "at": 0,
+       "end": 1,
+       "items": [
+        "a"
+       ],
+       "more": true
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "the answer to a resume goes back to the offset the resume carried",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 2,
+      "kind": "log",
+      "key": "l1",
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      },
+      "offset": {
+       "stream": "s1",
+       "end": 2
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s1",
+         "at": 2,
+         "end": 3,
+         "items": [
+          "c"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 6,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 2,
+         "end": 4,
+         "items": [
+          "c",
+          "d"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 2,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 6
+      }
+     }
+    }
+   ],
+   "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+     "log/l1": {
+      "stream": {
+       "id": "s1",
+       "at": 0,
+       "end": 4,
+       "items": [
+        "a",
+        "b",
+        "c",
+        "d"
+       ],
+       "more": false
+      },
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 6
+      }
+     }
+    }
+   },
+   "link": false
+  },
+  {
+   "name": "a whole doc that overlaps and answers no resume is held from its own at",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 1,
+         "end": 3,
+         "items": [
+          "b",
+          "c"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "resync": [],
+    "docs": {
+     "log/l1": {
+      "stream": {
+       "id": "s1",
+       "at": 1,
+       "end": 3,
+       "items": [
+        "b",
+        "c"
+       ],
+       "more": false
+      },
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 5
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "offsets are the source's own unit: an end is not at plus the number of items",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 1000,
+         "end": 1012,
+         "items": [
+          "a line",
+          "b line"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s1",
+         "at": 1012,
+         "end": 1040,
+         "items": [
+          "a longer line"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "resync": [],
+    "docs": {
+     "log/l1": {
+      "stream": {
+       "id": "s1",
+       "at": 1000,
+       "end": 1040,
+       "items": [
+        "a line",
+        "b line",
+        "a longer line"
+       ],
+       "more": false
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "refuses an append beside a patch",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "patch": {
+         "name": "x"
+        },
+        "base": 4,
+        "append": {
+         "stream": "s1",
+         "at": 2,
+         "end": 3,
+         "items": [
+          "c"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "violation": {
+     "code": "shape",
+     "step": 5
+    }
+   }
+  },
+  {
+   "name": "refuses an append beside gone",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "gone": true,
+        "append": {
+         "stream": "s1",
+         "at": 2,
+         "end": 3,
+         "items": [
+          "c"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "violation": {
+     "code": "shape",
+     "step": 5
+    }
+   }
+  },
+  {
+   "name": "refuses more that is not true",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s1",
+         "at": 2,
+         "end": 3,
+         "items": [
+          "c"
+         ],
+         "more": false
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "violation": {
+     "code": "shape",
+     "step": 5
+    }
+   }
+  },
+  {
+   "name": "refuses an append with a field the wire does not name",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s1",
+         "at": 2,
+         "end": 3,
+         "items": [
+          "c"
+         ],
+         "total": 9
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "violation": {
+     "code": "shape",
+     "step": 5
+    }
+   }
+  },
+  {
+   "name": "refuses a sub offset without the version held",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1",
+      "offset": {
+       "stream": "s1",
+       "end": 2
+      }
+     }
+    }
+   ],
+   "expect": {
+    "violation": {
+     "code": "shape",
+     "step": 2
+    }
+   }
+  },
+  {
+   "name": "refuses a ready before the part that ends the stream, and accepts it after",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 1,
+         "items": [
+          "a"
+         ],
+         "more": true
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s1",
+         "at": 1,
+         "end": 2,
+         "items": [
+          "b"
+         ],
+         "more": true
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    }
+   ],
+   "expect": {
+    "violation": {
+     "code": "ready_before_end",
+     "step": 5
+    }
+   }
+  }
+ ]
+}

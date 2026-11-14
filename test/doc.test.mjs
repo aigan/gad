@@ -159,6 +159,42 @@ describe('three versions and acknowledgement', () => {
   });
 });
 
+describe('a doc holds an append stream', () => {
+  const part = (at, end, items, extra = {}) => ({ stream: 's1', at, end, items, ...extra });
+
+  it('adds an append that continues what it holds, takes any other as the stream, and wakes its readers', () => {
+    const store = new Store().register(Session);
+    const doc = store.peek('session', 'k');
+    assert.equal(doc.stream, null);
+    const seen = [];
+    const reader = repeat(() => { seen.push(doc.stream?.items.length ?? null); });
+    store.apply(doc, { data: {}, version: { ver_base: 'A', ver_g: 1 }, append: part(100, 120, ['a', { n: 1 }], { more: true }) });
+    const first = doc.stream;
+    assert.deepEqual(first, { id: 's1', at: 100, end: 120, items: ['a', { n: 1 }], more: true });
+    store.apply(doc, { append: part(120, 130, ['c']) });
+    assert.deepEqual(doc.stream, { id: 's1', at: 100, end: 130, items: ['a', { n: 1 }, 'c'], more: false });
+    assert.deepEqual(first.items, ['a', { n: 1 }], 'what a reader took before is not changed under it');
+    assert.equal(doc.stream.items[1], first.items[1], 'held items are kept, not copied');
+    assert.ok(Object.isFrozen(doc.stream) && Object.isFrozen(doc.stream.items) && Object.isFrozen(doc.stream.items[1]));
+    store.apply(doc, { append: { ...part(0, 5, ['x']), stream: 's2' } });
+    assert.deepEqual(doc.stream, { id: 's2', at: 0, end: 5, items: ['x'], more: false }, 'another stream is held from its own at');
+    assert.deepEqual(seen, [null, 2, 3, 1]);
+    assert.deepEqual([doc.data, doc.acknowledged, doc.state], [{}, true, doc.state], 'an append is no change of the data');
+    reader.dispose();
+  });
+
+  it('goes back to the items it had when it sent its offset, for the answer to a resume', () => {
+    const store = new Store().register(Session);
+    const doc = store.peek('session', 'k');
+    store.apply(doc, { data: {}, version: { ver_base: 'A', ver_g: 1 }, append: part(0, 20, ['a', 'b']) });
+    store.apply(doc, { append: part(20, 30, ['c']) });
+    store.apply(doc, { data: {}, version: { ver_base: 'A', ver_g: 3 }, append: part(20, 40, ['c', 'd']), rewind: 2 });
+    assert.deepEqual(doc.stream, { id: 's1', at: 0, end: 40, items: ['a', 'b', 'c', 'd'], more: false });
+    store.apply(doc, { data: {}, version: { ver_base: 'A', ver_g: 4 }, stream: null });
+    assert.equal(doc.stream, null, 'a whole doc without a stream clears it');
+  });
+});
+
 describe('computed values', () => {
   it('are lazy getters: nothing runs until read, and a reader follows the inputs', () => {
     const s = store();

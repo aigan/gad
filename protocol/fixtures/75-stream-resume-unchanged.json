@@ -1,0 +1,129 @@
+{
+  "name": "75-stream-resume-unchanged",
+  "about": "A resume whose version is the one held and whose offset is the stream's end is answered 'unchanged': nothing of the stream is sent again.",
+  "start": {
+    "cache": [
+      {
+        "kind": "log",
+        "key": "l1",
+        "owner": "router:r1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "data": {
+          "name": "build"
+        },
+        "stream": {
+          "id": "s1",
+          "at": 0,
+          "end": 2,
+          "items": [
+            "a",
+            "b"
+          ]
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "log",
+        "key": "l1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "offset": {
+          "stream": "s1",
+          "end": 2
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "unchanged": true
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+      "log/l1": {
+        "stream": {
+          "id": "s1",
+          "at": 0,
+          "end": 2,
+          "items": [
+            "a",
+            "b"
+          ],
+          "more": false
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "cached": false,
+        "data": {
+          "name": "build"
+        }
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "log"
+        ],
+        "docs": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "data": {
+              "name": "build"
+            },
+            "stream": {
+              "id": "s1",
+              "items": [
+                "a",
+                "b"
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
