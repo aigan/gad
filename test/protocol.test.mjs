@@ -1,9 +1,10 @@
-// Replays every wire-protocol fixture (protocol/fixtures/) through the JS
-// reference replayer; test/test_protocol.py replays the same files in Python.
+// Replays every wire-protocol fixture (protocol/fixtures/) and every fixture of the source hop
+// (protocol/source-fixtures/) through the JS reference replayer; test/test_protocol.py replays
+// the same files in Python.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
-import { compare, load_fixtures, merge_patch, replay } from '../protocol/replay.mjs';
+import { check_message, compare, from_line, load_fixtures, load_source_fixtures, merge_patch, replay, to_line } from '../protocol/replay.mjs';
 
 const fixtures = load_fixtures();
 
@@ -168,5 +169,108 @@ describe('merge_patch', () => {
     assert.deepEqual(out, { b: { c: 5, d: 3 }, keep, e: [1, 2] });
     assert.equal(out.keep, keep);
     assert.deepEqual(base, { a: 1, b: { c: 2, d: 3 }, keep }, 'the target is not changed');
+  });
+});
+
+// The hop behind the hub (protocol/source.md): the source plays the hub's part and the hub the tab's.
+const source_fixtures = load_source_fixtures();
+const code_of = (fn) => { try { fn(); } catch (e) { return e.code; } return null; };
+
+describe('source hop fixtures', () => {
+  it('exist for the rules of the hop, each with hop source', () => {
+    assert.ok(source_fixtures.length >= 20, `only ${source_fixtures.length} source fixtures`);
+    for (const f of source_fixtures) assert.equal(f.hop, 'source', `${f.file} is not of the source hop`);
+    const names = source_fixtures.map((f) => f.name).join(' ');
+    for (const part of ['double-sub', 'hello-not-first', 'hub-restart', 'source-restart', 'lines', 'alive', 'two-actors',
+      'request-record', 'not-derived', 'newer-source', 'older-source']) assert.match(names, new RegExp(part));
+  });
+
+  for (const f of source_fixtures) {
+    it(`${f.name}: ${f.about}`, () => assert.deepEqual(compare(f.expect, replay(f)), []));
+  }
+});
+
+// source.md, Transport: one JSON object per line, ended by its one line feed.
+describe('the line codec of the source hop', () => {
+  it('gives back every message of every source fixture', () => {
+    let count = 0;
+    for (const f of source_fixtures) {
+      for (const step of f.steps.filter((s) => s.from)) {
+        const msg = 'line' in step ? from_line(step.line) : step.msg;
+        const line = to_line(msg);
+        assert.equal(line.indexOf('\n'), line.length - 1, `${f.name}: a line holds one line feed, its last character`);
+        assert.deepEqual(from_line(line), msg, `${f.name}: ${msg.type}`);
+        count++;
+      }
+    }
+    assert.ok(count > 100, `only ${count} messages went through the codec`);
+  });
+
+  const REFUSED = {
+    'a line without its line feed': '{"type":"alive"}',
+    'a line with two line feeds': '{"type":"alive"}\n\n',
+    'a line feed inside the line': '{"type":\n"alive"}\n',
+    'a JSON array': '[{"type":"alive"}]\n',
+    'invalid JSON': '{"type":"alive"\n',
+  };
+  for (const [what, line] of Object.entries(REFUSED)) {
+    it(`refuses ${what}`, () => assert.equal(code_of(() => from_line(line)), 'shape'));
+  }
+});
+
+const SRC = { ver_base: 'r1-a', build: 's1', actor: 'hub', proto: 1, owner: 'router:r1' };
+const src_welcome = (conn) => server(conn, { type: 'welcome', ...SRC });
+const hello = (conn) => client(conn, { type: 'hello', proto: 1, build: 'h1' });
+
+describe('a hub that starts again', () => {
+  it('is no event of the page hop', () => {
+    const f = load_fixtures().find((x) => x.file.startsWith('01-'));
+    assert.equal(replay(f).violation, null);
+    const steps = [...f.steps, { event: 'close' }, { event: 'restart' }];
+    assert.deepEqual(compare({ violation: { code: 'fixture', step: steps.length - 1 } }, replay({ ...f, steps })), []);
+  });
+
+  // source.md rule 13: a hub's ids are unique for the life of the hub process, across its connections.
+  const first = [{ event: 'connect' }, src_welcome(1), hello(1), client(1, { type: 'sub', id: 1, ...B1 }),
+    tx(1, 4, { data: { cols: 3 } }), server(1, { type: 'ready', id: 1, version: at(4) }), { event: 'close' }];
+  const second = [{ event: 'connect' }, src_welcome(2), hello(2), client(2, { type: 'sub', id: 1, ...B1 }),
+    tx(2, 4, { data: { cols: 3 } }), server(2, { type: 'ready', id: 1, version: at(4) })];
+
+  it('alone lets an id be used again on a later connection', () => {
+    const kept = replay({ hop: 'source', steps: [...first, ...second] });
+    assert.deepEqual(compare({ violation: { code: 'duplicate_id', step: first.length + 3 } }, kept), []);
+    const again = replay({ hop: 'source', steps: [...first, { event: 'restart' }, ...second] });
+    const want = { proto: 1, open: [], resend: [], resync: [], docs: { 'board/b1': { version: at(4), data: { cols: 3 }, cached: false } } };
+    assert.deepEqual(compare(want, again), []);
+  });
+
+  it('comes only while no connection is open', () => {
+    const got = replay({ hop: 'source', steps: [...first.slice(0, -1), { event: 'restart' }] });
+    assert.deepEqual(compare({ violation: { code: 'fixture', step: first.length - 1 } }, got), []);
+  });
+});
+
+describe('the messages and fields of the source hop', () => {
+  const ONLY_SOURCE = [
+    ['client', { type: 'hello', proto: 1, build: 'h1' }],
+    ['client', { type: 'alive' }],
+    ['server', { type: 'alive' }],
+    ['server', { type: 'welcome', ...SRC }],
+    ['server', { type: 'welcome', ver_base: 'r1-a', build: 's1', actor: 'hub', proto: 1 }, 'page only'],
+    ['client', { ...method(1), actor: 'user:ann' }],
+  ];
+  for (const [from, msg, page_only] of ONLY_SOURCE) {
+    const fields = Object.keys(msg).filter((k) => k === 'proto' || k === 'owner').join(', ');
+    it(`${msg.type} from the ${from}${page_only ? ` with ${fields}` : ''} is refused on the page hop${page_only ? '' : ' and accepted on the source hop'}`, () => {
+      assert.equal(code_of(() => check_message(from, msg)), 'shape');
+      assert.equal(code_of(() => check_message(from, msg, 'page')), 'shape');
+      if (!page_only) assert.equal(code_of(() => check_message(from, msg, 'source')), null);
+    });
+  }
+
+  it('are required on the source hop, where the page hop\'s own welcome and method are refused', () => {
+    assert.equal(code_of(() => check_message('server', { type: 'welcome', ver_base: 'hub-1', build: 'b1', actor: 'user:ann' }, 'source')), 'shape');
+    assert.equal(code_of(() => check_message('client', method(1), 'source')), 'shape');
+    assert.equal(code_of(() => check_message('client', method(1))), null);
   });
 });

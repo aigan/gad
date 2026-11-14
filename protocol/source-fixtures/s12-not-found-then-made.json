@@ -1,0 +1,230 @@
+{
+  "name": "s12-not-found-then-made",
+  "about": "The source does not have the doc: not_found, with its version. The request stands, and when the owner makes the doc the source sends it whole, marked pushed, and the connection subscribes it.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s1",
+        "actor": "hub",
+        "proto": 1,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 1,
+        "build": "h1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b9"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "nosub",
+        "id": 1,
+        "error": {
+          "class": "not_found",
+          "why": "no board b9"
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b9",
+            "data": {
+              "name": "Side",
+              "cols": 1
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
+            "pushed": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 6,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b9",
+            "patch": {
+              "cols": 2
+            },
+            "base": 5
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "proto": 1,
+    "open": [],
+    "resync": [],
+    "docs": {
+      "board/b9": {
+        "data": {
+          "name": "Side",
+          "cols": 2
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 6
+        },
+        "cached": false,
+        "owner": "router:r1",
+        "error": null
+      }
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 1,
+    "build": "s1",
+    "actor": "hub",
+    "docs": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+          "name": "Main",
+          "cols": 3
+        }
+      }
+    ],
+    "events": {
+      "5": [
+        {
+          "op": "commit",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b9",
+              "data": {
+                "name": "Side",
+                "cols": 1
+              }
+            }
+          ]
+        }
+      ],
+      "6": [
+        {
+          "op": "commit",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b9",
+              "patch": {
+                "cols": 2
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "tabs": {
+    "actors": {
+      "1": "user:ann"
+    },
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "tab": 1,
+          "id": 1,
+          "kind": "board",
+          "key": "b9"
+        }
+      ]
+    },
+    "sent": {
+      "1": [
+        {
+          "type": "nosub",
+          "id": 1,
+          "error": {
+            "class": "not_found",
+            "why": "no board b9"
+          }
+        },
+        {
+          "type": "tx",
+          "owner": "router:r1",
+          "ver_base": "r1-a",
+          "ver_g": 5,
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b9",
+              "data": {
+                "name": "Side",
+                "cols": 1
+              },
+              "flux": null,
+              "viewers": null,
+              "lock": null,
+              "not_live": null,
+              "pushed": true
+            }
+          ]
+        },
+        {
+          "type": "tx",
+          "owner": "router:r1",
+          "ver_base": "r1-a",
+          "ver_g": 6,
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b9",
+              "patch": {
+                "cols": 2
+              },
+              "base": 5
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

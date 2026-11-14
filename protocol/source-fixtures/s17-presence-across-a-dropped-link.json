@@ -1,0 +1,293 @@
+{
+  "name": "s17-presence-across-a-dropped-link",
+  "about": "A tab looks at a doc and the connection drops. The source withdraws that connection's presence at once; the hub resumes the doc, sends viewed again, and the actor is listed once. Leaving clears it.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s1",
+        "actor": "hub",
+        "proto": 1,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 1,
+        "build": "h1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "viewed",
+        "kind": "board",
+        "key": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "viewers": [
+              "user:ann"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "event": "close"
+    },
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s1",
+        "actor": "hub",
+        "proto": 1,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 1,
+        "build": "h1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "board",
+        "key": "b1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 5
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 6,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 6
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "viewed",
+        "kind": "board",
+        "key": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "viewers": [
+              "user:ann"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "leaving",
+        "kind": "board",
+        "key": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 8,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "viewers": null
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "proto": 1,
+    "open": [],
+    "resync": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Main",
+          "cols": 3
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 8
+        },
+        "cached": false,
+        "owner": "router:r1",
+        "viewers": null
+      }
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 1,
+    "build": "s1",
+    "actor": "hub",
+    "docs": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+          "name": "Main",
+          "cols": 3
+        }
+      }
+    ]
+  },
+  "tabs": {
+    "actors": {
+      "1": "user:ann"
+    },
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "tab": 1,
+          "id": 1,
+          "kind": "board",
+          "key": "b1"
+        }
+      ],
+      "6": [
+        {
+          "op": "viewed",
+          "tab": 1,
+          "kind": "board",
+          "key": "b1"
+        }
+      ],
+      "17": [
+        {
+          "op": "leaving",
+          "tab": 1,
+          "kind": "board",
+          "key": "b1"
+        }
+      ]
+    }
+  }
+}

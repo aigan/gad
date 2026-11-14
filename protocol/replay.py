@@ -5,6 +5,10 @@ The twin of protocol/replay.mjs: the same shape checks, conversation rules and
 receiver model, with the same outcome shape, so both agree on every fixture in
 protocol/fixtures/. Standard library only, so a hub in Python can copy
 protocol/ and run it in its own tests.
+
+A fixture with `hop: "source"` is a conversation of the hop behind the hub
+(protocol/source.md), as the hub sees it: the hub is the client and a source
+the server. It is replayed by the same rules with that document's changes.
 """
 import json
 from pathlib import Path
@@ -18,6 +22,7 @@ CHANGE_FIELDS = ('kind', 'key', 'data', 'patch', 'base', 'gone', 'append', 'by',
                  'pushed', 'tentative')
 DOC_FIELDS = ('flux', 'viewers', 'lock', 'not_live')
 FIXTURES = Path(__file__).parent / 'fixtures'
+SOURCE_FIXTURES = Path(__file__).parent / 'source-fixtures'
 
 
 class Violation(Exception):
@@ -39,7 +44,8 @@ def is_str(v):
 
 
 def is_int(v, least=0):
-    return isinstance(v, int) and not isinstance(v, bool) and v >= least
+    # A number written 1.0 or 1e0 is the integer 1, as it is to a JSON parser that has one number type.
+    return (isinstance(v, int) or isinstance(v, float) and v.is_integer()) and not isinstance(v, bool) and v >= least
 
 
 def fields(msg, required, optional=()):
@@ -92,12 +98,19 @@ def check_reason(v, what):
         fail('shape', f'{what} is not {{why}} or null')
 
 
-def check_message(sender, msg):
-    """Checks one message's shape
+def check_message(sender, msg, hop='page'):
+    """Checks one message's shape on its hop, `page` or `source`
     raises a 'shape' violation."""
     if not is_obj(msg) or not isinstance(msg.get('type'), str):
         fail('shape', 'a message is an object with a type')
     t = msg['type']
+    source = hop == 'source'
+    # source.md: on the source hop the hub names the tab's actor on what it forwards.
+    by = ('actor',) if source else ()
+
+    def need_actor():
+        if source and not is_str(msg.get('actor')):
+            fail('shape', f'{t} lacks the actor it is sent for')
 
     def need_id():
         if not is_int(msg.get('id'), 1):
@@ -109,7 +122,7 @@ def check_message(sender, msg):
 
     if sender == 'client':
         if t == 'sub':
-            fields(msg, ('id', 'kind', 'key'), ('version', 'offset'))
+            fields(msg, ('id', 'kind', 'key'), ('version',) if source else ('version', 'offset'))
             need_id()
             need_doc()
             if 'version' in msg:
@@ -123,9 +136,10 @@ def check_message(sender, msg):
             need_id()
             need_doc()
         elif t == 'method':
-            fields(msg, ('id', 'req', 'name', 'kind', 'key', 'params', 'version'))
+            fields(msg, ('id', 'req', 'name', 'kind', 'key', 'params', 'version', *by))
             need_id()
             need_doc()
+            need_actor()
             if not is_str(msg['req']):
                 fail('shape', 'method lacks a req')
             if not is_str(msg['name']):
@@ -135,29 +149,40 @@ def check_message(sender, msg):
             if msg['version'] is not None:
                 check_version(msg['version'], 'method version')
         elif t == 'flux':
-            fields(msg, ('id', 'kind', 'key', 'field', 'value'))
+            fields(msg, ('id', 'kind', 'key', 'field', 'value', *by))
             need_id()
             need_doc()
+            need_actor()
             if not is_str(msg['field']):
                 fail('shape', 'flux lacks a field')
         elif t == 'unflux':
-            fields(msg, ('id', 'kind', 'key', 'field'))
+            fields(msg, ('id', 'kind', 'key', 'field', *by))
             need_id()
             need_doc()
+            need_actor()
             if not is_str(msg['field']):
                 fail('shape', 'unflux lacks a field')
         elif t in ('viewed', 'leaving'):
             if 'id' in msg:
                 fail('presence_with_id', f'{t} is one-way and carries no id')
-            fields(msg, ('kind', 'key'))
+            fields(msg, ('kind', 'key', *by))
             need_doc()
+            need_actor()
+        elif source and t == 'hello':
+            fields(msg, ('proto', 'build'))
+            if not is_int(msg['proto'], 1) or not is_str(msg['build']):
+                fail('shape', 'hello needs a proto of 1 or more and a build')
+        elif source and t == 'alive':
+            fields(msg, ())
         else:
             fail('shape', f'the client sends no {t}')
     elif sender == 'server':
         if t == 'welcome':
-            fields(msg, ('ver_base', 'build', 'actor'))
+            fields(msg, ('ver_base', 'build', 'actor', *(('proto', 'owner') if source else ())))
             if not all(is_str(msg[f]) for f in ('ver_base', 'build', 'actor')):
                 fail('shape', 'welcome fields are strings')
+            if source and (not is_int(msg['proto'], 1) or not is_str(msg['owner'])):
+                fail('shape', 'a source welcome needs a proto of 1 or more and its owner')
         elif t == 'ready':
             fields(msg, ('id',), ('version', 'unchanged'))
             need_id()
@@ -169,9 +194,16 @@ def check_message(sender, msg):
             fields(msg, ('id',))
             need_id()
         elif t == 'nosub':
-            fields(msg, ('id', 'error'))
+            fields(msg, ('id', 'error'), ('version',) if source else ())
             need_id()
             check_error(msg['error'], 'nosub error')
+            # source.md rule 9: not_found names the version a hub makes a tab's gone at, and no other class does.
+            if source and ('version' in msg) != (msg['error']['class'] == 'not_found'):
+                fail('shape', 'a source nosub carries a version with not_found, and only then')
+            if 'version' in msg:
+                check_version(msg['version'], 'nosub version')
+                if msg['version']['ver_g'] < 1:
+                    fail('shape', 'a nosub version has a ver_g of 1 or more')
         elif t == 'result':
             fields(msg, ('id',), ('result', 'error', 'versions'))
             need_id()
@@ -193,8 +225,10 @@ def check_message(sender, msg):
             if not isinstance(msg['changes'], list) or not msg['changes']:
                 fail('shape', 'tx changes is a non-empty array')
             for c in msg['changes']:
-                check_change(c)
+                check_change(c, hop)
         elif t == 'offline':
+            fields(msg, ())
+        elif source and t == 'alive':
             fields(msg, ())
         else:
             fail('shape', f'the server sends no {t}')
@@ -202,12 +236,17 @@ def check_message(sender, msg):
         fail('shape', f'unknown sender {sender}')
 
 
-def check_change(c):
+def check_change(c, hop='page'):
     if not is_obj(c) or not is_str(c.get('kind')) or not is_str(c.get('key')):
         fail('shape', 'a change is an object with kind and key')
     for f in c:
         if f not in CHANGE_FIELDS:
             fail('shape', f'a change has unknown field {f}')
+    # source.md, Left out of proto 1: no stream and no tentative doc crosses the source hop.
+    if hop == 'source':
+        for f in ('append', 'tentative'):
+            if f in c:
+                fail('shape', f'a change on the source hop carries no {f}')
     if sum(f in c for f in ('data', 'patch', 'gone')) > 1:
         fail('shape', 'a change carries at most one of data, patch and gone')
     if 'gone' in c and c['gone'] is not True:
@@ -287,12 +326,45 @@ class Conn:
         self.closed = False
         self.subs = set()
         self.more = set()
+        self.hello = False
+        self.standing = {}  # doc id → the id of the sub its request stands by
+        self.proto = None
+        self.owner = None
+
+
+def to_line(msg):
+    """One line of the source hop's transport (source.md, Transport): the message as JSON and a line feed."""
+    return json.dumps(msg, separators=(',', ':'), allow_nan=False) + '\n'
+
+
+def _no_constant(name):
+    raise ValueError(f'{name} is not JSON')
+
+
+def from_line(line):
+    """The message of one line
+    raises a 'shape' violation for anything but one JSON object ended by one line feed."""
+    if not isinstance(line, str) or not line.endswith('\n') or line.index('\n') != len(line) - 1:
+        fail('shape', 'a line ends with its one line feed')
+    try:
+        msg = json.loads(line, parse_constant=_no_constant)  # Python's json would take NaN and Infinity
+    except (ValueError, RecursionError):
+        fail('shape', 'a line is JSON')
+    if not is_obj(msg):
+        fail('shape', 'a line is one JSON object')
+    return msg
 
 
 def replay(fixture):
     """Replays one fixture
     returns the outcome its `expect` is compared with."""
     start = fixture.get('start', {})
+    hop = fixture.get('hop')
+    if hop is None:
+        hop = 'page'
+    if hop not in ('page', 'source'):
+        raise ValueError(f"{fixture.get('name')}: unknown hop {hop}")
+    source = hop == 'source'
     docs = {}
     for c in start.get('cache', []):
         docs[doc_id(c['kind'], c['key'])] = {**new_doc(), 'owner': c['owner'], 'version': c['version'],
@@ -307,7 +379,8 @@ def replay(fixture):
     used = set()
     resync = set()
     resend = []
-    state = {'reload': False, 'actor': None}
+    # proto, source hop: the version spoken on the connection whose hello came last
+    state = {'reload': False, 'actor': None, 'proto': None}
 
     def conn_of(step):
         n = step.get('conn', len(conns))
@@ -325,13 +398,35 @@ def replay(fixture):
     def client(c, msg):
         if not c.welcomed:
             fail('before_welcome', f"{msg['type']} sent before welcome")
+        if source:
+            # source.md: the hub's first message is its one hello. An alive is the heartbeat, also on a draining connection.
+            if (msg['type'] == 'hello') == c.hello:
+                fail('hello_not_first', 'a second hello on one connection' if c.hello else f"{msg['type']} sent before hello")
+            if msg['type'] == 'alive':
+                return
         if c.offline:
             fail('send_on_offline', f"{msg['type']} sent on a connection that said offline")
+        if msg['type'] == 'hello':
+            # source.md rule 18: no hello to a successor while the connection its owner said offline on is open here.
+            if any(p is not c and not p.closed and p.offline and p.owner == c.owner for p in conns):
+                fail('hello_before_close', f'hello sent while the connection {c.owner} said offline on is open')
+            c.hello = True
+            state['proto'] = min(c.proto, msg['proto'])
+            return
         if msg['type'] not in REQUESTS:
             return  # presence: one-way, nothing to account
         if msg['id'] in used:
             fail('duplicate_id', f"id {msg['id']} was used before")
         used.add(msg['id'])
+        if source:
+            # source.md rule 6: one standing request per doc. A sub with a version is a resume, never a second request.
+            i = doc_id(msg['kind'], msg['key'])
+            if msg['type'] == 'sub':
+                if i in c.standing and 'version' not in msg:
+                    fail('double_sub', f'sub of {i}, whose request stands on this connection')
+                c.standing[i] = msg['id']
+            elif msg['type'] == 'unsub':
+                c.standing.pop(i, None)
         held = (docs.get(doc_id(msg['kind'], msg['key'])) or {}).get('stream')
         offset = msg.get('offset')
         mark = None
@@ -365,15 +460,22 @@ def replay(fixture):
                 fail('welcome_not_first', 'a second welcome on one connection')
             c.welcomed = True
             state['actor'] = msg['actor']
-            if 'build' in start and msg['build'] != start['build']:
+            if source:
+                c.proto = msg['proto']
+                c.owner = msg['owner']
+            elif 'build' in start and msg['build'] != start['build']:
                 state['reload'] = True
             return
         if not c.welcomed:
             fail('before_welcome', f'{t} sent before welcome')
+        if t == 'alive':
+            return
         if t == 'offline':
             c.offline = True
             return
         if t == 'tx':
+            if source and msg['owner'] != c.owner:
+                fail('shape', f"a tx of {msg['owner']} on the connection of {c.owner}")
             apply_tx(c, msg)
             return
         if t == 'ack':
@@ -402,7 +504,18 @@ def replay(fixture):
         o = answer(c, msg)
         d = docs.get(o['doc'])
         if t == 'nosub':
+            # source.md rule 9: a resume of a doc the source does not have is answered gone, never not_found.
+            if source and o['version'] is not None and msg['error']['class'] == 'not_found':
+                fail('wrong_answer', f"the resume of {o['doc']} is answered not_found")
+            # source.md rule 9: a not_found names a version above every one the source sent the doc at.
+            if 'version' in msg and d is not None and d['version'] and not d['gone'] \
+                    and d['version']['ver_base'] == msg['version']['ver_base'] \
+                    and msg['version']['ver_g'] <= d['version']['ver_g']:
+                fail('shape', f"not_found for {o['doc']} names a version at or below the one the doc was sent at")
             docs.setdefault(o['doc'], new_doc())['error'] = msg['error']
+            # Rule 8: only not_found keeps the request. A later sub of the doc has a request of its own.
+            if msg['error']['class'] != 'not_found' and c.standing.get(o['doc']) == msg['id']:
+                del c.standing[o['doc']]
             return
         if t == 'result':
             if o['type'] == 'method' and 'versions' not in msg and 'error' not in msg:
@@ -482,6 +595,10 @@ def replay(fixture):
             def extend(d=d, s=s, a=a):
                 d['stream'] = {**s, 'end': a['end'], 'items': s['items'] + a['items'], 'more': a.get('more') is True}
 
+            # source.md rule 7: a source pushes only a doc whose request stands, or whose unsub it has not answered yet.
+            if source and ch.get('pushed') and i not in c.standing and not any(
+                    o['type'] == 'unsub' and o['doc'] == i and o['conn'] is c for o in open_.values()):
+                fail('unsubscribed_change', f'tx pushes {i}, whose request does not stand on this connection')
             if ch.get('pushed') and not ch.get('gone'):
                 c.subs.add(i)  # the hub subscribed this connection to a pushed doc
             ver = d['version']
@@ -566,15 +683,27 @@ def replay(fixture):
                         resync.add(i)
             elif step.get('event') == 'close':
                 close(conn_of(step))
+            elif step.get('event') == 'restart':
+                # source.md rule 13: the hub starts again, holding nothing, and counts its ids from 1.
+                if not source:
+                    fail('fixture', 'only a hub restarts, on the source hop')
+                if any(not c.closed for c in conns):
+                    fail('fixture', 'a hub restarts with no connection open')
+                state['actor'] = None
+                state['proto'] = None
+                for held in (docs, owners, resend, open_, used, resync):
+                    held.clear()
             elif 'from' in step:
-                check_message(step['from'], step['msg'])
+                msg = from_line(step['line']) if 'line' in step else step['msg']
+                check_message(step['from'], msg, hop)
                 c = conn_of(step)
-                (client if step['from'] == 'client' else server)(c, step['msg'])
+                (client if step['from'] == 'client' else server)(c, msg)
             else:
                 fail('fixture', f'step {step_no} is neither a message nor an event')
     except Violation as e:
         return {'violation': {'code': e.code, 'step': step_no, 'why': str(e)}}
     return {'violation': None, 'actor': state['actor'], 'reload': state['reload'], 'docs': docs,
+            **({'proto': state['proto']} if source else {}),
             'open': sorted(open_), 'resync': sorted(resync), 'resend': sorted(resend)}
 
 
@@ -610,3 +739,8 @@ def compare(expect, got):
 def load_fixtures(directory=FIXTURES):
     """Every fixture in protocol/fixtures/, sorted by file name."""
     return [{'file': p.name, **json.loads(p.read_text())} for p in sorted(Path(directory).glob('*.json'))]
+
+
+def load_source_fixtures():
+    """Every fixture of the source hop in protocol/source-fixtures/, sorted by file name."""
+    return load_fixtures(SOURCE_FIXTURES)

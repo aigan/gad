@@ -1,0 +1,203 @@
+{
+  "name": "s05-sub-behind-its-unsub",
+  "about": "The last tab leaves and another arrives before the unsub is answered: the hub sends sub behind the unsub, each is answered in the order sent, and the connection ends subscribed.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s1",
+        "actor": "hub",
+        "proto": 1,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 1,
+        "build": "h1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "unsub",
+        "id": 2,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 3,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 3,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    }
+  ],
+  "expect": {
+    "proto": 1,
+    "open": [],
+    "resync": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Main",
+          "cols": 3
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "cached": false,
+        "owner": "router:r1"
+      }
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 1,
+    "build": "s1",
+    "actor": "hub",
+    "docs": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+          "name": "Main",
+          "cols": 3
+        }
+      }
+    ]
+  },
+  "tabs": {
+    "actors": {
+      "1": "user:ann",
+      "2": "user:ann"
+    },
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "tab": 1,
+          "id": 1,
+          "kind": "board",
+          "key": "b1"
+        }
+      ],
+      "6": [
+        {
+          "op": "unsub",
+          "tab": 1,
+          "id": 2,
+          "kind": "board",
+          "key": "b1"
+        }
+      ],
+      "7": [
+        {
+          "op": "sub",
+          "tab": 2,
+          "id": 1,
+          "kind": "board",
+          "key": "b1"
+        }
+      ]
+    }
+  }
+}

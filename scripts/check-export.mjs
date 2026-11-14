@@ -5,7 +5,8 @@
 //
 // 1. Every gad/*.mjs and protocol/replay.mjs loads in a fresh node by file URL,
 //    and a reactive round trip on engine.mjs gives the expected values.
-// 2. The copy instructions and the engine's licence travel with it.
+// 2. The copy instructions, both protocol documents and the engine's licence
+//    travel with it.
 // 3. gad/cascade/ is what its provenance.json records: each module, with the
 //    vendor script's specifier rewrite undone, has the upstream file's sha256,
 //    and no module is unrecorded.
@@ -17,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ROOT, git, sha256, unrewrite } from './vendor-cascade.mjs';
 
 const PATHS = ['gad', 'protocol'];
-const TRAVELS = ['gad/README.md', 'protocol/README.md', 'protocol/wire.md', 'gad/cascade/LICENSE', 'gad/cascade/provenance.json'];
+const TRAVELS = ['gad/README.md', 'protocol/README.md', 'protocol/wire.md', 'protocol/source.md', 'gad/cascade/LICENSE', 'gad/cascade/provenance.json'];
 
 function listFiles(dir, rel = '') {
   return fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap((e) =>
@@ -85,7 +86,7 @@ export function checkExport(repo, commit = 'HEAD') {
   const full = git(repo, 'rev-parse', '--verify', `${commit}^{commit}`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gux-check-export-'));
   try {
-    const tar = execFileSync('git', ['-c', `safe.directory=${repo}`, '-C', repo, 'archive', '--format=tar', full, ...PATHS]);
+    const tar = execFileSync('git', ['-c', `safe.directory=${repo}`, '-C', repo, 'archive', '--format=tar', full, ...PATHS], { maxBuffer: 256 * 1024 * 1024 });
     execFileSync('tar', ['-x', '-C', dir], { input: tar });
     const problems = TRAVELS.filter((rel) => !fs.existsSync(path.join(dir, rel))).map((rel) => `${rel}: missing`);
     const { problems: vendored, provenance } = checkProvenance(dir);

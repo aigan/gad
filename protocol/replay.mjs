@@ -7,6 +7,10 @@
 // requests to resend). It is a pure reducer with no reactivity; the
 // link client (gad/link.mjs) is the reactive implementation of the same rules.
 // protocol/replay.py is its twin; both must agree on every fixture.
+//
+// A fixture with `hop: "source"` is a conversation of the hop behind the hub
+// (protocol/source.md), as the hub sees it: the hub is the client and a source
+// the server. It is replayed by the same rules with that document's changes.
 import { readdirSync, readFileSync } from 'node:fs';
 
 const ERROR_CLASSES = ['not_found', 'denied', 'transient', 'internal'];
@@ -67,37 +71,47 @@ function check_reason(v, what) {
   if (v !== null && (!is_obj(v) || typeof v.why !== 'string' || Object.keys(v).length !== 1)) fail('shape', `${what} is not {why} or null`);
 }
 
-/** Checks one message's shape; throws a 'shape' violation. */
-export function check_message(from, msg) {
+/** Checks one message's shape on its hop, `page` or `source`; throws a 'shape' violation. */
+export function check_message(from, msg, hop = 'page') {
   if (!is_obj(msg) || typeof msg.type !== 'string') fail('shape', 'a message is an object with a type');
   const t = msg.type;
+  const source = hop === 'source';
+  // source.md: on the source hop the hub names the tab's actor on what it forwards.
+  const by = source ? ['actor'] : [];
+  const actor = () => { if (source && !is_str(msg.actor)) fail('shape', `${t} lacks the actor it is sent for`); };
   const id = () => { if (!is_int(msg.id, 1)) fail('shape', `${t} id is not a positive integer`); };
   const doc = () => { if (!is_str(msg.kind) || !is_str(msg.key)) fail('shape', `${t} lacks kind or key`); };
   if (from === 'client') {
     if (t === 'sub') {
-      fields(msg, ['id', 'kind', 'key'], ['version', 'offset']); id(); doc();
+      fields(msg, ['id', 'kind', 'key'], source ? ['version'] : ['version', 'offset']); id(); doc();
       if ('version' in msg) check_version(msg.version, 'sub version');
       if ('offset' in msg) { if (!('version' in msg)) fail('shape', 'a sub offset comes with the version held'); check_offset(msg.offset); }
     }
     else if (t === 'unsub') { fields(msg, ['id', 'kind', 'key']); id(); doc(); }
     else if (t === 'method') {
-      fields(msg, ['id', 'req', 'name', 'kind', 'key', 'params', 'version']); id(); doc();
+      fields(msg, ['id', 'req', 'name', 'kind', 'key', 'params', 'version', ...by]); id(); doc(); actor();
       if (!is_str(msg.req)) fail('shape', 'method lacks a req');
       if (!is_str(msg.name)) fail('shape', 'method lacks a name');
       if (!is_obj(msg.params)) fail('shape', 'method params is not an object');
       if (msg.version !== null) check_version(msg.version, 'method version');
     }
-    else if (t === 'flux') { fields(msg, ['id', 'kind', 'key', 'field', 'value']); id(); doc(); if (!is_str(msg.field)) fail('shape', 'flux lacks a field'); }
-    else if (t === 'unflux') { fields(msg, ['id', 'kind', 'key', 'field']); id(); doc(); if (!is_str(msg.field)) fail('shape', 'unflux lacks a field'); }
+    else if (t === 'flux') { fields(msg, ['id', 'kind', 'key', 'field', 'value', ...by]); id(); doc(); actor(); if (!is_str(msg.field)) fail('shape', 'flux lacks a field'); }
+    else if (t === 'unflux') { fields(msg, ['id', 'kind', 'key', 'field', ...by]); id(); doc(); actor(); if (!is_str(msg.field)) fail('shape', 'unflux lacks a field'); }
     else if (t === 'viewed' || t === 'leaving') {
       if ('id' in msg) fail('presence_with_id', `${t} is one-way and carries no id`);
-      fields(msg, ['kind', 'key']); doc();
+      fields(msg, ['kind', 'key', ...by]); doc(); actor();
     }
+    else if (source && t === 'hello') {
+      fields(msg, ['proto', 'build']);
+      if (!is_int(msg.proto, 1) || !is_str(msg.build)) fail('shape', 'hello needs a proto of 1 or more and a build');
+    }
+    else if (source && t === 'alive') fields(msg, []);
     else fail('shape', `the client sends no ${t}`);
   } else if (from === 'server') {
     if (t === 'welcome') {
-      fields(msg, ['ver_base', 'build', 'actor']);
+      fields(msg, ['ver_base', 'build', 'actor', ...(source ? ['proto', 'owner'] : [])]);
       if (!is_str(msg.ver_base) || !is_str(msg.build) || !is_str(msg.actor)) fail('shape', 'welcome fields are strings');
+      if (source && (!is_int(msg.proto, 1) || !is_str(msg.owner))) fail('shape', 'a source welcome needs a proto of 1 or more and its owner');
     }
     else if (t === 'ready') {
       fields(msg, ['id'], ['version', 'unchanged']); id();
@@ -105,7 +119,12 @@ export function check_message(from, msg) {
       if ('unchanged' in msg && msg.unchanged !== true) fail('shape', 'unchanged is true or absent');
     }
     else if (t === 'ack' || t === 'working') { fields(msg, ['id']); id(); }
-    else if (t === 'nosub') { fields(msg, ['id', 'error']); id(); check_error(msg.error, 'nosub error'); }
+    else if (t === 'nosub') {
+      fields(msg, ['id', 'error'], source ? ['version'] : []); id(); check_error(msg.error, 'nosub error');
+      // source.md rule 9: not_found names the version a hub makes a tab's gone at, and no other class does.
+      if (source && ('version' in msg) !== (msg.error.class === 'not_found')) fail('shape', 'a source nosub carries a version with not_found, and only then');
+      if ('version' in msg) { check_version(msg.version, 'nosub version'); if (msg.version.ver_g < 1) fail('shape', 'a nosub version has a ver_g of 1 or more'); }
+    }
     else if (t === 'result') {
       fields(msg, ['id'], ['result', 'error', 'versions']); id();
       if ('error' in msg) { check_error(msg.error, 'result error'); if ('result' in msg) fail('shape', 'result has both result and error'); }
@@ -121,16 +140,19 @@ export function check_message(from, msg) {
       fields(msg, ['owner', 'ver_base', 'ver_g', 'changes']);
       if (!is_str(msg.owner) || !is_str(msg.ver_base) || !is_int(msg.ver_g, 1)) fail('shape', 'tx needs owner, ver_base and a ver_g of 1 or more');
       if (!Array.isArray(msg.changes) || !msg.changes.length) fail('shape', 'tx changes is a non-empty array');
-      msg.changes.forEach(check_change);
+      msg.changes.forEach((c) => check_change(c, hop));
     }
     else if (t === 'offline') fields(msg, []);
+    else if (source && t === 'alive') fields(msg, []);
     else fail('shape', `the server sends no ${t}`);
   } else fail('shape', `unknown sender ${from}`);
 }
 
-function check_change(c) {
+function check_change(c, hop = 'page') {
   if (!is_obj(c) || !is_str(c.kind) || !is_str(c.key)) fail('shape', 'a change is an object with kind and key');
   for (const f of Object.keys(c)) if (!CHANGE_FIELDS.includes(f)) fail('shape', `a change has unknown field ${f}`);
+  // source.md, Left out of proto 1: no stream and no tentative doc crosses the source hop.
+  if (hop === 'source') for (const f of ['append', 'tentative']) if (f in c) fail('shape', `a change on the source hop carries no ${f}`);
   const bodies = ['data', 'patch', 'gone'].filter((f) => f in c);
   if (bodies.length > 1) fail('shape', 'a change carries at most one of data, patch and gone');
   if ('gone' in c && c.gone !== true) fail('shape', 'gone is true or absent');
@@ -175,15 +197,30 @@ function new_doc() {
 // What a tab holds of a stream: its id, the offsets its items run between, and whether more was on its way.
 const new_stream = (a) => ({ id: a.stream ?? a.id, at: a.at, end: a.end, items: [...a.items], more: a.more === true });
 
+/** One line of the source hop's transport (source.md, Transport): the message as JSON and a line feed. */
+export function to_line(msg) { return `${JSON.stringify(msg)}\n`; }
+
+/** The message of one line; throws a 'shape' violation for anything but one JSON object ended by one line feed. */
+export function from_line(line) {
+  if (typeof line !== 'string' || !line.endsWith('\n') || line.indexOf('\n') !== line.length - 1) fail('shape', 'a line ends with its one line feed');
+  let msg;
+  try { msg = JSON.parse(line); } catch { fail('shape', 'a line is JSON'); }
+  if (!is_obj(msg)) fail('shape', 'a line is one JSON object');
+  return msg;
+}
+
 /** Replays one fixture; returns the outcome its `expect` is compared with. */
 export function replay(fixture) {
   const start = fixture.start ?? {};
-  const docs = {};
+  const hop = fixture.hop ?? 'page';
+  if (hop !== 'page' && hop !== 'source') throw new Error(`${fixture.name}: unknown hop ${hop}`);
+  const source = hop === 'source';
+  let docs = {};
   for (const c of start.cache ?? []) {
     docs[doc_id(c.kind, c.key)] = { ...new_doc(), owner: c.owner, version: c.version, data: c.data, cached: true,
       stream: c.stream ? new_stream(c.stream) : null };
   }
-  const owners = {};
+  let owners = {};
   const conns = [];
   // id → {type, doc, conn, version, acked, sent, gone, mark}, in the order sent. A sub's `sent` is every version
   // at which a tx on its connection carried the doc whole since the sub; `gone` says one carried it gone;
@@ -191,9 +228,10 @@ export function replay(fixture) {
   const open = new Map();
   const used = new Set();
   const resync = new Set();
-  const resend = [];
+  let resend = [];
   let reload = false;
   let actor = null;
+  let proto = null; // source hop: the version spoken on the connection whose hello came last
   let step_no = -1;
 
   const conn_of = (step) => {
@@ -207,10 +245,28 @@ export function replay(fixture) {
 
   function client(c, msg) {
     if (!c.welcomed) fail('before_welcome', `${msg.type} sent before welcome`);
+    if (source) {
+      // source.md: the hub's first message is its one hello. An alive is the heartbeat, also on a draining connection.
+      if ((msg.type === 'hello') === c.hello) fail('hello_not_first', c.hello ? 'a second hello on one connection' : `${msg.type} sent before hello`);
+      if (msg.type === 'alive') return;
+    }
     if (c.offline) fail('send_on_offline', `${msg.type} sent on a connection that said offline`);
+    if (msg.type === 'hello') {
+      // source.md rule 18: no hello to a successor while the connection its owner said offline on is open here.
+      if (conns.some((p) => p !== c && !p.closed && p.offline && p.owner === c.owner)) fail('hello_before_close', `hello sent while the connection ${c.owner} said offline on is open`);
+      c.hello = true; proto = Math.min(c.proto, msg.proto); return;
+    }
     if (!(msg.type in REQUESTS)) return; // presence: one-way, nothing to account
     if (used.has(msg.id)) fail('duplicate_id', `id ${msg.id} was used before`);
     used.add(msg.id);
+    if (source) {
+      // source.md rule 6: one standing request per doc. A sub with a version is a resume, never a second request.
+      const id = doc_id(msg.kind, msg.key);
+      if (msg.type === 'sub') {
+        if (c.standing.has(id) && !('version' in msg)) fail('double_sub', `sub of ${id}, whose request stands on this connection`);
+        c.standing.set(id, msg.id);
+      } else if (msg.type === 'unsub') c.standing.delete(id);
+    }
     const held = docs[doc_id(msg.kind, msg.key)]?.stream;
     const mark = msg.offset && held && held.id === msg.offset.stream && held.end === msg.offset.end
       ? { stream: held.id, end: held.end, count: held.items.length } : null;
@@ -239,12 +295,17 @@ export function replay(fixture) {
       if (c.welcomed) fail('welcome_not_first', 'a second welcome on one connection');
       c.welcomed = true;
       actor = msg.actor;
-      if (start.build !== undefined && msg.build !== start.build) reload = true;
+      if (source) { c.proto = msg.proto; c.owner = msg.owner; }
+      else if (start.build !== undefined && msg.build !== start.build) reload = true;
       return;
     }
     if (!c.welcomed) fail('before_welcome', `${msg.type} sent before welcome`);
+    if (msg.type === 'alive') return;
     if (msg.type === 'offline') { c.offline = true; return; }
-    if (msg.type === 'tx') return apply_tx(c, msg);
+    if (msg.type === 'tx') {
+      if (source && msg.owner !== c.owner) fail('shape', `a tx of ${msg.owner} on the connection of ${c.owner}`);
+      return apply_tx(c, msg);
+    }
     if (msg.type === 'ack') {
       const o = open.get(msg.id);
       if (!o || o.type !== 'method') fail('ack_not_method', `ack for id ${msg.id}, which is not an open method`);
@@ -265,7 +326,18 @@ export function replay(fixture) {
     if (pending?.type === 'method' && pending.conn === c && !pending.acked) fail('result_before_ack', `result for id ${msg.id} came before its ack`);
     const o = answer(c, msg);
     const d = docs[o.doc];
-    if (msg.type === 'nosub') { (docs[o.doc] ??= new_doc()).error = msg.error; return; }
+    if (msg.type === 'nosub') {
+      // source.md rule 9: a resume of a doc the source does not have is answered gone, never not_found.
+      if (source && o.version && msg.error.class === 'not_found') fail('wrong_answer', `the resume of ${o.doc} is answered not_found`);
+      // source.md rule 9: a not_found names a version above every one the source sent the doc at.
+      if ('version' in msg && d?.version && !d.gone && d.version.ver_base === msg.version.ver_base && msg.version.ver_g <= d.version.ver_g) {
+        fail('shape', `not_found for ${o.doc} names a version at or below the one the doc was sent at`);
+      }
+      (docs[o.doc] ??= new_doc()).error = msg.error;
+      // Rule 8: only not_found keeps the request. A later sub of the doc has a request of its own.
+      if (msg.error.class !== 'not_found' && c.standing.get(o.doc) === msg.id) c.standing.delete(o.doc);
+      return;
+    }
     if (msg.type === 'result') {
       if (o.type === 'method' && !('versions' in msg) && !('error' in msg)) fail('shape', 'a method result lists versions, empty when nothing changed');
       if (o.type !== 'method' && 'versions' in msg) fail('shape', `a ${o.type} result carries no versions`);
@@ -330,6 +402,10 @@ export function replay(fixture) {
       const continues = !!a && !!s && s.id === a.stream && a.at === s.end;
       const repeats = !!a && !!s && s.id === a.stream && a.end <= s.end && !continues;
       const extend = () => { d.stream = { ...s, end: a.end, items: [...s.items, ...a.items], more: a.more === true }; };
+      // source.md rule 7: a source pushes only a doc whose request stands, or whose unsub it has not answered yet.
+      if (source && ch.pushed && !c.standing.has(id) && ![...open.values()].some((o) => o.type === 'unsub' && o.doc === id && o.conn === c)) {
+        fail('unsubscribed_change', `tx pushes ${id}, whose request does not stand on this connection`);
+      }
       if (ch.pushed && !ch.gone) c.subs.add(id); // the hub subscribed this connection to a pushed doc
       const dropped = !!d.version && d.version.ver_base === tx.ver_base && tx.ver_g <= d.version.ver_g;
       // The gone the doc went by, once more: from another connection's hub, or repeated by the transport.
@@ -393,14 +469,22 @@ export function replay(fixture) {
     for (const step of fixture.steps) {
       step_no++;
       if (step.event === 'connect') {
-        conns.push({ welcomed: false, offline: false, closed: false, subs: new Set(), more: new Set() });
+        conns.push({ welcomed: false, offline: false, closed: false, subs: new Set(), more: new Set(),
+          hello: false, standing: new Map(), proto: null, owner: null });
         // Held docs not subscribed on a live connection need a resume on this one.
         for (const [id, d] of Object.entries(docs)) if (d.cached && !d.gone && !subscribed(id)) resync.add(id);
       } else if (step.event === 'close') close(conn_of(step));
-      else if (step.from) {
-        check_message(step.from, step.msg);
+      else if (step.event === 'restart') {
+        // source.md rule 13: the hub starts again, holding nothing, and counts its ids from 1.
+        if (!source) fail('fixture', 'only a hub restarts, on the source hop');
+        if (conns.some((c) => !c.closed)) fail('fixture', 'a hub restarts with no connection open');
+        docs = {}; owners = {}; resend = []; actor = null; proto = null;
+        open.clear(); used.clear(); resync.clear();
+      } else if (step.from) {
+        const msg = 'line' in step ? from_line(step.line) : step.msg;
+        check_message(step.from, msg, hop);
         const c = conn_of(step);
-        (step.from === 'client' ? client : server)(c, step.msg);
+        (step.from === 'client' ? client : server)(c, msg);
       } else fail('fixture', `step ${step_no} is neither a message nor an event`);
     }
   } catch (e) {
@@ -408,7 +492,7 @@ export function replay(fixture) {
     return { violation: { code: e.code, step: step_no, why: e.message } };
   }
   return {
-    violation: null, actor, reload, docs,
+    violation: null, actor, reload, docs, ...(source ? { proto } : {}),
     open: [...open.keys()].sort((a, b) => a - b),
     resync: [...resync].sort(), resend: resend.sort((a, b) => a - b),
   };
@@ -450,3 +534,6 @@ export function load_fixtures(dir = new URL('./fixtures/', import.meta.url)) {
   return readdirSync(dir).filter((f) => f.endsWith('.json')).sort()
     .map((f) => ({ file: f, ...JSON.parse(readFileSync(new URL(f, dir), 'utf8')) }));
 }
+
+/** Every fixture of the source hop in protocol/source-fixtures/, sorted by file name. */
+export function load_source_fixtures() { return load_fixtures(new URL('./source-fixtures/', import.meta.url)); }

@@ -1,0 +1,99 @@
+{
+  "name": "s02-lines",
+  "about": "The conversation of s01 as it travels: one JSON object per line. A string holds a line feed, written \\n, and letters above ASCII, escaped in the tx; the sub is spelled with spaces and another key order.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "line": "{\"type\":\"welcome\",\"ver_base\":\"r1-a\",\"build\":\"s1\",\"actor\":\"hub\",\"proto\":1,\"owner\":\"router:r1\"}\n"
+    },
+    {
+      "from": "client",
+      "line": "{\"type\":\"hello\",\"proto\":1,\"build\":\"h1\"}\n"
+    },
+    {
+      "from": "client",
+      "line": "{ \"key\": \"b1\", \"kind\": \"board\", \"id\": 1, \"type\": \"sub\" }\n"
+    },
+    {
+      "from": "server",
+      "line": "{\"type\":\"tx\",\"owner\":\"router:r1\",\"ver_base\":\"r1-a\",\"ver_g\":4,\"changes\":[{\"kind\":\"board\",\"key\":\"b1\",\"data\":{\"name\":\"M\\u00e5ndag\\n\\u00f6ppet\",\"cols\":3},\"flux\":null,\"viewers\":null,\"lock\":null,\"not_live\":null}]}\n"
+    },
+    {
+      "from": "server",
+      "line": "{\"type\":\"ready\",\"id\":1,\"version\":{\"ver_base\":\"r1-a\",\"ver_g\":4}}\n"
+    },
+    {
+      "from": "client",
+      "line": "{\"type\":\"unsub\",\"id\":2,\"kind\":\"board\",\"key\":\"b1\"}\n"
+    },
+    {
+      "from": "server",
+      "line": "{\"type\":\"ready\",\"id\":2}\n"
+    }
+  ],
+  "expect": {
+    "proto": 1,
+    "open": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Måndag\nöppet",
+          "cols": 3
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "cached": false,
+        "owner": "router:r1"
+      }
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 1,
+    "build": "s1",
+    "actor": "hub",
+    "docs": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+          "name": "Måndag\nöppet",
+          "cols": 3
+        }
+      }
+    ]
+  },
+  "tabs": {
+    "actors": {
+      "1": "user:ann"
+    },
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "tab": 1,
+          "id": 1,
+          "kind": "board",
+          "key": "b1"
+        }
+      ],
+      "6": [
+        {
+          "op": "unsub",
+          "tab": 1,
+          "id": 2,
+          "kind": "board",
+          "key": "b1"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,240 @@
+{
+  "name": "s26-resume-of-a-doc-that-went",
+  "about": "The source starts again without a doc the hub holds. The hub's resume of it is answered with a gone tx under the new ver_base and a ready without a version, never not_found; the hub relays that gone to the tabs that subscribe the doc.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s1",
+        "actor": "hub",
+        "proto": 1,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 1,
+        "build": "h1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b2"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b2",
+            "data": {
+              "name": "Side",
+              "cols": 1
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "event": "close"
+    },
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-b",
+        "build": "s1",
+        "actor": "hub",
+        "proto": 1,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 1,
+        "build": "h1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "board",
+        "key": "b2",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-b",
+        "ver_g": 1,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b2",
+            "gone": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2
+      }
+    }
+  ],
+  "expect": {
+    "proto": 1,
+    "open": [],
+    "resend": [],
+    "resync": [],
+    "docs": {
+      "board/b2": {
+        "gone": true,
+        "version": {
+          "ver_base": "r1-b",
+          "ver_g": 1
+        },
+        "data": {
+          "name": "Side",
+          "cols": 1
+        }
+      }
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 1,
+    "build": "s1",
+    "actor": "hub",
+    "docs": [
+      {
+        "kind": "board",
+        "key": "b2",
+        "data": {
+          "name": "Side",
+          "cols": 1
+        }
+      }
+    ],
+    "events": {
+      "7": [
+        {
+          "op": "restart",
+          "ver_base": "r1-b",
+          "docs": []
+        }
+      ]
+    }
+  },
+  "tabs": {
+    "actors": {
+      "1": "user:ann"
+    },
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "tab": 1,
+          "id": 1,
+          "kind": "board",
+          "key": "b2"
+        }
+      ]
+    },
+    "sent": {
+      "1": [
+        {
+          "type": "tx",
+          "owner": "router:r1",
+          "ver_base": "r1-a",
+          "ver_g": 4,
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b2",
+              "data": {
+                "name": "Side",
+                "cols": 1
+              },
+              "flux": null,
+              "viewers": null,
+              "lock": null,
+              "not_live": null
+            }
+          ]
+        },
+        {
+          "type": "ready",
+          "id": 1,
+          "version": {
+            "ver_base": "r1-a",
+            "ver_g": 4
+          }
+        },
+        {
+          "type": "tx",
+          "owner": "router:r1",
+          "ver_base": "r1-b",
+          "ver_g": 1,
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b2",
+              "gone": true
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

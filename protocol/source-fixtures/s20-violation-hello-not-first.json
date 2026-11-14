@@ -1,0 +1,36 @@
+{
+  "name": "s20-violation-hello-not-first",
+  "about": "Refused: the hub sends a sub before its hello.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s1",
+        "actor": "hub",
+        "proto": 1,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "hello_not_first",
+      "step": 2
+    }
+  }
+}
