@@ -214,6 +214,28 @@ describe('data-state', () => {
     await settled();
   });
 
+  it('shows stale for held data its source cannot keep live, below updating, and nothing once cleared', async () => {
+    const { s } = store();
+    const a = answer(s, s.doc('item', 'st1'), { v: 1 });
+    const t = track(stand_in(), (h) => { h.out = a.data.v; });
+    const shown = () => [t.host.getAttribute('data-state'), t.host.getAttribute('aria-busy')];
+    assert.deepEqual(shown(), [null, null]);
+    s.set_facts(a, { not_live: { why: 'watch refused' } });
+    await flush();
+    assert.deepEqual(shown(), ['stale', null]);
+    s.set_facts(a, { deriving: true });
+    await flush();
+    assert.deepEqual(shown(), ['updating', 'true']);
+    s.set_facts(a, { deriving: false, flux: { f1: { field: 'v' } } });
+    await flush();
+    assert.deepEqual(shown(), ['stale', null], 'above flux');
+    s.set_facts(a, { not_live: null, flux: {} });
+    await flush();
+    assert.deepEqual(shown(), [null, null]);
+    t.disconnect();
+    await settled();
+  });
+
   it('shows error for a draw that threw', () => {
     const t = track(stand_in(), () => { throw new Error('no'); });
     assert.equal(t.host.getAttribute('data-state'), 'error');

@@ -19,7 +19,7 @@ REQUESTS = {'sub': ('ready', 'nosub'), 'unsub': ('ready',), 'method': ('result',
 # Rule 17: requests of one class about one doc are served in the order sent on their connection. A method has none.
 ORDER_CLASS = {'sub': 'sub', 'unsub': 'sub', 'flux': 'flux', 'unflux': 'flux'}
 CHANGE_FIELDS = ('kind', 'key', 'data', 'patch', 'base', 'gone', 'append', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live',
-                 'pushed', 'tentative')
+                 'pushed', 'tentative', 'deriving')
 DOC_FIELDS = ('flux', 'viewers', 'lock', 'not_live')
 FIXTURES = Path(__file__).parent / 'fixtures'
 SOURCE_FIXTURES = Path(__file__).parent / 'source-fixtures'
@@ -253,6 +253,8 @@ def check_change(c, hop='page'):
         fail('shape', 'gone is true or absent')
     if 'pushed' in c and c['pushed'] is not True:
         fail('shape', 'pushed is true or absent')
+    if 'deriving' in c and (c['deriving'] is not True or 'gone' in c):
+        fail('shape', 'deriving is true, on a change that is not gone, or absent')
     if 'tentative' in c and (c['tentative'] is not True or 'data' not in c):
         fail('shape', 'tentative is true, on a change with data, or absent')
     if 'patch' in c:
@@ -310,7 +312,7 @@ def same_version(a, b):
 
 def new_doc():
     return {'owner': None, 'version': None, 'data': None, 'cached': False, 'gone': False, 'members': None,
-            'flux': None, 'viewers': None, 'lock': None, 'not_live': None, 'tentative': False, 'by': None, 'error': None, 'stream': None}
+            'flux': None, 'viewers': None, 'lock': None, 'not_live': None, 'deriving': False, 'tentative': False, 'by': None, 'error': None, 'stream': None}
 
 
 def new_stream(a):
@@ -615,6 +617,9 @@ def replay(fixture):
                 if ch.get('pushed') and 'data' in ch and g == ver['ver_g']:
                     d['cached'] = False
                     resync.discard(i)
+                # A whole doc at exactly the version held still says whether its source is reading it again.
+                if 'data' in ch and g == ver['ver_g']:
+                    d['deriving'] = ch.get('deriving') is True
                 # The parts of one transfer share a ver_g: an append that continues is added whatever rule 2 says.
                 if continues:
                     extend()
@@ -643,6 +648,8 @@ def replay(fixture):
                 c.subs.discard(i)  # on this connection only: another's hub sends its own gone
             if continues:
                 extend()
+            # Deriving while the last change said so.
+            d['deriving'] = ch.get('deriving') is True
             # A field changes only when the change carries it, and None clears it. A hub sends all four with a whole doc.
             for f in DOC_FIELDS:
                 if f in ch:
@@ -669,6 +676,7 @@ def replay(fixture):
         for i in c.subs:
             if not subscribed(i) and not pending_sub(i) and i in docs and not docs[i]['gone']:
                 docs[i]['cached'] = True
+                docs[i]['deriving'] = False
                 resync.add(i)
         c.subs.clear()
 

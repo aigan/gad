@@ -208,13 +208,28 @@ export class Doc {
     return '';
   }
 
-  /** Held data that is not live or is in error: a flag beside the state. */
-  get stale() {
-    if (has_no_source(this)) return false;
-    if (this.doc_db === undefined) return false;
+  /**
+   * Held data that is not live or is in error: a flag beside the state. A doc
+   * its source says it cannot keep live (`not_live`) is not live, whatever the link says.
+   */
+  get stale() { return this.stale_reason !== ''; }
+
+  /** Why the held data is stale, or `''`: the source's `not_live`, no live subscription, a source error. */
+  get stale_reason() {
+    if (has_no_source(this)) return '';
+    if (this.doc_db === undefined) return '';
+    if (this.not_live) return this.not_live.why || 'not live';
+    if (!this.live) return 'not live';
     const error = this.error;
-    return !this.live || (error !== null && error.from !== 'action');
+    if (error !== null && error.from !== 'action') return error.why || error.class;
+    return '';
   }
+
+  /**
+   * Whether to show the doc as stale: `stale`, except inside the delay of an
+   * announced hub restart (`handover`), which shows nothing. Gating reads `stale`.
+   */
+  get shown_stale() { return this.stale && !(this.handover && !this.waited); }
 
   /** The doc's state, derived from its facts: the first row of § 4 that holds. */
   get state() { return derive_state(this, false); }
@@ -1014,7 +1029,7 @@ const has_delete_job = (doc) => Object.values(doc.jobs).some((job) => job.kind =
 /**
  * Whether an action may run on `docs` now: `''`, or the first reason it may
  * not. It reads the facts, never the shown state: the page's travel lock, no
- * data, `cached`, not `live`, a source error, the doc's lock (its own, its
+ * data, `cached`, not `live`, the source's `not_live`, a source error, the doc's lock (its own, its
  * kind's, `denied`), a delete job on it or on an ancestor reached through a
  * relation declared `ancestor`, and a `held` row. A reconnect alone, a source
  * re-deriving, an update job and an action's own error stop nothing.
@@ -1035,6 +1050,7 @@ function act_reason(doc) {
   if (doc.data === undefined) return 'it is not read yet';
   if (doc.cached) return 'it is drawn from memory and not yet confirmed';
   if (!doc.live) return 'it is not live';
+  if (doc.not_live) return `its source cannot keep it live: ${doc.not_live.why || 'not live'}`;
   const error = doc.error;
   if (error && error.from !== 'action' && error.class !== 'denied') return `it could not be read: ${error.why}`;
   const lock = doc.lock_reason;

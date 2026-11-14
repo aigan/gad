@@ -292,7 +292,7 @@ export class Link {
     return {
       owner: m?.owner ?? null, version: doc.version, data: (doc.gone ? doc.doc_old : doc.data) ?? null,
       cached: doc.cached, gone: doc.gone, members: doc.members ?? null, flux: blank(doc.flux), viewers: blank(doc.viewers),
-      lock: doc.lock, not_live: doc.not_live, tentative: doc.tentative, by: m?.by ?? null, error: doc.error,
+      lock: doc.lock, not_live: doc.not_live, deriving: doc.deriving, tentative: doc.tentative, by: m?.by ?? null, error: doc.error,
       stream: doc.stream && { id: doc.stream.id, at: doc.stream.at, end: doc.stream.end, items: [...doc.stream.items], more: doc.stream.more },
     };
   }
@@ -463,8 +463,9 @@ export class Link {
         // `handover`: the hub said `offline` before this close, so the next one is expected and
         // the doc holds its shown state for the one delay (gad-doc § The one delay). The facts and
         // the gate change now either way.
-        if (m.doc.data !== undefined) this.store.set_facts(m.doc, { cached: true, live: false, handover: conn.offline });
-        else this.store.set_facts(m.doc, { live: false });
+        // What the source was deriving this connection will not say: `deriving` ends with it.
+        if (m.doc.data !== undefined) this.store.set_facts(m.doc, { cached: true, live: false, deriving: false, handover: conn.offline });
+        else this.store.set_facts(m.doc, { live: false, deriving: false });
       }
     });
     conn.subs.clear();
@@ -760,6 +761,12 @@ export class Link {
         this.store.set_facts(doc, { cached: false, live: !conn.closed });
         this.on_doc(doc);
       }
+      // A whole doc at exactly the version held changes no data, and still says whether its source
+      // is reading it again: the answer to a resume the hub could not call `unchanged` for that reason.
+      if ('data' in ch && tx.ver_g === held.ver_g && doc.deriving !== (ch.deriving === true)) {
+        this.store.set_facts(doc, { deriving: ch.deriving === true });
+        this.on_doc(doc);
+      }
       // The parts of one transfer share a ver_g (rule 20): one that continues is added all the same.
       if (continues) { this.store.apply(doc, append()); this.on_doc(doc); }
       return;
@@ -788,7 +795,8 @@ export class Link {
     if ('members' in ch) change.members = ch.members ?? [];
     if ('by' in ch) { change.by = ch.by; m.by = ch.by; }
     m.owner = tx.owner;
-    const facts = { cached: false };
+    // Deriving is no kept field: the doc is deriving while its last change said so.
+    const facts = { cached: false, deriving: ch.deriving === true };
     if (!ch.gone) facts.live = !conn.closed;
     // A field changes only when the change carries it, and null clears it. A hub sends all four with a whole doc.
     for (const f of FIELDS) if (f in ch) facts[f] = ch[f] ?? (f === 'flux' || f === 'viewers' ? EMPTY : null);

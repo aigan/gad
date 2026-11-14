@@ -157,6 +157,13 @@ A change with no body changes only the doc's stream and the doc's fields below. 
   patch (rule 3). The tab may hold one of them from before it lost the doc or the connection: a
   member that was locked when it went `gone` and is made again, a `not_live` its source cleared
   while the tab was away. Without the `null` the tab would keep showing it;
+- `deriving: true` — the source is reading the doc again: the data the tab holds stands and a
+  newer version is on its way. It is not one of the four fields above. A doc is deriving exactly
+  while the last change of it carried the mark, so a source that still derives repeats it on
+  every change of the doc, a whole doc sent meanwhile carries it, and the first change without
+  it ends it; a tab ends it too when it loses the doc's connection. It never comes with `gone`,
+  and is `true` or absent (`shape` otherwise). A tab shows the doc as updating and stops no
+  action for it;
 - `tentative: true` — the doc is **tentative**: a doc of its kind with its permanent key, which
   its source reserved for this connection because an action the connection sent asked for one,
   and which the source does not hold as stored. It comes only with `data` (`shape` otherwise),
@@ -206,6 +213,8 @@ A change with no body changes only the doc's stream and the doc's fields below. 
    hub sends the pushed doc's first where it can (rule 6).
 2. A tab applies a change only when its `tx`'s `ver_g` is above the doc's held `ver_g` under the
    same `ver_base`. An older or equal one is dropped. A repeated `tx` therefore changes nothing.
+   A doc sent whole at exactly the held `ver_g` still says whether it is `deriving`: no data
+   changes, and the tab takes the mark or its absence.
    One part of a change is decided another way: its `append`, by its offset (rule 19).
 3. A patch whose `base` is not the doc's held `ver_g` (or whose `ver_base` differs) is not
    applied: a `tx` that touched the doc was lost. The tab resumes the doc (sends `sub` with its
@@ -279,7 +288,8 @@ A change with no body changes only the doc's stream and the doc's fields below. 
    are never compared. An `unchanged` answer brings nothing of what the doc names, member or
    pushed referent: a tab sends its own `sub` for a named doc it holds and does not subscribe.
    The hub never answers `unchanged` for a doc it sent on this connection at another version; it
-   sends the doc again.
+   sends the doc again. Nor for a doc its source is reading again: the tab dropped `deriving`
+   with its connection, so the doc is sent whole with the mark (rule 2).
 8. A tab receives changes only for docs it subscribed, has a `sub` in flight for, or is pushed
    in that change, marked `pushed` (`unsubscribed_change`): a named doc, or a tentative doc an
    action on this connection reserved. Being listed in `members` subscribes
@@ -522,7 +532,7 @@ Each file in `fixtures/` is one conversation, from the tab's side:
   without it a step uses the newest.
 - `expect` lists only what the fixture is about. `docs` maps `kind/key` to fields of the
   replayer's doc model (`owner`, `version`, `data`, `cached`, `gone`, `members`, `flux`,
-  `viewers`, `lock`, `not_live`, `tentative`, `by`, `error`, and `stream`: `null`, or `{id, at, end, items,
+  `viewers`, `lock`, `not_live`, `deriving`, `tentative`, `by`, `error`, and `stream`: `null`, or `{id, at, end, items,
   more}` for the stream held, `at` and `end` the offsets its items run between); `open` is the ids still unanswered; `resync`
   the docs the tab must resume (below); `resend` the ids a close left open, each sent again unless rule 14 ends it; `reload` whether
   `welcome` named another build; `actor` the tab's actor. A listed member has an entry from the

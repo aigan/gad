@@ -448,6 +448,15 @@ describe('can_act', () => {
     assert.equal(can_act(doc), '');
   });
 
+  it('stops a doc its source cannot keep live, with the source\'s why, until the source clears it', () => {
+    const { s } = setup();
+    const doc = live(s, 'session', 'unwatched');
+    s.set_facts(doc, { not_live: { why: 'watch refused' } });
+    assert.equal(can_act(doc), 'its source cannot keep it live: watch refused');
+    s.set_facts(doc, { not_live: null });
+    assert.equal(can_act(doc), '');
+  });
+
   it('does not stop on a reconnect alone, a source re-deriving, or the shown state', () => {
     const { s } = setup();
     const doc = live(s, 'session', 'reconnect');

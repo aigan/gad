@@ -17,7 +17,7 @@ const ERROR_CLASSES = ['not_found', 'denied', 'transient', 'internal'];
 const REQUESTS = { sub: ['ready', 'nosub'], unsub: ['ready'], method: ['result'], flux: ['result'], unflux: ['result'] };
 // Rule 17: requests of one class about one doc are served in the order sent on their connection. A method has none.
 const ORDER_CLASS = { sub: 'sub', unsub: 'sub', flux: 'flux', unflux: 'flux' };
-const CHANGE_FIELDS = ['kind', 'key', 'data', 'patch', 'base', 'gone', 'append', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live', 'pushed', 'tentative'];
+const CHANGE_FIELDS = ['kind', 'key', 'data', 'patch', 'base', 'gone', 'append', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live', 'pushed', 'tentative', 'deriving'];
 const DOC_FIELDS = ['flux', 'viewers', 'lock', 'not_live'];
 
 class Violation extends Error {
@@ -157,6 +157,7 @@ function check_change(c, hop = 'page') {
   if (bodies.length > 1) fail('shape', 'a change carries at most one of data, patch and gone');
   if ('gone' in c && c.gone !== true) fail('shape', 'gone is true or absent');
   if ('pushed' in c && c.pushed !== true) fail('shape', 'pushed is true or absent');
+  if ('deriving' in c && (c.deriving !== true || 'gone' in c)) fail('shape', 'deriving is true, on a change that is not gone, or absent');
   if ('tentative' in c && (c.tentative !== true || !('data' in c))) fail('shape', 'tentative is true, on a change with data, or absent');
   if ('patch' in c) { if (!is_obj(c.patch)) fail('shape', 'a patch is an object'); if (!is_int(c.base)) fail('shape', 'a patch needs its base ver_g'); }
   else if ('base' in c) fail('shape', 'base belongs to a patch');
@@ -191,7 +192,7 @@ const same_version = (a, b) => !!a && !!b && a.ver_base === b.ver_base && a.ver_
 
 function new_doc() {
   return { owner: null, version: null, data: null, cached: false, gone: false, members: null,
-    flux: null, viewers: null, lock: null, not_live: null, tentative: false, by: null, error: null, stream: null };
+    flux: null, viewers: null, lock: null, not_live: null, deriving: false, tentative: false, by: null, error: null, stream: null };
 }
 
 // What a tab holds of a stream: its id, the offsets its items run between, and whether more was on its way.
@@ -416,6 +417,8 @@ export function replay(fixture) {
         if (gone_again) c.subs.delete(id);
         // Duplicate or older. A pushed doc sent whole at exactly the version held confirms a cached one.
         if (ch.pushed && 'data' in ch && tx.ver_g === d.version.ver_g) { d.cached = false; resync.delete(id); }
+        // A whole doc at exactly the version held still says whether its source is reading it again.
+        if ('data' in ch && tx.ver_g === d.version.ver_g) d.deriving = ch.deriving === true;
         // The parts of one transfer share a ver_g: an append that continues is added whatever rule 2 says.
         if (continues) extend();
         continue;
@@ -437,6 +440,8 @@ export function replay(fixture) {
         c.subs.delete(id); // on this connection only: another's hub sends its own gone
       }
       if (continues) extend();
+      // Deriving while the last change said so.
+      d.deriving = ch.deriving === true;
       // A field changes only when the change carries it, and null clears it. A hub sends all four with a whole doc.
       for (const f of DOC_FIELDS) if (f in ch) d[f] = ch[f];
       if ('members' in ch) {
@@ -460,7 +465,7 @@ export function replay(fixture) {
       resend.push(id);
     }
     for (const id of c.subs) {
-      if (!subscribed(id) && !pending_sub(id) && docs[id] && !docs[id].gone) { docs[id].cached = true; resync.add(id); }
+      if (!subscribed(id) && !pending_sub(id) && docs[id] && !docs[id].gone) { docs[id].cached = true; docs[id].deriving = false; resync.add(id); }
     }
     c.subs.clear();
   }
