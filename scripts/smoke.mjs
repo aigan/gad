@@ -7,7 +7,9 @@
 // `cache` loads smoke/cache.html against one hub whose source the page
 // changes through /smoke-ctl/commit (cache_hub below): IndexedDB in a real
 // browser, across a real reload. `demos` loads examples/todo/check.html: the
-// TODO demo's kept ideas against the in-memory hub inside the page.
+// TODO demo's kept ideas against the in-memory hub inside the page. `devtools`
+// loads smoke/devtools.html with Chrome's custom formatters turned on over the
+// DevTools protocol (formatted below), since Chrome calls no formatter otherwise.
 //
 //   node scripts/smoke.mjs [page]   $CHROME names the browser (default: google-chrome)
 import { execFile } from 'node:child_process';
@@ -120,6 +122,54 @@ function cache_hub(server) {
   };
 }
 
+/**
+ * Load `url` in the Chrome whose profile is `profile`, started with
+ * `--remote-debugging-port=0`, with custom formatters on, and resolve with the
+ * outcome as the page's DOM would give it: pass when the page's own checks
+ * pass, Chrome formatted the logged doc with the formatter's header and body,
+ * and no formatter failed.
+ */
+async function formatted(url, profile) {
+  const port_file = path.join(profile, 'DevToolsActivePort');
+  for (let i = 0; i < 200 && !fs.existsSync(port_file); i++) await new Promise((r) => setTimeout(r, 50));
+  const port = fs.readFileSync(port_file, 'utf8').split('\n')[0];
+  const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  const ws = new WebSocket(pages.find((p) => p.type === 'page').webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error('no DevTools connection')); });
+  let ids = 0;
+  const waiting = new Map();
+  const logged = [];
+  const done = Promise.withResolvers();
+  ws.onmessage = ({ data }) => {
+    const msg = JSON.parse(data);
+    if (msg.id) return waiting.get(msg.id)?.(msg);
+    if (msg.method !== 'Runtime.consoleAPICalled') return;
+    logged.push(msg.params);
+    if (msg.params.args[0]?.value === 'smoke-result') done.resolve(msg.params.args[1].value);
+  };
+  const send = (method, params = {}) => new Promise((resolve) => {
+    waiting.set(++ids, resolve);
+    ws.send(JSON.stringify({ id: ids, method, params }));
+  });
+  await send('Runtime.enable');
+  await send('Runtime.setCustomObjectFormatterEnabled', { enabled: true });
+  await send('Page.navigate', { url });
+  const page = JSON.parse(await Promise.race([done.promise, new Promise((r) => setTimeout(() => r('{"ok":false,"error":"no result in 30 s"}'), 30_000))]));
+  const preview = logged.flatMap((l) => l.args).find((a) => a.customPreview)?.customPreview;
+  const out = { page, header: preview ? JSON.parse(preview.header) : null, body: null, failed: [] };
+  if (preview?.bodyGetterId) {
+    const body = await send('Runtime.callFunctionOn', { objectId: preview.bodyGetterId, functionDeclaration: 'function () { return JSON.stringify(this()); }', returnByValue: true });
+    out.body = body.result?.exceptionDetails ? `threw: ${body.result.exceptionDetails.text}` : JSON.parse(body.result.result.value);
+  }
+  out.failed = logged.flatMap((l) => l.args).map((a) => a.value).filter((v) => typeof v === 'string' && v.includes('Custom Formatter Failed'));
+  ws.close();
+  const pass = page.ok === true && JSON.stringify(out.header) === '["span",{},["span",{"style":"color:#994700;font-weight:bold"},"todo#t1"]," ","normal"]'
+    && Array.isArray(out.body) && out.body[0] === 'table' && out.failed.length === 0;
+  // The rows by name are enough to read; the whole table is long.
+  if (pass) out.body = out.body.slice(2).map((row) => row[2][2]);
+  return `<body data-smoke="${pass ? 'pass' : 'fail'}"><pre id="result">${JSON.stringify(out)}</pre>`;
+}
+
 const chrome = process.env.CHROME || 'google-chrome';
 let handle;
 let posted = null;
@@ -145,7 +195,14 @@ const profile = fs.mkdtempSync(path.join(tmp, 'gux-smoke-'));
 const flags = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--user-data-dir=${profile}`];
 let dom = '';
 try {
-  if (posted) {
+  if (process.argv[2] === 'devtools') {
+    const exited = Promise.withResolvers();
+    const child = execFile(chrome, [...flags, '--remote-debugging-port=0', 'about:blank'], { env: { ...process.env, TMPDIR: tmp } }, () => exited.resolve());
+    try { dom = await formatted(url, profile); } finally {
+      child.kill();
+      await exited.promise;
+    }
+  } else if (posted) {
     // Virtual time does not wait for WebSocket traffic, so the ws and cache
     // pages, and the demos, which time display frames, run in real time and
     // post their outcome, and the browser is ended after it.

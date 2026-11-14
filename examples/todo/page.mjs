@@ -1,6 +1,10 @@
 // The hand-driven TODO demo: two tabs on one in-memory hub, controls for the
-// kept ideas, and per tab the developer view (stats, draw reasons, explain).
+// kept ideas, and per tab the developer view (stats, draw reasons, explain,
+// and a doc as the DevTools console shows it).
 import { configure } from '../../gad/track.mjs';
+// Registers the console formatter for docs; Chrome uses it once "Custom
+// formatters" is enabled in the DevTools settings (Preferences > Console).
+import { formatter_doc } from '../../gad/devtools.mjs';
 import { make_world } from './world.mjs';
 import { h } from '../lib/h.mjs';
 import './der.mjs';
@@ -10,13 +14,30 @@ configure({ development: true, report: (error, handle) => console.warn(`${handle
 const world = make_world();
 globalThis.world = world; // for the console
 
+// What the console draws from a formatter's JsonML, as DOM: an object reference
+// becomes that doc's own header, or JSON for plain data.
+function console_view(node) {
+  if (!Array.isArray(node)) return String(node);
+  const [tag, attributes, ...children] = node;
+  if (tag === 'object') {
+    const header = formatter_doc.header(attributes.object);
+    return header ? console_view(header) : JSON.stringify(attributes.object);
+  }
+  return h(tag, { style: attributes.style }, children.map(console_view));
+}
+const as_console = (doc) => h('div', { class: 'console' }, console_view(formatter_doc.header(doc)), console_view(formatter_doc.body(doc)));
+
 function mount(tab) {
   const el = document.createElement('example-todo-der');
   el.id = tab.name;
   el.store = tab.store;
   const dev = h('pre', { class: 'dev' });
+  const logged = h('div', {});
   const show = () => {
     const group = tab.store.doc('todo_group', 'main/short');
+    const todo = tab.store.doc('todo', 't1');
+    console.log(`tab ${tab.name}:`, todo, group);
+    logged.replaceChildren(h('p', {}, 'As console.log shows these docs (logged to the console too):'), as_console(todo), as_console(group));
     dev.textContent = JSON.stringify({
       link: tab.store.net.link, resent: tab.link.resent,
       reasons: el.handle?.reasons, draws: el.handle?.draws,
@@ -25,7 +46,7 @@ function mount(tab) {
     }, null, 1);
   };
   document.getElementById('tabs').append(h('section', { class: 'tab' }, h('h2', {}, `Tab ${tab.name} (${tab.actor})`), el,
-    h('details', {}, h('summary', { onclick: show }, 'Developer view: stats, draw reasons, explain'), h('button', { onclick: show }, 'Refresh'), dev)));
+    h('details', {}, h('summary', { onclick: show }, 'Developer view: console view of a doc, stats, draw reasons, explain'), h('button', { onclick: show }, 'Refresh'), logged, dev)));
   return el;
 }
 
