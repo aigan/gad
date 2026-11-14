@@ -24,7 +24,10 @@ until they are made to agree.
 - **How the two are connected is the consumer's**: who dials, the socket, a relay through ssh, who
   may connect, and when a closed connection is opened again. The roles do not follow from who
   dialled: the source sends `welcome`.
-- **What this version leaves out** is listed under *Left out of `proto` 1*.
+- **A source may read as well as own.** From `proto` 2 a source subscribes to docs of other owners,
+  and acts on them, through the hub and on this same connection (*A source that reads*). Which
+  owner serves such a doc is the hub's configuration, as for a tab.
+- **What this version leaves out** is listed under *Left out of `proto` 2*.
 
 ## Transport
 
@@ -51,22 +54,26 @@ The messages of `wire.md` with these changes.
 | Message | Change on this hop |
 |---|---|
 | `welcome` | Adds `proto`, an integer of 1 or more, and `owner`, the source's owner. `ver_base` is that owner's. `actor` names who the source takes its peer for |
-| `{type: "hello", proto, build}` | New, from the hub: its first message on every connection, sent once (`hello_not_first`). `build` is a non-empty string naming the hub's code |
+| `{type: "hello", proto, build, actor?}` | New, from the hub: its first message on every connection, sent once (`hello_not_first`). `build` is a non-empty string naming the hub's code. `actor` comes from `proto` 2 (source rule 21) |
 | `{type: "alive"}` | New, from either side: the heartbeat (*Transport*) |
 | `method`, `flux`, `unflux`, `viewed`, `leaving` | Each adds `actor`: the actor of the tab that sent it |
 | `nosub` | With the class `not_found` it adds `version`, `{ver_base, ver_g}`; with another class it carries none |
 | `sub` | No `offset` (*Left out*) |
 | a change | No `append` and no `tentative` (*Left out*) |
+| `sub`, `unsub`, `method` from the source | New in `proto` 2: the source's own requests, in the shapes a tab sends them, so a `method` carries no `actor` and a `sub` no `offset` (source rule 19) |
+| `tx`, `ready`, `nosub`, `ack`, `working`, `result` from the hub | New in `proto` 2: what answers them, in the shapes a hub sends a tab, so a `nosub` carries no `version` (source rule 19) |
 
 ## Rules
 
 ### The version of the hop
 
-1. `proto` is the version of this document a peer speaks: this is version 1. The source says its
+1. `proto` is the version of this document a peer speaks: this is version 2. The source says its
    own in `welcome`, the hub its own in `hello`, and both then speak the lower of the two. A peer
    speaks every version from 1 to its own, so a newer source and an older hub, or the reverse,
    hold the conversation the older one knows. A peer never sends a message or a field of a
-   version above the one spoken.
+   version above the one spoken (`above_proto`). The hub has read `welcome` before it sends
+   `hello`, so it knows the version spoken when it writes its `hello`; the source knows it when
+   that `hello` arrives.
 2. `welcome.build` and `hello.build` name each side's code, for the other to show. Neither makes a
    peer reload or close: on this hop only `proto` decides what is spoken.
 
@@ -159,7 +166,60 @@ The messages of `wire.md` with these changes.
     the next connection is opened, and what happens while no successor answers, are the consumer's
     (*Scope*), within rule 13.
 
-## Left out of `proto` 1
+### A source that reads
+
+These rules are `proto` 2. On a connection that speaks 1 none of their messages or fields is sent.
+
+19. **The connection carries a second conversation, the other way.** A source reads docs of other
+    owners through its hub as a tab does: it sends `sub`, `unsub` and `method`, and the hub
+    answers with `tx`, `ready`, `nosub`, `ack`, `working` and `result`. `wire.md` holds for that
+    conversation as written, the source being the tab, with the changes of rules 20 to 26. A
+    message's direction and type say which conversation it belongs to: a `sub` from the hub asks
+    for a doc of the source's, a `sub` from the source for a doc of another owner. The source
+    sends none of its requests before the hub's `hello`, which is what tells it the version
+    spoken, nor on a connection that speaks 1 (`above_proto`).
+20. **An id names a request of the side that sent it.** An answer travels against its request, so
+    the hub's ids and the source's never meet: `ready {id: 1}` from the source answers the hub's
+    request 1, and `ready {id: 1}` from the hub the source's. Equal values are normal (`s30`,
+    `s31`), and each side counts as it likes. A source's ids are unique for the life of the source
+    process, across its connections, as a hub's are (source rule 13). A hub keeps no id of a
+    source beyond the connection it came on.
+21. **The hub says who it serves the source as.** From `proto` 2 `hello` carries `actor`, a
+    non-empty string: the identity the hub gave the source, as `welcome.actor` is the one the
+    source gave the hub. It is the same on every connection of that source; which one a source
+    gets is the consumer's, with its admission (*Scope*). A `hello` without it on a connection
+    that speaks 2 or more is an error (`shape`), as is one with it on a connection that speaks 1
+    (`above_proto`). A source's `method` carries no `actor`: the hub hands the action to the
+    doc's owner with this one, so `by` on its changes is this actor and the request record
+    (rule 16) is kept under it and the `req`. A source therefore never reuses a `req`, also
+    after it starts again: it sends `<start>.<n>`, with `start` random for each start.
+22. **Each doc comes under its own owner's version.** A `tx` the hub sends the source carries the
+    `owner`, `ver_base` and `ver_g` of the doc's owner, never the hub's, and rules 1 to 4 hold
+    per owner. A source reads only docs of other owners: a `tx` of its own owner sent to it is an
+    error (`shape`), and its `sub` or `method` of a doc it serves itself is answered `denied`.
+23. **One request per doc, and nothing a doc names is pushed.** Source rules 6 and 7 hold this
+    way round too. A source sends one `sub` per doc whatever number of its parts read it
+    (`double_sub`), and subscribes each member or referent it needs with a `sub` of its own. The
+    hub pushes a source one thing: a doc whose request stands after `not_found` or `gone`, whole
+    and marked `pushed`, when its owner makes it (rule 8).
+24. **A connection that drops, or a hub that starts again.** On the next connection, after the
+    hub's `hello`, the source resumes every doc it reads with the `version` it holds and sends
+    every request the close left open again, each with a new id and a `method` under its `req`
+    (rules 14 and 16). The hub dropped the source's requests with the connection, as a tab's.
+    A hub that kept running answers a resume at the version it holds `unchanged`. A hub that
+    started again holds nothing and has lost the source's ids, which go on where its own start at
+    1: it reads the doc from its owner first, then answers `unchanged`, the doc whole, or a
+    `gone` `tx` (rule 7). The two sides resume in any order: neither waits for the other.
+25. **A source that starts again** holds nothing of what it read, unless it kept a cache, and
+    counts its ids from 1. It subscribes what it reads without `version`. A cache is resumed as
+    a tab's is (rule 15). An action it had open is its own code's to send again, under the same
+    `req` only if it kept that `req`.
+26. **A source that hands over** (source rule 18) sends no request of its own on the connection
+    it said `offline` on (`send_on_offline`). The hub still answers the source's ids open there,
+    and that is all it sends there but `alive`. The successor reads on its own connection: as a
+    source that started (source rule 25), or resuming what the old one handed it.
+
+## Left out of `proto` 2
 
 - **Streams.** A hub that serves each tab from the offset that tab holds needs the offset after
   every item, which `append` does not carry. Until a later version adds it, a `sub` carries no
@@ -168,9 +228,9 @@ The messages of `wire.md` with these changes.
   A change marked `tentative` is an error here (`shape`).
 - **A cut of one doc per viewer.** A doc has one content for every actor: the hub holds one
   request for all its tabs. What an actor may read is decided per doc.
-- **A source that subscribes.** A source's own `sub`, `unsub` and `method` toward the hub are not
-  in this version. When they are added they travel on this same connection, under a higher
-  `proto`.
+- **A reading source's flux and presence.** A source sends no `flux`, `unflux`, `viewed` or
+  `leaving` of its own, and is not listed among a doc's `viewers`. What is left out above is left
+  out of a source's reading too: no `offset`, `append` or `tentative` either way (`shape`).
 
 ## Fixtures
 
@@ -181,13 +241,20 @@ Each file in `source-fixtures/` is one conversation as the hub sees it, in the f
   feed (*Transport*). A replayer parses it and goes on as with `msg`.
 - `{"event": "restart"}` is the hub starting again (source rule 13). It comes only while no
   connection is open. The replayer forgets everything the hub held: its docs, its open and used
-  ids, what it had to resume or send again.
+  ids, what it had to resume or send again. What the source read, and its ids, stay.
+- `{"event": "restart", "of": "source"}` is the source starting again (source rule 25), under the
+  same condition. The replayer forgets what the source read and its ids, and keeps the hub's.
+  A fixture of protocol 1 has no such step: there a source that started is seen by its
+  `ver_base` alone.
 - `expect` may list `proto`, the version spoken on the connection whose `hello` came last: the
   lower of that `hello`'s `proto` and its `welcome`'s, `null` when the hub has sent none since it
   started. `docs`, `open`, `resync` and `resend` are the hub's, as a tab's are in `wire.md`;
   `reload` is always false.
+- `expect` may list `reads`, the source's side of *A source that reads*: `actor`, the one the
+  last `hello` named, `null` when it named none, and `docs`, `open`, `resync` and `resend` as
+  above, for the docs the source read and the ids it sent.
 
-Two more sections say what happens at each end, so that a hub and a source in any language replay
+Three more sections say what happens at each end, so that a hub and a source in any language replay
 the same conversation. Both replayers ignore them.
 
 ```json
@@ -225,6 +292,13 @@ the same conversation. Both replayers ignore them.
   and across its connections, without the `welcome` that opens each (rule 12).
 - The hub's own `proto` and `build` are in no section: a hub is driven with those of the
   fixture's `hello` step.
+- `source.events` also holds what the source's own code asks of it as a reader: `sub`, `unsub`
+  and `method`, each with the fields of the message it becomes and the `id` it is sent under. One
+  without `id` is asked on a connection that speaks 1 and sends nothing (`s38`).
+- `hub` is the hub's own side, in the shape of `wire.md`, *Replaying a fixture against a hub*:
+  `sources` are the other owners, with their `kinds` and docs, and `events` what they do, by
+  step: `commit` and `restart`, each naming its `owner`, and `hub`, a new hub process. `actor`
+  is the one the hub serves this source as, `null` for a hub that knows none.
 - **The action a fixture sends is `set`.** It merges its `params` into the doc's data (RFC 7396) in
   one transaction: one `tx` whose change carries that `patch`, its `base` and `by`, the message's
   `actor`, and a `result` with no `result` field and that transaction in `versions`. No source
@@ -232,7 +306,9 @@ the same conversation. Both replayers ignore them.
 
 The hub passes a fixture when, driven by `tabs.events` and fed the server steps, it sends the
 client steps, and `tabs.sent` where given. A source passes when, driven by `source.events` and fed
-the client steps, it sends the server steps. A `close` drops what either end sent on that
+the client steps, it sends the server steps. A message of the reading conversation counts the same
+way: the source's `sub` is a server step the source sends, and the hub's answer to it a client
+step the hub sends. A `close` drops what either end sent on that
 connection and the other had not received: the `result` of the first `method` in `s13` and `s14`.
 An `alive` or `working` step is left out of both comparisons: each is sent by a clock, and a replay
 passes no time.
@@ -273,7 +349,26 @@ Fixtures a replayer accepts:
 - `s25` flux and presence for one actor, and a tab that closes: the hub sends `leaving` for the
   count the tab still held (source rules 4 and 12);
 - `s26` a source that starts again without a doc the hub holds: the resume is answered `gone`
-  (source rules 9 and 14).
+  (source rules 9 and 14);
+- `s29` a source that reads a doc again: `deriving` on each change until the new version (source
+  rule 10);
+- `s30` a source reads another owner's doc, takes a later change and releases it, its `sub` and
+  the hub's both id 1 (source rules 19, 20 and 22);
+- `s31` a tab's action and the source's own cross as `method` id 2, the source's run as the
+  actor of `hello` (source rules 20 and 21);
+- `s32` a connection that drops: both sides resume and are answered `unchanged`, and the source's
+  action is sent again under its `req` (source rule 24);
+- `s33` a source that starts again: it subscribes without `version`, as id 1 again (source rule
+  25);
+- `s34` a hub that starts again: the source's ids go on, its resume is answered with the doc and
+  its action from the owner's record (source rule 24);
+- `s35` two other owners, one of which starts again (source rule 22);
+- `s36` a doc no owner has, `not_found`, then made and pushed (source rule 23);
+- `s37` a source that hands over with a read open: answered on the old connection, subscribed
+  again by the successor (source rule 26);
+- `s38` a source of `proto` 2 that would read, with a hub of `proto` 1: it sends nothing of its
+  own, and `s39` a hub of `proto` 2 with a source of `proto` 1: its `hello` names no actor
+  (source rules 1, 19 and 21).
 
 Fixtures a replayer must refuse, each for one violation:
 
@@ -284,4 +379,12 @@ Fixtures a replayer must refuse, each for one violation:
 - `s24` a change marked `tentative` (`shape`);
 - `s27` a resume answered `nosub` with `not_found` (`wrong_answer`);
 - `s28` a `hello` to the successor while the connection that said `offline` is still open
-  (`hello_before_close`).
+  (`hello_before_close`);
+- `s40` a source's own `sub` on a connection that speaks 1, and `s41` a `hello` that names an
+  actor there (`above_proto`);
+- `s42` a `hello` without `actor` on a connection that speaks 2 (`shape`);
+- `s43` a `tx` of the source's own owner sent to it (`shape`);
+- `s44` a source's own `sub` on the connection it said `offline` on (`send_on_offline`);
+- `s45` a source that uses one of its own ids twice (`duplicate_id`);
+- `s46` an answer from the hub for an id the source never sent, while the hub's own request of
+  that id is open (`unknown_id`).

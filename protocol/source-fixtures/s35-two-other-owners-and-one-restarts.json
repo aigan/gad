@@ -1,0 +1,286 @@
+{
+  "name": "s35-two-other-owners-and-one-restarts",
+  "about": "The source reads docs of two other owners. Each tx carries its doc's own owner and version, the answers come in either order, and versions of different owners are never compared. One owner starts again: its doc comes whole under the new ver_base, and the other's goes on by patch.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s2",
+        "actor": "hub",
+        "proto": 2,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 2,
+        "build": "h2",
+        "actor": "router:r1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "job",
+        "key": "j1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "tree",
+        "key": "t1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r2",
+        "ver_base": "r2-a",
+        "ver_g": 3,
+        "changes": [
+          {
+            "kind": "tree",
+            "key": "t1",
+            "data": {
+              "branch": "main"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "ready",
+        "id": 2,
+        "version": {
+          "ver_base": "r2-a",
+          "ver_g": 3
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "tx",
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued",
+              "tries": 0
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "nx-a",
+          "ver_g": 7
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r2",
+        "ver_base": "r2-b",
+        "ver_g": 1,
+        "changes": [
+          {
+            "kind": "tree",
+            "key": "t1",
+            "data": {
+              "branch": "main"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "tx",
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 8,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "patch": {
+              "tries": 1
+            },
+            "base": 7
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "proto": 2,
+    "open": [],
+    "reads": {
+      "actor": "router:r1",
+      "open": [],
+      "resend": [],
+      "resync": [],
+      "docs": {
+        "tree/t1": {
+          "data": {
+            "branch": "main"
+          },
+          "version": {
+            "ver_base": "r2-b",
+            "ver_g": 1
+          },
+          "cached": false,
+          "owner": "router:r2"
+        },
+        "job/j1": {
+          "data": {
+            "state": "queued",
+            "tries": 1
+          },
+          "version": {
+            "ver_base": "nx-a",
+            "ver_g": 8
+          },
+          "cached": false,
+          "owner": "nexus"
+        }
+      }
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 2,
+    "build": "s2",
+    "actor": "hub",
+    "docs": [],
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "id": 1,
+          "kind": "job",
+          "key": "j1"
+        }
+      ],
+      "4": [
+        {
+          "op": "sub",
+          "id": 2,
+          "kind": "tree",
+          "key": "t1"
+        }
+      ]
+    }
+  },
+  "tabs": {
+    "actors": {},
+    "events": {}
+  },
+  "hub": {
+    "actor": "router:r1",
+    "sources": [
+      {
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 7,
+        "kinds": [
+          "job"
+        ],
+        "docs": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued",
+              "tries": 0
+            }
+          }
+        ]
+      },
+      {
+        "owner": "router:r2",
+        "ver_base": "r2-a",
+        "ver_g": 3,
+        "kinds": [
+          "tree"
+        ],
+        "docs": [
+          {
+            "kind": "tree",
+            "key": "t1",
+            "data": {
+              "branch": "main"
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "9": [
+        {
+          "op": "restart",
+          "owner": "router:r2",
+          "ver_base": "r2-b"
+        }
+      ],
+      "10": [
+        {
+          "op": "commit",
+          "owner": "nexus",
+          "changes": [
+            {
+              "kind": "job",
+              "key": "j1",
+              "patch": {
+                "tries": 1
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

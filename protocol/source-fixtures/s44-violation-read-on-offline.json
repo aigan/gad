@@ -1,0 +1,97 @@
+{
+  "name": "s44-violation-read-on-offline",
+  "about": "The source sends a sub of its own on the connection it said offline on.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s2",
+        "actor": "hub",
+        "proto": 2,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 2,
+        "build": "h2",
+        "actor": "router:r1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "offline"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "job",
+        "key": "j1"
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "send_on_offline",
+      "step": 4
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 2,
+    "build": "s2",
+    "actor": "hub",
+    "docs": [],
+    "events": {
+      "4": [
+        {
+          "op": "sub",
+          "id": 1,
+          "kind": "job",
+          "key": "j1"
+        }
+      ]
+    }
+  },
+  "tabs": {
+    "actors": {},
+    "events": {}
+  },
+  "hub": {
+    "actor": "router:r1",
+    "sources": [
+      {
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 7,
+        "kinds": [
+          "job"
+        ],
+        "docs": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued",
+              "tries": 0
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

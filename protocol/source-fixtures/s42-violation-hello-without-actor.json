@@ -1,0 +1,52 @@
+{
+  "name": "s42-violation-hello-without-actor",
+  "about": "A hub and a source of proto 2, and a hello that does not name the actor the hub serves the source as.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s2",
+        "actor": "hub",
+        "proto": 2,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 2,
+        "build": "h2"
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "shape",
+      "step": 2
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 2,
+    "build": "s2",
+    "actor": "hub",
+    "docs": []
+  },
+  "tabs": {
+    "actors": {},
+    "events": {}
+  },
+  "hub": {
+    "actor": "router:r1",
+    "sources": []
+  }
+}

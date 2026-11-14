@@ -34,6 +34,10 @@ gux owns the contract between a hub and its sources, by the owner's agreement of
 language replay the same conversations. A source replays them as a hub replays `fixtures/`: it
 receives the client steps and its answers are compared with the server steps.
 
+From `proto` 2 a source also reads: it subscribes to another owner's doc, and acts on it, through
+the hub and on the same connection (`source.md`, *A source that reads*). A peer of `proto` 1 is
+sent none of it.
+
 The consumer decides how a hub and a source are connected, who may connect, and which source
 serves a doc (`source.md`, *Scope*). Keep what you add for that, and any fixtures of your own, in
 a directory beside this copy, never inside it, so replacing the copy removes nothing of yours.

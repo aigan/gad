@@ -1,0 +1,178 @@
+{
+  "name": "s36-read-not-found-then-made",
+  "about": "The source subscribes a doc the nexus does not have: nosub with not_found, and the request stands. The nexus makes the doc and the hub pushes it whole, marked pushed; the source then releases it.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s2",
+        "actor": "hub",
+        "proto": 2,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 2,
+        "build": "h2",
+        "actor": "router:r1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "job",
+        "key": "j9"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "nosub",
+        "id": 1,
+        "error": {
+          "class": "not_found",
+          "why": "no such job"
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "tx",
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 8,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j9",
+            "data": {
+              "state": "queued",
+              "tries": 0
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
+            "pushed": true
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "unsub",
+        "id": 2,
+        "kind": "job",
+        "key": "j9"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "ready",
+        "id": 2
+      }
+    }
+  ],
+  "expect": {
+    "proto": 2,
+    "open": [],
+    "reads": {
+      "actor": "router:r1",
+      "open": [],
+      "resend": [],
+      "resync": [],
+      "docs": {
+        "job/j9": {
+          "data": {
+            "state": "queued",
+            "tries": 0
+          },
+          "version": {
+            "ver_base": "nx-a",
+            "ver_g": 8
+          },
+          "cached": false,
+          "owner": "nexus",
+          "error": null
+        }
+      }
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 2,
+    "build": "s2",
+    "actor": "hub",
+    "docs": [],
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "id": 1,
+          "kind": "job",
+          "key": "j9"
+        }
+      ],
+      "6": [
+        {
+          "op": "unsub",
+          "id": 2,
+          "kind": "job",
+          "key": "j9"
+        }
+      ]
+    }
+  },
+  "tabs": {
+    "actors": {},
+    "events": {}
+  },
+  "hub": {
+    "actor": "router:r1",
+    "sources": [
+      {
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 7,
+        "kinds": [
+          "job"
+        ],
+        "docs": []
+      }
+    ],
+    "events": {
+      "5": [
+        {
+          "op": "commit",
+          "owner": "nexus",
+          "changes": [
+            {
+              "kind": "job",
+              "key": "j9",
+              "data": {
+                "state": "queued",
+                "tries": 0
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

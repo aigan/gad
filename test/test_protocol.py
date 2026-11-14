@@ -265,6 +265,78 @@ class SourceHop(unittest.TestCase):
         self.assertEqual(replay.compare({'violation': {'code': 'fixture', 'step': 4}}, early), [])
 
 
+class SourceReads(unittest.TestCase):
+    """source.md, A source that reads: from proto 2 a source sends sub, unsub and method of its own."""
+
+    JOB = {'kind': 'job', 'key': 'j1'}
+    READ = {'type': 'sub', 'id': 1, **JOB}
+    ACT = {'type': 'method', 'id': 2, 'req': 'r1.1', 'name': 'set', **JOB, 'params': {}, 'version': None}
+    SENT = {'type': 'tx', 'owner': 'nexus', 'ver_base': 'nx-a', 'ver_g': 7, 'changes': [{**JOB, 'data': {}}]}
+
+    def code_of(self, sender, msg, hop):
+        try:
+            replay.check_message(sender, msg, hop)
+        except replay.Violation as e:
+            return e.code
+        return None
+
+    def s30(self):
+        f = next(f for f in replay.load_source_fixtures() if f['name'].startswith('s30-'))
+        again = [{'event': 'connect'}, *f['steps'][1:3], {'from': 'server', 'msg': self.READ}]
+        return f['steps'], again
+
+    def test_a_tabs_messages_and_a_hubs_answers_on_the_source_hop_alone(self):
+        nosub = {'type': 'nosub', 'id': 1, 'error': {'class': 'not_found', 'why': ''}}
+        both = [('server', m) for m in (self.READ, {'type': 'unsub', 'id': 1, **self.JOB}, self.ACT)]
+        both += [('client', m) for m in (self.SENT, {'type': 'ready', 'id': 1}, {'type': 'ack', 'id': 2},
+                                         {'type': 'working', 'id': 2}, {'type': 'result', 'id': 2, 'versions': []}, nosub)]
+        for sender, msg in both:
+            with self.subTest(msg['type']):
+                self.assertIsNone(self.code_of(sender, msg, 'source'))
+                self.assertEqual(self.code_of(sender, msg, 'page'), 'shape')
+
+    def test_none_of_what_the_hop_leaves_out(self):
+        at = {'ver_base': 'nx-a', 'ver_g': 7}
+        refused = [
+            ('server', {**self.READ, 'version': at, 'offset': {'stream': 's', 'end': 1}}),
+            ('server', {**self.ACT, 'actor': 'router:r1'}),
+            ('server', {'type': 'flux', 'id': 3, **self.JOB, 'field': 'state', 'value': 1}),
+            ('server', {'type': 'viewed', **self.JOB}),
+            ('client', {'type': 'nosub', 'id': 1, 'error': {'class': 'not_found', 'why': ''}, 'version': at}),
+            ('client', {**self.SENT, 'changes': [{**self.JOB, 'data': {}, 'tentative': True}]}),
+            ('client', {**self.SENT, 'changes': [{**self.JOB, 'append': {'stream': 's', 'at': 0, 'end': 1, 'items': [1]}}]}),
+            ('client', {'type': 'hello', 'proto': 2, 'build': 'h2', 'actor': ''}),
+        ]
+        for sender, msg in refused:
+            with self.subTest(msg=msg):
+                self.assertEqual(self.code_of(sender, msg, 'source'), 'shape')
+
+    def test_a_source_that_starts_again_forgets_what_it_read(self):
+        steps, again = self.s30()
+        got = replay.replay({'hop': 'source', 'steps': steps + [{'event': 'close'}, {'event': 'restart', 'of': 'source'}] + again})
+        self.assertIsNone(got['violation'])
+        self.assertEqual(got['reads']['docs'], {})
+        self.assertEqual(got['reads']['open'], [1])
+        self.assertTrue(got['docs']['board/b1']['cached'])
+
+    def test_a_hub_that_starts_again_leaves_the_source_its_ids_and_docs(self):
+        steps, again = self.s30()
+        got = replay.replay({'hop': 'source', 'steps': steps + [{'event': 'close'}, {'event': 'restart'}] + again})
+        self.assertEqual(replay.compare({'violation': {'code': 'duplicate_id', 'step': len(steps) + 5}}, got), [])
+        held = replay.replay({'hop': 'source', 'steps': steps + [{'event': 'close'}, {'event': 'restart'}]})
+        self.assertEqual(held['docs'], {})
+        self.assertEqual(held['reads']['docs']['job/j1']['data']['state'], 'running')
+
+    def test_a_restart_is_the_hubs_or_the_sources(self):
+        got = replay.replay({'hop': 'source', 'steps': [{'event': 'restart', 'of': 'tab'}]})
+        self.assertEqual(replay.compare({'violation': {'code': 'fixture', 'step': 0}}, got), [])
+
+    def test_nothing_of_its_own_before_the_hubs_hello(self):
+        steps, _ = self.s30()
+        got = replay.replay({'hop': 'source', 'steps': [{'event': 'connect'}, steps[1], {'from': 'server', 'msg': self.READ}]})
+        self.assertEqual(replay.compare({'violation': {'code': 'above_proto', 'step': 2}}, got), [])
+
+
 class MergePatch(unittest.TestCase):
     def test_rfc7396(self):
         keep = {'deep': [1]}

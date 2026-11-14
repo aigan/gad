@@ -1,0 +1,130 @@
+{
+  "name": "s45-violation-source-reuses-its-id",
+  "about": "The hub's sub and the source's sub share id 1, which is no error. The source then sends an unsub as id 1, an id of its own it used before.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s2",
+        "actor": "hub",
+        "proto": 2,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 2,
+        "build": "h2",
+        "actor": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "job",
+        "key": "j1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "unsub",
+        "id": 1,
+        "kind": "job",
+        "key": "j1"
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "duplicate_id",
+      "step": 5
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 2,
+    "build": "s2",
+    "actor": "hub",
+    "docs": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+          "name": "Main",
+          "cols": 3
+        }
+      }
+    ],
+    "events": {
+      "4": [
+        {
+          "op": "sub",
+          "id": 1,
+          "kind": "job",
+          "key": "j1"
+        }
+      ]
+    }
+  },
+  "tabs": {
+    "actors": {
+      "1": "user:ann"
+    },
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "id": 1,
+          "kind": "board",
+          "key": "b1",
+          "tab": 1
+        }
+      ]
+    }
+  },
+  "hub": {
+    "actor": "router:r1",
+    "sources": [
+      {
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 7,
+        "kinds": [
+          "job"
+        ],
+        "docs": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued",
+              "tries": 0
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

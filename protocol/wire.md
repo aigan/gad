@@ -23,7 +23,8 @@ own.
 - **`source.md` settles what that hop needs.** It says how many upstream subscriptions a doc takes
   whatever the number of tabs, how a hub resumes after a source or the hub itself starts again,
   what a hub answers for a doc whose source has not made it yet, how a source and a hub of
-  different versions talk, and the upstream transport, one JSON object per line.
+  different versions talk, how a source reads another owner's doc on its one connection, and the
+  upstream transport, one JSON object per line.
 - **The two contracts stay apart.** No fixture in `fixtures/` is a conversation of the source hop,
   and `source.md` changes a rule below only where `source.md` says so. *Transport* below is the
   framing of the page's WebSocket and says nothing about that hop.

@@ -182,7 +182,9 @@ describe('source hop fixtures', () => {
     for (const f of source_fixtures) assert.equal(f.hop, 'source', `${f.file} is not of the source hop`);
     const names = source_fixtures.map((f) => f.name).join(' ');
     for (const part of ['double-sub', 'hello-not-first', 'hub-restart', 'source-restart', 'lines', 'alive', 'two-actors',
-      'request-record', 'not-derived', 'newer-source', 'older-source']) assert.match(names, new RegExp(part));
+      'request-record', 'not-derived', 'newer-source', 'older-source', 'source-reads', 'source-acts', 'reads-across-a-dropped-link',
+      'reads-after-source-restart', 'reads-after-hub-restart', 'two-other-owners', 'reading-source-older-hub',
+      'names-no-actor', 'read-on-proto-1', 'hello-actor-on-proto-1', 'source-reuses-its-id']) assert.match(names, new RegExp(part));
   });
 
   for (const f of source_fixtures) {
@@ -272,5 +274,67 @@ describe('the messages and fields of the source hop', () => {
     assert.equal(code_of(() => check_message('server', { type: 'welcome', ver_base: 'hub-1', build: 'b1', actor: 'user:ann' }, 'source')), 'shape');
     assert.equal(code_of(() => check_message('client', method(1), 'source')), 'shape');
     assert.equal(code_of(() => check_message('client', method(1))), null);
+  });
+});
+
+// source.md, A source that reads: from proto 2 a source sends sub, unsub and method of its own, and the hub answers them.
+describe('a source that reads', () => {
+  const JOB = { kind: 'job', key: 'j1' };
+  const read = { type: 'sub', id: 1, ...JOB };
+  const act = { type: 'method', id: 2, req: 'r1.1', name: 'set', ...JOB, params: {}, version: null };
+  const sent = { type: 'tx', owner: 'nexus', ver_base: 'nx-a', ver_g: 7, changes: [{ ...JOB, data: {} }] };
+  const s30 = source_fixtures.find((f) => f.name.startsWith('s30-'));
+  const again = [{ event: 'connect' }, ...s30.steps.slice(1, 3), { from: 'server', msg: read }];
+
+  it('sends a tab\'s messages and is answered a hub\'s, on the source hop alone', () => {
+    for (const msg of [read, { type: 'unsub', id: 1, ...JOB }, act]) {
+      assert.equal(code_of(() => check_message('server', msg, 'source')), null, msg.type);
+      assert.equal(code_of(() => check_message('server', msg)), 'shape', `${msg.type} on the page hop`);
+    }
+    for (const msg of [sent, { type: 'ready', id: 1 }, { type: 'ack', id: 2 }, { type: 'working', id: 2 }, { type: 'result', id: 2, versions: [] },
+      { type: 'nosub', id: 1, error: { class: 'not_found', why: '' } }]) {
+      assert.equal(code_of(() => check_message('client', msg, 'source')), null, msg.type);
+      assert.equal(code_of(() => check_message('client', msg)), 'shape', `${msg.type} on the page hop`);
+    }
+  });
+
+  it('carries none of what the hop leaves out, nor what only a hub\'s own messages have', () => {
+    const refused = [
+      ['server', { ...read, version: { ver_base: 'nx-a', ver_g: 7 }, offset: { stream: 's', end: 1 } }],
+      ['server', { ...act, actor: 'router:r1' }],
+      ['server', { type: 'flux', id: 3, ...JOB, field: 'state', value: 1 }],
+      ['server', { type: 'viewed', ...JOB }],
+      ['client', { type: 'nosub', id: 1, error: { class: 'not_found', why: '' }, version: { ver_base: 'nx-a', ver_g: 7 } }],
+      ['client', { ...sent, changes: [{ ...JOB, data: {}, tentative: true }] }],
+      ['client', { ...sent, changes: [{ ...JOB, append: { stream: 's', at: 0, end: 1, items: [1] } }] }],
+      ['client', { type: 'hello', proto: 2, build: 'h2', actor: '' }],
+    ];
+    for (const [from, msg] of refused) assert.equal(code_of(() => check_message(from, msg, 'source')), 'shape', JSON.stringify(msg));
+  });
+
+  it('forgets what it read when it starts again, and the hub keeps what it holds', () => {
+    const got = replay({ hop: 'source', steps: [...s30.steps, { event: 'close' }, { event: 'restart', of: 'source' }, ...again] });
+    assert.equal(got.violation, null);
+    assert.deepEqual(got.reads.docs, {});
+    assert.deepEqual(got.reads.open, [1]);
+    assert.equal(got.docs['board/b1'].cached, true);
+  });
+
+  it('keeps its ids and its docs when the hub starts again', () => {
+    const got = replay({ hop: 'source', steps: [...s30.steps, { event: 'close' }, { event: 'restart' }, ...again] });
+    assert.deepEqual(compare({ violation: { code: 'duplicate_id', step: s30.steps.length + 5 } }, got), []);
+    const held = replay({ hop: 'source', steps: [...s30.steps, { event: 'close' }, { event: 'restart' }] });
+    assert.deepEqual(held.docs, {});
+    assert.equal(held.reads.docs['job/j1'].data.state, 'running');
+  });
+
+  it('restarts as the hub or as the source, and as nothing else', () => {
+    const got = replay({ hop: 'source', steps: [{ event: 'restart', of: 'tab' }] });
+    assert.deepEqual(compare({ violation: { code: 'fixture', step: 0 } }, got), []);
+  });
+
+  it('sends nothing of its own before the hub\'s hello', () => {
+    const got = replay({ hop: 'source', steps: [{ event: 'connect' }, s30.steps[1], { from: 'server', msg: read }] });
+    assert.deepEqual(compare({ violation: { code: 'above_proto', step: 2 } }, got), []);
   });
 });

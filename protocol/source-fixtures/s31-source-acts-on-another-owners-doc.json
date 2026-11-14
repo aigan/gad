@@ -1,0 +1,379 @@
+{
+  "name": "s31-source-acts-on-another-owners-doc",
+  "about": "A tab's action on the source's doc and the source's own action on the nexus's doc cross on one connection, both as method id 2. Each is acked and answered by the other side; the source's runs at the nexus as the actor the hub's hello named, and its tx reaches the source before its result.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s2",
+        "actor": "hub",
+        "proto": 2,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 2,
+        "build": "h2",
+        "actor": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "job",
+        "key": "j1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "tx",
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued",
+              "tries": 0
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "nx-a",
+          "ver_g": 7
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "method",
+        "id": 2,
+        "req": "t1.1",
+        "name": "set",
+        "kind": "board",
+        "key": "b1",
+        "params": {
+          "cols": 5
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "method",
+        "id": 2,
+        "req": "r1.1",
+        "name": "set",
+        "kind": "job",
+        "key": "j1",
+        "params": {
+          "state": "claimed"
+        },
+        "version": {
+          "ver_base": "nx-a",
+          "ver_g": 7
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ack",
+        "id": 2
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "ack",
+        "id": 2
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "patch": {
+              "cols": 5
+            },
+            "base": 4,
+            "by": "user:ann"
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "result",
+        "id": 2,
+        "versions": [
+          {
+            "owner": "router:r1",
+            "ver_base": "r1-a",
+            "ver_g": 5
+          }
+        ]
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "tx",
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 8,
+        "changes": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "patch": {
+              "state": "claimed"
+            },
+            "base": 7,
+            "by": "router:r1"
+          }
+        ]
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "result",
+        "id": 2,
+        "versions": [
+          {
+            "owner": "nexus",
+            "ver_base": "nx-a",
+            "ver_g": 8
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "proto": 2,
+    "open": [],
+    "resend": [],
+    "resync": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Main",
+          "cols": 5
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 5
+        },
+        "cached": false,
+        "owner": "router:r1",
+        "by": "user:ann"
+      }
+    },
+    "reads": {
+      "actor": "router:r1",
+      "open": [],
+      "resend": [],
+      "resync": [],
+      "docs": {
+        "job/j1": {
+          "data": {
+            "state": "claimed",
+            "tries": 0
+          },
+          "version": {
+            "ver_base": "nx-a",
+            "ver_g": 8
+          },
+          "cached": false,
+          "owner": "nexus",
+          "by": "router:r1"
+        }
+      }
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 2,
+    "build": "s2",
+    "actor": "hub",
+    "docs": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+          "name": "Main",
+          "cols": 3
+        }
+      }
+    ],
+    "events": {
+      "4": [
+        {
+          "op": "sub",
+          "id": 1,
+          "kind": "job",
+          "key": "j1"
+        }
+      ],
+      "10": [
+        {
+          "op": "method",
+          "id": 2,
+          "req": "r1.1",
+          "name": "set",
+          "kind": "job",
+          "key": "j1",
+          "params": {
+            "state": "claimed"
+          },
+          "version": {
+            "ver_base": "nx-a",
+            "ver_g": 7
+          }
+        }
+      ]
+    }
+  },
+  "tabs": {
+    "actors": {
+      "1": "user:ann"
+    },
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "id": 1,
+          "kind": "board",
+          "key": "b1",
+          "tab": 1
+        }
+      ],
+      "9": [
+        {
+          "op": "method",
+          "id": 2,
+          "req": "t1.1",
+          "name": "set",
+          "kind": "board",
+          "key": "b1",
+          "params": {
+            "cols": 5
+          },
+          "version": {
+            "ver_base": "r1-a",
+            "ver_g": 4
+          },
+          "tab": 1
+        }
+      ]
+    }
+  },
+  "hub": {
+    "actor": "router:r1",
+    "sources": [
+      {
+        "owner": "nexus",
+        "ver_base": "nx-a",
+        "ver_g": 7,
+        "kinds": [
+          "job"
+        ],
+        "docs": [
+          {
+            "kind": "job",
+            "key": "j1",
+            "data": {
+              "state": "queued",
+              "tries": 0
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
