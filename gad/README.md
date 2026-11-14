@@ -43,8 +43,40 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) link
 - A request-fed kind retries a `transient` read on its own: `request(kind, load, {wait})` takes
   the same kind of `wait`, asked with `what: 'read'`, and `wake()` from `/gad/request.mjs` makes
   every waiting read now. Its `on_wake` holds every read; call both wakes on the same events.
-- Never use `retry_ms` to switch retries off. `silence_ms` and `ack_min_ms` are the protocol's
-  deadlines for an open connection, not retries; no policy changes them.
+- Never use `retry_ms` to switch retries off. `welcome_ms`, `silence_ms` and `ack_min_ms` are
+  the protocol's deadlines for an open connection, not retries; no policy changes them.
+
+### A hub that restarts in place
+
+A hub that replaces its own process says `offline`, drains, and only then starts again
+(`protocol/wire.md` rule 13). For a moment no hub answers. The link opens one connection at
+once when it hears `offline`, without asking `wait`. If the next hub is already up, that is
+the whole handover. If it is not, that connection is refused, or welcomed and told `offline`
+again, or left unanswered, and from there `wait` decides, asked with `attempt` 2 and up and
+`error.why` `'offline'` until a connection works again.
+
+A deadline and a retry are different things. `welcome_ms` (10 s) closes a connection the hub
+never welcomed, as `silence_ms` closes one that went quiet with requests open. Each only finds
+a dead connection. Neither opens the next one: that still waits for `wait`, or for `wake()`.
+
+So with `wait: on_wake` a page whose first connection after the `offline` fails stays down
+until the host calls `wake()`, and a hub restart fires neither `online` nor
+`visibilitychange`: the network did not change and the tab stayed visible. Give such a host
+one of these:
+
+- Wake on what the person does: `pointerdown`, `keydown` and `focus`, beside the two events
+  above. The page recovers when it is next used, and shows `unavailable` or `updating` until
+  then.
+- Allow a bounded handshake after an announced stop, and hold everything else:
+
+  ```js
+  const announced = (q) => q.what === 'reconnect' && q.error?.why === 'offline' && q.attempt <= 4;
+  const wait = (q) => (announced(q) ? 500 * (q.attempt - 1) : on_wake(q));
+  ```
+
+  Attempts 2 to 4 are the tries after a failed handover, 0.5 s, 1 s and 1.5 s apart. After
+  those, and after a connection lost with no `offline`, the link waits for `wake()`. It is a few timed tries for a hub that said it was stopping, not a
+  loop that looks again for ever; whether your host's rules allow it is yours to decide.
 
 ## Changing it
 

@@ -1,0 +1,252 @@
+{
+  "name": "87-offline-before-successor",
+  "about": "One hub that cannot run beside its successor: it says offline and closes the idle connection with an action still in transit, the tab's new connection is refused because no hub welcomes yet, and the next one reaches the successor, where the tab resumes its doc and sends the action again under the same req. It runs once and nothing is reported lost.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "method",
+        "id": 2,
+        "req": "t1.1",
+        "name": "set",
+        "kind": "board",
+        "key": "b1",
+        "params": {
+          "cols": 5
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      },
+      "conn": 1
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "offline"
+      },
+      "conn": 1
+    },
+    {
+      "event": "close",
+      "conn": 1
+    },
+    {
+      "event": "connect"
+    },
+    {
+      "event": "close",
+      "conn": 2
+    },
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-2",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 3,
+        "kind": "board",
+        "key": "b1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "method",
+        "id": 4,
+        "req": "t1.1",
+        "name": "set",
+        "kind": "board",
+        "key": "b1",
+        "params": {
+          "cols": 5
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ack",
+        "id": 4
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 3,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 5
+            },
+            "by": "user:ann"
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "result",
+        "id": 4,
+        "versions": [
+          {
+            "owner": "router:r1",
+            "ver_base": "r1-a",
+            "ver_g": 5
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resend": [
+      2
+    ],
+    "resync": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Main",
+          "cols": 5
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 5
+        },
+        "cached": false
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "board"
+        ],
+        "docs": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "5": [
+        {
+          "op": "stop"
+        }
+      ],
+      "10": [
+        {
+          "op": "hub",
+          "ver_base": "hub-2"
+        }
+      ]
+    }
+  }
+}

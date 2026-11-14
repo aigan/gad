@@ -130,6 +130,24 @@ describe('links on the in-memory hub', () => {
     assert.equal(t.link.resent.length, 1, 'sent again, never reported uncertain');
   });
 
+  it('one hub that drains before its successor starts: a bounded number of attempts, and the action in transit runs once', async () => {
+    let runs = 0;
+    const w = world_of({ actions: { board: { set(params, tx) { runs++; tx.set(this, params); return 'set'; } } } });
+    const { transport } = in_memory(w.hub);
+    let attempts = 0;
+    const t = tab((io) => { attempts++; return transport(io); });
+    await until(() => live(t.b), 'subscribed');
+    const set = t.link.method(t.b, 'set', { n: 5 }, { version: null }); // on the wire, not yet at the hub
+    assert.deepEqual(await w.hub().stop({ timeout: 2000 }), { forced: [] });
+    await new Promise((r) => setTimeout(r, 60)); // no hub answers: every connect is refused
+    assert.ok(attempts > 2 && attempts < 12, `${attempts} attempts in 60 ms, backing off from 1 ms`);
+    assert.deepEqual([t.b.cached, t.store.net.link], [true, 'down']);
+    w.swap('H2');
+    assert.deepEqual(await set, { result: 'set', versions: [{ owner: 'r1', ver_base: 'A', ver_g: 2 }] });
+    await until(n_is(t.b, 5), 'its effect');
+    assert.deepEqual([runs, t.link.resent.length, t.store.net.link], [1, 1, 'up']);
+  });
+
   it('replaces a cache from an old ver_base with fresh data, never confirming it unchanged', async () => {
     const w = world_of({ docs: [{ kind: 'board', key: 'b', data: { name: 'Main' } }] });
     const t = tab(in_memory(w.hub).transport, { cache: [{ kind: 'board', key: 'b', owner: 'r1', version: { ver_base: 'old', ver_g: 90 }, data: { name: 'Old' } }] });

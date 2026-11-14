@@ -25,6 +25,8 @@ export const RETRY_MS = 500;
 export const RETRY_MAX_MS = 30_000;
 /** A connection with open requests that delivers no message this long is dead; a hub's `working` is one (wire rule 18). */
 export const SILENCE_MS = 60_000;
+/** A connection not welcomed this long after it was opened is closed and tried again (ms; wire rule 13). */
+export const WELCOME_MS = 10_000;
 /** How long a pushed doc no reader asked for is kept before it is released (ms). */
 export const PUSH_GRACE_MS = 1000;
 /** The least time a method may wait for its `ack` before the connection counts as dead (ms; wire rule 9). */
@@ -48,11 +50,15 @@ export function backoff({ retry_ms = RETRY_MS, retry_max_ms = RETRY_MAX_MS } = {
  * reconnect and every refused request until the host calls `link.wake()`. One
  * request goes at once: the one a stopping hub refused unrun (wire rule 13).
  * The link has opened the next connection by then, and the request waits for
- * that connection's `welcome`.
+ * that connection's `welcome`. The first connection after an `offline` is the
+ * link's own and asks no policy; a later one, after that one was refused or
+ * said `offline` itself, is held like any reconnect.
  */
 export const on_wake = ({ what, error }) => (what === 'request' && error?.why === 'offline' ? 0 : null);
 
 const EMPTY = Object.freeze({});
+// What `wait` is told of a reconnect that follows a hub's `offline` (rule 13).
+const OFFLINE = Object.freeze({ class: 'transient', why: 'offline' });
 const FIELDS = ['flux', 'viewers', 'lock', 'not_live'];
 const id_of = (doc) => `${doc.kind}/${doc.key}`;
 const same = (a, b) => !!a && !!b && a.ver_base === b.ver_base && a.ver_g === b.ver_g;
@@ -94,14 +100,20 @@ export function websocket_transport(url, { WebSocket: WS = globalThis.WebSocket 
  * `error` the refusal). A number is how many ms the link waits before it
  * tries; `null` makes it wait for `wake()`. The default is `backoff` over
  * `retry_ms` and `retry_max_ms`; `on_wake` leaves every attempt to the host.
- * `silence_ms` and `ack_min_ms` are the protocol's deadlines for a connection
- * that is open, and no `wait` changes them.
+ * On a hub's `offline` the link opens the next connection at once, as attempt
+ * 1, without asking. When that connection is refused, or is welcomed and says
+ * `offline` before anything else, the next is asked of `wait` as attempt 2,
+ * with `error` `{class: 'transient', why: 'offline'}`, and so on until a
+ * connection delivers something after its `welcome`.
+ * `welcome_ms`, `silence_ms` and `ack_min_ms` are the protocol's deadlines
+ * for a connection that is open: each closes a dead one, none opens the next,
+ * and no `wait` changes them.
  */
 export class Link {
   constructor({ store, transport, build = null, on_reload = () => {}, on_doc = () => {}, tab = globalThis.crypto.randomUUID(),
     retry_ms = RETRY_MS, retry_max_ms = RETRY_MAX_MS, silence_ms = SILENCE_MS, push_grace_ms = PUSH_GRACE_MS, ack_min_ms = ACK_MIN_MS,
-    wait = backoff({ retry_ms, retry_max_ms }) } = {}) {
-    Object.assign(this, { store, transport, build, on_reload, on_doc, tab, retry_ms, retry_max_ms, silence_ms, push_grace_ms, ack_min_ms, wait });
+    welcome_ms = WELCOME_MS, wait = backoff({ retry_ms, retry_max_ms }) } = {}) {
+    Object.assign(this, { store, transport, build, on_reload, on_doc, tab, retry_ms, retry_max_ms, silence_ms, push_grace_ms, ack_min_ms, welcome_ms, wait });
     store.source = this;
     this.ids = 0;
     this.reqs = 0; // actions named so far: each `req` is `<tab>.<n>`
@@ -121,6 +133,7 @@ export class Link {
     this.failures = 0;
     this.timer = null; // the reconnect that waits its time
     this.held = false; // a reconnect waits for `wake`
+    this.handover = false; // a hub said `offline`, and no connection since has delivered anything after its welcome
     this.waiting = new Map(); // refused request entry → its timer, null while it waits for `wake`
     this.stopped = false;
   }
@@ -141,6 +154,7 @@ export class Link {
     clearTimeout(this.timer);
     this.timer = null;
     this.held = false;
+    this.handover = false;
     for (const [entry, timer] of this.waiting) { clearTimeout(timer); this.backlog.push(entry); }
     this.waiting.clear();
     for (const conn of [...this.conns]) { conn.t?.close(1000, 'stopped'); this.#closed(conn); }
@@ -149,12 +163,12 @@ export class Link {
   /**
    * The host's event: every attempt that waits is made now, whether `wait`
    * held it or gave it a time. A reconnect opens one connection, and none
-   * while one is open or opening; each refused request is sent once, in the
+   * while one is open or opening and has not said `offline`; each refused request is sent once, in the
    * order they were refused. A stopped link does nothing.
    */
   wake() {
     if (this.stopped) return;
-    if (!this.current && (this.timer !== null || this.held)) this.#connect();
+    if (!this.#usable() && (this.timer !== null || this.held)) this.#connect();
     for (const [entry, timer] of [...this.waiting]) {
       clearTimeout(timer);
       this.waiting.delete(entry);
@@ -289,10 +303,17 @@ export class Link {
     clearTimeout(this.timer);
     this.timer = null;
     this.held = false;
-    const conn = { welcomed: false, offline: false, closed: false, jobs: new Set(), subs: new Set(), asked: new Set(), watch: null, ack: null, t: null };
+    const conn = { welcomed: false, offline: false, closed: false, handover: this.handover, jobs: new Set(), subs: new Set(), asked: new Set(), watch: null, ack: null, hello: null, t: null };
     this.conns.push(conn);
     this.current = conn;
     if (!this.conns.some((c) => c.welcomed && !c.closed)) this.#net('connecting');
+    // A connection has no jobs before its welcome, so `#watch` never times it: a hub that accepts
+    // and says nothing would hold the link for good. This closes it; `#closed` asks `wait` for the next.
+    conn.hello = setTimeout(() => {
+      if (conn.closed || conn.welcomed) return;
+      try { conn.t?.close(4000, 'no welcome'); } catch { /* already gone */ }
+      this.#closed(conn);
+    }, this.welcome_ms);
     try {
       conn.t = this.transport({ on_message: (msg) => this.#receive(conn, msg), on_close: (e) => this.#closed(conn, e) });
     } catch {
@@ -300,12 +321,18 @@ export class Link {
     }
   }
 
-  #reconnect() {
+  // Asks the host when to open the next connection. `error` says why, when a hub said so.
+  #reconnect(error) {
     if (this.stopped || this.timer !== null || this.held) return;
     this.failures++;
-    const ms = this.wait({ what: 'reconnect', attempt: this.failures });
+    const ms = this.wait({ what: 'reconnect', attempt: this.failures, error });
     if (typeof ms !== 'number') { this.held = true; return; }
-    this.timer = setTimeout(() => { this.timer = null; if (!this.stopped && !this.current) this.#connect(); }, ms);
+    this.timer = setTimeout(() => { this.timer = null; if (!this.stopped && !this.#usable()) this.#connect(); }, ms);
+  }
+
+  // Whether new work has a connection to go to or wait for: one open or opening that has not said `offline`.
+  #usable() {
+    return !!this.current && !this.current.offline;
   }
 
   #net(state) {
@@ -318,8 +345,22 @@ export class Link {
     if (msg.type === 'welcome') return this.#welcome(conn, msg);
     if (msg.type === 'offline') {
       conn.offline = true;
-      if (conn === this.current) this.#connect();
+      if (conn !== this.current) return;
+      // Rule 13. The first connection after an `offline` opens at once: it is attempt 1, and the
+      // host is not asked. A connection opened for a handover that says `offline` itself, having
+      // delivered nothing else, is that attempt failed: a hub that stops before its successor
+      // starts, still accepting. The next is the host's to time, or a tab would connect in a loop.
+      if (conn.handover) return this.#reconnect(OFFLINE);
+      this.handover = true;
+      this.failures = 1;
+      this.#connect();
       return;
+    }
+    // Anything else after the welcome proves the connection works: the handover is over.
+    if (conn.handover && conn.welcomed && !conn.offline) {
+      conn.handover = false;
+      this.handover = false;
+      this.failures = 0;
     }
     if (msg.type === 'tx') return this.#tx(conn, msg);
     if (msg.type === 'ack') return this.#acked(conn, msg.id);
@@ -337,7 +378,10 @@ export class Link {
 
   #welcome(conn, msg) {
     conn.welcomed = true;
-    this.failures = 0;
+    clearTimeout(conn.hello);
+    conn.hello = null;
+    // A welcome ends a run of failures, except during a handover: a stopping hub welcomes too.
+    if (!conn.handover) this.failures = 0;
     this.actor = msg.actor ?? null;
     if (this.store.agent === null && this.actor !== null) this.store.agent = this.actor;
     if (this.build !== null && msg.build !== this.build && !this.reload) {
@@ -396,6 +440,7 @@ export class Link {
     conn.closed = true;
     clearTimeout(conn.watch);
     clearTimeout(conn.ack);
+    clearTimeout(conn.hello);
     this.conns.splice(this.conns.indexOf(conn), 1);
     if (conn === this.current) this.current = null;
     const resend = [];
@@ -427,7 +472,8 @@ export class Link {
     for (const entry of rest) this.#dispatch(entry);
     if (!this.stopped && !this.current) {
       if (!this.conns.some((c) => c.welcomed)) this.#net('down');
-      this.#reconnect();
+      // During a handover the host is told why no hub answers: one said it was stopping.
+      this.#reconnect(this.handover ? OFFLINE : undefined);
     }
   }
 
