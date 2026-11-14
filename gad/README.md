@@ -19,6 +19,30 @@ library, and a consumer uses it by copying it. It comes from the gux repository,
 4. To update, replace both directories whole from a newer gux commit, so a removed file does not
    stay behind, and record the new commit.
 
+## When the link tries again
+
+`Link` schedules two attempts: a reconnect when no connection is left, and a request the hub
+refused `transient` sent again. By default it backs off on timers. A host that allows no timer
+to look again supplies the policy and tries on its own events, with no edit to the copy:
+
+```js
+import { Link, on_wake, websocket_transport } from '/gad/link.mjs';
+
+const link = new Link({ store, transport: websocket_transport(url), wait: on_wake }).start();
+addEventListener('online', () => link.wake());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) link.wake(); });
+```
+
+- `wait({what, attempt, error})` returns the ms to wait, or `null` to wait for `link.wake()`.
+  `what` is `reconnect` or `request`, `attempt` counts from 1, `error` is the refusal. Write
+  your own to mix the two, such as one early reconnect and then only events.
+- `link.wake()` makes every waiting attempt now. Call it as often as events come: it opens at
+  most one connection and sends each refused request once.
+- `on_wake` holds everything but a request a stopping hub refused during a drain, which is sent
+  on the next connection's `welcome`.
+- Never use `retry_ms` to switch retries off. `silence_ms` and `ack_min_ms` are the protocol's
+  deadlines for an open connection, not retries; no policy changes them.
+
 ## Changing it
 
 Never edit the copy; the next replacement loses the change.

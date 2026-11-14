@@ -10,7 +10,7 @@ import { compare, load_fixtures } from '../protocol/replay.mjs';
 import { Doc, Store } from '../gad/doc.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { world } from '../gad/engine.mjs';
-import { Link } from '../gad/link.mjs';
+import { Link, backoff, on_wake } from '../gad/link.mjs';
 import { scripted, until } from './support/link.mjs';
 
 const canon = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x)
@@ -760,5 +760,121 @@ describe('action jobs settle on the answer\'s versions', () => {
     conns[1].deliver({ type: 'result', id: sent[1].id, versions: [{ owner: 'r1', ver_base: 'A', ver_g: 5 }] });
     await done;
     assert.deepEqual([jobs(b), b.data.n], [0, 9]);
+  });
+});
+
+describe('a host decides when the link tries again', () => {
+  const pause = () => new Promise((r) => setTimeout(r, 15));
+  const busy = { class: 'transient', why: 'busy' };
+
+  it('opens no connection after a close until the host wakes it, then resumes and recovers', async () => {
+    const { link, store, conns, board, welcome, tx } = setup({ wait: on_wake });
+    const b = board('b');
+    link.sub(b);
+    tx(4, [{ kind: 'board', key: 'b', data: { n: 1 } }]);
+    conns[0].deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 4 } });
+    conns[0].close();
+    await pause();
+    assert.deepEqual([conns.length, store.net.link, b.cached], [1, 'down', true], 'nothing is tried while the host waits');
+    link.wake();
+    assert.equal(conns.length, 2, 'the host\'s event opens the connection');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent, [{ type: 'sub', id: 2, kind: 'board', key: 'b', version: { ver_base: 'A', ver_g: 4 } }]);
+    conns[1].deliver({ type: 'ready', id: 2, version: { ver_base: 'A', ver_g: 4 }, unchanged: true });
+    assert.deepEqual([store.net.link, b.cached, b.live], ['up', false, true]);
+  });
+
+  it('opens one connection however often the host wakes it', async () => {
+    const { link, conns, welcome } = setup({ wait: on_wake });
+    link.wake();
+    assert.equal(conns.length, 1, 'a working connection is left alone');
+    conns[0].close();
+    link.wake(); link.wake(); link.wake();
+    assert.equal(conns.length, 2, 'one connection while it opens');
+    welcome(conns[1]);
+    link.wake();
+    await pause();
+    assert.equal(conns.length, 2);
+  });
+
+  it('holds a request refused transient until the host wakes it, and sends it once', async () => {
+    const asked = [];
+    const { link, conns, board } = setup({ wait: (q) => { asked.push(q); return on_wake(q); } });
+    link.sub(board('b'));
+    conns[0].deliver({ type: 'nosub', id: 1, error: busy });
+    await pause();
+    assert.equal(conns[0].sent.length, 1, 'not tried again while the host waits');
+    assert.deepEqual(asked, [{ what: 'request', attempt: 1, error: busy }]);
+    link.wake();
+    assert.deepEqual(conns[0].sent.at(-1), { type: 'sub', id: 2, kind: 'board', key: 'b' });
+    link.wake();
+    await pause();
+    assert.equal(conns[0].sent.length, 2, 'a second event sends nothing more');
+  });
+
+  it('sends again an action a stopping hub refused unrun, under its req, with no event from the host', async () => {
+    const { link, conns, board, welcome } = setup({ wait: on_wake });
+    const answer = link.method(board('b'), 'set', { n: 1 }, { version: null });
+    conns[0].deliver({ type: 'offline' });
+    conns[0].deliver({ type: 'result', id: 1, error: { class: 'transient', why: 'offline' } });
+    welcome(conns[1]);
+    await until(() => conns[1].sent.length === 1, 'the resend');
+    assert.deepEqual([conns[1].sent[0].type, conns[1].sent[0].req], ['method', 't.1']);
+    conns[1].deliver({ type: 'result', id: 2, versions: [] });
+    assert.deepEqual(await answer, { result: undefined, versions: [] });
+  });
+
+  it('tries nothing that waited once it is stopped, and sends the request after the next start', async () => {
+    const { link, conns, board, welcome } = setup({ wait: on_wake });
+    link.sub(board('b'));
+    conns[0].deliver({ type: 'nosub', id: 1, error: busy });
+    conns[0].close();
+    link.stop();
+    link.wake();
+    await pause();
+    assert.deepEqual([conns.length, conns[0].sent.length, link.waiting.size, link.held], [1, 1, 0, false]);
+    link.start();
+    assert.equal(conns.length, 2);
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent, [{ type: 'sub', id: 2, kind: 'board', key: 'b' }], 'sent once, at the welcome');
+  });
+
+  it('cancels at stop the attempts a wait gave a time', async () => {
+    const { link, conns, board } = setup({ wait: () => 5 });
+    link.sub(board('b'));
+    conns[0].deliver({ type: 'nosub', id: 1, error: busy });
+    conns[0].close();
+    link.stop();
+    await pause();
+    assert.deepEqual([conns.length, conns[0].sent.length, link.backlog.length], [1, 1, 1]);
+  });
+
+  it('reconnects again after a stop that cancelled a reconnect and a later start', async () => {
+    const { link, conns } = setup({ wait: () => 5 });
+    conns[0].close();
+    link.stop();
+    link.start();
+    conns[1].close();
+    await until(() => conns.length === 3, 'the reconnect of the restarted link');
+  });
+
+  it('makes at the host\'s event an attempt that waits its time, once', async () => {
+    const { link, conns, board, welcome } = setup({ wait: () => 40 });
+    link.sub(board('b'));
+    conns[0].deliver({ type: 'nosub', id: 1, error: busy });
+    link.wake();
+    assert.equal(conns[0].sent.length, 2, 'the request goes at the event');
+    conns[0].close();
+    link.wake();
+    assert.equal(conns.length, 2, 'and so does the reconnect');
+    welcome(conns[1]);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.deepEqual([conns.length, conns[0].sent.length], [2, 2], 'the timers it replaced make no second attempt');
+  });
+
+  it('backs off by default: the first reconnect at once, then doubling to the longest wait', () => {
+    const wait = backoff({ retry_ms: 500, retry_max_ms: 30_000 });
+    assert.deepEqual([1, 2, 3, 4, 20].map((attempt) => wait({ what: 'reconnect', attempt })), [0, 500, 1000, 2000, 30_000]);
+    assert.deepEqual([1, 2, 3].map((attempt) => wait({ what: 'request', attempt, error: busy })), [500, 1000, 2000]);
   });
 });

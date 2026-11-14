@@ -4,7 +4,9 @@
 // transaction, resumes what it holds on every new connection, sends again
 // every request a dead connection left open (an action under its own `req`,
 // so it runs once; a `sub` nobody holds any more is ended instead), and
-// settles action jobs on the answer's versions.
+// settles action jobs on the answer's versions. When it opens a connection
+// again and when it tries a refused request again is the host's to decide
+// (`wait`, `wake`); the default is a backoff.
 // Design: gux-test's finding *A simplified Gad good enough for the nexus*
 // §§ 3.6–3.7; concept docs/concepts/link.md.
 //
@@ -26,6 +28,26 @@ export const PUSH_GRACE_MS = 1000;
 export const ACK_MIN_MS = 1000;
 /** How often a `transient` refusal of an idempotent request is tried again. */
 export const RETRIES = 3;
+
+/**
+ * The default `wait` of a link: the first reconnect at once, each later one
+ * doubling from `retry_ms` up to `retry_max_ms`; a refused request after
+ * `retry_ms`, doubling.
+ */
+export function backoff({ retry_ms = RETRY_MS, retry_max_ms = RETRY_MAX_MS } = {}) {
+  return ({ what, attempt }) => (what === 'reconnect'
+    ? (attempt === 1 ? 0 : Math.min(retry_ms * 2 ** (attempt - 2), retry_max_ms))
+    : retry_ms * 2 ** (attempt - 1));
+}
+
+/**
+ * A `wait` for a host that tries again on its own events: the link holds every
+ * reconnect and every refused request until the host calls `link.wake()`. One
+ * request goes at once: the one a stopping hub refused unrun (wire rule 13).
+ * The link has opened the next connection by then, and the request waits for
+ * that connection's `welcome`.
+ */
+export const on_wake = ({ what, error }) => (what === 'request' && error?.why === 'offline' ? 0 : null);
 
 const EMPTY = Object.freeze({});
 const FIELDS = ['flux', 'viewers', 'lock', 'not_live'];
@@ -62,11 +84,21 @@ export function websocket_transport(url, { WebSocket: WS = globalThis.WebSocket 
  * load in each action's `req` (random by default). `on_doc(doc)` hears each doc a `tx`
  * changed and each whose resume was confirmed (the cache persists them).
  * The link becomes `store.source`.
+ *
+ * `wait({what, attempt, error})` is the host's retry policy. The link calls it
+ * when it has no connection left (`what: 'reconnect'`, `attempt` 1 for the
+ * first) and when a request was refused `transient` (`what: 'request'`,
+ * `error` the refusal). A number is how many ms the link waits before it
+ * tries; `null` makes it wait for `wake()`. The default is `backoff` over
+ * `retry_ms` and `retry_max_ms`; `on_wake` leaves every attempt to the host.
+ * `silence_ms` and `ack_min_ms` are the protocol's deadlines for a connection
+ * that is open, and no `wait` changes them.
  */
 export class Link {
   constructor({ store, transport, build = null, on_reload = () => {}, on_doc = () => {}, tab = globalThis.crypto.randomUUID(),
-    retry_ms = RETRY_MS, retry_max_ms = RETRY_MAX_MS, silence_ms = SILENCE_MS, push_grace_ms = PUSH_GRACE_MS, ack_min_ms = ACK_MIN_MS } = {}) {
-    Object.assign(this, { store, transport, build, on_reload, on_doc, tab, retry_ms, retry_max_ms, silence_ms, push_grace_ms, ack_min_ms });
+    retry_ms = RETRY_MS, retry_max_ms = RETRY_MAX_MS, silence_ms = SILENCE_MS, push_grace_ms = PUSH_GRACE_MS, ack_min_ms = ACK_MIN_MS,
+    wait = backoff({ retry_ms, retry_max_ms }) } = {}) {
+    Object.assign(this, { store, transport, build, on_reload, on_doc, tab, retry_ms, retry_max_ms, silence_ms, push_grace_ms, ack_min_ms, wait });
     store.source = this;
     this.ids = 0;
     this.reqs = 0; // actions named so far: each `req` is `<tab>.<n>`
@@ -84,7 +116,9 @@ export class Link {
     this.actor = null;
     this.skipped = 0; // changes of a kind the store does not know
     this.failures = 0;
-    this.timer = null;
+    this.timer = null; // the reconnect that waits its time
+    this.held = false; // a reconnect waits for `wake`
+    this.waiting = new Map(); // refused request entry → its timer, null while it waits for `wake`
     this.stopped = false;
   }
 
@@ -95,11 +129,34 @@ export class Link {
     return this;
   }
 
-  /** Closes every connection and opens none again. */
+  /**
+   * Closes every connection and opens none again. No attempt that waited runs:
+   * a refused request joins the others that wait for the next `start`.
+   */
   stop() {
     this.stopped = true;
     clearTimeout(this.timer);
+    this.timer = null;
+    this.held = false;
+    for (const [entry, timer] of this.waiting) { clearTimeout(timer); this.backlog.push(entry); }
+    this.waiting.clear();
     for (const conn of [...this.conns]) { conn.t?.close(1000, 'stopped'); this.#closed(conn); }
+  }
+
+  /**
+   * The host's event: every attempt that waits is made now, whether `wait`
+   * held it or gave it a time. A reconnect opens one connection, and none
+   * while one is open or opening; each refused request is sent once, in the
+   * order they were refused. A stopped link does nothing.
+   */
+  wake() {
+    if (this.stopped) return;
+    if (!this.current && (this.timer !== null || this.held)) this.#connect();
+    for (const [entry, timer] of [...this.waiting]) {
+      clearTimeout(timer);
+      this.waiting.delete(entry);
+      this.#dispatch(entry);
+    }
   }
 
   // ── the store's source ──────────────────────────────────────────────
@@ -224,6 +281,9 @@ export class Link {
   // ── connections ──────────────────────────────────────────────────────
 
   #connect() {
+    clearTimeout(this.timer);
+    this.timer = null;
+    this.held = false;
     const conn = { welcomed: false, offline: false, closed: false, jobs: new Set(), subs: new Set(), asked: new Set(), watch: null, ack: null, t: null };
     this.conns.push(conn);
     this.current = conn;
@@ -236,10 +296,11 @@ export class Link {
   }
 
   #reconnect() {
-    if (this.stopped || this.timer !== null) return;
+    if (this.stopped || this.timer !== null || this.held) return;
     this.failures++;
-    const wait = this.failures === 1 ? 0 : Math.min(this.retry_ms * 2 ** (this.failures - 2), this.retry_max_ms);
-    this.timer = setTimeout(() => { this.timer = null; if (!this.stopped && !this.current) this.#connect(); }, wait);
+    const ms = this.wait({ what: 'reconnect', attempt: this.failures });
+    if (typeof ms !== 'number') { this.held = true; return; }
+    this.timer = setTimeout(() => { this.timer = null; if (!this.stopped && !this.current) this.#connect(); }, ms);
   }
 
   #net(state) {
@@ -473,11 +534,14 @@ export class Link {
     this.#request({ type: 'sub', kind: doc.kind, key: doc.key }, doc);
   }
 
-  #retry(entry) {
+  // A request refused `transient` is sent again when the host's `wait` says: after its time, or at `wake`.
+  #retry(entry, error) {
     entry.tries++;
     entry.conn = null;
     if (entry.msg.type === 'sub') this.#meta(entry.doc).sub = entry;
-    setTimeout(() => this.#dispatch(entry), this.retry_ms * 2 ** (entry.tries - 1));
+    const ms = this.wait({ what: 'request', attempt: entry.tries, error });
+    const again = () => { this.waiting.delete(entry); this.#dispatch(entry); };
+    this.waiting.set(entry, typeof ms === 'number' ? setTimeout(again, ms) : null);
   }
 
   #answer(conn, entry, msg) {
@@ -490,7 +554,7 @@ export class Link {
       if (m.sub === entry) m.sub = null;
       if (msg.type === 'nosub') {
         if (refused_offline || (msg.error?.class === 'transient' && entry.tries < RETRIES && this.wants.get(id_of(doc)))) {
-          this.#retry(entry);
+          this.#retry(entry, msg.error);
           return;
         }
         m.resync = false;
@@ -544,7 +608,7 @@ export class Link {
       entry.resolve();
       return;
     }
-    if (refused_offline) { this.#retry(entry); return; }
+    if (refused_offline) { this.#retry(entry, msg.error); return; }
     if (msg.error) { entry.reject(msg.error); return; }
     if (type === 'method') entry.resolve({ result: msg.result, versions: msg.versions ?? [] });
     else entry.resolve();
