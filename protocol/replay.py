@@ -14,7 +14,8 @@ REQUESTS = {'sub': ('ready', 'nosub'), 'unsub': ('ready',), 'method': ('result',
             'flux': ('result',), 'unflux': ('result',)}
 # Rule 17: requests of one class about one doc are served in the order sent on their connection. A method has none.
 ORDER_CLASS = {'sub': 'sub', 'unsub': 'sub', 'flux': 'flux', 'unflux': 'flux'}
-CHANGE_FIELDS = ('kind', 'key', 'data', 'patch', 'base', 'gone', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live', 'pushed')
+CHANGE_FIELDS = ('kind', 'key', 'data', 'patch', 'base', 'gone', 'append', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live',
+                 'pushed')
 DOC_FIELDS = ('flux', 'viewers', 'lock', 'not_live')
 FIXTURES = Path(__file__).parent / 'fixtures'
 
@@ -65,6 +66,27 @@ def check_error(v, what):
         fail('shape', f'{what} is not {{class, why}} with a known class')
 
 
+def check_offset(v):
+    """Rule 19: the offset a tab holds of a stream, `{stream, end}`."""
+    if not is_obj(v) or not is_str(v.get('stream')) or not is_int(v.get('end')) or len(v) != 2:
+        fail('shape', 'a sub offset is {stream, end}')
+
+
+def check_append(v):
+    """Rule 19: `{stream, at, end, items, more?}`, with `at` at or below `end`."""
+    if not is_obj(v):
+        fail('shape', 'an append is an object')
+    fields({'type': 'append', **v}, ('stream', 'at', 'end', 'items'), ('more',))
+    if not is_str(v['stream']):
+        fail('shape', 'an append names its stream')
+    if not is_int(v['at']) or not is_int(v['end']) or v['end'] < v['at']:
+        fail('shape', 'an append runs from at to an end at or above it')
+    if not isinstance(v['items'], list):
+        fail('shape', 'append items is an array')
+    if 'more' in v and v['more'] is not True:
+        fail('shape', 'more is true or absent')
+
+
 def check_reason(v, what):
     if v is not None and (not is_obj(v) or not isinstance(v.get('why'), str) or len(v) != 1):
         fail('shape', f'{what} is not {{why}} or null')
@@ -87,11 +109,15 @@ def check_message(sender, msg):
 
     if sender == 'client':
         if t == 'sub':
-            fields(msg, ('id', 'kind', 'key'), ('version',))
+            fields(msg, ('id', 'kind', 'key'), ('version', 'offset'))
             need_id()
             need_doc()
             if 'version' in msg:
                 check_version(msg['version'], 'sub version')
+            if 'offset' in msg:
+                if 'version' not in msg:
+                    fail('shape', 'a sub offset comes with the version held')
+                check_offset(msg['offset'])
         elif t == 'unsub':
             fields(msg, ('id', 'kind', 'key'))
             need_id()
@@ -195,6 +221,10 @@ def check_change(c):
             fail('shape', 'a patch needs its base ver_g')
     elif 'base' in c:
         fail('shape', 'base belongs to a patch')
+    if 'append' in c:
+        if 'patch' in c or 'gone' in c:
+            fail('shape', 'an append comes alone or beside data')
+        check_append(c['append'])
     if 'by' in c and not is_str(c['by']):
         fail('shape', 'by is an actor id')
     if 'members' in c:
@@ -239,7 +269,13 @@ def same_version(a, b):
 
 def new_doc():
     return {'owner': None, 'version': None, 'data': None, 'cached': False, 'gone': False, 'members': None,
-            'flux': None, 'viewers': None, 'lock': None, 'not_live': None, 'by': None, 'error': None}
+            'flux': None, 'viewers': None, 'lock': None, 'not_live': None, 'by': None, 'error': None, 'stream': None}
+
+
+def new_stream(a):
+    """What a tab holds of a stream: its id, the offsets its items run between, and whether more was on its way."""
+    return {'id': a.get('stream', a.get('id')), 'at': a['at'], 'end': a['end'], 'items': list(a['items']),
+            'more': a.get('more') is True}
 
 
 class Conn:
@@ -248,6 +284,7 @@ class Conn:
         self.offline = False
         self.closed = False
         self.subs = set()
+        self.more = set()
 
 
 def replay(fixture):
@@ -257,11 +294,13 @@ def replay(fixture):
     docs = {}
     for c in start.get('cache', []):
         docs[doc_id(c['kind'], c['key'])] = {**new_doc(), 'owner': c['owner'], 'version': c['version'],
-                                             'data': c['data'], 'cached': True}
+                                             'data': c['data'], 'cached': True,
+                                             'stream': new_stream(c['stream']) if c.get('stream') else None}
     owners = {}
     conns = []
     # id → request record, in the order sent. A sub's `sent` is every version at which a tx on its
-    # connection carried the doc whole since the sub; `gone` says one carried it gone.
+    # connection carried the doc whole since the sub; `gone` says one carried it gone; `mark` is where
+    # the stream stood when a resume carried its offset: `{stream, end, count}` (rule 19).
     open_ = {}
     used = set()
     resync = set()
@@ -291,8 +330,13 @@ def replay(fixture):
         if msg['id'] in used:
             fail('duplicate_id', f"id {msg['id']} was used before")
         used.add(msg['id'])
+        held = (docs.get(doc_id(msg['kind'], msg['key'])) or {}).get('stream')
+        offset = msg.get('offset')
+        mark = None
+        if offset and held and held['id'] == offset['stream'] and held['end'] == offset['end']:
+            mark = {'stream': held['id'], 'end': held['end'], 'count': len(held['items'])}
         open_[msg['id']] = {'type': msg['type'], 'doc': doc_id(msg['kind'], msg['key']), 'conn': c,
-                            'version': msg.get('version'), 'acked': False, 'sent': [], 'gone': False}
+                            'version': msg.get('version'), 'acked': False, 'sent': [], 'gone': False, 'mark': mark}
 
     def answer(c, msg):
         o = open_.get(msg['id'])
@@ -373,6 +417,9 @@ def replay(fixture):
             if not o['version'] or not same_version(msg.get('version'), o['version']) or d is None \
                     or not same_version(d['version'], o['version']):
                 fail('unchanged_mismatch', f"unchanged answers a resume of exactly the version held, for {o['doc']}")
+            # Rule 19: a tab that was told more of the stream follows holds less than its source.
+            if (d['stream'] or {}).get('more'):
+                fail('unchanged_mismatch', f"unchanged answers a resume of {o['doc']}, whose stream the tab holds only part of")
         else:
             if not o['sent'] and not o['gone']:
                 fail('ready_before_data', f"ready for {o['doc']} came before any tx on its connection carrying it")
@@ -380,6 +427,9 @@ def replay(fixture):
             if (not any(same_version(v, msg['version']) for v in o['sent'])) if 'version' in msg else (not o['gone']):
                 fail('ready_version', f"ready for {o['doc']} names a version a tx on its connection carried it whole at, "
                                       'and none only after gone')
+            # Rule 20: the ready follows the last part of the doc's stream.
+            if o['doc'] in c.more:
+                fail('ready_before_end', f"ready for {o['doc']} came while more of its stream was to follow")
         if not d['gone']:
             c.subs.add(o['doc'])
         d['cached'] = False
@@ -405,6 +455,31 @@ def replay(fixture):
                 else:
                     o['sent'].append({'ver_base': vb, 'ver_g': g})
             d = docs.setdefault(i, new_doc())
+            # Rule 20: what this connection last said of the doc's stream, whether or not the change applies.
+            a = ch.get('append')
+            if a and a.get('more'):
+                c.more.add(i)
+            elif a or 'data' in ch or ch.get('gone'):
+                c.more.discard(i)
+            # Rule 19: an append is decided by its offset. It continues what the tab holds, repeats it, or neither.
+            s = d['stream']
+            # The answer to a resume starts at the offset the resume carried. What the tab took of the stream
+            # since it sent that offset the answer brings again, so the tab goes back to it and adds from there.
+            if a and 'data' in ch and s and s['id'] == a['stream'] and a['at'] < s['end']:
+                for o in open_.values():
+                    mark = o.get('mark')
+                    if o['type'] != 'sub' or o['doc'] != i or o['conn'] is not c or not mark \
+                            or mark['stream'] != a['stream'] or mark['end'] != a['at']:
+                        continue
+                    s = {**s, 'end': mark['end'], 'items': s['items'][:mark['count']]}
+                    o['mark'] = None
+                    break
+            continues = bool(a) and bool(s) and s['id'] == a['stream'] and a['at'] == s['end']
+            repeats = bool(a) and bool(s) and s['id'] == a['stream'] and a['end'] <= s['end'] and not continues
+
+            def extend(d=d, s=s, a=a):
+                d['stream'] = {**s, 'end': a['end'], 'items': s['items'] + a['items'], 'more': a.get('more') is True}
+
             if ch.get('pushed') and not ch.get('gone'):
                 c.subs.add(i)  # the hub subscribed this connection to a pushed doc
             ver = d['version']
@@ -421,6 +496,13 @@ def replay(fixture):
                 if ch.get('pushed') and 'data' in ch and g == ver['ver_g']:
                     d['cached'] = False
                     resync.discard(i)
+                # The parts of one transfer share a ver_g: an append that continues is added whatever rule 2 says.
+                if continues:
+                    extend()
+                continue
+            # An append that neither continues nor repeats, outside a whole doc: one was lost, or the stream started over.
+            if a and 'data' not in ch and not continues and not repeats:
+                resync.add(i)
                 continue
             if 'patch' in ch:
                 if not ver or ver['ver_base'] != vb or ver['ver_g'] != ch['base']:
@@ -431,9 +513,14 @@ def replay(fixture):
                 d['data'] = ch['data']
                 d['gone'] = False
                 d['error'] = None
+                # A whole doc carries its stream: what does not continue the held one replaces it, and none clears it.
+                if not continues:
+                    d['stream'] = new_stream(a) if a else None
             elif ch.get('gone'):
                 d['gone'] = True
                 c.subs.discard(i)  # on this connection only: another's hub sends its own gone
+            if continues:
+                extend()
             # A field changes only when the change carries it, and None clears it. A hub sends all four with a whole doc.
             for f in DOC_FIELDS:
                 if f in ch:

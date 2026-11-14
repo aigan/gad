@@ -1,6 +1,7 @@
 // Replays every wire-protocol fixture (protocol/fixtures/) through the JS
 // reference replayer; test/test_protocol.py replays the same files in Python.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { compare, load_fixtures, merge_patch, replay } from '../protocol/replay.mjs';
 
@@ -144,6 +145,13 @@ describe('a working names a request that is still open', () => {
     const more = replay({ steps: [...open, server(1, { type: 'working', id: 1, done: 0.5 })] });
     assert.deepEqual(compare({ violation: { code: 'shape', step: 5 } }, more), []);
   });
+});
+
+// Wire rules 19 and 20: an append is decided by its offset, and a stream comes in parts. The
+// conversations are data, so test/test_protocol.py replays the very same ones.
+describe('an append is decided by its offset', () => {
+  const { cases } = JSON.parse(readFileSync(new URL('./support/stream-cases.json', import.meta.url), 'utf8'));
+  for (const c of cases) it(c.name, () => assert.deepEqual(compare(c.expect, replay({ steps: c.steps })), []));
 });
 
 describe('merge_patch', () => {

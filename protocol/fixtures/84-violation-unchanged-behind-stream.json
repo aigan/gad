@@ -1,0 +1,79 @@
+{
+  "name": "84-violation-unchanged-behind-stream",
+  "about": "Violation: 'unchanged' for a resume of a doc whose stream the tab holds only part of: the connection that sent it closed between two parts.",
+  "start": {
+    "cache": [
+      {
+        "kind": "log",
+        "key": "l1",
+        "owner": "router:r1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "data": {
+          "name": "build"
+        },
+        "stream": {
+          "id": "s1",
+          "at": 0,
+          "end": 2,
+          "items": [
+            "a",
+            "b"
+          ],
+          "more": true
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "log",
+        "key": "l1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "offset": {
+          "stream": "s1",
+          "end": 2
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "unchanged": true
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "unchanged_mismatch",
+      "step": 3
+    }
+  }
+}

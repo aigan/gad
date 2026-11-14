@@ -5,6 +5,7 @@
 // the fixture's `expect` is compared with the link's own state. Unit tests pin
 // the contracts the fixtures do not reach.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, it } from 'node:test';
 import { compare, load_fixtures } from '../protocol/replay.mjs';
 import { Doc, Store } from '../gad/doc.mjs';
@@ -106,6 +107,18 @@ describe('the link replays the wire fixtures', () => {
     it(f.name, async () => {
       const { outcome } = await drive(f);
       assert.deepEqual(compare(f.expect, outcome), []);
+    });
+  }
+});
+
+// The conversations about append streams no fixture holds (wire rules 19 and 20), the same data both
+// replayers replay: the link ends where they do.
+describe('the link takes an append by its offset, as the replayers do', () => {
+  const { cases } = JSON.parse(readFileSync(new URL('./support/stream-cases.json', import.meta.url), 'utf8'));
+  for (const c of cases.filter((x) => !x.expect.violation && x.link !== false)) {
+    it(c.name, async () => {
+      const { outcome } = await drive({ steps: c.steps });
+      assert.deepEqual(compare(c.expect, outcome), []);
     });
   }
 });
@@ -932,5 +945,67 @@ describe('a host decides when the link tries again', () => {
     const wait = backoff({ retry_ms: 500, retry_max_ms: 30_000 });
     assert.deepEqual([1, 2, 3, 4, 20].map((attempt) => wait({ what: 'reconnect', attempt })), [0, 500, 1000, 2000, 30_000]);
     assert.deepEqual([1, 2, 3].map((attempt) => wait({ what: 'request', attempt, error: busy })), [500, 1000, 2000]);
+  });
+});
+
+describe('the link holds a stream by its offset', () => {
+  const LOG = { kind: 'log', key: 'l' };
+  const part = (at, end, items, extra = {}) => ({ stream: 's1', at, end, items, ...extra });
+  // A log doc held through offset 20, in the source's unit: bytes here, so an end is no item count.
+  function held() {
+    const t = setup({ kinds: [kind('log')] });
+    const log = t.store.peek('log', 'l');
+    t.link.sub(log);
+    t.tx(1, [{ ...LOG, data: { name: 'build' }, append: part(0, 20, ['first line', 'second line']) }]);
+    t.conn().deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } });
+    return { ...t, log };
+  }
+
+  it('adds an append at the offset held, and freezes what it holds', () => {
+    const { tx, log } = held();
+    tx(2, [{ ...LOG, append: part(20, 31, ['third line']) }]);
+    assert.deepEqual([log.stream.end, log.stream.items, log.version.ver_g], [31, ['first line', 'second line', 'third line'], 2]);
+    assert.ok(Object.isFrozen(log.stream) && Object.isFrozen(log.stream.items));
+  });
+
+  it('leaves what it holds untouched by an offset it does not hold, and resumes from its own', () => {
+    const { tx, conn, log, link } = held();
+    const before = log.stream;
+    tx(2, [{ ...LOG, append: part(25, 31, ['past the end']) }]); // a gap
+    tx(3, [{ ...LOG, append: part(10, 31, ['overlaps']) }]);
+    tx(4, [{ ...LOG, append: { ...part(20, 31, ['another stream']), stream: 's2' } }]);
+    tx(5, [{ ...LOG, append: part(0, 20, ['a repeat', 'of both']) }]);
+    assert.equal(log.stream, before, 'the very stream it held: no item added, changed or dropped');
+    assert.deepEqual(link.resync, ['log/l']);
+    const resumes = conn().sent.filter((m) => m.type === 'sub' && m.version);
+    assert.deepEqual(resumes.map((m) => [m.version.ver_g, m.offset]), [[1, { stream: 's1', end: 20 }]], 'one resume, from the offset held');
+  });
+
+  it('takes the answer to its resume from the offset it sent, though appends arrived meanwhile', () => {
+    const { tx, conn, log, link } = held();
+    tx(3, [{ ...LOG, patch: { name: 'x' }, base: 2 }]); // a lost tx shows: the link resumes, from offset 20
+    const resume = conn().sent.at(-1);
+    assert.deepEqual([resume.type, resume.offset], ['sub', { stream: 's1', end: 20 }]);
+    tx(4, [{ ...LOG, append: part(20, 31, ['third line']) }]); // sent before the hub read the resume
+    assert.equal(log.stream.end, 31);
+    tx(5, [{ ...LOG, data: { name: 'x' }, append: part(20, 45, ['third line', 'fourth line']) }]);
+    conn().deliver({ type: 'ready', id: resume.id, version: { ver_base: 'A', ver_g: 5 } });
+    assert.deepEqual(log.stream.items, ['first line', 'second line', 'third line', 'fourth line'], 'each line once');
+    assert.deepEqual([log.stream.end, link.resync, log.data], [45, [], { name: 'x' }]);
+  });
+
+  it('is not confirmed by an unchanged answer while it holds only part of the stream', async () => {
+    const t = setup({ kinds: [kind('log')] });
+    const log = t.store.peek('log', 'l');
+    t.link.sub(log);
+    t.tx(1, [{ ...LOG, data: {}, append: part(0, 20, ['first line'], { more: true }) }]);
+    t.conn().close();
+    await until(() => t.conns.length === 2, 'the next connection');
+    t.welcome();
+    const resume = t.conn().sent.at(-1);
+    assert.deepEqual([resume.version.ver_g, resume.offset, log.stream.more], [1, { stream: 's1', end: 20 }, true]);
+    t.conn().deliver({ type: 'ready', id: resume.id, version: { ver_base: 'A', ver_g: 1 }, unchanged: true });
+    assert.deepEqual(t.link.resync, ['log/l'], 'still owed');
+    assert.equal(t.conn().sent.at(-1).type, 'sub', 'and asked for again');
   });
 });

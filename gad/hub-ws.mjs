@@ -34,6 +34,9 @@ export function attach(server, hub, { path = '/gad', actor_of = () => 'anonymous
       actor,
       send: (msg) => ws.send(JSON.stringify(msg)),
       on_close: (code, why) => ws.close(code, why),
+      // The hub waits for this between the parts of a stream (wire rule 20), so a slow tab is not
+      // sent a body faster than it reads one.
+      drained: () => ws.drained(),
     });
     ws.on_message = (text) => {
       let msg;

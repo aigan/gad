@@ -1,0 +1,182 @@
+{
+  "name": "76-stream-in-parts",
+  "about": "A stream larger than one part comes in parts, each its own tx: 'more' marks every part but the last, and the ready follows the last part.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "log",
+        "key": "l1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "data": {
+              "name": "build"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
+            "append": {
+              "stream": "s1",
+              "at": 0,
+              "end": 2,
+              "items": [
+                "a",
+                "b"
+              ],
+              "more": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "append": {
+              "stream": "s1",
+              "at": 2,
+              "end": 4,
+              "items": [
+                "c",
+                "d"
+              ],
+              "more": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "append": {
+              "stream": "s1",
+              "at": 4,
+              "end": 5,
+              "items": [
+                "e"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+      "log/l1": {
+        "stream": {
+          "id": "s1",
+          "at": 0,
+          "end": 5,
+          "items": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "more": false
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "cached": false,
+        "data": {
+          "name": "build"
+        }
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "part_items": 2,
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "log"
+        ],
+        "docs": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "data": {
+              "name": "build"
+            },
+            "stream": {
+              "id": "s1",
+              "items": [
+                "a",
+                "b",
+                "c",
+                "d",
+                "e"
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

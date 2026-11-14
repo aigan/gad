@@ -13,7 +13,7 @@ const ERROR_CLASSES = ['not_found', 'denied', 'transient', 'internal'];
 const REQUESTS = { sub: ['ready', 'nosub'], unsub: ['ready'], method: ['result'], flux: ['result'], unflux: ['result'] };
 // Rule 17: requests of one class about one doc are served in the order sent on their connection. A method has none.
 const ORDER_CLASS = { sub: 'sub', unsub: 'sub', flux: 'flux', unflux: 'flux' };
-const CHANGE_FIELDS = ['kind', 'key', 'data', 'patch', 'base', 'gone', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live', 'pushed'];
+const CHANGE_FIELDS = ['kind', 'key', 'data', 'patch', 'base', 'gone', 'append', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live', 'pushed'];
 const DOC_FIELDS = ['flux', 'viewers', 'lock', 'not_live'];
 
 class Violation extends Error {
@@ -48,6 +48,21 @@ function check_error(v, what) {
   }
 }
 
+// Rule 19: the offset a tab holds of a stream, `{stream, end}`.
+function check_offset(v) {
+  if (!is_obj(v) || !is_str(v.stream) || !is_int(v.end) || Object.keys(v).length !== 2) fail('shape', 'a sub offset is {stream, end}');
+}
+
+// Rule 19: `{stream, at, end, items, more?}`, with `at` at or below `end`.
+function check_append(v) {
+  if (!is_obj(v)) fail('shape', 'an append is an object');
+  fields({ type: 'append', ...v }, ['stream', 'at', 'end', 'items'], ['more']);
+  if (!is_str(v.stream)) fail('shape', 'an append names its stream');
+  if (!is_int(v.at) || !is_int(v.end) || v.end < v.at) fail('shape', 'an append runs from at to an end at or above it');
+  if (!Array.isArray(v.items)) fail('shape', 'append items is an array');
+  if ('more' in v && v.more !== true) fail('shape', 'more is true or absent');
+}
+
 function check_reason(v, what) {
   if (v !== null && (!is_obj(v) || typeof v.why !== 'string' || Object.keys(v).length !== 1)) fail('shape', `${what} is not {why} or null`);
 }
@@ -59,7 +74,11 @@ export function check_message(from, msg) {
   const id = () => { if (!is_int(msg.id, 1)) fail('shape', `${t} id is not a positive integer`); };
   const doc = () => { if (!is_str(msg.kind) || !is_str(msg.key)) fail('shape', `${t} lacks kind or key`); };
   if (from === 'client') {
-    if (t === 'sub') { fields(msg, ['id', 'kind', 'key'], ['version']); id(); doc(); if ('version' in msg) check_version(msg.version, 'sub version'); }
+    if (t === 'sub') {
+      fields(msg, ['id', 'kind', 'key'], ['version', 'offset']); id(); doc();
+      if ('version' in msg) check_version(msg.version, 'sub version');
+      if ('offset' in msg) { if (!('version' in msg)) fail('shape', 'a sub offset comes with the version held'); check_offset(msg.offset); }
+    }
     else if (t === 'unsub') { fields(msg, ['id', 'kind', 'key']); id(); doc(); }
     else if (t === 'method') {
       fields(msg, ['id', 'req', 'name', 'kind', 'key', 'params', 'version']); id(); doc();
@@ -118,6 +137,10 @@ function check_change(c) {
   if ('pushed' in c && c.pushed !== true) fail('shape', 'pushed is true or absent');
   if ('patch' in c) { if (!is_obj(c.patch)) fail('shape', 'a patch is an object'); if (!is_int(c.base)) fail('shape', 'a patch needs its base ver_g'); }
   else if ('base' in c) fail('shape', 'base belongs to a patch');
+  if ('append' in c) {
+    if ('patch' in c || 'gone' in c) fail('shape', 'an append comes alone or beside data');
+    check_append(c.append);
+  }
   if ('by' in c && !is_str(c.by)) fail('shape', 'by is an actor id');
   if ('members' in c) { if (!Array.isArray(c.members)) fail('shape', 'members is an array'); c.members.forEach((m) => check_ref(m, 'a member')); }
   if ('flux' in c && c.flux !== null) {
@@ -145,20 +168,25 @@ const same_version = (a, b) => !!a && !!b && a.ver_base === b.ver_base && a.ver_
 
 function new_doc() {
   return { owner: null, version: null, data: null, cached: false, gone: false, members: null,
-    flux: null, viewers: null, lock: null, not_live: null, by: null, error: null };
+    flux: null, viewers: null, lock: null, not_live: null, by: null, error: null, stream: null };
 }
+
+// What a tab holds of a stream: its id, the offsets its items run between, and whether more was on its way.
+const new_stream = (a) => ({ id: a.stream ?? a.id, at: a.at, end: a.end, items: [...a.items], more: a.more === true });
 
 /** Replays one fixture; returns the outcome its `expect` is compared with. */
 export function replay(fixture) {
   const start = fixture.start ?? {};
   const docs = {};
   for (const c of start.cache ?? []) {
-    docs[doc_id(c.kind, c.key)] = { ...new_doc(), owner: c.owner, version: c.version, data: c.data, cached: true };
+    docs[doc_id(c.kind, c.key)] = { ...new_doc(), owner: c.owner, version: c.version, data: c.data, cached: true,
+      stream: c.stream ? new_stream(c.stream) : null };
   }
   const owners = {};
   const conns = [];
-  // id → {type, doc, conn, version, acked, sent, gone}, in the order sent. A sub's `sent` is every version
-  // at which a tx on its connection carried the doc whole since the sub; `gone` says one carried it gone.
+  // id → {type, doc, conn, version, acked, sent, gone, mark}, in the order sent. A sub's `sent` is every version
+  // at which a tx on its connection carried the doc whole since the sub; `gone` says one carried it gone;
+  // `mark` is where the stream stood when a resume carried its offset: `{stream, end, count}` (rule 19).
   const open = new Map();
   const used = new Set();
   const resync = new Set();
@@ -182,8 +210,11 @@ export function replay(fixture) {
     if (!(msg.type in REQUESTS)) return; // presence: one-way, nothing to account
     if (used.has(msg.id)) fail('duplicate_id', `id ${msg.id} was used before`);
     used.add(msg.id);
+    const held = docs[doc_id(msg.kind, msg.key)]?.stream;
+    const mark = msg.offset && held && held.id === msg.offset.stream && held.end === msg.offset.end
+      ? { stream: held.id, end: held.end, count: held.items.length } : null;
     open.set(msg.id, { type: msg.type, doc: doc_id(msg.kind, msg.key), conn: c, version: msg.version ?? null,
-      acked: false, sent: [], gone: false });
+      acked: false, sent: [], gone: false, mark });
   }
 
   function answer(c, msg) {
@@ -249,12 +280,16 @@ export function replay(fixture) {
       if (!o.version || !same_version(msg.version, o.version) || !d || !same_version(d.version, o.version)) {
         fail('unchanged_mismatch', `unchanged answers a resume of exactly the version held, for ${o.doc}`);
       }
+      // Rule 19: a tab that was told more of the stream follows holds less than its source.
+      if (d.stream?.more) fail('unchanged_mismatch', `unchanged answers a resume of ${o.doc}, whose stream the tab holds only part of`);
     } else {
       if (!o.sent.length && !o.gone) fail('ready_before_data', `ready for ${o.doc} came before any tx on its connection carrying it`);
       // Rule 5: the version of the tx that answered the sub. A live tx may have passed it, so any whole-doc version counts.
       if ('version' in msg ? !o.sent.some((v) => same_version(v, msg.version)) : !o.gone) {
         fail('ready_version', `ready for ${o.doc} names a version a tx on its connection carried it whole at, and none only after gone`);
       }
+      // Rule 20: the ready follows the last part of the doc's stream.
+      if (c.more.has(o.doc)) fail('ready_before_end', `ready for ${o.doc} came while more of its stream was to follow`);
     }
     if (!d.gone) c.subs.add(o.doc);
     d.cached = false;
@@ -276,6 +311,24 @@ export function replay(fixture) {
         if (ch.gone) o.gone = true; else o.sent.push({ ver_base: tx.ver_base, ver_g: tx.ver_g });
       }
       const d = (docs[id] ??= new_doc());
+      // Rule 20: what this connection last said of the doc's stream, whether or not the change applies.
+      const a = ch.append;
+      if (a?.more) c.more.add(id); else if (a || 'data' in ch || ch.gone) c.more.delete(id);
+      // Rule 19: an append is decided by its offset. It continues what the tab holds, repeats it, or neither.
+      let s = d.stream;
+      // The answer to a resume starts at the offset the resume carried. What the tab took of the stream
+      // since it sent that offset the answer brings again, so the tab goes back to it and adds from there.
+      if (a && 'data' in ch && s && s.id === a.stream && a.at < s.end) {
+        for (const o of open.values()) {
+          if (o.type !== 'sub' || o.doc !== id || o.conn !== c || o.mark?.stream !== a.stream || o.mark.end !== a.at) continue;
+          s = { ...s, end: o.mark.end, items: s.items.slice(0, o.mark.count) };
+          o.mark = null;
+          break;
+        }
+      }
+      const continues = !!a && !!s && s.id === a.stream && a.at === s.end;
+      const repeats = !!a && !!s && s.id === a.stream && a.end <= s.end && !continues;
+      const extend = () => { d.stream = { ...s, end: a.end, items: [...s.items, ...a.items], more: a.more === true }; };
       if (ch.pushed && !ch.gone) c.subs.add(id); // the hub subscribed this connection to a pushed doc
       const dropped = !!d.version && d.version.ver_base === tx.ver_base && tx.ver_g <= d.version.ver_g;
       // The gone the doc went by, once more: from another connection's hub, or repeated by the transport.
@@ -286,17 +339,24 @@ export function replay(fixture) {
         if (gone_again) c.subs.delete(id);
         // Duplicate or older. A pushed doc sent whole at exactly the version held confirms a cached one.
         if (ch.pushed && 'data' in ch && tx.ver_g === d.version.ver_g) { d.cached = false; resync.delete(id); }
+        // The parts of one transfer share a ver_g: an append that continues is added whatever rule 2 says.
+        if (continues) extend();
         continue;
       }
+      // An append that neither continues nor repeats, outside a whole doc: one was lost, or the stream started over.
+      if (a && !('data' in ch) && !continues && !repeats) { resync.add(id); continue; }
       if ('patch' in ch) {
         if (!d.version || d.version.ver_base !== tx.ver_base || d.version.ver_g !== ch.base) { resync.add(id); continue; }
         d.data = merge_patch(d.data, ch.patch);
       } else if ('data' in ch) {
         d.data = ch.data; d.gone = false; d.error = null;
+        // A whole doc carries its stream: what does not continue the held one replaces it, and none clears it.
+        if (!continues) d.stream = a ? new_stream(a) : null;
       } else if (ch.gone) {
         d.gone = true;
         c.subs.delete(id); // on this connection only: another's hub sends its own gone
       }
+      if (continues) extend();
       // A field changes only when the change carries it, and null clears it. A hub sends all four with a whole doc.
       for (const f of DOC_FIELDS) if (f in ch) d[f] = ch[f];
       if ('members' in ch) {
@@ -329,7 +389,7 @@ export function replay(fixture) {
     for (const step of fixture.steps) {
       step_no++;
       if (step.event === 'connect') {
-        conns.push({ welcomed: false, offline: false, closed: false, subs: new Set() });
+        conns.push({ welcomed: false, offline: false, closed: false, subs: new Set(), more: new Set() });
         // Held docs not subscribed on a live connection need a resume on this one.
         for (const [id, d] of Object.entries(docs)) if (d.cached && !d.gone && !subscribed(id)) resync.add(id);
       } else if (step.event === 'close') close(conn_of(step));

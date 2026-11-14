@@ -1,0 +1,134 @@
+{
+  "name": "82-stream-offset-names-no-stream",
+  "about": "A resume carries the offset of a stream its source does not have, as after a hub of another build: the doc comes whole without an append, and the tab holds no stream.",
+  "start": {
+    "cache": [
+      {
+        "kind": "log",
+        "key": "l1",
+        "owner": "router:r1",
+        "version": {
+          "ver_base": "r1-old",
+          "ver_g": 9
+        },
+        "data": {
+          "name": "build"
+        },
+        "stream": {
+          "id": "s0",
+          "at": 0,
+          "end": 2,
+          "items": [
+            "a",
+            "b"
+          ]
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "log",
+        "key": "l1",
+        "version": {
+          "ver_base": "r1-old",
+          "ver_g": 9
+        },
+        "offset": {
+          "stream": "s0",
+          "end": 2
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "data": {
+              "name": "build"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+      "log/l1": {
+        "stream": null,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "cached": false,
+        "data": {
+          "name": "build"
+        }
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "log"
+        ],
+        "docs": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "data": {
+              "name": "build"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

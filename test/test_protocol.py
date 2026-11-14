@@ -1,6 +1,7 @@
 """Replays every wire-protocol fixture (protocol/fixtures/) through the Python
 reference replayer; test/protocol.test.mjs replays the same files in JS."""
 import importlib.util
+import json
 import unittest
 from pathlib import Path
 
@@ -175,6 +176,18 @@ class Working(unittest.TestCase):
         self.assertEqual(replay.compare({'violation': {'code': 'wrong_connection', 'step': 5}}, got), [])
         more = replay.replay({'steps': open_ + [server(1, {'type': 'working', 'id': 1, 'done': 0.5})]})
         self.assertEqual(replay.compare({'violation': {'code': 'shape', 'step': 5}}, more), [])
+
+
+class Streams(unittest.TestCase):
+    """Wire rules 19 and 20: an append is decided by its offset, and a stream comes in parts. The
+    conversations are data, so test/protocol.test.mjs replays the very same ones."""
+
+    def test_an_append_is_decided_by_its_offset(self):
+        cases = json.loads((Path(__file__).parent / 'support' / 'stream-cases.json').read_text())['cases']
+        self.assertGreater(len(cases), 10)
+        for case in cases:
+            with self.subTest(case['name']):
+                self.assertEqual(replay.compare(case['expect'], replay.replay({'steps': case['steps']})), [])
 
 
 class MergePatch(unittest.TestCase):

@@ -110,6 +110,23 @@ function with_provenance(thrown, label) {
   return error;
 }
 
+// A doc's stream after `append` (`{stream, at, end, items, more?}`, wire rule 19): its items added
+// when it continues the held one, at the held `end` of the same stream, and held from `at` otherwise.
+// With `rewind`, the held stream first goes back to that many items, ending at the append's `at`:
+// the answer to a resume brings again what the doc took since it sent its offset.
+// Only the new items are frozen: the held ones already are.
+function stream_after(held, append, rewind) {
+  const items = deep_freeze(append.items);
+  if (rewind !== undefined && held !== null && held.id === append.stream) {
+    held = { ...held, end: append.at, items: held.items.slice(0, rewind) };
+  }
+  const continues = held !== null && held.id === append.stream && held.end === append.at;
+  return Object.freeze({
+    id: append.stream, at: continues ? held.at : append.at, end: append.end,
+    items: continues ? Object.freeze([...held.items, ...items]) : items, more: append.more === true,
+  });
+}
+
 /** Whether a doc holds data that is live and not from a cache: what a latch may take. */
 export const fresh = (doc) => doc.live && !doc.cached && doc.data !== undefined;
 
@@ -146,6 +163,8 @@ export class Doc {
     this.not_live = null;
     this.held = null;
     this.gone = false;
+    // What the doc holds of its append stream (wire rule 19), or null: `{id, at, end, items, more}`, frozen.
+    this.stream = null;
   }
 
   /** Whether this kind's `data` is itself computed: a derived doc, with no source. */
@@ -622,7 +641,11 @@ export class Store {
    * agent that made the change, and `cached` when it comes from the local
    * cache. `{patch}` is an RFC 7396 merge patch. On a collection, `members`
    * (`[{kind, key}]`, in order) replaces its membership, with or without a
-   * body. The acknowledgement rules: `doc_old` moves to the replaced version
+   * body. `append` (`{stream, at, end, items, more?}`) adds its items to the
+   * doc's stream when it continues what the doc holds, and makes them the
+   * stream otherwise; the link decides which appends reach here (wire rule
+   * 19), and gives `rewind`, a number of items, when the append answers a
+   * resume sent from that many. `stream: null` says the doc has no stream. The acknowledgement rules: `doc_old` moves to the replaced version
    * only while the doc is acknowledged; a surprise clears `acknowledged`; the
    * first version arrives acknowledged; a gone doc keeps its content in
    * `doc_old`. A surprise is a change `by` another agent than `store.agent`
@@ -633,6 +656,7 @@ export class Store {
     if (has_members && typeof doc.apply_members !== 'function') {
       throw new TypeError(`${doc.id}: members apply only to a collection`);
     }
+    const has_stream = change.append !== undefined || change.stream === null;
     const key = version_key(change.version);
     const surprise = change.by !== undefined && change.by !== this.agent && !(key !== null && this.answered.has(key));
     transaction(() => {
@@ -642,7 +666,7 @@ export class Store {
       const first = before === undefined && doc.members === undefined;
       if (change.data === undefined && change.patch === undefined && !change.gone) {
         // Membership or the version alone: the data stays as it is.
-        if (!has_members && !change.version) throw new TypeError(`${doc.id}: a change needs data, patch, gone, members or a version`);
+        if (!has_members && !change.version && !has_stream) throw new TypeError(`${doc.id}: a change needs data, patch, gone, members, a stream or a version`);
       } else if (change.gone) {
         if (before !== undefined) { doc.doc_old = before; doc.old_version = doc.version; }
         doc.doc_db = undefined;
@@ -664,6 +688,8 @@ export class Store {
         if (doc.error && doc.error.from !== 'action') doc.error = null;
       }
       if (has_members) doc.apply_members(change.members, { surprise: surprise && !first, was_acknowledged });
+      if (change.append !== undefined) doc.stream = stream_after(doc.stream, change.append, change.rewind);
+      else if (change.stream === null && doc.stream !== null) doc.stream = null;
       if (surprise && !first) this.surprise(doc, key);
       if (change.version) doc.version = Object.freeze({ ver_base: change.version.ver_base, ver_g: change.version.ver_g });
       // A job whose answer has arrived is checked with each version applied.

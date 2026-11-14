@@ -1,0 +1,266 @@
+{
+  "name": "78-stream-started-over",
+  "about": "The source starts the stream over, as a truncated log does: the doc comes whole under a new stream id and replaces what the tab held. A resume carrying an offset of a stream the source no longer has is answered from the new stream's start.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "log",
+        "key": "l1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "data": {
+              "name": "build"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
+            "append": {
+              "stream": "s1",
+              "at": 0,
+              "end": 2,
+              "items": [
+                "a",
+                "b"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "data": {
+              "name": "build"
+            },
+            "append": {
+              "stream": "s2",
+              "at": 0,
+              "end": 1,
+              "items": [
+                "x"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "close",
+      "conn": 1
+    },
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "log",
+        "key": "l1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 5
+        },
+        "offset": {
+          "stream": "s2",
+          "end": 1
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 6,
+        "changes": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "data": {
+              "name": "build"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
+            "append": {
+              "stream": "s3",
+              "at": 0,
+              "end": 2,
+              "items": [
+                "p",
+                "q"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 6
+        }
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+      "log/l1": {
+        "stream": {
+          "id": "s3",
+          "at": 0,
+          "end": 2,
+          "items": [
+            "p",
+            "q"
+          ],
+          "more": false
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 6
+        },
+        "cached": false,
+        "data": {
+          "name": "build"
+        }
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "log"
+        ],
+        "docs": [
+          {
+            "kind": "log",
+            "key": "l1",
+            "data": {
+              "name": "build"
+            },
+            "stream": {
+              "id": "s1",
+              "items": [
+                "a",
+                "b"
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "5": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "log",
+              "key": "l1",
+              "stream": {
+                "id": "s2",
+                "items": [
+                  "x"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "7": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "log",
+              "key": "l1",
+              "stream": {
+                "id": "s3",
+                "items": [
+                  "p",
+                  "q"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
