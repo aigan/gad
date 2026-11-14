@@ -463,6 +463,14 @@ class Source:
             holds = self.reading.get(i)
             if holds:
                 holds.append(hold)
+                # A sub the hub refused for now is asked again for a new hold: the caller cannot release the
+                # holds of others to get that. A sub refused for good is asked again only after every hold
+                # was released, and the library asks by no clock.
+                c = self._reader()
+                error = (self.read_docs.get(i) or {}).get('error')
+                if c and i in c.read_refused and error and error['class'] == 'transient' and not self._read_elsewhere(i):
+                    c.read_refused.discard(i)
+                    self._ask_sub(c, i)
                 return hold
             self.reading[i] = [hold]
             c = self._reader()
@@ -496,9 +504,11 @@ class Source:
             entry = {'msg': msg, 'on_result': on_result, 'n': self.next_act}
             self.next_act += 1
             c = self._reader()
-            if c:
+            if c and not self.resend:
                 self._ask(c, entry)
             else:
+                # No connection carries it now, or older actions wait to be sent again: a close is being
+                # handled, and this action goes out behind them, in the order asked.
                 self.resend.append(entry)
             return msg['req']
 
@@ -656,8 +666,8 @@ class Source:
             if changes:
                 self._tx(c, ver_g, changes)
         for c in list(self.conns):
-            for i, _ in items:
-                self._serve(c, i)
+            for i, change in items:
+                self._serve(c, i, change.get('by'))
 
     def _none_version(self):
         """The version a `not_found` or a `gone` for a doc the source does not hold is given at: its
@@ -673,14 +683,17 @@ class Source:
 
     def _refuse_sub(self, c, i, msg_id):
         """Wire rule 13: a sub that arrived after offline is not run. Source rule 6: its request, which a
-        resume took over from the sub before it, stands no longer."""
+        resume took over from the sub before it, stands no longer. The subscription ends with the request,
+        so the connection gets no more changes of a doc the host is told is unwanted."""
         c.standing.pop(i, None)
+        c.subs.discard(i)
         self._reply(c, {'type': 'nosub', 'id': msg_id, 'error': OFFLINE})
 
-    def _serve(self, c, i):
+    def _serve(self, c, i, by=None):
         """Serves the hub's subs and unsubs of one doc in the order they were sent (wire rule 17), as far
         as the source can: a sub of a doc it has neither derived nor called absent stays open, and what
-        was sent behind it waits."""
+        was sent behind it waits. `by` is the actor of the action whose transaction is being published:
+        a doc that answers a waiting sub in that transaction names it (source rule 4)."""
         q = c.queue.get(i)
         while q and not c.ended:
             r = q[0]
@@ -702,7 +715,7 @@ class Source:
                 if replay.same_version(r['version'], at) and not d['deriving']:
                     self._reply(c, {'type': 'ready', 'id': r['id'], 'version': at, 'unchanged': True})
                 else:
-                    self._tx(c, d['ver_g'], [self._whole(i)])
+                    self._tx(c, d['ver_g'], [self._whole(i, **({'by': by} if by else {}))])
                     self._reply(c, {'type': 'ready', 'id': r['id'], 'version': at})
             else:
                 at = self._none_version()
@@ -755,8 +768,9 @@ class Source:
             return self._answered(c, msg)
         if 'id' in msg and msg['id'] in c.open:
             replay.fail('duplicate_id', f"id {msg['id']} is open")
-        if c.offline and t != 'unsub':
-            # Wire rule 13: a request that arrives after offline is not run. An unsub still runs.
+        if c.offline and t not in ('unsub', 'leaving'):
+            # Wire rule 13: a request that arrives after offline is not run. An unsub still runs, and so does a
+            # leaving: it takes back a count this connection carries, as the unsub takes back a subscription.
             if t == 'sub':
                 i = doc_id(msg['kind'], msg['key'])
                 if i in c.queue:
@@ -968,6 +982,15 @@ class Source:
         c.queue.clear()
         c.subs.clear()
         c.open.clear()
+        # Source rule 24: its own requests went with the connection. An action is sent again under its req.
+        # They are set aside before any hook runs, so an action a hook asks for waits behind them (`act`).
+        for i, o in list(self.asked.items()):
+            if o['conn'] is c:
+                del self.asked[i]
+                if o['msg']['type'] == 'method':
+                    self.resend.append({'msg': o['msg'], 'on_result': o['on_result'], 'n': o['n']})
+        self.resend.sort(key=lambda e: e['n'])  # sent again in the order they were asked
+        c.mine.clear()
         for i in asked:
             self._edge(i)
         # Source rule 11: the counts the connection carried are withdrawn, in one transaction, at once.
@@ -976,14 +999,6 @@ class Source:
         left = [i for i in dict.fromkeys(left) if i in self.docs]
         if left:
             self._own([(i, 'viewers', self._viewers(i)) for i in left])
-        # Source rule 24: its own requests went with the connection. An action is sent again under its req.
-        for i, o in list(self.asked.items()):
-            if o['conn'] is c:
-                del self.asked[i]
-                if o['msg']['type'] == 'method':
-                    self.resend.append({'msg': o['msg'], 'on_result': o['on_result'], 'n': o['n']})
-        self.resend.sort(key=lambda e: e['n'])  # sent again in the order they were asked
-        c.mine.clear()
         subscribed = [i for i in self.reading if i in c.read_subs]  # in the order first read, as they are resumed
         asked = [i for i in self.reading if i in c.read_standing and i not in c.read_subs]
         c.read_subs.clear()
@@ -1133,6 +1148,8 @@ class Source:
                     replay.fail('unchanged_mismatch', f'unchanged answers a resume of exactly the version held, for {i[0]} {i[1]}')
             elif not o['seen']:
                 replay.fail('ready_before_data', f'ready for {i[0]} {i[1]} came before any tx on its connection carrying it')
+        if kind == 'method' and 'versions' not in msg and 'error' not in msg:
+            replay.fail('shape', 'a method result lists versions, empty when nothing changed')  # wire rule 10
         del self.asked[msg['id']]
         c.mine.discard(msg['id'])
         if kind == 'method':
@@ -1149,6 +1166,12 @@ class Source:
         elif current:
             d = self.read_docs.setdefault(i, _read_doc())
             if t == 'nosub':
+                if msg['error']['class'] == 'not_found':
+                    # The doc does not exist: what an earlier subscription of this connection left of it is
+                    # dropped, and nothing feeds it here until it is made and pushed (rule 8).
+                    d = self.read_docs[i] = _read_doc()
+                    c.read_subs.discard(i)
+                    self.behind.discard(i)
                 d['error'] = msg['error']
                 if msg['error']['class'] != 'not_found':
                     c.read_refused.add(i)
@@ -1206,16 +1229,18 @@ class Source:
                 continue
             if ch.get('pushed') and not ch.get('gone') and i in c.read_standing:
                 c.read_subs.add(i)
-            d = self.read_docs.setdefault(i, _read_doc())
-            ver = d['version']
+            d = self.read_docs.get(i)
+            ver = d and d['version']
             if ver and ver['ver_base'] == vb and g <= ver['ver_g']:
                 # Rule 2: older or equal. A doc sent whole at exactly the version held still confirms it and says
                 # whether its source is reading it again; the gone it went by ends the subscription once more.
                 if 'data' in ch and g == ver['ver_g']:
-                    if ch.get('pushed') and d['cached']:
-                        d['cached'] = False
+                    deriving = ch.get('deriving') is True
+                    if (ch.get('pushed') and d['cached']) or deriving != d['deriving']:
                         changed.append(i)
-                    d['deriving'] = ch.get('deriving') is True
+                    if ch.get('pushed'):
+                        d['cached'] = False
+                    d['deriving'] = deriving
                     self.behind.discard(i)
                 if ch.get('gone') and d['gone'] and g == ver['ver_g']:
                     c.read_subs.discard(i)
@@ -1234,6 +1259,8 @@ class Source:
                         continue
                 elif ver['ver_base'] != vb:
                     continue  # fields under another start than the one held: the doc whole is on its way (rule 4)
+            if d is None:
+                d = self.read_docs[i] = _read_doc()
             if 'patch' in ch:
                 d['data'] = replay.merge_patch(d['data'], ch['patch'])
             elif 'data' in ch:

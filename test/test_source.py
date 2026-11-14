@@ -1279,6 +1279,23 @@ class Actions(unittest.TestCase):
         hub.say(method(3, req='t1.2', version=r1(4)))  # another action decided on the old doc
         self.assertEqual((hub.take()[-1]['error'], ran), ({'class': 'denied', 'why': 'stale version'}, ['t1.1']))
 
+    def test_a_doc_an_action_makes_names_its_actor_where_a_sub_waited_for_it_and_not_on_a_later_sub(self):
+        def run(action):
+            action.commit([{**B2, 'data': action.params}])
+            action.done()
+
+        src, _, _ = make(on_method=run)
+        hub = Hub(src)
+        hub.say(sub(1, B2))  # stays open: the source has not made the doc
+        hub.say(method(2, **B2))
+        out = hub.take()
+        self.assertEqual([m['type'] for m in out], ['ack', 'tx', 'ready', 'result'])
+        self.assertEqual((out[1]['changes'][0]['by'], out[1]['changes'][0]['data']), ('user:ann', {'cols': 5}))
+        hub.say(unsub(3, B2))
+        hub.say(sub(4, B2))
+        self.assertNotIn('by', hub.take()[1]['changes'][0], 'a doc sent whole later names no actor')
+        self.assertIsNone(hub.replayed()['violation'])
+
     def test_an_action_nobody_runs_or_whose_host_code_fails_is_answered_with_an_error(self):
         src, _, _ = make()
         hub = Hub(src)
@@ -1354,8 +1371,11 @@ class Stopping(unittest.TestCase):
                      {'type': 'flux', 'id': 5, **B1, 'field': 'cols', 'value': 1, **ANN}, {'type': 'leaving', **B1, **ANN},
                      {'type': 'viewed', **B1, 'actor': 'user:bo'}):
             hub.say(late, crossed=True)
+        # The leaving still runs: it takes back the count of the viewed before it. The late viewed is not counted.
+        left = {'type': 'tx', 'owner': 'router:r1', **r1(6), 'changes': [{**B1, 'viewers': None}]}
         self.assertEqual(hub.take(), [{'type': 'nosub', 'id': 3, 'error': OFFLINE}, {'type': 'ack', 'id': 4},
-                                      {'type': 'result', 'id': 4, 'error': OFFLINE}, {'type': 'result', 'id': 5, 'error': OFFLINE}])
+                                      {'type': 'result', 'id': 4, 'error': OFFLINE}, {'type': 'result', 'id': 5, 'error': OFFLINE}, left])
+        self.assertEqual(src.viewing, {})
         hub.say(unsub(6), crossed=True)
         self.assertEqual(hub.take(), [{'type': 'ready', 'id': 6}], 'an unsub still runs')
         src.commit([{**B2, 'data': {}}])
@@ -1389,10 +1409,11 @@ class Stopping(unittest.TestCase):
         hub.say(sub(2, B2))  # open, so the connection stays
         src.stop()
         hub.say(sub(3, version=r1(4)), crossed=True)
+        self.assertEqual((hub.conn.subs, seen[-1]), (set(), ('unwanted', 'board', 'b1')), 'the subscription ends with the request')
         src.commit([{**B1, 'gone': True}])
         src.commit([{**B1, 'data': {}}])
-        self.assertEqual([m['type'] for m in hub.take()[2:]], ['offline', 'nosub', 'tx'], 'the gone, and no push of the doc made again')
-        self.assertEqual((hub.replayed()['violation'], seen[-1]), (None, ('unwanted', 'board', 'b1')))
+        self.assertEqual([m['type'] for m in hub.take()[2:]], ['offline', 'nosub'], 'no change of a doc the host was told is unwanted')
+        self.assertEqual((hub.replayed()['violation'], hub.ended), (None, False))
 
     def test_sends_no_request_of_its_own_on_the_connection_it_said_offline_on_and_takes_what_the_hub_still_answers(self):
         src, hub, read = reading()
@@ -1546,6 +1567,63 @@ class Reading(unittest.TestCase):
         hub.say(nexus(7, {'data': {'tries': 9}, 'deriving': True}))  # whole at exactly the version held: only the mark
         self.assertEqual((read.doc['data'], read.doc['version'], read.doc['deriving']), ({'tries': 0}, at(7), True))
 
+    def test_a_doc_sent_whole_at_the_version_held_tells_its_holds_when_it_changes_the_deriving_mark(self):
+        src, hub, read = reading()
+        heard = []
+        src.read('job', 'j1', lambda read: heard.append(read.doc['deriving']))
+        hub.say(nexus(7, {'data': {'tries': 0}, 'deriving': True}))
+        self.assertEqual(heard, [True], 'told at the tx that set the mark, not at a later ready')
+        hub.say(nexus(7, {'data': {'tries': 0}, 'deriving': True}))
+        self.assertEqual(heard, [True], 'the same mark again changes nothing')
+        hub.say(nexus(7, {'data': {'tries': 0}}))
+        self.assertEqual((heard, hub.code(), hub.take()), ([True, False], None, []))
+
+    def test_a_sub_answered_not_found_leaves_nothing_of_an_earlier_subscription_of_its_connection(self):
+        src, hub, read = reading()
+        read.release()  # id 2
+        again = src.read('job', 'j1')  # id 3
+        hub.take()
+        hub.say(nexus(8, {'data': {'tries': 1}}))  # of the first subscription: the hub had not read the unsub yet
+        self.assertEqual(again.doc['version'], at(8))
+        hub.say({'type': 'ready', 'id': 2})
+        hub.say({'type': 'nosub', 'id': 3, 'error': {'class': 'not_found', 'why': 'no job j1'}})
+        d = again.doc
+        self.assertEqual((d['data'], d['version'], d['owner'], d['error']['class'], hub.conn.read_subs, hub.code()),
+                         (None, None, None, 'not_found', set(), None))
+        hub.say(nexus(9, {'data': {'tries': 2}, 'pushed': True}))  # the request stands: the doc is pushed when it is made
+        self.assertEqual((again.doc['data'], again.doc['error'], hub.conn.read_subs, hub.code()), ({'tries': 2}, None, {('job', 'j1')}, None))
+
+    def test_an_action_a_hook_asks_for_while_a_connection_closes_goes_out_behind_the_actions_sent_again(self):
+        src, _, _ = make()
+        old = Hub(src)
+        new = Hub(src)
+        new.say(sub(1, B2))
+        new.say(unsub(2, B2))  # behind an open sub: the close of this connection leaves the doc unwanted at once
+        src.act('job', 'j1', 'set', {'n': 1})
+        src.on_unwanted = lambda kind, key: src.act('job', 'j1', 'set', {'n': 2})
+        self.assertEqual((new.types(), old.take()), (['method'], []))
+        new.conn.end()
+        self.assertEqual([(m['req'], m['params']) for m in old.take()], [('r1.1', {'n': 1}), ('r1.2', {'n': 2})])
+        self.assertEqual((src.resend, [a['req'] for a in src.unanswered()]), ([], ['r1.1', 'r1.2']))
+
+    def test_a_new_hold_asks_again_for_a_doc_refused_for_now_and_not_for_one_refused_for_good(self):
+        for cls, asked in (('transient', [{'type': 'sub', 'id': 2, **J1}]), ('denied', [])):
+            with self.subTest(cls):
+                src, _, _ = make()
+                hub = Hub(src)
+                heard = []
+                first = src.read('job', 'j1', lambda read: heard.append(read.doc['error']))
+                hub.say({'type': 'nosub', 'id': 1, 'error': {'class': cls, 'why': 'later'}})
+                hub.take()
+                second = src.read('job', 'j1')
+                self.assertEqual((hub.take(), first.held, hub.code()), (asked, True, None))
+                self.assertEqual(src.read('job', 'j1') and hub.take(), [], 'one sub of the doc is open: a third hold asks nothing')
+                if asked:
+                    hub.say(nexus(7, {'data': {'tries': 0}}))
+                    hub.say({'type': 'ready', 'id': 2, 'version': at(7)})
+                    self.assertEqual((first.doc['data'], second.doc['error'], heard[-1], hub.replayed()['violation']),
+                                     ({'tries': 0}, None, None, None))
+
     def test_an_owner_that_starts_again_leaves_its_docs_unconfirmed_until_each_is_sent_again(self):
         src, hub, read = reading()
         heard = []
@@ -1660,10 +1738,11 @@ class Reading(unittest.TestCase):
     def test_a_hold_released_and_taken_again_takes_nothing_of_the_old_subscription_for_its_doc(self):
         src, hub, read = reading()
         read.release()
-        again = src.read('job', 'j1')
+        heard = []
+        again = src.read('job', 'j1', lambda read: heard.append(read.doc))
         self.assertEqual(hub.types(), ['unsub', 'sub'])
         hub.say(nexus(8, {'viewers': ['user:bo']}))  # the hub had not read the unsub yet
-        self.assertIsNone(again.doc['version'], 'a change of fields builds on nothing')
+        self.assertEqual((again.doc, heard), (None, []), 'a change of fields builds on nothing: no doc is held and no hold is told')
         hub.say({'type': 'ready', 'id': 2})
         hub.say(nexus(8, {'data': {'tries': 1}}))
         hub.say({'type': 'ready', 'id': 3, 'version': at(8)})
@@ -1732,6 +1811,7 @@ class Reading(unittest.TestCase):
             'wrong_answer': [ack, {'type': 'ready', 'id': 2}],
             'wrong_answer ': [{'type': 'nosub', 'id': 5, 'error': {'class': 'denied', 'why': ''}}],
             'wrong_answer  ': [{'type': 'result', 'id': 3}],
+            'shape ': [ack, {'type': 'result', 'id': 2}],
             'working_not_open': [{'type': 'working', 'id': 9}],
             'working_before_ack': [{'type': 'working', 'id': 2}],
             'unknown_id': [{'type': 'ready', 'id': 9}],
