@@ -23,6 +23,7 @@ export function attach(server, hub, { path = '/gad', actor_of = () => 'anonymous
   const on_upgrade = async (req, socket, head) => {
     if (new URL(req.url, 'http://x').pathname !== path) return;
     socket.on('error', () => {});
+    // Wire rule 13: a hub that has said `offline` welcomes no new connection, here and below.
     if (stopping || hub.stopping) return reject(socket, 503, 'Service Unavailable');
     const actor = await actor_of(req);
     if (actor == null) return reject(socket, 403, 'Forbidden');

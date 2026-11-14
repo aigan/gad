@@ -70,8 +70,9 @@ from.
   Only `transient` may be retried. When a tab retries is its host's policy, backoff being the
   link client's default: the protocol sets no retry time. That is apart from the protocol's
   deadlines, which no retry policy changes: the 60 s silence (*Transport*, rule 18), the wait
-  for an `ack` (rule 9) and a draining hub's timeout (rule 13) each end a connection or a wait, and
-  none of them sends anything again by a clock. What a closed connection left open is sent
+  for an `ack` (rule 9), the wait for a `welcome` and a draining hub's timeout (rule 13) each
+  end a connection or a wait, and none of them sends anything again, or opens a connection, by
+  a clock. What a closed connection left open is sent
   again on the next connection (rule 14), whenever the tab opens it.
 
 ## Client to hub
@@ -361,6 +362,27 @@ A change with no body changes only the doc's stream and the doc's fields below. 
     `offline` is not run: it is answered `{class: "transient", why: "offline"}` (`nosub` for a
     `sub`); an `unsub` still runs. The tab sends a request refused so again on the new
     connection, except a `sub` rule 14 ends.
+
+    A hub that has said `offline` welcomes no new connection: it refuses the upgrade (503), or
+    closes the connection without a `welcome`. It never answers `welcome` and then `offline`
+    to a connection opened after it began to stop: a tab takes that for the next hub, and has
+    nothing to tell the two apart by.
+
+    Whether another hub answers meanwhile is the consumer's. With the new hub started beside
+    the old, the tab's new connection is welcomed while the old one drains. A hub that cannot
+    run beside its successor, such as one process that replaces its own image and keeps its
+    listening socket, owes its tabs the same and no more: `offline`, every open id answered or
+    its connection closed, no `welcome` from the old hub after that, and a successor that
+    welcomes, answers each resume and takes what rule 14 sends again, an action under its
+    `req` (rule 16). Between the two no hub welcomes, and the tab's new connection is refused,
+    closed, or left waiting unanswered (fixture `87-offline-before-successor`).
+
+    So a tab opens the first connection after an `offline` at once, and that is the only one
+    it opens unasked. When it is refused or closed unwelcomed, or welcomed and told `offline`
+    with nothing between, the tab waits as its retry policy says before the next, and so on
+    until a connection delivers something after its `welcome`. A connection that is not
+    welcomed within 10 s of being opened is closed by the tab and counts as refused: a hub
+    that accepts and says nothing must not hold a tab for good.
 14. When a connection closes with ids still open, the tab sends every one of them again on the
     next connection, each with a new id; a method keeps its `req`, so it runs at most once
     (rule 16). Nothing is reported lost, and the tab never guesses whether an action ran. One
@@ -534,7 +556,8 @@ members and pushed docs:
 The fault matrix, `20`–`29`: `20`–`21` a dropped `tx`, `22` reordered `tx` of one owner, `23`
 `tx` of two owners in either order, `24` a duplicate `ver_g`, `25` a `ver_base` change,
 `26`–`27` a hub restart with requests open (`14` an action in transit when the hub closes),
-`28`–`29` a cache from an old `ver_base`. A replayer accepts these, except `29`, an `unchanged`
+`28`–`29` a cache from an old `ver_base`, and `87` one hub that drains before its successor
+starts, so that a connection between the two is refused (rule 13). A replayer accepts these, except `29`, an `unchanged`
 for another version than the one held (`unchanged_mismatch`).
 
 Fixtures `30`–`37` are conversations a replayer accepts, each ending where one rule decides the
@@ -661,7 +684,8 @@ conversation:
   commits `changes`, at `ver_g` when given, else its next; a change's `append: [item, …]` adds
   items to the doc's stream, and `stream: {id, at?, items}` starts it over), `viewed` (another actor's presence),
   `restart` (the owner starts again under `ver_base`), `hub` (a new hub process under `ver_base`
-  takes every later `connect`), `stop` (the hub says `offline` and drains), `fault` (`drop`,
+  takes every later `connect`), `stop` (the hub says `offline` and drains; a `connect` before the next `hub` is refused, and
+  the fixture closes that connection with nothing sent on it), `fault` (`drop`,
   `duplicate` or `reorder` the next `tx` on connection `conn`) and `inject` (a `tx` arrives on
   connection `conn` as it is, a fault upstream of the hub).
 

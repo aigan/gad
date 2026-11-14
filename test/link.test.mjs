@@ -959,6 +959,106 @@ describe('a host decides when the link tries again', () => {
   });
 });
 
+describe('a hub that stops before its successor starts', () => {
+  const pause = (ms = 15) => new Promise((r) => setTimeout(r, ms));
+  // A policy that records what it was asked and answers `ms`.
+  const asking = (ms) => {
+    const asked = [];
+    return { asked, wait: ({ what, attempt, error }) => { asked.push([what, attempt, error?.why]); return ms; } };
+  };
+
+  it('opens the first connection after offline at once, and asks the host before each one after a welcome that turns to offline', async () => {
+    const { asked, wait } = asking(20);
+    const { conns, welcome, tx } = setup({ wait });
+    conns[0].deliver({ type: 'offline' });
+    assert.deepEqual([conns.length, asked], [2, []], 'the handover is the link\'s own');
+    for (const n of [2, 3, 4]) {
+      welcome();
+      conns.at(-1).deliver({ type: 'offline' });
+      assert.equal(conns.length, n, 'no connection in answer to that offline');
+      await until(() => conns.length === n + 1, 'the attempt the host timed');
+    }
+    assert.deepEqual(asked, [2, 3, 4].map((attempt) => ['reconnect', attempt, 'offline']));
+    welcome();
+    tx(1, []); // the successor delivers something: the handover is over
+    conns.at(-1).deliver({ type: 'offline' });
+    assert.deepEqual([conns.length, asked.length], [6, 3], 'a later stop is handed over at once again');
+  });
+
+  it('holds that next connection for the host\'s event under on_wake', async () => {
+    const { link, conns, welcome } = setup({ wait: on_wake });
+    conns[0].deliver({ type: 'offline' });
+    welcome();
+    conns[1].deliver({ type: 'offline' });
+    await pause();
+    assert.equal(conns.length, 2, 'nothing is tried while the host waits');
+    link.wake(); link.wake();
+    assert.equal(conns.length, 3, 'one connection, though the one that said offline is still open');
+  });
+
+  it('asks the host before the next attempt when the connection opened on offline is refused', async () => {
+    const { asked, wait } = asking(20);
+    const { conns } = setup({ wait });
+    conns[0].deliver({ type: 'offline' });
+    conns[1].close();
+    assert.deepEqual([conns.length, asked], [2, [['reconnect', 2, 'offline']]], 'the host hears a hub announced it');
+    await until(() => conns.length === 3, 'the attempt the host timed');
+    conns[2].close();
+    assert.deepEqual(asked.map(([, attempt]) => attempt), [2, 3], 'every refusal counts');
+  });
+
+  it('sends again under its req the action a draining hub never ran, once its successor welcomes', async () => {
+    const { link, conns, board, welcome, tx } = setup({ wait: () => 5 });
+    const b = board('b');
+    link.sub(b);
+    tx(4, [{ kind: 'board', key: 'b', data: { n: 1 } }]);
+    conns[0].deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 4 } });
+    const answer = link.method(b, 'set', { n: 2 }, { version: null });
+    conns[0].deliver({ type: 'offline' });
+    conns[0].close(); // idle to the hub: the action was still in transit
+    conns[1].close(); // the successor is not up yet
+    assert.deepEqual([b.cached, link.resent], [true, [2]]);
+    await until(() => conns.length === 3, 'the next attempt');
+    welcome();
+    assert.deepEqual(conns[2].sent.map((m) => [m.type, m.req ?? m.version?.ver_g]), [['sub', 4], ['method', 't.1']]);
+    conns[2].deliver({ type: 'ready', id: 3, version: { ver_base: 'A', ver_g: 4 }, unchanged: true });
+    conns[2].deliver({ type: 'ack', id: 4 });
+    conns[2].deliver({ type: 'result', id: 4, versions: [] });
+    assert.deepEqual(await answer, { result: undefined, versions: [] });
+    assert.deepEqual([b.cached, b.live], [false, true]);
+  });
+
+  it('closes a connection that is not welcomed in time, with no request open, and tries again under the policy', async () => {
+    const { asked, wait } = asking(0);
+    const { link, conns, welcome } = setup({ wait, welcome_ms: 20 });
+    await pause(50);
+    assert.deepEqual([conns.length, conns[0].closed], [1, false], 'a welcomed connection that idles is not expired');
+    conns[0].close();
+    await until(() => conns.length === 2, 'the reconnect');
+    assert.deepEqual([link.open.size, asked], [0, [['reconnect', 1, undefined]]]);
+    await until(() => conns.length === 3, 'the silent connection given up');
+    assert.deepEqual([conns[1].closed, asked.at(-1)], [true, ['reconnect', 2, undefined]]);
+    welcome();
+    await pause(50);
+    assert.deepEqual([conns.length, conns[2].closed], [3, false], 'the welcome ends the deadline');
+  });
+
+  it('gives up nothing after stop, and under on_wake waits for the host after the deadline', async () => {
+    const { link, conns } = setup({ wait: on_wake, welcome_ms: 20 });
+    conns[0].close();
+    link.wake();
+    assert.equal(conns.length, 2);
+    await pause(50);
+    assert.deepEqual([conns.length, conns[1].closed], [2, true], 'the deadline closes; it opens nothing');
+    link.wake();
+    assert.equal(conns.length, 3, 'the host\'s event does');
+    link.stop();
+    link.wake();
+    await pause(50);
+    assert.equal(conns.length, 3, 'a stopped link has no deadline left to act on');
+  });
+});
+
 describe('the link holds a stream by its offset', () => {
   const LOG = { kind: 'log', key: 'l' };
   const part = (at, end, items, extra = {}) => ({ stream: 's1', at, end, items, ...extra });

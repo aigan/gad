@@ -48,7 +48,10 @@ async function drive(fixture) {
       else throw new Error(`${fixture.name}: unknown hub op ${op.op}`);
     }
     if (step.event === 'connect') {
-      conns.push(hubs.at(-1).connect({ actor: spec.actor }));
+      // A hub that has said `offline` welcomes no new connection (wire rule 13): the fixture's tab
+      // sees that one close with nothing sent on it.
+      const hub = hubs.at(-1);
+      conns.push(hub.stopping ? { out: [], close() {}, receive() {} } : hub.connect({ actor: spec.actor }));
       steps.push(step);
     } else if (step.event === 'close') {
       const conn = conns[conn_no(step) - 1];
