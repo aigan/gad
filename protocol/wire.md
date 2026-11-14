@@ -250,10 +250,16 @@ A change with no body changes only the doc's fields below. Optional fields, each
     connection has no jobs left, or at its timeout. A request still in transit when the hub
     closes an idle connection is never run, and rule 14 sends it again. A request that reaches the hub after its
     `offline` is not run: it is answered `{class: "transient", why: "offline"}` (`nosub` for a
-    `sub`); an `unsub` still runs.
+    `sub`); an `unsub` still runs. The tab sends a request refused so again on the new
+    connection, except a `sub` rule 14 ends.
 14. When a connection closes with ids still open, the tab sends every one of them again on the
     next connection, each with a new id; a method keeps its `req`, so it runs at most once
-    (rule 16). Nothing is reported lost, and the tab never guesses whether an action ran. Every
+    (rule 16). Nothing is reported lost, and the tab never guesses whether an action ran. One
+    request is ended instead of sent again: a `sub` of a doc the tab no longer holds and the
+    hub did not push. The tab's `unsub` of that doc may already be on the new connection, and
+    the `sub` sent behind it would subscribe a doc nobody reads; a reader that comes back sends
+    a `sub` of its own (fixture `66-released-sub-not-sent-again`). A method is never ended
+    this way, whoever reads its doc. Every
     doc subscribed only on that connection becomes `cached` and is resumed on the next
     connection, unless a `sub` for it is already open on another connection: that `sub` is its
     resume, and the doc stays as it is until the answer. A doc that is `gone` is not resumed.
@@ -303,7 +309,7 @@ Each file in `fixtures/` is one conversation, from the tab's side:
 - `expect` lists only what the fixture is about. `docs` maps `kind/key` to fields of the
   replayer's doc model (`owner`, `version`, `data`, `cached`, `gone`, `members`, `flux`,
   `viewers`, `lock`, `not_live`, `by`, `error`); `open` is the ids still unanswered; `resync`
-  the docs the tab must resume (below); `resend` the ids rule 14 sends again; `reload` whether
+  the docs the tab must resume (below); `resend` the ids a close left open, each sent again unless rule 14 ends it; `reload` whether
   `welcome` named another build; `actor` the tab's actor. A listed member has an entry from the
   `members` change that names it: `data: null` and `version: null` say it is loading. A fixture
   of a refused conversation expects `{"violation": {"code", "step"}}`, with `step` the

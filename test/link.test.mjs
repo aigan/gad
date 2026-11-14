@@ -429,22 +429,72 @@ describe('connections come and go', () => {
     assert.deepEqual(link.resent, [3]);
   });
 
-  it('sends a sub nobody holds any more before the unsub that waited ahead of it: the doc ends released', async () => {
-    const { link, conns, tx, board, welcome } = setup();
+  it('ends unsent a sub nobody holds any more that waits behind the unsub of its doc: the doc ends released', async () => {
+    const { link, conns, board, welcome } = setup();
     const b = board('b');
     link.sub(b); // open on connection 1
     conns[0].deliver({ type: 'offline' });
     await until(() => conns.length === 2, 'the next connection');
     link.unsub(b); // the hold ends while its sub is unanswered: the unsub waits for the welcome
-    conns[0].close(); // with the sub open: it waits behind the unsub
-    assert.deepEqual(link.backlog.map((e) => e.msg.type), ['unsub', 'sub']);
+    conns[0].close(); // with the sub open: no hold asks for it, so it is not sent again
+    assert.deepEqual([link.backlog.map((e) => e.msg.type), link.resent], [['unsub'], [1]]);
     welcome(conns[1]);
-    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.id]), [['sub', 2], ['unsub', 3]], 'the unsub last: it releases what the sub subscribes');
-    tx(1, [{ kind: 'board', key: 'b', data: { n: 1 } }], conns[1]);
-    conns[1].deliver({ type: 'ready', id: 2, version: { ver_base: 'A', ver_g: 1 } });
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.id]), [['unsub', 2]], 'the unsub alone');
+    conns[1].deliver({ type: 'ready', id: 2 });
+    assert.deepEqual([conns[1].sent.length, link.open.size, b.live, b.subscribed], [1, 0, false, false], 'no hold, no subscription');
+  });
+
+  it('ends unsent a sub its dead connection left open when the hold ended and the unsub already went out', async () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    link.sub(b); // open on connection 1
+    conns[0].deliver({ type: 'offline' });
+    await until(() => conns.length === 2, 'the next connection');
+    welcome(conns[1]);
+    link.unsub(b); // the reader leaves: the unsub goes out at once on the welcomed connection
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.id]), [['unsub', 2]]);
+    conns[1].deliver({ type: 'ready', id: 2 });
+    conns[0].close(); // with the sub open: sent again it would follow its unsub, and the hub would subscribe the doc
+    assert.deepEqual(conns[1].sent.map((m) => m.type), ['unsub'], 'the sub is not sent again');
+    assert.deepEqual([link.open.size, link.backlog.length, link.resent, b.live, b.subscribed], [0, 0, [1], false, false],
+      'the id is among those the close left open, and the doc reads released');
+    link.sub(b);
+    assert.deepEqual(conns[1].sent.at(-1), { type: 'sub', id: 3, kind: 'board', key: 'b' }, 'a reader that comes back asks for itself');
+  });
+
+  it('ends unsent a sub a stopping hub refused when the hold ended before it was tried again', async () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    link.sub(b);
+    conns[0].deliver({ type: 'offline' });
+    await until(() => conns.length === 2, 'the next connection');
+    conns[0].deliver({ type: 'nosub', id: 1, error: { class: 'transient', why: 'offline' } }); // not run: tried again on a timer
+    welcome(conns[1]);
+    link.unsub(b); // the reader leaves before the timer
+    await new Promise((r) => setTimeout(r, 5));
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.id]), [['unsub', 2]], 'the refused sub is not tried again');
+    conns[1].deliver({ type: 'ready', id: 2 });
+    assert.deepEqual([link.open.size, link.backlog.length, b.live, b.subscribed], [0, 0, false, false]);
+  });
+
+  it('sends again a sub held again before its connection died, behind the unsub already sent, and an action whoever reads its doc', async () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    link.sub(b); // id 1
+    link.method(board('c'), 'set', { n: 1 }).catch(() => {}); // id 2, on a doc no reader holds
+    conns[0].deliver({ type: 'offline' });
+    await until(() => conns.length === 2, 'the next connection');
+    welcome(conns[1]);
+    link.unsub(b);
+    link.sub(b); // held again: the sub still open is its request
+    conns[0].close();
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.key, m.id, m.req]),
+      [['unsub', 'b', 3, undefined], ['sub', 'b', 4, undefined], ['method', 'c', 5, 't.1']], 'the action keeps its req');
+    assert.deepEqual(link.resent, [1, 2]);
     conns[1].deliver({ type: 'ready', id: 3 });
-    assert.deepEqual([conns[1].sent.length, link.open.size, b.live, b.cached], [2, 0, false, true],
-      'no hold, no subscription: its data stays, unconfirmed');
+    conns[1].deliver({ type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 1, changes: [{ kind: 'board', key: 'b', data: { n: 1 } }] });
+    conns[1].deliver({ type: 'ready', id: 4, version: { ver_base: 'A', ver_g: 1 } });
+    assert.deepEqual([b.live, b.cached, conns[1].sent.length], [true, false, 3], 'subscribed, with no further request');
   });
 
   it('resumes on the connection already welcomed a doc whose sub the draining one answered after that welcome', () => {

@@ -689,6 +689,36 @@ describe('resumes through Store, Link and Hub', () => {
     head.dispose();
   });
 
+  it('leaves unsubscribed at the new hub a doc whose reader left after its welcome, its sub unanswered when the old connection died', async () => {
+    const w = lists_world([], { cards: [card('a'), card('b')] });
+    const t = list_tab(w);
+    let a;
+    const first = detached(() => { a = t.store.doc('card', 'a').data?.n; });
+    await until(() => a === 1 && t.link.open.size === 0, 'the first doc');
+    const old = w.hub();
+    old.auto = false; // the stopping hub never answers the second sub
+    const second = detached(() => { t.store.doc('card', 'b').data?.n; });
+    await until(() => old.queue.length === 1, 'the second doc\'s sub at the hub');
+    w.swap('H2');
+    old.stop({ timeout: 2000 });
+    await until(() => t.link.conns.length === 2 && t.link.current.welcomed && t.link.open.size === 1, 'the new connection welcomed, its resume answered');
+    second.dispose(); // the reader leaves: its unsub goes out on the new connection
+    await until(() => t.sent('unsub', 2).includes('card/b') && t.link.open.size === 1, 'the unsub answered');
+    t.conns[0].close(); // the old connection dies with the sub open
+    old.detach();
+    await until(() => t.link.conns.length === 1 && t.link.open.size === 0, 'the old connection closed, and nothing left open');
+    await sleep(5);
+    const b = t.store.peek('card', 'b');
+    assert.deepEqual([t.sent('sub', 2), [...t.conns[1].subs].sort(), b.live, t.link.resync], [['card/a'], ['card/a'], false, []],
+      'the sub is not sent again: the hub does not subscribe the doc, and the tab does not read it live');
+    w.router.commit([{ kind: 'card', key: 'a', patch: { n: 2 } }, { kind: 'card', key: 'b', patch: { n: 2 } }]);
+    await until(() => a === 2, 'the later change of the doc still read');
+    assert.deepEqual([t.steps.filter((x) => x.from === 'server' && x.conn === 2).flatMap((x) => x.msg.changes ?? []).filter((c) => c.key === 'b').length, b.data],
+      [0, undefined], 'no change of the released doc reaches the tab');
+    assert.equal(t.replayed().violation, null);
+    first.dispose();
+  });
+
   it('resumes on the new hub a doc whose sub the stopping hub answered after the new connection was welcomed', async () => {
     const w = lists_world([], { cards: [card('a'), card('b')] });
     const t = list_tab(w);
