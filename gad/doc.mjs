@@ -18,7 +18,10 @@ export const UPDATING_AFTER_MS = 1000;
 export const STATES = Object.freeze(['missing', 'deleted', 'deleting', 'unavailable', 'initiating',
   'loading', 'locked', 'flux', 'updating', 'changed', 'normal']);
 
-/** How long an action may wait for its answer and the read that shows it (ms). */
+/**
+ * How long an action waits for its answer before its job is marked `late`, and
+ * for the read that shows an answered change before that reports (ms).
+ */
 export const ACTION_DEADLINE_MS = 30_000;
 
 /** The classes of a doc's `error`. Only `transient` is retried. */
@@ -747,12 +750,16 @@ export class Store {
 
   /**
    * Run action `name` on `doc` through the source's `method(doc, name, params,
-   * {version, signal})`, which resolves `{result, versions}` or throws. `doc.action`
+   * {version})`, which resolves `{result, versions}` or throws (a dry run also
+   * gets a `signal`, aborted at its deadline). `doc.action`
    * is the way in; it has checked `can_act`. A job clears on an answer whose
    * `versions` is empty; else when the source's `settled(doc, versions)` says
    * the doc shows them (the link), or, for a doc no source settles, with the
-   * first version applied after the answer, which the store asks for; or at its
-   * deadline, which reports.
+   * first version applied after the answer, which the store asks for. An action
+   * unanswered at its deadline may still run: its job stays, marked `late`, and
+   * the answer settles it whenever it comes. Nothing reports it as failed, so
+   * nobody sends it again under a new `req`. An answered action whose change
+   * the doc never shows reports at the deadline counted from then.
    */
   act(doc, name, params, { kind, label = name, deadline = ACTION_DEADLINE_MS, staged } = {}) {
     const source = this.source;
@@ -779,11 +786,11 @@ export class Store {
   // Send one queued job and settle it: `finish(error, ok, result)` once.
   send(doc, id, job, name, params, { deadline, staged }, finish) {
     const book = books.get(doc);
-    const abort = new AbortController();
     const seconds = Math.round(deadline / 1000);
     let answered = false;
     let settled = false;
     let result;
+    let timer;
     const settle = (error, ok) => {
       if (settled) return;
       settled = true;
@@ -799,18 +806,22 @@ export class Store {
       });
       finish(error, ok, result);
     };
-    write_job(doc, id, { ...job, deadline: Date.now() + deadline });
-    const timer = setTimeout(() => {
-      if (answered) settle(gad_error('transient', `change not seen in ${seconds} s`, 'action'), true);
-      else {
-        abort.abort();
-        settle(gad_error('transient', `no answer in ${seconds} s`, 'action'), false);
-      }
+    const due = Date.now() + deadline;
+    const unseen = () => settle(gad_error('transient', `change not seen in ${seconds} s`, 'action'), true);
+    let late = false;
+    write_job(doc, id, { ...job, deadline: due });
+    timer = setTimeout(() => {
+      if (answered) return unseen();
+      // Unanswered, the action may still run: the job stays and says so.
+      late = true;
+      write_job(doc, id, { ...job, deadline: due, late: true });
     }, deadline);
     const version = world.withoutRecording(() => doc.version);
-    call(() => this.source.method(doc, name, params, { version, signal: abort.signal })).then((answer) => {
+    call(() => this.source.method(doc, name, params, { version })).then((answer) => {
       if (settled) return;
       answered = true;
+      // A late answer's change gets a wait of its own before it reports as unseen.
+      if (late) timer = setTimeout(unseen, deadline);
       result = answer?.result;
       const versions = answer?.versions;
       if (Array.isArray(versions)) this.answer_versions(versions);

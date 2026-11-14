@@ -737,11 +737,25 @@ describe('action jobs settle on the answer\'s versions', () => {
     assert.deepEqual([jobs(b), b.error.from, b.stale, b.state], [0, 'action', false, 'normal']);
   });
 
-  it('reports at its deadline when no answer comes', async () => {
-    const { b } = acting();
+  it('keeps an action past its deadline as a late job, and sends it again under its req when the connection dies', async () => {
+    const { b, conns, welcome } = acting();
+    let outcome = 'pending';
     const done = b.action('set', { n: 9 }, { deadline: 20 });
-    await assert.rejects(done, (e) => /no answer/.test(e.why));
-    assert.equal(jobs(b), 0);
+    done.then(() => { outcome = 'resolved'; }, () => { outcome = 'rejected'; });
+    await until(() => Object.values(b.jobs)[0]?.late === true, 'the deadline');
+    assert.deepEqual([outcome, jobs(b), b.error, b.state], ['pending', 1, null, 'updating'], 'it may still run: no error to retry');
+    conns[0].close();
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    const sent = conns[1].sent;
+    assert.deepEqual(sent.map((m) => m.type), ['sub', 'method'], 'the resume, then the action again');
+    assert.equal(sent[1].req, conns[0].sent.find((m) => m.type === 'method').req, 'under the same req');
+    conns[1].deliver({ type: 'ready', id: sent[0].id, version: { ver_base: 'A', ver_g: 4 }, unchanged: true });
+    conns[1].deliver({ type: 'ack', id: sent[1].id });
+    conns[1].deliver({ type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 5, changes: [{ kind: 'board', key: 'b', patch: { n: 9 }, base: 4 }] });
+    conns[1].deliver({ type: 'result', id: sent[1].id, versions: [{ owner: 'r1', ver_base: 'A', ver_g: 5 }] });
+    await done;
+    assert.deepEqual([jobs(b), b.data.n, b.error], [0, 9, null]);
   });
 
   it('sends it again under its req when the connection dies first, and settles on that answer', async () => {

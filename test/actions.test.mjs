@@ -1,7 +1,7 @@
 // Local actions (gad/doc.mjs, stage 6): `doc.action` writes a job at once and
 // sends the method with the doc's version; actions on one doc queue in order;
 // dry runs are their caller's; the interim settling (answer, then the next
-// applied version; no change; deadline); action errors; `save` of `doc_new`;
+// applied version; no change; a late job past the deadline); action errors; `save` of `doc_new`;
 // and `can_act` with the derived lock. Every method answer is a deferred the
 // test settles, so each async step is controlled.
 import assert from 'node:assert/strict';
@@ -254,18 +254,67 @@ describe('interim settling', () => {
     assert.equal(read(() => doc.data.text), 'b');
   });
 
-  it('reports an unanswered action at its deadline and aborts its method', async (t) => {
+  it('keeps an unanswered action as a late job at its deadline, and settles it on the answer', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     const { s, src } = setup();
     const doc = live(s, 'session', 'late');
+    let outcome = 'pending';
     const done = doc.action('slow');
+    done.then(() => { outcome = 'resolved'; }, () => { outcome = 'rejected'; });
+    doc.action('next');
     await drain();
+    assert.equal(jobs(doc)[0].late, undefined);
     t.mock.timers.tick(ACTION_DEADLINE_MS);
-    await assert.rejects(done, (e) => e.class === 'transient' && e.from === 'action' && /no answer in 30 s/.test(e.why));
-    assert.equal(src.calls[0].signal.aborted, true);
+    await drain();
+    assert.equal(outcome, 'pending', 'it may still run: nothing settles it');
+    assert.equal(jobs(doc).length, 2);
+    assert.equal(jobs(doc)[0].late, true);
+    assert.equal(read(() => doc.error), null, 'no error, so nothing to retry');
+    assert.equal(read(() => doc.state), 'updating');
+    assert.equal(src.calls[0].signal, undefined, 'nothing aborts it');
+    assert.equal(src.calls.length, 1, 'the action queued behind it is not sent');
+    t.mock.timers.tick(10 * ACTION_DEADLINE_MS);
+    await drain();
+    assert.equal(outcome, 'pending');
+    src.calls[0].resolve({ result: 'ran', versions: [] });
+    assert.equal(await done, 'ran');
+    await drain();
+    assert.equal(jobs(doc).length, 1, 'only the queued action is left');
+    assert.equal(src.calls.length, 2, 'and it is sent now');
+    assert.equal(read(() => doc.error), null);
+  });
+
+  it('settles a late action on the first version applied after its late answer', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'late-change');
+    const done = doc.action('slow', {}, { deadline: 5000 });
+    await drain();
+    t.mock.timers.tick(5000);
+    src.calls[0].resolve({ result: 'ran', versions: [{ owner: 'r', ver_base: 1, ver_g: 2 }] });
+    await drain();
+    assert.equal(jobs(doc).length, 1);
+    s.apply(doc, { data: { n: 2 }, version: { ver_base: 1, ver_g: 2 } });
+    assert.equal(await done, 'ran');
     assert.equal(jobs(doc).length, 0);
-    assert.equal(read(() => doc.stale), false);
-    assert.equal(read(() => can_act(doc)), '');
+    assert.equal(read(() => doc.error), null);
+  });
+
+  it('reports a late answer whose change is never read, one deadline after the answer', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'late-unseen');
+    const done = doc.action('slow', {}, { deadline: 5000 });
+    await drain();
+    t.mock.timers.tick(8000);
+    src.calls[0].resolve({ result: 'ran', versions: [{ owner: 'r', ver_base: 1, ver_g: 2 }] });
+    await drain();
+    t.mock.timers.tick(4999);
+    assert.equal(jobs(doc).length, 1);
+    t.mock.timers.tick(1);
+    assert.equal(await done, 'ran', 'the action ran');
+    assert.equal(jobs(doc).length, 0);
+    assert.match(read(() => doc.error.why), /change not seen in 5 s/);
   });
 
   it('reports an answered action whose change was never read, at its own deadline', async (t) => {
