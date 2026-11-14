@@ -71,7 +71,7 @@ count them the same way.
 | `{type: "welcome", ver_base, build, actor}` | The first message on every connection. `ver_base` is the hub's own; a tab whose `build` differs from its own reloads |
 | `{type: "tx", owner, ver_base, ver_g, changes}` | One owner's transaction. The tab applies all its changes at once, in one cascade `transaction` |
 | `{type: "ready", id, version?, unchanged?}` | Answers `sub` (with `version`, except after `gone`: rule 7) and `unsub` (without) |
-| `{type: "nosub", id, error}` | Answers a `sub` the hub cannot serve |
+| `{type: "nosub", id, error}` | Answers a `sub` the hub cannot serve. After `not_found` the hub keeps the request (rule 8) |
 | `{type: "ack", id}` | The hub has received `method` `id`. It answers nothing: the `result` still follows |
 | `{type: "result", id, result?, error?, versions?}` | Answers `method` (`versions` required unless `error`), `flux` and `unflux` (no `versions`) |
 | `{type: "offline"}` | The hub is stopping; see *Offline and drain* |
@@ -106,16 +106,18 @@ A change with no body changes only the doc's fields below. Optional fields, each
   default: a declared relation with no `push` setting is pushed, as is one declaring
   `push: true`; only `push: false` opts out, and such a relation is never pushed. The hub has
   subscribed the connection to a pushed doc: it counts as subscribed until the tab sends `unsub`
-  for it. The hub pushes a named doc when it sends the doc that names it. After that a tab can
+  for it. A doc the tab sent `sub` for and the connection does not subscribe, its `sub` answered
+  `not_found` or the doc `gone` since, is pushed the same way when its owner makes it (rule 8).
+  The hub pushes a named doc when it sends the doc that names it. After that a tab can
   rely on this: while a doc the connection subscribes names it, and the connection neither
   subscribes the named doc nor has unsubscribed it, a change that leaves the named doc in its
   source is sent whole and marked `pushed`. That is how a named doc no source had arrives when
   its owner creates it, how one that went `gone` comes back when its owner makes it again, and
   how one the tab did not resume arrives when it changes after its naming doc was resumed
   `unchanged` (rule 7). A hub must not push a doc the connection already subscribes, one the
-  tab unsubscribed on that connection until the tab sends `sub` for it, or one that no doc the
-  connection subscribes names: once the naming doc stops naming it, or the tab unsubscribes the
-  naming doc, nothing more is pushed for it. Releasing a pushed doc nobody read is the tab's
+  tab unsubscribed on that connection until the tab sends `sub` for it, or one that the tab did
+  not send `sub` for and no doc the connection subscribes names: once the naming doc stops
+  naming it, or the tab unsubscribes the naming doc, nothing more is pushed for it. Releasing a pushed doc nobody read is the tab's
   choice, after its grace.
 
 ## Rules
@@ -200,6 +202,18 @@ A change with no body changes only the doc's fields below. Optional fields, each
    until the tab sends `sub` for it. The `gone` a doc went by may arrive again, from another
    connection's hub or repeated by the transport: rule 2 drops it, it ends the subscription on
    the connection it came on, and it is no change the tab did not subscribe.
+
+   A `sub` stands until the tab's `unsub`, whatever its answer did. After `nosub` with
+   `not_found` the connection subscribes nothing, and after `gone` the subscription has ended,
+   but the hub keeps the tab's request on that connection. A tab can rely on this: until it
+   sends `unsub` for the doc or the connection closes, a change that makes the doc in its source
+   is sent whole and marked `pushed`, and the connection subscribes the doc from then on, as for
+   any pushed doc. So a page opened on a doc no source has yet draws it when its owner creates
+   it, and one whose doc was removed draws it when it is made again, with no doc naming it. A
+   tab that stops wanting such a doc sends `unsub` for it. The request is the connection's: on
+   a new connection the tab sends its `sub` again (rule 14 for an open one; a tab does the same
+   for a doc it holds and no connection subscribes). A `nosub` of another class keeps nothing:
+   `transient` is the tab's to retry, and `denied` and `internal` end the request.
 
 ### Requests and answers
 
@@ -317,7 +331,7 @@ The fault matrix, `20`–`29`: `20`–`21` a dropped `tx`, `22` reordered `tx` o
 `28`–`29` a cache from an old `ver_base`. A replayer accepts these, except `29`, an `unchanged`
 for another version than the one held (`unchanged_mismatch`).
 
-Fixtures `30`–`35` are conversations a replayer accepts, each ending where one rule decides the
+Fixtures `30`–`37` are conversations a replayer accepts, each ending where one rule decides the
 outcome:
 
 - `30` a cached member whose pushed `tx` is lost: its list is sent again and answered, and the
@@ -334,7 +348,11 @@ outcome:
   the second, which is no change the tab did not subscribe (rule 8);
 - `35` a `gone` `tx` that arrives after the `tx` pushing the doc made again: rule 2 drops it, and
   it is not the `gone` the doc went by, so the subscription the push made stays and the change
-  that follows is accepted (rule 8).
+  that follows is accepted (rule 8);
+- `36` a `sub` answered `nosub` (`not_found`) for a doc nothing names: its owner creates it, and
+  the hub pushes it and subscribes the connection (rule 8);
+- `37` a subscribed doc that goes `gone` and is made again: the hub pushes it, nothing naming it
+  (rule 8).
 
 Fixtures `40` and up are conversations a replayer must refuse, each for one violation. `45` is a
 member's data in its list's `tx` without the `pushed` mark (`unsubscribed_change`). `56` is

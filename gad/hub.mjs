@@ -286,6 +286,7 @@ class Connection {
     this.subs = new Set(); // doc ids subscribed, pushed ones included
     this.held = new Map(); // doc id → the {ver_base, ver_g} this connection was sent it at, kept after an unsub
     this.released = new Set(); // doc ids the tab unsubscribed and has not asked for again: never pushed
+    this.asked = new Set(); // doc ids the tab sent `sub` for and has not unsubscribed since, served or not
     this.jobs = new Set(); // ids received and not yet answered
     this.viewing = new Map(); // doc id → count of viewed without leaving
     this.faults = [];
@@ -496,6 +497,7 @@ export class Hub {
     if (msg.type === 'sub') return this.#sub(conn, msg);
     if (msg.type === 'unsub') {
       conn.subs.delete(id);
+      conn.asked.delete(id);
       conn.released.add(id);
       return this.#answer(conn, { type: 'ready', id: msg.id });
     }
@@ -522,6 +524,9 @@ export class Hub {
     const { kind, key, version } = msg;
     const id = id_of(kind, key);
     conn.released.delete(id);
+    // The tab's own request stands until its `unsub`, also when it is refused `not_found` here or
+    // the doc goes `gone` later: `relay` pushes the doc when its owner makes it.
+    conn.asked.add(id);
     const source = this.#source_of(kind, key);
     if (!source) return this.#answer(conn, { type: 'nosub', id: msg.id, error: { class: 'not_found', why: `no ${kind} ${key}` } });
     const d = source.docs.get(id);
@@ -560,7 +565,7 @@ export class Hub {
   // The changes that bring a doc to this connection, grouped by owner: the doc,
   // then its members and the referents of its pushed relations, each marked
   // `pushed` and subscribed. One no source has adds nothing: `relay` pushes it
-  // when its owner makes it.
+  // when its owner makes it, as it does a doc the tab asked for itself.
   #gather(conn, id, groups, how, seen) {
     if (seen.has(id)) return;
     seen.add(id);
@@ -638,6 +643,9 @@ export class Hub {
    *   source had, or one that went `gone`, once its owner makes it. It is also
    *   a named doc the connection was never sent, its list having been resumed
    *   `unchanged`: that one is pushed whole when it changes.
+   * - a doc this tx made that the tab asked for itself (`conn.asked`) and the
+   *   connection does not subscribe: its `sub` was answered `not_found`, or
+   *   the doc went `gone` since.
    * - the members and pushed referents a change here names.
    */
   relay(source, tx) {
@@ -664,8 +672,7 @@ export class Hub {
       for (const ch of tx.changes) {
         const id = id_of(ch.kind, ch.key);
         if (ch.gone || conn.subs.has(id) || conn.released.has(id)) continue;
-        named ??= this.#named(conn);
-        if (named.has(id)) this.#gather(conn, id, groups, 'pushed', seen);
+        if (conn.asked.has(id) || (named ??= this.#named(conn)).has(id)) this.#gather(conn, id, groups, 'pushed', seen);
       }
       for (const c of changes.slice(0, direct)) {
         if (c.gone) continue;

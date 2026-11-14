@@ -441,6 +441,46 @@ describe('collections and pushed relations', () => {
     assert.equal(t.replayed().violation, null);
   });
 
+  it('push a doc the tab asked for itself once its owner makes it, nothing naming it: one refused not_found, and one that went gone', async () => {
+    const { router, nexus } = two_owners([], [job('j1', { n: 1 })]);
+    const t = talk([router, nexus]);
+    assert.equal((await t.ask({ type: 'sub', kind: 'job', key: 'j9' }))[0].type, 'nosub');
+    await t.ask({ type: 'sub', kind: 'job', key: 'j1' });
+    assert.deepEqual([[...t.conn.subs], [...t.conn.asked]], [['job/j1'], ['job/j9', 'job/j1']], 'a refused sub subscribes nothing and is kept');
+    nexus.commit([{ kind: 'job', key: 'j9', data: { n: 9 } }]);
+    assert.deepEqual(t.heard(), [
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 4, changes: [{ kind: 'job', key: 'j9', data: { n: 9 }, pushed: true }] },
+    ]);
+    nexus.commit([{ kind: 'job', key: 'j1', gone: true }]);
+    assert.deepEqual([t.heard()[0].changes, [...t.conn.subs]], [[{ kind: 'job', key: 'j1', gone: true }], ['job/j9']], 'gone ends the subscription');
+    nexus.commit([{ kind: 'job', key: 'j1', data: { n: 2 }, by: 'bo' }]);
+    assert.deepEqual(t.heard(), [
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 6, changes: [{ kind: 'job', key: 'j1', data: { n: 2 }, pushed: true, by: 'bo' }] },
+    ], 'made again: pushed whole, with the actor');
+    nexus.commit([{ kind: 'job', key: 'j1', patch: { n: 3 } }, { kind: 'job', key: 'j9', patch: { n: 10 } }]);
+    assert.deepEqual(t.heard()[0].changes, [{ kind: 'job', key: 'j1', patch: { n: 3 }, base: 6 }, { kind: 'job', key: 'j9', patch: { n: 10 }, base: 4 }],
+      'and both are subscribed from then on');
+    const seen = t.replayed();
+    assert.deepEqual([seen.violation, seen.docs['job/j9'].data, seen.docs['job/j9'].error, seen.docs['job/j1'].gone, seen.docs['job/j1'].data],
+      [null, { n: 10 }, null, false, { n: 3 }]);
+  });
+
+  it('push no doc the tab asked for and unsubscribed, refused or gone, and none another connection asked for', async () => {
+    const { router, nexus } = two_owners([], [job('j1', { n: 1 })]);
+    const t = talk([router, nexus]);
+    const other = talk([router, nexus]);
+    assert.equal((await t.ask({ type: 'sub', kind: 'job', key: 'j9' }))[0].type, 'nosub');
+    await t.ask({ type: 'sub', kind: 'job', key: 'j1' });
+    nexus.commit([{ kind: 'job', key: 'j1', gone: true }]);
+    t.heard();
+    await t.ask({ type: 'unsub', kind: 'job', key: 'j9' });
+    await t.ask({ type: 'unsub', kind: 'job', key: 'j1' });
+    assert.deepEqual([...t.conn.asked], [], 'an unsub ends what the hub kept');
+    nexus.commit([{ kind: 'job', key: 'j9', data: { n: 9 } }, { kind: 'job', key: 'j1', data: { n: 2 } }]);
+    assert.deepEqual([t.heard(), other.heard(), [...t.conn.subs]], [[], [], []]);
+    assert.equal(t.replayed().violation, null);
+  });
+
   it('push no created doc once the list dropped it', async () => {
     const { router, nexus } = two_owners([ref('job', 'j1'), ref('job', 'j9')], [job('j1', {})]);
     const t = talk([router, nexus]);

@@ -486,7 +486,7 @@ describe('a collection through Store, Link and Hub', () => {
     page.dispose();
   });
 
-  it('asks again for a held row that read missing or deleted and was made while its list was released, once the list is back unchanged', async () => {
+  it('takes a held row that read missing or deleted when its owner makes it while its list is released: the tab asked for each itself', async () => {
     const w = lists_world([card('a'), job('j9'), job('k')], { cards: [card('a')], jobs: [job('k', 2)] });
     const t = list_tab(w);
     const detail = world.repeat(() => [t.store.doc('job', 'j9').data, t.store.doc('job', 'k').data]); // holds both rows past the list's reader
@@ -497,13 +497,15 @@ describe('a collection through Store, Link and Hub', () => {
     w.nexus.commit([{ kind: 'job', key: 'k', gone: true }]);
     await until(() => t.store.peek('job', 'k').gone, 'the other held row gone');
     w.nexus.commit([{ kind: 'job', key: 'j9', data: { n: 9 } }, { kind: 'job', key: 'k', data: { n: 3 } }]);
-    await sleep(10);
-    assert.deepEqual([...t.conns[0].subs, t.bodies('job/j9')], [0], 'nothing the connection subscribes names them, so the hub sent neither');
+    const [j9, k] = [t.store.peek('job', 'j9'), t.store.peek('job', 'k')];
+    await until(() => j9.data?.n === 9 && k.data?.n === 3, 'both rows, made while nothing subscribed named them');
+    assert.deepEqual([[...t.conns[0].subs].sort(), j9.state, k.state, t.bodies('job/j9')], [['job/j9', 'job/k'], 'normal', 'normal', 1],
+      'the hub kept the tab\'s own sub of each and pushed it when its owner made it');
     const before = t.sent('sub').length;
     page = rows_reader(t);
-    await until(() => page.last() === 'a=1,j9=9,k=3', 'both rows, made while nothing subscribed named them');
-    assert.deepEqual([t.bodies('cards/all'), t.sent('sub').slice(before).sort()], [1, ['card/a', 'cards/all', 'job/j9', 'job/k']],
-      'the list came back unchanged, and each such row was asked for once');
+    await until(() => page.last() === 'a=1,j9=9,k=3', 'the list again');
+    assert.deepEqual([t.bodies('cards/all'), t.sent('sub').slice(before).sort()], [1, ['card/a', 'cards/all']],
+      'the list came back unchanged, and no row the hub feeds was asked for again');
     assert.deepEqual([...t.conns[0].subs].sort(), ['card/a', 'cards/all', 'job/j9', 'job/k']);
     w.nexus.commit([{ kind: 'job', key: 'j9', patch: { n: 10 } }]);
     await until(() => page.last() === 'a=1,j9=10,k=3', 'and a later change');
@@ -538,7 +540,7 @@ describe('a collection through Store, Link and Hub', () => {
     page.dispose();
   });
 
-  it('is not sent a doc its list stopped naming before its owner made it, and is not subscribed to it', async () => {
+  it('is not sent a doc its list stopped naming before its owner made it: the row\'s reader left, and its unsub ended the sub the hub kept', async () => {
     const w = lists_world([card('a'), job('j9')], { cards: [card('a')] });
     const t = list_tab(w);
     const page = rows_reader(t);
@@ -548,13 +550,95 @@ describe('a collection through Store, Link and Hub', () => {
     await sleep(10); // the row's hold is released
     w.nexus.commit([{ kind: 'job', key: 'j9', data: { n: 9 } }]);
     await sleep(30);
-    assert.deepEqual([t.bodies('job/j9'), [...t.conns[0].subs].sort(), t.sent('unsub')], [0, ['card/a', 'cards/all'], []],
-      'nothing the tab subscribes names it: not sent, not subscribed, nothing to release');
+    assert.deepEqual([t.bodies('job/j9'), [...t.conns[0].subs].sort(), t.sent('unsub')], [0, ['card/a', 'cards/all'], ['job/j9']],
+      'nothing the tab subscribes names it and the tab took its own sub back: not sent, not subscribed');
     assert.equal(t.store.peek('job', 'j9').data, undefined);
     w.router.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j9')].map(ref) }]);
     await until(() => page.last() === 'a=1,j9=9', 'the row once the list names it again');
     assert.equal(t.replayed().violation, null);
     page.dispose();
+  });
+});
+
+// A reader of one job by its key, as the page of a doc whose key is in the URL: each frame is its
+// data's `n`, or its state while it has none to show as current.
+function job_reader(t, key) {
+  const frames = [];
+  const doc = t.store.doc('job', key);
+  const reader = detached(() => {
+    const frame = doc.data === undefined || doc.gone ? doc.state : String(doc.data.n);
+    if (frame !== frames.at(-1)) frames.push(frame);
+  });
+  return { doc, frames, last: () => frames.at(-1), dispose: () => reader.dispose() };
+}
+
+describe('a doc held directly through Store, Link and Hub', () => {
+  it('draws a doc no source had once its owner creates it, nothing naming it, and takes its later changes', async () => {
+    const w = lists_world([]);
+    const t = list_tab(w);
+    const page = job_reader(t, 'j9');
+    await until(() => page.last() === 'missing', 'the missing doc');
+    assert.deepEqual([page.doc.error.class, [...t.conns[0].subs]], ['not_found', []], 'nosub: no subscription');
+    w.nexus.commit([{ kind: 'job', key: 'j9', data: { n: 9 } }]);
+    await until(() => page.last() === '9', 'the doc once its owner made it');
+    assert.deepEqual([page.doc.error, page.doc.live, page.doc.state], [null, true, 'normal']);
+    w.nexus.commit([{ kind: 'job', key: 'j9', patch: { n: 10 } }]);
+    await until(() => page.last() === '10', 'and its later changes');
+    assert.deepEqual([t.sent('sub'), t.bodies('job/j9')], [['job/j9'], 1], 'the tab asked once and the body crossed once');
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+  });
+
+  it('draws a doc that went gone again once its owner makes it again', async () => {
+    const w = lists_world([], { jobs: [job('j', 1)] });
+    const t = list_tab(w);
+    const page = job_reader(t, 'j');
+    await until(() => page.last() === '1', 'the doc');
+    w.nexus.commit([{ kind: 'job', key: 'j', gone: true }]);
+    await until(() => page.last() === 'deleted', 'the removed doc');
+    assert.deepEqual([...t.conns[0].subs], [], 'gone ended the subscription');
+    w.nexus.commit([{ kind: 'job', key: 'j', data: { n: 5 } }]);
+    await until(() => page.last() === '5', 'the doc made again');
+    assert.deepEqual([page.doc.gone, page.doc.live, page.doc.state], [false, true, 'normal']);
+    w.nexus.commit([{ kind: 'job', key: 'j', patch: { n: 6 } }]);
+    await until(() => page.last() === '6', 'and its later changes');
+    assert.deepEqual(t.sent('sub'), ['job/j'], 'the tab asked once');
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+  });
+
+  it('draws both on a later connection: the sub the link sends again there is what the new hub keeps', async () => {
+    const w = lists_world([], { jobs: [job('j', 1)] });
+    const t = list_tab(w);
+    const missing = job_reader(t, 'j9');
+    const removed = job_reader(t, 'j');
+    await until(() => missing.last() === 'missing' && removed.last() === '1', 'one missing, one shown');
+    w.nexus.commit([{ kind: 'job', key: 'j', gone: true }]);
+    await until(() => removed.last() === 'deleted', 'the removed doc');
+    await reconnect(w, t, () => {});
+    assert.deepEqual([t.sent('sub', 2).sort(), missing.last(), removed.last()], [['job/j', 'job/j9'], 'missing', 'deleted'],
+      'each asked for again, and answered as before');
+    w.nexus.commit([{ kind: 'job', key: 'j9', data: { n: 9 } }, { kind: 'job', key: 'j', data: { n: 5 } }]);
+    await until(() => missing.last() === '9' && removed.last() === '5', 'both once their owner made them');
+    assert.equal(t.replayed().violation, null);
+    missing.dispose();
+    removed.dispose();
+  });
+
+  it('takes its sub back when the reader of a missing doc leaves: the doc its owner then makes is not sent', async () => {
+    const w = lists_world([]);
+    const t = list_tab(w);
+    const page = job_reader(t, 'j9');
+    await until(() => page.last() === 'missing', 'the missing doc');
+    page.dispose();
+    await until(() => t.sent('unsub').includes('job/j9') && t.link.open.size === 0, 'the unsub of a doc the hub did not subscribe');
+    w.nexus.commit([{ kind: 'job', key: 'j9', data: { n: 9 } }]);
+    await sleep(30);
+    assert.deepEqual([t.bodies('job/j9'), [...t.conns[0].subs], t.store.peek('job', 'j9').data], [0, [], undefined]);
+    const again = job_reader(t, 'j9');
+    await until(() => again.last() === '9', 'a reader that comes back asks for it');
+    assert.equal(t.replayed().violation, null);
+    again.dispose();
   });
 });
 

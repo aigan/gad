@@ -126,7 +126,9 @@ export class Link {
     m.pushed = false;
     clearTimeout(m.grace);
     m.grace = null;
-    if (this.#on_wire(id)) this.#request({ type: 'unsub', kind: doc.kind, key: doc.key }, doc);
+    // An asked doc the hub does not subscribe, refused `not_found` or gone since, is one the hub
+    // would push when its owner makes it: the `unsub` ends that too.
+    if (this.#on_wire(id) || this.#asked_live(id)) this.#request({ type: 'unsub', kind: doc.kind, key: doc.key }, doc);
   }
 
   /** The wire's `method`: resolves `{result, versions}`, rejects `{class, why}`. */
@@ -221,7 +223,7 @@ export class Link {
   // ── connections ──────────────────────────────────────────────────────
 
   #connect() {
-    const conn = { welcomed: false, offline: false, closed: false, jobs: new Set(), subs: new Set(), watch: null, ack: null, t: null };
+    const conn = { welcomed: false, offline: false, closed: false, jobs: new Set(), subs: new Set(), asked: new Set(), watch: null, ack: null, t: null };
     this.conns.push(conn);
     this.current = conn;
     if (!this.conns.some((c) => c.welcomed && !c.closed)) this.#net('connecting');
@@ -477,6 +479,8 @@ export class Link {
           return;
         }
         m.resync = false;
+        // The hub keeps a `sub` it answered `not_found` until the `unsub` (wire rule 8).
+        if (msg.error?.class === 'not_found') conn.asked.add(id_of(doc));
         // A doc that went `gone` stays deleted when its source answers that it has none: that
         // says what `gone` said, and `not_found` would draw the doc as missing.
         if (doc.gone && msg.error.class === 'not_found') return;
@@ -492,6 +496,7 @@ export class Link {
       transaction(() => {
         m.resync = false;
         if (!doc.gone) conn.subs.add(id_of(doc));
+        conn.asked.add(id_of(doc));
         const facts = { subscribed: !doc.gone, live: !doc.gone, cached: false };
         if (doc.error && doc.error.from !== 'action') facts.error = null;
         this.store.set_facts(doc, facts);
@@ -506,6 +511,7 @@ export class Link {
     if (type === 'unsub') {
       const id = id_of(doc);
       conn.subs.delete(id);
+      conn.asked.delete(id);
       if (!this.#subscribed_live(id)) {
         // No working connection subscribes the doc now. The hub has released it, also when it pushed the
         // doc on this connection before it ran the unsub, as for one sent again (rule 14) behind a list.
@@ -536,6 +542,11 @@ export class Link {
 
   #subscribed_live(id) {
     return this.conns.some((c) => !c.closed && !c.offline && c.subs.has(id));
+  }
+
+  // Whether a working connection's hub keeps this tab's own `sub` of `id`: answered and not unsubscribed since.
+  #asked_live(id) {
+    return this.conns.some((c) => !c.closed && !c.offline && c.asked.has(id));
   }
 
   // The docs among `ids` that a store hold wants and that are not on the wire.
