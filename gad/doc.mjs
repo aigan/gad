@@ -285,6 +285,7 @@ export class Doc {
     if (book === undefined) return fn.call(this);
     let entry = book.prepared.get(name);
     if (entry === undefined) {
+      if (inspecting) return undefined;
       const doc = this;
       const label = `${this.id}.${name}`;
       const counts = prepared_counts_of(this.kind, name);
@@ -319,6 +320,7 @@ export class Doc {
     if (book === undefined) return undefined;
     let entry = book.prepared.get(name);
     if (entry === undefined) {
+      if (inspecting) return undefined;
       const doc = this;
       const label = `${this.id}.${name}`;
       entry = { handle: null, checking: false, latched: false };
@@ -418,6 +420,19 @@ export function fed_by_request(name, reader) {
 /** Whether `doc`'s kind is fed by requests (`fed_by_request`). */
 export const by_request = (doc) => request_kinds.has(doc.constructor.kind);
 
+// Raised while a developer's view reads (`inspect`): a read then loads and starts nothing.
+let inspecting = 0;
+
+/**
+ * Internal to Gad's modules. Run `fn` as a view that only reads (gad/devtools.mjs):
+ * it records nothing, `store.doc` neither counts nor subscribes, and a prepared
+ * or latched value that has not started is `undefined` and stays unstarted.
+ */
+export function inspect(fn) {
+  inspecting++;
+  try { return world.withoutRecording(fn); } finally { inspecting--; }
+}
+
 function has_no_source(doc) {
   return books.get(doc)?.local === true || doc.constructor.derived;
 }
@@ -513,6 +528,7 @@ export class Store {
    */
   doc(kind, key) {
     const Kind = this.kind_of(kind);
+    if (inspecting) return this.peek(Kind, key);
     const id = `${Kind.kind}#${key}`;
     this.hits.set(id, (this.hits.get(id) ?? 0) + 1);
     const doc = this.peek(Kind, key);

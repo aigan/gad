@@ -69,6 +69,9 @@ does not travel. Read it in a gux working tree.
 - `engine.mjs` holds the one cascade world every module shares. `doc.mjs`, `track.mjs`,
   `request.mjs`, `collection.mjs` and `link.mjs` run in a page and in Node; `cache.mjs` needs a
   browser's IndexedDB.
+- `devtools.mjs` is for a page to import while developing: it registers a Chrome DevTools
+  formatter, so `console.log(doc)` shows `kind#key`, the doc's state and a table of what it holds
+  once "Custom formatters" is enabled in the DevTools settings. It registers nothing in Node.
 - `hub.mjs` is an in-memory hub for tests and demos. `ws.mjs` and `hub-ws.mjs` serve a hub over
   WebSocket in Node.
 - A log, a feed or a trace is a doc with a stream: read it as `doc.stream`, `{id, at, end, items,
