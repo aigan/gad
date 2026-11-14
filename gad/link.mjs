@@ -3,7 +3,8 @@
 // doc and subscribes each doc once, applies each `tx` in one cascade
 // transaction, resumes what it holds on every new connection, sends again
 // every request a dead connection left open (an action under its own `req`,
-// so it runs once), and settles action jobs on the answer's versions.
+// so it runs once; a `sub` nobody holds any more is ended instead), and
+// settles action jobs on the answer's versions.
 // Design: gux-test's finding *A simplified Gad good enough for the nexus*
 // §§ 3.6–3.7; concept docs/concepts/link.md.
 //
@@ -78,7 +79,7 @@ export class Link {
     this.viewing = new Map(); // doc id → viewed without leaving
     this.meta = new Map(); // doc id → {doc, owner, by, pushed, resync, sub, grace}
     this.owners = new Map(); // owner → its ver_base last seen
-    this.resent = []; // ids sent again after their connection died (rule 14)
+    this.resent = []; // ids a dead connection left open (rule 14): each sent again, but a sub nobody holds
     this.reload = false;
     this.actor = null;
     this.skipped = 0; // changes of a kind the store does not know
@@ -292,9 +293,8 @@ export class Link {
   // after those of the docs its doc names (`names`), depth first: an answer that brings a doc whole
   // pushes only what the connection does not subscribe yet, so a held member or referent resumed
   // first is not sent a second time. An unsub that waits ahead of the sub of its doc goes out with
-  // that sub, just before it, when a hold wants the doc: sent after it, the unsub would release what
-  // the sub had subscribed. With no hold the sub is the older request, sent again behind its unsub,
-  // and the unsub stays among the rest, after the sub: the doc ends released.
+  // that sub, just before it: sent after it, the unsub would release what the sub had subscribed.
+  // A sub no hold wants is not sent at all (`#dispatch`).
   #send_subs(waiting, resumes) {
     const subs = new Map(); // doc id → {doc, entries}; `entries` is null for a resume made here
     for (const doc of resumes) subs.set(id_of(doc), { doc, entries: null });
@@ -304,7 +304,7 @@ export class Link {
       if (entry.msg.type === 'unsub') unsubs.set(entry.doc, [...ahead, entry]);
       if (entry.msg.type !== 'sub') continue;
       const id = id_of(entry.doc);
-      subs.set(id, { doc: entry.doc, entries: this.wants.get(id) ? [...ahead, entry] : [entry] });
+      subs.set(id, { doc: entry.doc, entries: [...ahead, entry] });
     }
     const sent = new Set();
     const send = (id) => {
@@ -333,7 +333,8 @@ export class Link {
     for (const [id, entry] of [...this.open]) {
       if (entry.conn !== conn) continue;
       this.open.delete(id);
-      // Rule 14: everything is sent again; an action keeps its req, so it runs once.
+      // Rule 14: everything is sent again, an action under its req, so it runs once; `#dispatch`
+      // ends a sub nobody holds any more.
       this.resent.push(id);
       entry.conn = null;
       resend.push(entry);
@@ -414,6 +415,20 @@ export class Link {
   }
 
   #dispatch(entry) {
+    if (entry.msg.type === 'sub') {
+      // A sub of a doc no hold asks for and the hub did not push is ended here, unsent: its hold
+      // ended while it was open on a connection that died, or waited to be tried again, and its
+      // unsub may already be out. Sent now, it would subscribe a doc nobody reads.
+      const id = id_of(entry.doc);
+      const m = this.#meta(entry.doc);
+      if (!this.wants.get(id) && !m.pushed) {
+        if (m.sub === entry) m.sub = null;
+        m.resync = false;
+        // While a connection still subscribes the doc, the answer to its unsub writes the release.
+        if (!this.#subscribed_live(id)) this.#released(entry.doc);
+        return;
+      }
+    }
     const conn = this.current;
     if (!conn || !conn.welcomed || conn.offline || conn.closed) { this.backlog.push(entry); return; }
     const id = ++this.ids;

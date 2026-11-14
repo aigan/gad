@@ -1,0 +1,112 @@
+{
+  "name": "66-released-sub-not-sent-again",
+  "about": "A sub sent just before offline never reaches the stopping hub. The reader leaves after the new connection's welcome, so the unsub goes out there at once; when the old connection then closes with the sub open, the tab does not send it again: sent behind its unsub it would subscribe a doc nobody reads. The id is among those the close left open.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      },
+      "conn": 1
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "offline"
+      },
+      "conn": 1
+    },
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-2",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "unsub",
+        "id": 2,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2
+      }
+    },
+    {
+      "event": "close",
+      "conn": 1
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resend": [
+      1
+    ],
+    "resync": [],
+    "docs": {}
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "board"
+        ],
+        "docs": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "2": [
+        {
+          "op": "stop"
+        }
+      ],
+      "4": [
+        {
+          "op": "hub",
+          "ver_base": "hub-2"
+        }
+      ]
+    }
+  }
+}
