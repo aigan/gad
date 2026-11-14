@@ -19,6 +19,9 @@ const REQUESTS = { sub: ['ready', 'nosub'], unsub: ['ready'], method: ['result']
 const ORDER_CLASS = { sub: 'sub', unsub: 'sub', flux: 'flux', unflux: 'flux' };
 const CHANGE_FIELDS = ['kind', 'key', 'data', 'patch', 'base', 'gone', 'append', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live', 'pushed', 'tentative', 'deriving'];
 const DOC_FIELDS = ['flux', 'viewers', 'lock', 'not_live'];
+// source.md, A source that reads: the requests a source sends its hub, and what a hub sends it for them.
+const READS = ['sub', 'unsub', 'method'];
+const ANSWERS = ['tx', 'ready', 'nosub', 'ack', 'working', 'result'];
 
 class Violation extends Error {
   constructor(code, why) { super(`${code}: ${why}`); this.code = code; }
@@ -71,10 +74,16 @@ function check_reason(v, what) {
   if (v !== null && (!is_obj(v) || typeof v.why !== 'string' || Object.keys(v).length !== 1)) fail('shape', `${what} is not {why} or null`);
 }
 
-/** Checks one message's shape on its hop, `page` or `source`; throws a 'shape' violation. */
+/**
+ * Checks one message's shape on its hop, `page` or `source`; throws a 'shape' violation.
+ * On the source hop a source's own request has a tab's shape and the hub's answer to it a hub's,
+ * both without what that hop leaves out; `reads` is the hop they are checked as.
+ */
 export function check_message(from, msg, hop = 'page') {
   if (!is_obj(msg) || typeof msg.type !== 'string') fail('shape', 'a message is an object with a type');
   const t = msg.type;
+  if (hop === 'source' && from === 'server' && READS.includes(t)) return check_message('client', msg, 'reads');
+  if (hop === 'source' && from === 'client' && ANSWERS.includes(t)) return check_message('server', msg, 'reads');
   const source = hop === 'source';
   // source.md: on the source hop the hub names the tab's actor on what it forwards.
   const by = source ? ['actor'] : [];
@@ -83,7 +92,7 @@ export function check_message(from, msg, hop = 'page') {
   const doc = () => { if (!is_str(msg.kind) || !is_str(msg.key)) fail('shape', `${t} lacks kind or key`); };
   if (from === 'client') {
     if (t === 'sub') {
-      fields(msg, ['id', 'kind', 'key'], source ? ['version'] : ['version', 'offset']); id(); doc();
+      fields(msg, ['id', 'kind', 'key'], hop === 'page' ? ['version', 'offset'] : ['version']); id(); doc();
       if ('version' in msg) check_version(msg.version, 'sub version');
       if ('offset' in msg) { if (!('version' in msg)) fail('shape', 'a sub offset comes with the version held'); check_offset(msg.offset); }
     }
@@ -102,8 +111,9 @@ export function check_message(from, msg, hop = 'page') {
       fields(msg, ['kind', 'key', ...by]); doc(); actor();
     }
     else if (source && t === 'hello') {
-      fields(msg, ['proto', 'build']);
+      fields(msg, ['proto', 'build'], ['actor']);
       if (!is_int(msg.proto, 1) || !is_str(msg.build)) fail('shape', 'hello needs a proto of 1 or more and a build');
+      if ('actor' in msg && !is_str(msg.actor)) fail('shape', 'a hello actor is an actor id');
     }
     else if (source && t === 'alive') fields(msg, []);
     else fail('shape', `the client sends no ${t}`);
@@ -151,8 +161,8 @@ export function check_message(from, msg, hop = 'page') {
 function check_change(c, hop = 'page') {
   if (!is_obj(c) || !is_str(c.kind) || !is_str(c.key)) fail('shape', 'a change is an object with kind and key');
   for (const f of Object.keys(c)) if (!CHANGE_FIELDS.includes(f)) fail('shape', `a change has unknown field ${f}`);
-  // source.md, Left out of proto 1: no stream and no tentative doc crosses the source hop.
-  if (hop === 'source') for (const f of ['append', 'tentative']) if (f in c) fail('shape', `a change on the source hop carries no ${f}`);
+  // source.md, Left out: no stream and no tentative doc crosses the source hop.
+  if (hop !== 'page') for (const f of ['append', 'tentative']) if (f in c) fail('shape', `a change on the source hop carries no ${f}`);
   const bodies = ['data', 'patch', 'gone'].filter((f) => f in c);
   if (bodies.length > 1) fail('shape', 'a change carries at most one of data, patch and gone');
   if ('gone' in c && c.gone !== true) fail('shape', 'gone is true or absent');
@@ -210,29 +220,257 @@ export function from_line(line) {
   return msg;
 }
 
+// What one receiver holds: a tab, a hub toward its source, or a source that reads through its hub
+// (source.md, A source that reads). `key` names its part of a connection, `{subs, more, standing}`.
+// `source` turns on the source hop's rules for it, and `strict` those only a hub's requests have.
+// `open` is id → {type, doc, conn, version, acked, sent, gone, mark}, in the order sent. A sub's `sent` is every
+// version at which a tx on its connection carried the doc whole since the sub; `gone` says one carried it gone;
+// `mark` is where the stream stood when a resume carried its offset: `{stream, end, count}` (rule 19).
+function new_model(key, conns, source, strict) {
+  return { key, conns, source, strict, docs: {}, owners: {}, open: new Map(), used: new Set(), resync: new Set(), resend: [] };
+}
+
+function clear_model(m) {
+  m.docs = {}; m.owners = {}; m.resend = [];
+  m.open.clear(); m.used.clear(); m.resync.clear();
+}
+
+const new_part = () => ({ subs: new Set(), more: new Set(), standing: new Map() });
+const subscribed = (m, id) => m.conns.some((c) => !c.closed && c[m.key].subs.has(id));
+const pending_sub = (m, id) => [...m.open.values()].some((o) => o.type === 'sub' && o.doc === id);
+
+// A request with an id, from the side whose model `m` is.
+function request(m, c, msg) {
+  const s = c[m.key];
+  if (m.used.has(msg.id)) fail('duplicate_id', `id ${msg.id} was used before`);
+  m.used.add(msg.id);
+  const id = doc_id(msg.kind, msg.key);
+  if (m.source) {
+    // source.md rule 6: one standing request per doc. A sub with a version is a resume, never a second request.
+    if (msg.type === 'sub') {
+      if (s.standing.has(id) && !('version' in msg)) fail('double_sub', `sub of ${id}, whose request stands on this connection`);
+      s.standing.set(id, msg.id);
+    } else if (msg.type === 'unsub') s.standing.delete(id);
+  }
+  const held = m.docs[id]?.stream;
+  const mark = msg.offset && held && held.id === msg.offset.stream && held.end === msg.offset.end
+    ? { stream: held.id, end: held.end, count: held.items.length } : null;
+  m.open.set(msg.id, { type: msg.type, doc: id, conn: c, version: msg.version ?? null, acked: false, sent: [], gone: false, mark });
+}
+
+function answer(m, c, msg) {
+  const o = m.open.get(msg.id);
+  if (!o) fail(m.used.has(msg.id) ? 'double_answer' : 'unknown_id', `${msg.type} for id ${msg.id}, which is not open`);
+  if (o.conn !== c) fail('wrong_connection', `id ${msg.id} is answered on another connection than it was sent on`);
+  if (!REQUESTS[o.type].includes(msg.type)) fail('wrong_answer', `${o.type} is not answered by ${msg.type}`);
+  const order = ORDER_CLASS[o.type];
+  for (const [id, p] of m.open) {
+    if (!order || id === msg.id) break; // `open` is in send order: only what was sent before this request
+    if (p.conn === c && p.doc === o.doc && ORDER_CLASS[p.type] === order) {
+      fail('answer_order', `${o.type} id ${msg.id} is answered while ${p.type} id ${id}, sent before it for ${o.doc}, is open`);
+    }
+  }
+  m.open.delete(msg.id);
+  return o;
+}
+
+// A tx, an ack, a working or an answer, to the side whose model `m` is.
+function answered(m, c, msg) {
+  const s = c[m.key];
+  if (msg.type === 'tx') return apply_tx(m, c, msg);
+  if (msg.type === 'ack') {
+    const o = m.open.get(msg.id);
+    if (!o || o.type !== 'method') fail('ack_not_method', `ack for id ${msg.id}, which is not an open method`);
+    if (o.conn !== c) fail('wrong_connection', `id ${msg.id} is acked on another connection than it was sent on`);
+    if (o.acked) fail('double_ack', `id ${msg.id} was acked before`);
+    o.acked = true;
+    return;
+  }
+  if (msg.type === 'working') {
+    // Rule 18: a sign of life for a request still being served. It answers nothing.
+    const o = m.open.get(msg.id);
+    if (!o) fail('working_not_open', `working for id ${msg.id}, which is not open`);
+    if (o.conn !== c) fail('wrong_connection', `working for id ${msg.id} came on another connection than its request`);
+    if (o.type === 'method' && !o.acked) fail('working_before_ack', `working for id ${msg.id} came before its ack`);
+    return;
+  }
+  const pending = m.open.get(msg.id);
+  if (pending?.type === 'method' && pending.conn === c && !pending.acked) fail('result_before_ack', `result for id ${msg.id} came before its ack`);
+  const o = answer(m, c, msg);
+  const d = m.docs[o.doc];
+  if (msg.type === 'nosub') {
+    // source.md rule 9: a resume of a doc the source does not have is answered gone, never not_found.
+    if (m.strict && o.version && msg.error.class === 'not_found') fail('wrong_answer', `the resume of ${o.doc} is answered not_found`);
+    // source.md rule 9: a not_found names a version above every one the source sent the doc at.
+    if ('version' in msg && d?.version && !d.gone && d.version.ver_base === msg.version.ver_base && msg.version.ver_g <= d.version.ver_g) {
+      fail('shape', `not_found for ${o.doc} names a version at or below the one the doc was sent at`);
+    }
+    (m.docs[o.doc] ??= new_doc()).error = msg.error;
+    // Rule 8: only not_found keeps the request. A later sub of the doc has a request of its own.
+    if (msg.error.class !== 'not_found' && s.standing.get(o.doc) === msg.id) s.standing.delete(o.doc);
+    return;
+  }
+  if (msg.type === 'result') {
+    if (o.type === 'method' && !('versions' in msg) && !('error' in msg)) fail('shape', 'a method result lists versions, empty when nothing changed');
+    if (o.type !== 'method' && 'versions' in msg) fail('shape', `a ${o.type} result carries no versions`);
+    return;
+  }
+  // ready
+  if (o.type === 'unsub') {
+    if ('version' in msg) fail('ready_version', `ready for the unsub of ${o.doc} carries a version`);
+    s.subs.delete(o.doc);
+    return;
+  }
+  if (msg.unchanged) {
+    if (!o.version || !same_version(msg.version, o.version) || !d || !same_version(d.version, o.version)) {
+      fail('unchanged_mismatch', `unchanged answers a resume of exactly the version held, for ${o.doc}`);
+    }
+    // Rule 19: a tab that was told more of the stream follows holds less than its source.
+    if (d.stream?.more) fail('unchanged_mismatch', `unchanged answers a resume of ${o.doc}, whose stream the tab holds only part of`);
+  } else {
+    if (!o.sent.length && !o.gone) fail('ready_before_data', `ready for ${o.doc} came before any tx on its connection carrying it`);
+    // Rule 5: the version of the tx that answered the sub. A live tx may have passed it, so any whole-doc version counts.
+    if ('version' in msg ? !o.sent.some((v) => same_version(v, msg.version)) : !o.gone) {
+      fail('ready_version', `ready for ${o.doc} names a version a tx on its connection carried it whole at, and none only after gone`);
+    }
+    // Rule 20: the ready follows the last part of the doc's stream.
+    if (s.more.has(o.doc)) fail('ready_before_end', `ready for ${o.doc} came while more of its stream was to follow`);
+  }
+  if (!d.gone) s.subs.add(o.doc);
+  d.cached = false;
+  d.error = null;
+  m.resync.delete(o.doc);
+}
+
+function apply_tx(m, c, tx) {
+  const { docs, open, resync } = m;
+  const part = c[m.key];
+  const vb_before = m.owners[tx.owner];
+  if (vb_before !== undefined && vb_before !== tx.ver_base) {
+    // The source started again: everything held of it is unconfirmed until re-sent.
+    for (const d of Object.values(docs)) if (d.owner === tx.owner && d.version?.ver_base !== tx.ver_base) d.cached = true;
+  }
+  m.owners[tx.owner] = tx.ver_base;
+  for (const ch of tx.changes) {
+    const id = doc_id(ch.kind, ch.key);
+    for (const o of open.values()) {
+      if (o.type !== 'sub' || o.doc !== id || o.conn !== c || !('data' in ch || ch.gone)) continue;
+      if (ch.gone) o.gone = true; else o.sent.push({ ver_base: tx.ver_base, ver_g: tx.ver_g });
+    }
+    const d = (docs[id] ??= new_doc());
+    // Rule 20: what this connection last said of the doc's stream, whether or not the change applies.
+    const a = ch.append;
+    if (a?.more) part.more.add(id); else if (a || 'data' in ch || ch.gone) part.more.delete(id);
+    // Rule 19: an append is decided by its offset. It continues what the tab holds, repeats it, or neither.
+    let s = d.stream;
+    // The answer to a resume starts at the offset the resume carried. What the tab took of the stream
+    // since it sent that offset the answer brings again, so the tab goes back to it and adds from there.
+    if (a && 'data' in ch && s && s.id === a.stream && a.at < s.end) {
+      for (const o of open.values()) {
+        if (o.type !== 'sub' || o.doc !== id || o.conn !== c || o.mark?.stream !== a.stream || o.mark.end !== a.at) continue;
+        s = { ...s, end: o.mark.end, items: s.items.slice(0, o.mark.count) };
+        o.mark = null;
+        break;
+      }
+    }
+    const continues = !!a && !!s && s.id === a.stream && a.at === s.end;
+    const repeats = !!a && !!s && s.id === a.stream && a.end <= s.end && !continues;
+    const extend = () => { d.stream = { ...s, end: a.end, items: [...s.items, ...a.items], more: a.more === true }; };
+    // source.md rule 7: a source pushes only a doc whose request stands, or whose unsub it has not answered yet.
+    // The same holds for what a hub pushes a source that reads.
+    if (m.source && ch.pushed && !part.standing.has(id) && ![...open.values()].some((o) => o.type === 'unsub' && o.doc === id && o.conn === c)) {
+      fail('unsubscribed_change', `tx pushes ${id}, whose request does not stand on this connection`);
+    }
+    if (ch.pushed && !ch.gone) part.subs.add(id); // the hub subscribed this connection to a pushed doc
+    const dropped = !!d.version && d.version.ver_base === tx.ver_base && tx.ver_g <= d.version.ver_g;
+    // The gone the doc went by, once more: from another connection's hub, or repeated by the transport.
+    const gone_again = dropped && !!ch.gone && d.gone && tx.ver_g === d.version.ver_g;
+    // Rule 8, tested before the change is applied: a gone change ends the subscription it is tested against.
+    if (!subscribed(m, id) && !pending_sub(m, id) && !gone_again) fail('unsubscribed_change', `tx changes ${id}, which this tab has not subscribed`);
+    if (dropped) {
+      if (gone_again) part.subs.delete(id);
+      // Duplicate or older. A pushed doc sent whole at exactly the version held confirms a cached one.
+      if (ch.pushed && 'data' in ch && tx.ver_g === d.version.ver_g) { d.cached = false; resync.delete(id); }
+      // A whole doc at exactly the version held still says whether its source is reading it again.
+      if ('data' in ch && tx.ver_g === d.version.ver_g) d.deriving = ch.deriving === true;
+      // The parts of one transfer share a ver_g: an append that continues is added whatever rule 2 says.
+      if (continues) extend();
+      continue;
+    }
+    // An append that neither continues nor repeats, outside a whole doc: one was lost, or the stream started over.
+    if (a && !('data' in ch) && !continues && !repeats) { resync.add(id); continue; }
+    if ('patch' in ch) {
+      if (!d.version || d.version.ver_base !== tx.ver_base || d.version.ver_g !== ch.base) { resync.add(id); continue; }
+      d.data = merge_patch(d.data, ch.patch);
+    } else if ('data' in ch) {
+      d.data = ch.data; d.gone = false; d.error = null;
+      // Tentative while the last whole doc said so: one without the mark is stored.
+      d.tentative = ch.tentative === true;
+      // A whole doc carries its stream: what does not continue the held one replaces it, and none clears it.
+      if (!continues) d.stream = a ? new_stream(a) : null;
+    } else if (ch.gone) {
+      d.gone = true;
+      d.tentative = false;
+      part.subs.delete(id); // on this connection only: another's hub sends its own gone
+    }
+    if (continues) extend();
+    // Deriving while the last change said so.
+    d.deriving = ch.deriving === true;
+    // A field changes only when the change carries it, and null clears it. A hub sends all four with a whole doc.
+    for (const f of DOC_FIELDS) if (f in ch) d[f] = ch[f];
+    if ('members' in ch) {
+      d.members = ch.members;
+      // Members are pointers: each listed doc has an entry, loading while its data is null.
+      for (const mem of ch.members) docs[doc_id(mem.kind, mem.key)] ??= new_doc();
+    }
+    if ('by' in ch) d.by = ch.by;
+    d.owner = tx.owner;
+    d.version = { ver_base: tx.ver_base, ver_g: tx.ver_g };
+    d.cached = false;
+    resync.delete(id);
+  }
+}
+
+// A connection closed: what `m`'s side had open on it is to send again, what only it subscribed to resume.
+function close_model(m, c) {
+  const s = c[m.key];
+  for (const [id, o] of [...m.open]) {
+    if (o.conn !== c) continue;
+    m.open.delete(id);
+    m.resend.push(id);
+  }
+  for (const id of s.subs) {
+    if (!subscribed(m, id) && !pending_sub(m, id) && m.docs[id] && !m.docs[id].gone) { m.docs[id].cached = true; m.docs[id].deriving = false; m.resync.add(id); }
+  }
+  s.subs.clear();
+}
+
+// A connection opened: held docs not subscribed on a live connection need a resume on this one.
+function connect_model(m) {
+  for (const [id, d] of Object.entries(m.docs)) if (d.cached && !d.gone && !subscribed(m, id)) m.resync.add(id);
+}
+
+const held = (m) => ({ docs: m.docs, open: [...m.open.keys()].sort((a, b) => a - b), resync: [...m.resync].sort(), resend: m.resend.sort((a, b) => a - b) });
+
 /** Replays one fixture; returns the outcome its `expect` is compared with. */
 export function replay(fixture) {
   const start = fixture.start ?? {};
   const hop = fixture.hop ?? 'page';
   if (hop !== 'page' && hop !== 'source') throw new Error(`${fixture.name}: unknown hop ${hop}`);
   const source = hop === 'source';
-  let docs = {};
+  const conns = [];
+  // The receiver the fixture is seen from: the tab, or on the source hop the hub.
+  const near = new_model('near', conns, source, source);
+  // source.md, A source that reads: what the source holds of other owners' docs, and its own requests.
+  const reads = new_model('reads', conns, true, false);
   for (const c of start.cache ?? []) {
-    docs[doc_id(c.kind, c.key)] = { ...new_doc(), owner: c.owner, version: c.version, data: c.data, cached: true,
+    near.docs[doc_id(c.kind, c.key)] = { ...new_doc(), owner: c.owner, version: c.version, data: c.data, cached: true,
       stream: c.stream ? new_stream(c.stream) : null };
   }
-  let owners = {};
-  const conns = [];
-  // id → {type, doc, conn, version, acked, sent, gone, mark}, in the order sent. A sub's `sent` is every version
-  // at which a tx on its connection carried the doc whole since the sub; `gone` says one carried it gone;
-  // `mark` is where the stream stood when a resume carried its offset: `{stream, end, count}` (rule 19).
-  const open = new Map();
-  const used = new Set();
-  const resync = new Set();
-  let resend = [];
   let reload = false;
   let actor = null;
   let proto = null; // source hop: the version spoken on the connection whose hello came last
+  let reads_actor = null; // source hop: the actor the last hello said the hub serves the source as
   let step_no = -1;
 
   const conn_of = (step) => {
@@ -241,8 +479,6 @@ export function replay(fixture) {
     if (!c || c.closed) fail('no_connection', `connection ${n} is not open`);
     return c;
   };
-  const subscribed = (id) => conns.some((c) => !c.closed && c.subs.has(id));
-  const pending_sub = (id) => [...open.values()].some((o) => o.type === 'sub' && o.doc === id);
 
   function client(c, msg) {
     if (!c.welcomed) fail('before_welcome', `${msg.type} sent before welcome`);
@@ -250,45 +486,25 @@ export function replay(fixture) {
       // source.md: the hub's first message is its one hello. An alive is the heartbeat, also on a draining connection.
       if ((msg.type === 'hello') === c.hello) fail('hello_not_first', c.hello ? 'a second hello on one connection' : `${msg.type} sent before hello`);
       if (msg.type === 'alive') return;
+      // source.md, A source that reads: the hub answers the source's requests, also on a draining connection.
+      if (ANSWERS.includes(msg.type)) {
+        if (msg.type === 'tx' && msg.owner === c.owner) fail('shape', `a tx of ${msg.owner} sent to its own source`);
+        return answered(reads, c, msg);
+      }
     }
     if (c.offline) fail('send_on_offline', `${msg.type} sent on a connection that said offline`);
     if (msg.type === 'hello') {
       // source.md rule 18: no hello to a successor while the connection its owner said offline on is open here.
       if (conns.some((p) => p !== c && !p.closed && p.offline && p.owner === c.owner)) fail('hello_before_close', `hello sent while the connection ${c.owner} said offline on is open`);
-      c.hello = true; proto = Math.min(c.proto, msg.proto); return;
+      c.hello = true; c.spoken = proto = Math.min(c.proto, msg.proto);
+      // source.md rule 21: from proto 2 the hello names the actor the hub serves the source as, and never below it.
+      if ('actor' in msg && c.spoken < 2) fail('above_proto', `hello names an actor on a connection that speaks ${c.spoken}`);
+      if (!('actor' in msg) && c.spoken >= 2) fail('shape', `hello lacks the actor it serves the source as, on a connection that speaks ${c.spoken}`);
+      reads_actor = msg.actor ?? null;
+      return;
     }
     if (!(msg.type in REQUESTS)) return; // presence: one-way, nothing to account
-    if (used.has(msg.id)) fail('duplicate_id', `id ${msg.id} was used before`);
-    used.add(msg.id);
-    if (source) {
-      // source.md rule 6: one standing request per doc. A sub with a version is a resume, never a second request.
-      const id = doc_id(msg.kind, msg.key);
-      if (msg.type === 'sub') {
-        if (c.standing.has(id) && !('version' in msg)) fail('double_sub', `sub of ${id}, whose request stands on this connection`);
-        c.standing.set(id, msg.id);
-      } else if (msg.type === 'unsub') c.standing.delete(id);
-    }
-    const held = docs[doc_id(msg.kind, msg.key)]?.stream;
-    const mark = msg.offset && held && held.id === msg.offset.stream && held.end === msg.offset.end
-      ? { stream: held.id, end: held.end, count: held.items.length } : null;
-    open.set(msg.id, { type: msg.type, doc: doc_id(msg.kind, msg.key), conn: c, version: msg.version ?? null,
-      acked: false, sent: [], gone: false, mark });
-  }
-
-  function answer(c, msg) {
-    const o = open.get(msg.id);
-    if (!o) fail(used.has(msg.id) ? 'double_answer' : 'unknown_id', `${msg.type} for id ${msg.id}, which is not open`);
-    if (o.conn !== c) fail('wrong_connection', `id ${msg.id} is answered on another connection than it was sent on`);
-    if (!REQUESTS[o.type].includes(msg.type)) fail('wrong_answer', `${o.type} is not answered by ${msg.type}`);
-    const order = ORDER_CLASS[o.type];
-    for (const [id, p] of open) {
-      if (!order || id === msg.id) break; // `open` is in send order: only what was sent before this request
-      if (p.conn === c && p.doc === o.doc && ORDER_CLASS[p.type] === order) {
-        fail('answer_order', `${o.type} id ${msg.id} is answered while ${p.type} id ${id}, sent before it for ${o.doc}, is open`);
-      }
-    }
-    open.delete(msg.id);
-    return o;
+    request(near, c, msg);
   }
 
   function server(c, msg) {
@@ -303,188 +519,35 @@ export function replay(fixture) {
     if (!c.welcomed) fail('before_welcome', `${msg.type} sent before welcome`);
     if (msg.type === 'alive') return;
     if (msg.type === 'offline') { c.offline = true; return; }
-    if (msg.type === 'tx') {
-      if (source && msg.owner !== c.owner) fail('shape', `a tx of ${msg.owner} on the connection of ${c.owner}`);
-      return apply_tx(c, msg);
+    if (source && READS.includes(msg.type)) {
+      // source.md, A source that reads: its own requests, from proto 2 and so never before the hub's hello.
+      if (c.spoken === null || c.spoken < 2) fail('above_proto', c.spoken === null ? `${msg.type} from the source before the hub's hello` : `${msg.type} from the source on a connection that speaks ${c.spoken}`);
+      if (c.offline) fail('send_on_offline', `${msg.type} sent on a connection that said offline`);
+      return request(reads, c, msg);
     }
-    if (msg.type === 'ack') {
-      const o = open.get(msg.id);
-      if (!o || o.type !== 'method') fail('ack_not_method', `ack for id ${msg.id}, which is not an open method`);
-      if (o.conn !== c) fail('wrong_connection', `id ${msg.id} is acked on another connection than it was sent on`);
-      if (o.acked) fail('double_ack', `id ${msg.id} was acked before`);
-      o.acked = true;
-      return;
-    }
-    if (msg.type === 'working') {
-      // Rule 18: a sign of life for a request still being served. It answers nothing.
-      const o = open.get(msg.id);
-      if (!o) fail('working_not_open', `working for id ${msg.id}, which is not open`);
-      if (o.conn !== c) fail('wrong_connection', `working for id ${msg.id} came on another connection than its request`);
-      if (o.type === 'method' && !o.acked) fail('working_before_ack', `working for id ${msg.id} came before its ack`);
-      return;
-    }
-    const pending = open.get(msg.id);
-    if (pending?.type === 'method' && pending.conn === c && !pending.acked) fail('result_before_ack', `result for id ${msg.id} came before its ack`);
-    const o = answer(c, msg);
-    const d = docs[o.doc];
-    if (msg.type === 'nosub') {
-      // source.md rule 9: a resume of a doc the source does not have is answered gone, never not_found.
-      if (source && o.version && msg.error.class === 'not_found') fail('wrong_answer', `the resume of ${o.doc} is answered not_found`);
-      // source.md rule 9: a not_found names a version above every one the source sent the doc at.
-      if ('version' in msg && d?.version && !d.gone && d.version.ver_base === msg.version.ver_base && msg.version.ver_g <= d.version.ver_g) {
-        fail('shape', `not_found for ${o.doc} names a version at or below the one the doc was sent at`);
-      }
-      (docs[o.doc] ??= new_doc()).error = msg.error;
-      // Rule 8: only not_found keeps the request. A later sub of the doc has a request of its own.
-      if (msg.error.class !== 'not_found' && c.standing.get(o.doc) === msg.id) c.standing.delete(o.doc);
-      return;
-    }
-    if (msg.type === 'result') {
-      if (o.type === 'method' && !('versions' in msg) && !('error' in msg)) fail('shape', 'a method result lists versions, empty when nothing changed');
-      if (o.type !== 'method' && 'versions' in msg) fail('shape', `a ${o.type} result carries no versions`);
-      return;
-    }
-    // ready
-    if (o.type === 'unsub') {
-      if ('version' in msg) fail('ready_version', `ready for the unsub of ${o.doc} carries a version`);
-      c.subs.delete(o.doc);
-      return;
-    }
-    if (msg.unchanged) {
-      if (!o.version || !same_version(msg.version, o.version) || !d || !same_version(d.version, o.version)) {
-        fail('unchanged_mismatch', `unchanged answers a resume of exactly the version held, for ${o.doc}`);
-      }
-      // Rule 19: a tab that was told more of the stream follows holds less than its source.
-      if (d.stream?.more) fail('unchanged_mismatch', `unchanged answers a resume of ${o.doc}, whose stream the tab holds only part of`);
-    } else {
-      if (!o.sent.length && !o.gone) fail('ready_before_data', `ready for ${o.doc} came before any tx on its connection carrying it`);
-      // Rule 5: the version of the tx that answered the sub. A live tx may have passed it, so any whole-doc version counts.
-      if ('version' in msg ? !o.sent.some((v) => same_version(v, msg.version)) : !o.gone) {
-        fail('ready_version', `ready for ${o.doc} names a version a tx on its connection carried it whole at, and none only after gone`);
-      }
-      // Rule 20: the ready follows the last part of the doc's stream.
-      if (c.more.has(o.doc)) fail('ready_before_end', `ready for ${o.doc} came while more of its stream was to follow`);
-    }
-    if (!d.gone) c.subs.add(o.doc);
-    d.cached = false;
-    d.error = null;
-    resync.delete(o.doc);
-  }
-
-  function apply_tx(c, tx) {
-    const vb_before = owners[tx.owner];
-    if (vb_before !== undefined && vb_before !== tx.ver_base) {
-      // The source started again: everything held of it is unconfirmed until re-sent.
-      for (const d of Object.values(docs)) if (d.owner === tx.owner && d.version?.ver_base !== tx.ver_base) d.cached = true;
-    }
-    owners[tx.owner] = tx.ver_base;
-    for (const ch of tx.changes) {
-      const id = doc_id(ch.kind, ch.key);
-      for (const o of open.values()) {
-        if (o.type !== 'sub' || o.doc !== id || o.conn !== c || !('data' in ch || ch.gone)) continue;
-        if (ch.gone) o.gone = true; else o.sent.push({ ver_base: tx.ver_base, ver_g: tx.ver_g });
-      }
-      const d = (docs[id] ??= new_doc());
-      // Rule 20: what this connection last said of the doc's stream, whether or not the change applies.
-      const a = ch.append;
-      if (a?.more) c.more.add(id); else if (a || 'data' in ch || ch.gone) c.more.delete(id);
-      // Rule 19: an append is decided by its offset. It continues what the tab holds, repeats it, or neither.
-      let s = d.stream;
-      // The answer to a resume starts at the offset the resume carried. What the tab took of the stream
-      // since it sent that offset the answer brings again, so the tab goes back to it and adds from there.
-      if (a && 'data' in ch && s && s.id === a.stream && a.at < s.end) {
-        for (const o of open.values()) {
-          if (o.type !== 'sub' || o.doc !== id || o.conn !== c || o.mark?.stream !== a.stream || o.mark.end !== a.at) continue;
-          s = { ...s, end: o.mark.end, items: s.items.slice(0, o.mark.count) };
-          o.mark = null;
-          break;
-        }
-      }
-      const continues = !!a && !!s && s.id === a.stream && a.at === s.end;
-      const repeats = !!a && !!s && s.id === a.stream && a.end <= s.end && !continues;
-      const extend = () => { d.stream = { ...s, end: a.end, items: [...s.items, ...a.items], more: a.more === true }; };
-      // source.md rule 7: a source pushes only a doc whose request stands, or whose unsub it has not answered yet.
-      if (source && ch.pushed && !c.standing.has(id) && ![...open.values()].some((o) => o.type === 'unsub' && o.doc === id && o.conn === c)) {
-        fail('unsubscribed_change', `tx pushes ${id}, whose request does not stand on this connection`);
-      }
-      if (ch.pushed && !ch.gone) c.subs.add(id); // the hub subscribed this connection to a pushed doc
-      const dropped = !!d.version && d.version.ver_base === tx.ver_base && tx.ver_g <= d.version.ver_g;
-      // The gone the doc went by, once more: from another connection's hub, or repeated by the transport.
-      const gone_again = dropped && !!ch.gone && d.gone && tx.ver_g === d.version.ver_g;
-      // Rule 8, tested before the change is applied: a gone change ends the subscription it is tested against.
-      if (!subscribed(id) && !pending_sub(id) && !gone_again) fail('unsubscribed_change', `tx changes ${id}, which this tab has not subscribed`);
-      if (dropped) {
-        if (gone_again) c.subs.delete(id);
-        // Duplicate or older. A pushed doc sent whole at exactly the version held confirms a cached one.
-        if (ch.pushed && 'data' in ch && tx.ver_g === d.version.ver_g) { d.cached = false; resync.delete(id); }
-        // A whole doc at exactly the version held still says whether its source is reading it again.
-        if ('data' in ch && tx.ver_g === d.version.ver_g) d.deriving = ch.deriving === true;
-        // The parts of one transfer share a ver_g: an append that continues is added whatever rule 2 says.
-        if (continues) extend();
-        continue;
-      }
-      // An append that neither continues nor repeats, outside a whole doc: one was lost, or the stream started over.
-      if (a && !('data' in ch) && !continues && !repeats) { resync.add(id); continue; }
-      if ('patch' in ch) {
-        if (!d.version || d.version.ver_base !== tx.ver_base || d.version.ver_g !== ch.base) { resync.add(id); continue; }
-        d.data = merge_patch(d.data, ch.patch);
-      } else if ('data' in ch) {
-        d.data = ch.data; d.gone = false; d.error = null;
-        // Tentative while the last whole doc said so: one without the mark is stored.
-        d.tentative = ch.tentative === true;
-        // A whole doc carries its stream: what does not continue the held one replaces it, and none clears it.
-        if (!continues) d.stream = a ? new_stream(a) : null;
-      } else if (ch.gone) {
-        d.gone = true;
-        d.tentative = false;
-        c.subs.delete(id); // on this connection only: another's hub sends its own gone
-      }
-      if (continues) extend();
-      // Deriving while the last change said so.
-      d.deriving = ch.deriving === true;
-      // A field changes only when the change carries it, and null clears it. A hub sends all four with a whole doc.
-      for (const f of DOC_FIELDS) if (f in ch) d[f] = ch[f];
-      if ('members' in ch) {
-        d.members = ch.members;
-        // Members are pointers: each listed doc has an entry, loading while its data is null.
-        for (const m of ch.members) docs[doc_id(m.kind, m.key)] ??= new_doc();
-      }
-      if ('by' in ch) d.by = ch.by;
-      d.owner = tx.owner;
-      d.version = { ver_base: tx.ver_base, ver_g: tx.ver_g };
-      d.cached = false;
-      resync.delete(id);
-    }
-  }
-
-  function close(c) {
-    c.closed = true;
-    for (const [id, o] of [...open]) {
-      if (o.conn !== c) continue;
-      open.delete(id);
-      resend.push(id);
-    }
-    for (const id of c.subs) {
-      if (!subscribed(id) && !pending_sub(id) && docs[id] && !docs[id].gone) { docs[id].cached = true; docs[id].deriving = false; resync.add(id); }
-    }
-    c.subs.clear();
+    if (msg.type === 'tx' && source && msg.owner !== c.owner) fail('shape', `a tx of ${msg.owner} on the connection of ${c.owner}`);
+    answered(near, c, msg);
   }
 
   try {
     for (const step of fixture.steps) {
       step_no++;
       if (step.event === 'connect') {
-        conns.push({ welcomed: false, offline: false, closed: false, subs: new Set(), more: new Set(),
-          hello: false, standing: new Map(), proto: null, owner: null });
-        // Held docs not subscribed on a live connection need a resume on this one.
-        for (const [id, d] of Object.entries(docs)) if (d.cached && !d.gone && !subscribed(id)) resync.add(id);
-      } else if (step.event === 'close') close(conn_of(step));
-      else if (step.event === 'restart') {
+        conns.push({ welcomed: false, offline: false, closed: false, hello: false, proto: null, spoken: null, owner: null,
+          near: new_part(), reads: new_part() });
+        connect_model(near); connect_model(reads);
+      } else if (step.event === 'close') {
+        const c = conn_of(step);
+        c.closed = true;
+        close_model(near, c); close_model(reads, c);
+      } else if (step.event === 'restart') {
         // source.md rule 13: the hub starts again, holding nothing, and counts its ids from 1.
-        if (!source) fail('fixture', 'only a hub restarts, on the source hop');
-        if (conns.some((c) => !c.closed)) fail('fixture', 'a hub restarts with no connection open');
-        docs = {}; owners = {}; resend = []; actor = null; proto = null;
-        open.clear(); used.clear(); resync.clear();
+        // With `of: "source"` it is the source that does (source rule 25), and what it read goes instead.
+        if (!source) fail('fixture', 'only a hub or a source restarts, on the source hop');
+        if (step.of !== undefined && step.of !== 'source') fail('fixture', `a restart is the hub's, or of source, not of ${step.of}`);
+        if (conns.some((c) => !c.closed)) fail('fixture', 'a hub or a source restarts with no connection open');
+        if (step.of === 'source') { clear_model(reads); reads_actor = null; }
+        else { clear_model(near); actor = null; proto = null; }
       } else if (step.from) {
         const msg = 'line' in step ? from_line(step.line) : step.msg;
         check_message(step.from, msg, hop);
@@ -496,11 +559,7 @@ export function replay(fixture) {
     if (!(e instanceof Violation)) throw e;
     return { violation: { code: e.code, step: step_no, why: e.message } };
   }
-  return {
-    violation: null, actor, reload, docs, ...(source ? { proto } : {}),
-    open: [...open.keys()].sort((a, b) => a - b),
-    resync: [...resync].sort(), resend: resend.sort((a, b) => a - b),
-  };
+  return { violation: null, actor, reload, ...(source ? { proto, reads: { actor: reads_actor, ...held(reads) } } : {}), ...held(near) };
 }
 
 const deep_equal = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
@@ -523,7 +582,10 @@ export function compare(expect, got) {
   if (got.violation) return [`unexpected violation ${got.violation.why} at step ${got.violation.step}`];
   for (const [k, want] of Object.entries(expect)) {
     if (k === 'violation') continue;
-    if (k === 'docs') {
+    if (k === 'reads') {
+      // source.md, A source that reads: the source's side of the connection, compared as the hub's is.
+      out.push(...compare(want, { violation: null, ...got.reads }).map((s) => `reads.${s}`));
+    } else if (k === 'docs') {
       for (const [id, fields_want] of Object.entries(want)) {
         const d = got.docs[id];
         if (!d) { out.push(`docs.${id}: missing`); continue; }

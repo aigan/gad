@@ -1,0 +1,94 @@
+{
+  "name": "s46-violation-answer-for-an-id-never-sent",
+  "about": "The hub's own sub, id 1, is open, and the hub sends ready for id 1: an answer travels against its request, so this one names a request of the source's, which sent none.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s2",
+        "actor": "hub",
+        "proto": 2,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 2,
+        "build": "h2",
+        "actor": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "unknown_id",
+      "step": 4
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 2,
+    "build": "s2",
+    "actor": "hub",
+    "docs": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+          "name": "Main",
+          "cols": 3
+        }
+      }
+    ]
+  },
+  "tabs": {
+    "actors": {
+      "1": "user:ann"
+    },
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "id": 1,
+          "kind": "board",
+          "key": "b1",
+          "tab": 1
+        }
+      ]
+    }
+  },
+  "hub": {
+    "actor": "router:r1",
+    "sources": []
+  }
+}

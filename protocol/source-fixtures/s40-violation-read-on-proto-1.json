@@ -1,0 +1,71 @@
+{
+  "name": "s40-violation-read-on-proto-1",
+  "about": "A source of proto 2 sends its own sub to a hub of proto 1: a message of a version above the one spoken.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s2",
+        "actor": "hub",
+        "proto": 2,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 1,
+        "build": "h1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "job",
+        "key": "j1"
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "above_proto",
+      "step": 3
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 2,
+    "build": "s2",
+    "actor": "hub",
+    "docs": [],
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "id": 1,
+          "kind": "job",
+          "key": "j1"
+        }
+      ]
+    }
+  },
+  "tabs": {
+    "actors": {},
+    "events": {}
+  },
+  "hub": {
+    "actor": null,
+    "sources": []
+  }
+}
