@@ -56,7 +56,8 @@ const version_key = (version) => (version ? `${version.ver_base}:${version.ver_g
 /**
  * RFC 7396 merge patch of `patch` over `target`: objects merge, `null` deletes a
  * key, anything else replaces. The result is deep-frozen and shares every
- * subtree the patch leaves as it was.
+ * subtree the patch leaves as it was. A whole doc is always enough: `patch` is
+ * an optimisation, to remove if it ever complicates things.
  */
 export function merge_patch(target, patch) {
   if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) return deep_freeze(patch);
@@ -505,8 +506,8 @@ export class Store {
 
   /**
    * The doc of `kind` and `key`, made once, without watching it: the link makes
-   * the docs a `tx` brings (a member, a pushed referent) this way, so none is
-   * subscribed until a reader reads it through `doc()`.
+   * the docs a `tx` brings (a pushed member or referent) this way. The hub has
+   * subscribed such a doc, and no reader holds it until one reads it through `doc()`.
    */
   peek(kind, key) {
     const Kind = this.kind_of(kind);

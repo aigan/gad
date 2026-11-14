@@ -4,6 +4,7 @@
 // /smoke-ctl/commit (scripts/smoke.mjs cache_hub). The first visit stores what
 // the hub sent and reloads the page for real; the scenarios after it run on
 // fresh stores and links in this page.
+import { detached } from '../gad/engine.mjs';
 import { Doc, Store, can_act } from '../gad/doc.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { Link, websocket_transport } from '../gad/link.mjs';
@@ -47,8 +48,12 @@ async function stored(name = DB, area = 'docs') {
 const ids_in = async (name) => (await stored(name)).map((e) => e.id).sort();
 
 // A tab: a store, its link to the hub as `user`, the cache restored into it
-// and attached, holding `hold` ([kind, key] pairs); started unless `start` is false.
-async function tab({ db = DB, build = 'dev', user = 'user:ann', kinds = [Board, Card, List, Tree], hold = [], max_bytes, tier, start = true } = {}) {
+// and attached, holding `hold` ([kind, key] pairs); started unless `start` is
+// false. Each held list whose key is in `rows` has a reader of its rows, as a
+// page that draws them: that reader is what holds the members, a hold on the
+// list holds the list alone.
+async function tab({ db = DB, build = 'dev', user = 'user:ann', kinds = [Board, Card, List, Tree], hold = [], rows = [],
+  max_bytes, tier, start = true } = {}) {
   const store = new Store().register(...kinds);
   const link = new Link({ store, build, retry_ms: 50,
     transport: websocket_transport(`ws://${location.host}/gad?user=${encodeURIComponent(user)}`) });
@@ -57,8 +62,9 @@ async function tab({ db = DB, build = 'dev', user = 'user:ann', kinds = [Board, 
   cache.attach(link);
   const docs = {};
   for (const [kind, key] of hold) { docs[key] = store.peek(kind, key); link.sub(docs[key]); }
+  const readers = rows.map((key) => detached(() => { docs[key].combined(); }));
   if (start) link.start();
-  return { store, link, cache, restored, docs, close: () => { link.stop(); cache.close(); } };
+  return { store, link, cache, restored, docs, close: () => { for (const r of readers) r.dispose(); link.stop(); cache.close(); } };
 }
 
 /** First visit: what the hub sent is stored, a collection with its members. */
@@ -81,7 +87,7 @@ async function first_visit() {
  */
 async function after_reload() {
   await commit({ changes: [{ kind: 'board', key: 'b', patch: { n: 5 } }] });
-  const t = await tab({ hold: [['board', 'b'], ['list', 'l']], start: false });
+  const t = await tab({ hold: [['board', 'b'], ['list', 'l']], rows: ['l'], start: false });
   const { b, l } = t.docs;
   const drawn = { cached: b.cached, n: b.data?.n, members: l.members?.length, card: t.store.peek('card', 'c1').data?.t,
     refused: can_act(b), state: b.state };
@@ -90,6 +96,7 @@ async function after_reload() {
   await t.cache.flush();
   const written_while_cached = t.cache.writes;
   t.link.start();
+  // The reader of the rows holds c1: its own resume confirms it, the list's answer does not.
   const c1 = t.store.peek('card', 'c1');
   await until(() => live(b) && b.data.n === 5 && live(l) && live(c1), 'the resume answers');
   const after = { cached: b.cached, n: b.data.n, can: can_act(b), list_cached: l.cached, member_can: can_act(c1) };
@@ -101,12 +108,13 @@ async function after_reload() {
   return { ok, drawn, written_while_cached, after, stored_n };
 }
 
-/** A member its collection drops leaves storage, though this tab still has it live; the others stay. */
+/** A member its collection drops leaves storage once the reader of the rows has let it go; the others stay. */
 async function removal() {
-  const t = await tab({ hold: [['list', 'l']] });
-  await until(() => live(t.docs.l) && live(t.store.peek('card', 'c2')), 'the list and its members');
+  const t = await tab({ hold: [['list', 'l']], rows: ['l'] });
+  const c2 = t.store.peek('card', 'c2');
+  await until(() => live(t.docs.l) && live(c2), 'the list and its members');
   await commit({ changes: [{ kind: 'list', key: 'l', members: [{ kind: 'card', key: 'c1' }] }] });
-  await until(() => t.docs.l.members.length === 1, 'the removal');
+  await until(() => t.docs.l.members.length === 1 && !c2.live, 'the removal and the release of c2');
   await t.cache.flush();
   const ids = await ids_in();
   t.close();
@@ -136,20 +144,31 @@ async function scope() {
   return { ok, before, build, left, user };
 }
 
-/** A kind whose shape version moved drops its entries, and the collections that list them. */
+/**
+ * A kind whose shape version moved drops its entries. A list that names them
+ * is kept: it draws at once, those rows without data (`initiating` until the
+ * link is up), and each row loads by itself and is stored in the new shape.
+ */
 async function shape() {
   const db = 'gad-smoke-shape';
   const t = await tab({ db, hold: [['list', 'l'], ['board', 'b']] });
   await until(() => live(t.docs.l) && live(t.docs.b) && live(t.store.peek('card', 'c1')), 'the answers');
   await t.cache.flush();
   t.close();
-  const t2 = await tab({ db, kinds: [Board, CardV2, List, Tree], hold: [['list', 'l'], ['board', 'b']], start: false });
+  const t2 = await tab({ db, kinds: [Board, CardV2, List, Tree], hold: [['list', 'l'], ['board', 'b']], rows: ['l'], start: false });
   const { restored, dropped } = t2.restored;
-  const drawn = { list: t2.docs.l.data !== undefined, card: t2.store.peek('card', 'c1').data !== undefined, board: t2.docs.b.cached };
+  const { l } = t2.docs;
+  const rows = () => l.combined().rows.map((r) => r.doc);
+  const drawn = { list: l.cached, rows: rows().map((d) => d.data?.t ?? d.state), board: t2.docs.b.cached };
+  t2.link.start();
+  await until(() => live(l) && rows().every(live), 'the list and its rows');
+  const loaded = rows().map((d) => d.data.t);
+  await t2.cache.flush();
+  const stored_shapes = (await stored(db)).filter((e) => e.kind === 'card').map((e) => e.shape);
   t2.close();
-  const ok = restored.join() === 'board/b' && dropped.includes('card/c1') && dropped.includes('list/l')
-    && !drawn.list && !drawn.card && drawn.board === true;
-  return { ok, restored, dropped: dropped.sort(), drawn };
+  const ok = restored.join() === 'board/b,list/l' && dropped.join() === 'card/c1,card/c2' && drawn.list === true && drawn.board === true
+    && drawn.rows.join() === 'initiating,initiating' && loaded.join() === 'one,two' && stored_shapes.join() === '2,2';
+  return { ok, restored, dropped, drawn, loaded, stored_shapes };
 }
 
 /** Over the size budget the highest tier goes first: other boards, then the chosen board, then the tree. */
@@ -197,7 +216,8 @@ if (results === null) {
   }
 } else {
   sessionStorage.removeItem(STEP);
-  await run({ after_reload, removal, scope, shape, eviction, old_ver_base }, results);
+  // shape runs before removal, while the hub's list still names both cards.
+  await run({ after_reload, shape, removal, scope, eviction, old_ver_base }, results);
 }
 const pass = Object.values(results).every((r) => r.ok) && Object.keys(results).length === 7;
 document.getElementById('result').textContent = JSON.stringify(results, null, 1);

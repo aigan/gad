@@ -258,7 +258,9 @@ def replay(fixture):
                                              'data': c['data'], 'cached': True}
     owners = {}
     conns = []
-    open_ = {}  # id → request record, in send order
+    # id → request record, in send order. A sub's `seen` says a tx on its connection carried the doc,
+    # whole or gone; `sent` is the version it last came at, None for gone.
+    open_ = {}
     used = set()
     resync = set()
     resend = []
@@ -277,10 +279,6 @@ def replay(fixture):
     def pending_sub(i):
         return any(o['type'] == 'sub' and o['doc'] == i for o in open_.values())
 
-    def member_of_held(i):
-        return any((subscribed(cid) or pending_sub(cid)) and any(doc_id(m['kind'], m['key']) == i for m in d['members'] or [])
-                   for cid, d in docs.items())
-
     def client(c, msg):
         if not c.welcomed:
             fail('before_welcome', f"{msg['type']} sent before welcome")
@@ -292,7 +290,7 @@ def replay(fixture):
             fail('duplicate_id', f"id {msg['id']} was used before")
         used.add(msg['id'])
         open_[msg['id']] = {'type': msg['type'], 'doc': doc_id(msg['kind'], msg['key']), 'conn': c,
-                            'version': msg.get('version'), 'seen': False, 'acked': False}
+                            'version': msg.get('version'), 'acked': False, 'seen': False, 'sent': None}
 
     def answer(c, msg):
         o = open_.get(msg['id'])
@@ -348,6 +346,8 @@ def replay(fixture):
                 fail('shape', f"a {o['type']} result carries no versions")
             return
         if o['type'] == 'unsub':
+            if 'version' in msg:
+                fail('ready_version', f"ready for the unsub of {o['doc']} carries a version")
             c.subs.discard(o['doc'])
             return
         if msg.get('unchanged'):
@@ -356,9 +356,9 @@ def replay(fixture):
                 fail('unchanged_mismatch', f"unchanged answers a resume of exactly the version held, for {o['doc']}")
         else:
             if not o['seen']:
-                fail('ready_before_data', f"ready for {o['doc']} came before any tx carrying it")
-            if 'version' in msg and d is not None and not d['gone'] and not same_version(msg['version'], d['version']):
-                fail('ready_version', f"ready for {o['doc']} names another version than its tx")
+                fail('ready_before_data', f"ready for {o['doc']} came before any tx on its connection carrying it")
+            if (not same_version(msg.get('version'), o['sent'])) if o['sent'] else ('version' in msg):
+                fail('ready_version', f"ready for {o['doc']} carries the version of its tx, and none after gone")
         if not d['gone']:
             c.subs.add(o['doc'])
         d['cached'] = False
@@ -374,21 +374,31 @@ def replay(fixture):
                 if d['owner'] == owner and (d['version'] or {}).get('ver_base') != vb:
                     d['cached'] = True
         owners[owner] = vb
-        # A member's last change rides in the tx that removes it from its collection.
-        members_before = {i for i in docs if member_of_held(i)}
-        touched = []
         for ch in tx['changes']:
             i = doc_id(ch['kind'], ch['key'])
             for o in open_.values():
-                if o['type'] == 'sub' and o['doc'] == i:
-                    o['seen'] = True
+                if o['type'] != 'sub' or o['doc'] != i or o['conn'] is not c or not ('data' in ch or ch.get('gone')):
+                    continue
+                o['seen'] = True
+                o['sent'] = None if ch.get('gone') else {'ver_base': vb, 'ver_g': g}
             d = docs.setdefault(i, new_doc())
-            touched.append(i)
             if ch.get('pushed') and not ch.get('gone'):
-                c.subs.add(i)  # the hub subscribed this connection to a pushed referent
+                c.subs.add(i)  # the hub subscribed this connection to a pushed doc
             ver = d['version']
-            if ver and ver['ver_base'] == vb and g <= ver['ver_g']:
-                continue  # duplicate or older
+            dropped = bool(ver) and ver['ver_base'] == vb and g <= ver['ver_g']
+            # The gone the doc went by, once more: from another connection's hub, or repeated by the transport.
+            gone_again = dropped and bool(ch.get('gone')) and d['gone'] and g == ver['ver_g']
+            # Rule 8, tested before the change is applied: a gone change ends the subscription it is tested against.
+            if not subscribed(i) and not pending_sub(i) and not gone_again:
+                fail('unsubscribed_change', f'tx changes {i}, which this tab has not subscribed')
+            if dropped:
+                if gone_again:
+                    c.subs.discard(i)
+                # Duplicate or older. A pushed doc sent whole at exactly the version held confirms a cached one.
+                if ch.get('pushed') and 'data' in ch and g == ver['ver_g']:
+                    d['cached'] = False
+                    resync.discard(i)
+                continue
             if 'patch' in ch:
                 if not ver or ver['ver_base'] != vb or ver['ver_g'] != ch['base']:
                     resync.add(i)
@@ -397,29 +407,24 @@ def replay(fixture):
             elif 'data' in ch:
                 d['data'] = ch['data']
                 d['gone'] = False
+                d['error'] = None
             elif ch.get('gone'):
                 d['gone'] = True
-                for c in conns:
-                    c.subs.discard(i)
+                c.subs.discard(i)  # on this connection only: another's hub sends its own gone
             for f in DOC_FIELDS:
                 if f in ch:
                     d[f] = ch[f]
             if 'members' in ch:
                 d['members'] = ch['members']
+                # Members are pointers: each listed doc has an entry, loading while its data is None.
+                for m in ch['members']:
+                    docs.setdefault(doc_id(m['kind'], m['key']), new_doc())
             if 'by' in ch:
                 d['by'] = ch['by']
             d['owner'] = owner
             d['version'] = {'ver_base': vb, 'ver_g': g}
             d['cached'] = False
             resync.discard(i)
-        for i in touched:
-            for m in docs[i]['members'] or []:
-                md = docs.get(doc_id(m['kind'], m['key']))
-                if md is None or md['data'] is None or md['gone']:
-                    fail('member_without_data', f"{i} lists {doc_id(m['kind'], m['key'])} without its data")
-            if not subscribed(i) and not pending_sub(i) and i not in members_before and not member_of_held(i):
-                if not any(doc_id(m['kind'], m['key']) == i for cid in touched for m in docs[cid]['members'] or []):
-                    fail('unsubscribed_change', f'tx changes {i}, which this tab has not subscribed')
 
     def close(c):
         c.closed = True
@@ -429,7 +434,7 @@ def replay(fixture):
             del open_[i]
             resend.append(i)
         for i in c.subs:
-            if not subscribed(i) and not pending_sub(i) and i in docs:
+            if not subscribed(i) and not pending_sub(i) and i in docs and not docs[i]['gone']:
                 docs[i]['cached'] = True
                 resync.add(i)
         c.subs.clear()

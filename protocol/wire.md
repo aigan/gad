@@ -48,7 +48,7 @@ count them the same way.
 
 | Message | Answered by |
 |---|---|
-| `{type: "sub", id, kind, key, version?}` | `tx` carrying the doc, then `ready {id, version}`; or `ready {id, version, unchanged: true}`; or `nosub {id, error}` |
+| `{type: "sub", id, kind, key, version?}` | `tx` carrying the doc, then `ready {id, version}`; or `ready {id, version, unchanged: true}`; or, for a resume of a doc its source no longer has, a `gone` `tx`, then `ready {id}`; or `nosub {id, error}` |
 | `{type: "unsub", id, kind, key}` | `ready {id}` |
 | `{type: "method", id, req, name, kind, key, params, version}` | `ack {id}` at once, then `result {id, result?, versions}` or `result {id, error}` |
 | `{type: "flux", id, kind, key, field, value}` | `result {id}` |
@@ -70,7 +70,7 @@ count them the same way.
 |---|---|
 | `{type: "welcome", ver_base, build, actor}` | The first message on every connection. `ver_base` is the hub's own; a tab whose `build` differs from its own reloads |
 | `{type: "tx", owner, ver_base, ver_g, changes}` | One owner's transaction. The tab applies all its changes at once, in one cascade `transaction` |
-| `{type: "ready", id, version?, unchanged?}` | Answers `sub` (with `version`) and `unsub` (without) |
+| `{type: "ready", id, version?, unchanged?}` | Answers `sub` (with `version`, except after `gone`: rule 7) and `unsub` (without) |
 | `{type: "nosub", id, error}` | Answers a `sub` the hub cannot serve |
 | `{type: "ack", id}` | The hub has received `method` `id`. It answers nothing: the `result` still follows |
 | `{type: "result", id, result?, error?, versions?}` | Answers `method` (`versions` required unless `error`), `flux` and `unflux` (no `versions`) |
@@ -82,23 +82,41 @@ Each entry of `tx.changes` is `{kind, key, …}` with at most one body:
 
 - `data` — the doc's whole data, replacing what the tab holds;
 - `patch` with `base` — an RFC 7396 merge patch (objects merge, `null` deletes a key, anything
-  else replaces) that applies only to the doc at `ver_g` = `base` under the same `ver_base`;
+  else replaces) that applies only to the doc at `ver_g` = `base` under the same `ver_base`.
+  The whole doc as `data` is always enough in its place: `patch` is an optimisation, to remove
+  if it ever complicates things;
 - `gone: true` — the source no longer has the doc. The tab keeps what it showed, as deleted,
-  and the subscription ends.
+  and the subscription ends on the connection the `tx` came on. Each connection that subscribes
+  the doc gets its own `gone`, as two do while a hub drains (rule 13), and a doc that is `gone`
+  is not resumed (rule 14).
 
-A change with no body changes only the doc's fields below. Optional fields, each replaced whole,
-`null` clearing it:
+A change with no body changes only the doc's fields below. Optional fields, each replaced whole:
 
-- `members: [{kind, key}, …]` — on a collection, its member docs in order;
-- `flux: {field: {by, value}}` — fields other actors are about to change;
-- `viewers: [actor, …]` — who else is looking at the doc, from presence;
-- `lock: {why}` — the source or a gate locked the doc;
-- `not_live: {why}` — the source says it cannot keep the doc live;
+- `members: [{kind, key}, …]` — on a collection, pointers to its member docs, in order. It is
+  always a list, `[]` for an empty collection, and carries nothing of a member: a member's data
+  and version come in the member's own change (rule 6);
+- `flux: {field: {by, value}}` — fields other actors are about to change; `null` clears it;
+- `viewers: [actor, …]` — who else is looking at the doc, from presence; `null` clears it;
+- `lock: {why}` — the source or a gate locked the doc; `null` clears it;
+- `not_live: {why}` — the source says it cannot keep the doc live; `null` clears it;
 - `by` — the actor whose action made this change;
-- `pushed: true` — the hub sent this doc because a relation of a doc the connection holds names
-  it, and the kind declares that relation pushed. The hub has subscribed the connection to it: it
-  counts as subscribed until the tab sends `unsub` for it. A relation declared `push: false` is
-  never pushed. Releasing a pushed doc nobody read is the tab's choice, after its grace.
+- `pushed: true` — the hub sent this doc unasked, whole, because a doc the connection
+  subscribes, or one being sent to it, names it: as a member of a collection (rule 6), or
+  through a relation that is pushed. Membership is always pushed. For a relation pushing is the
+  default: a declared relation with no `push` setting is pushed, as is one declaring
+  `push: true`; only `push: false` opts out, and such a relation is never pushed. The hub has
+  subscribed the connection to a pushed doc: it counts as subscribed until the tab sends `unsub`
+  for it. The hub pushes a named doc when it sends the doc that names it. After that a tab can
+  rely on this: while a doc the connection subscribes names it, and the connection neither
+  subscribes the named doc nor has unsubscribed it, a change that leaves the named doc in its
+  source is sent whole and marked `pushed`. That is how a named doc no source had arrives when
+  its owner creates it, how one that went `gone` comes back when its owner makes it again, and
+  how one the tab did not resume arrives when it changes after its naming doc was resumed
+  `unchanged` (rule 7). A hub must not push a doc the connection already subscribes, one the
+  tab unsubscribed on that connection until the tab sends `sub` for it, or one that no doc the
+  connection subscribes names: once the naming doc stops naming it, or the tab unsubscribes the
+  naming doc, nothing more is pushed for it. Releasing a pushed doc nobody read is the tab's
+  choice, after its grace.
 
 ## Rules
 
@@ -106,12 +124,17 @@ A change with no body changes only the doc's fields below. Optional fields, each
 
 1. Messages on one connection arrive in the order they were sent. Across owners there is no
    order: one owner's `tx` and another's may come either way round, and the tab accepts both.
+   That holds for a pushed doc and the doc that names it: either one's `tx` may come first. A
+   hub sends the pushed doc's first where it can (rule 6).
 2. A tab applies a change only when its `tx`'s `ver_g` is above the doc's held `ver_g` under the
    same `ver_base`. An older or equal one is dropped. A repeated `tx` therefore changes nothing.
 3. A patch whose `base` is not the doc's held `ver_g` (or whose `ver_base` differs) is not
    applied: a `tx` that touched the doc was lost. The tab resumes the doc (sends `sub` with its
    held `version`). A tab does not detect loss from gaps in `ver_g`: a connection receives only
-   the owner's transactions that touch its subscriptions, so gaps are normal.
+   the owner's transactions that touch its subscriptions, so gaps are normal. A hub may send the
+   whole doc wherever it could send a patch, and does when the connection was not sent the
+   version the patch builds on: `patch` is an optimisation, to remove if it ever complicates
+   things.
 4. A `tx` whose `ver_base` is new for its owner means the owner started again. Every doc the tab
    holds from that owner under another `ver_base` is unconfirmed (`cached`) until a change under
    the new `ver_base` arrives for it, and the hub sends every held doc of that owner again.
@@ -120,20 +143,63 @@ A change with no body changes only the doc's fields below. Optional fields, each
 
 5. A `sub` without `version` is answered by a `tx` carrying the doc (its data at the owner's
    current `ver_g`, taken under the writer's lock) and then `ready {id, version}` naming that
-   version. `ready` before any `tx` carrying the doc is an error (`ready_before_data`).
-6. A collection's first `tx` carries the data of every member. A member added later has its data
-   in the same `tx` as the `members` change; a member removed has its last change in the same
-   `tx` as its removal. A `tx` never lists a member whose data the tab cannot have
-   (`member_without_data`).
+   version (`ready_version` when it names another or none). `ready` names what its own
+   connection sent, whatever another connection delivered first (rule 13). `ready` before any
+   `tx` on its connection carrying the doc, as `data` or `gone`, is an error
+   (`ready_before_data`). A collection's `ready` speaks for the list alone: the tab holds its
+   membership, and nothing is said about any member.
+6. A collection's `members` is a list of pointers, and the list is its own delivery. Nothing
+   about a member rides on its list's answer: not its data, not its version, not its resume.
+   The hub delivers each listed member as a pushed doc (`pushed` above): whole, marked `pushed`,
+   in its owner's own `tx`, and subscribed for the connection until the tab's `unsub`. The
+   member's `tx` is the list's when the list's owner owns the member too; which owner holds a
+   member makes no other difference.
+   - The hub pushes a member when it sends the list and when a `members` change names it. After
+     that a tab can rely on this: while the connection subscribes the list and the list names
+     the member, and the connection neither subscribes the member nor has unsubscribed it, a
+     change that leaves the member in its source is sent whole and marked `pushed`. So a listed
+     member no source had arrives when its owner creates it, one that went `gone` when its owner
+     makes it again, and one the tab did not resume when it changes after its list was resumed
+     `unchanged`. A hub must not push a member the connection already subscribes, one the tab
+     unsubscribed on that connection, or one whose list no longer names it or is no longer
+     subscribed.
+   - A listed member whose data the tab does not hold is loading, never a violation. The tab may
+     send its own `sub` for it; for a member no source has, that `sub` is answered `nosub`
+     (`not_found`).
+   - A member a list no longer names stays subscribed until the tab's `unsub`. A member its
+     source removes arrives `gone`; the list names it until the list changes. `gone` ends the
+     member's subscription, so unless the tab sends `sub` for it, a later change of that member
+     comes marked `pushed` or not at all (rule 8).
+   - A hub sends a pushed member's `tx` before the `tx` that names it where it can, and a tab
+     accepts either order (rule 1). The list first costs a tab that reads the row before the
+     member's `tx` arrives one `sub` and one repeated body.
+   - When a tab sends several `sub`s at once, at the `welcome` or again after a connection
+     closed, it sends what a doc names before the doc, so a list sent again pushes only the
+     members the connection does not subscribe. A list first read later than its rows' docs were
+     held is asked for when it is read, which costs one repeated body for each member that
+     list's answer pushes.
 7. A `sub` with the tab's held `version` is a **resume**. The hub answers:
    - `ready {id, version, unchanged: true}` with no `tx`, only when `version` is exactly the one
-     the tab sent (`unchanged_mismatch` otherwise, so data from an old `ver_base` is never
-     confirmed this way);
+     the tab sent and still holds (`unchanged_mismatch` otherwise, so data from an old
+     `ver_base` is never confirmed this way);
    - the doc again in a `tx`, then `ready`;
-   - a `tx` with `{kind, key, gone: true}`, then `ready`.
-8. A tab receives changes only for docs it subscribed, has a `sub` in flight for, holds as a
-   member of such a collection, or was pushed in a change marked `pushed` (`unsubscribed_change`). After `unsub` is answered, nothing more
-   comes for that doc.
+   - a `tx` with `{kind, key, gone: true}`, then `ready {id}` with no `version`
+     (`ready_version` when it carries one).
+
+   `unchanged` answers for the doc alone. A collection's `unchanged` says its list stands and
+   nothing about any member: each member has its own resume, since versions of different owners
+   are never compared. An `unchanged` answer brings nothing of what the doc names, member or
+   pushed referent: a tab sends its own `sub` for a named doc it holds and does not subscribe.
+   The hub never answers `unchanged` for a doc it sent on this connection at another version; it
+   sends the doc again.
+8. A tab receives changes only for docs it subscribed, has a `sub` in flight for, or is pushed
+   in that change, marked `pushed` (`unsubscribed_change`). Being listed in `members` subscribes
+   nothing: a member the tab has not subscribed needs the mark like any pushed doc, in its
+   list's own `tx` too. After `unsub` is answered, by `ready {id}` with no `version`
+   (`ready_version` when it carries one), nothing more comes for that doc on that connection
+   until the tab sends `sub` for it. The `gone` a doc went by may arrive again, from another
+   connection's hub or repeated by the transport: rule 2 drops it, it ends the subscription on
+   the connection it came on, and it is no change the tab did not subscribe.
 
 ### Requests and answers
 
@@ -167,7 +233,8 @@ A change with no body changes only the doc's fields below. Optional fields, each
     next connection, each with a new id; a method keeps its `req`, so it runs at most once
     (rule 16). Nothing is reported lost, and the tab never guesses whether an action ran. Every
     doc subscribed only on that connection becomes `cached` and is resumed on the next
-    connection.
+    connection, unless a `sub` for it is already open on another connection: that `sub` is its
+    resume, and the doc stays as it is until the answer. A doc that is `gone` is not resumed.
 
 ### Request keys
 
@@ -182,8 +249,10 @@ A change with no body changes only the doc's fields below. Optional fields, each
 ### Cache
 
 15. A doc restored from the local cache is `cached`: shown, never acted on, and confirmed only by
-    the answer to its resume (rule 7). A cache written under an old `ver_base` is answered with
-    fresh data or `gone`, never `unchanged`.
+    the answer to its own resume (rule 7), by a change that applies to it (rule 2), or by a
+    pushed change carrying its `data` at exactly the version held, whose body rule 2 drops. An
+    answer about a list confirms none of its members. A cache written under an old `ver_base` is
+    answered with fresh data or `gone`, never `unchanged`.
 
 ## Fixtures
 
@@ -212,15 +281,80 @@ Each file in `fixtures/` is one conversation, from the tab's side:
 - `expect` lists only what the fixture is about. `docs` maps `kind/key` to fields of the
   replayer's doc model (`owner`, `version`, `data`, `cached`, `gone`, `members`, `flux`,
   `viewers`, `lock`, `not_live`, `by`, `error`); `open` is the ids still unanswered; `resync`
-  the docs the tab must resume; `resend` the ids rule 14 sends again; `reload` whether
-  `welcome` named another build; `actor` the tab's actor. A fixture of a refused conversation
-  expects `{"violation": {"code", "step"}}`, with `step` the zero-based index of the step the
-  replayer refuses.
+  the docs the tab must resume (below); `resend` the ids rule 14 sends again; `reload` whether
+  `welcome` named another build; `actor` the tab's actor. A listed member has an entry from the
+  `members` change that names it: `data: null` and `version: null` say it is loading. A fixture
+  of a refused conversation expects `{"violation": {"code", "step"}}`, with `step` the
+  zero-based index of the step the replayer refuses.
+- `resync` is what the replayers compute. A doc joins it when a patch does not apply to it
+  (rule 3), when the only connection that subscribes it closes (rule 14), and at each `connect`
+  when it is `cached` and no open connection subscribes it, as a doc of the start cache is. It
+  leaves when its `sub` is answered `ready`, when a change applies to it, and when a pushed body
+  confirms it (rule 15). A doc that is `gone` never joins. In a link client a doc joins at a
+  close only when a reader holds it then, and never at a `connect`: it leaves out a doc
+  restored from the cache, or pushed, that nothing reads.
+  So a fixture that ends with such a doc to resume does not list `resync`, and the replayers'
+  tests pin it (`test/protocol.test.mjs`, `test/test_protocol.py`).
 
-The fault matrix: `20`–`21` a dropped `tx`, `22` reordered `tx` of one owner, `23` `tx` of two
-owners in either order, `24` a duplicate `ver_g`, `25` a `ver_base` change, `26`–`27` a hub
-restart with requests open (`14` an action in transit when the hub closes), `28`–`29` a cache from an old `ver_base`. Fixtures `40` and up are
-conversations a replayer must refuse.
+Fixtures `01`–`19` are conversations a correct hub produces and a replayer accepts. Those about
+members and pushed docs:
+
+- `03` members of the list's own owner, pushed in the list's `tx` at first subscription and
+  when added later, and a member the list drops, which stays subscribed;
+- `13` the referent of a pushed relation, and a `push: false` relation that is not pushed;
+- `15` a member another owner holds, its `tx` before the list's, beside a member no source has,
+  which is a loading row;
+- `16` a member another owner holds, added later, with the list's `tx` first: the order a hub
+  avoids and a tab accepts;
+- `17` a listed member no source has: the tab's own `sub` is answered `nosub`, then its owner
+  creates it and the hub pushes it;
+- `18` a pushed member that goes `gone` while its list still names it;
+- `19` a pushed change at exactly the version held, confirming a cached member.
+
+The fault matrix, `20`–`29`: `20`–`21` a dropped `tx`, `22` reordered `tx` of one owner, `23`
+`tx` of two owners in either order, `24` a duplicate `ver_g`, `25` a `ver_base` change,
+`26`–`27` a hub restart with requests open (`14` an action in transit when the hub closes),
+`28`–`29` a cache from an old `ver_base`. A replayer accepts these, except `29`, an `unchanged`
+for another version than the one held (`unchanged_mismatch`).
+
+Fixtures `30`–`35` are conversations a replayer accepts, each ending where one rule decides the
+outcome:
+
+- `30` a cached member whose pushed `tx` is lost: its list is sent again and answered, and the
+  member stays `cached` with its own resume open (rule 15: an answer about a list confirms none
+  of its members);
+- `31` a pushed body older than the version held, which confirms nothing (rule 15);
+- `32` a body at exactly the version held without the `pushed` mark, while the doc's own resume
+  is open, which confirms nothing (rule 15);
+- `33` a draining connection whose `tx` removes one member and pushes another while the new
+  connection is open: the pushed doc is subscribed on the connection its `tx` came on, so it is
+  `cached` when that connection closes (rule 14). The list is not: the `sub` open for it on the
+  new connection is its resume;
+- `34` a `gone` `tx` the transport repeats: the first ended the subscription, and rule 2 drops
+  the second, which is no change the tab did not subscribe (rule 8);
+- `35` a `gone` `tx` that arrives after the `tx` pushing the doc made again: rule 2 drops it, and
+  it is not the `gone` the doc went by, so the subscription the push made stays and the change
+  that follows is accepted (rule 8).
+
+Fixtures `40` and up are conversations a replayer must refuse, each for one violation. `45` is a
+member's data in its list's `tx` without the `pushed` mark (`unsubscribed_change`). `56` is
+fixture `18`'s conversation followed by a change of the gone member without the mark: `gone`
+ended the subscription the hub made (`unsubscribed_change`). `57` is a drain during which both
+connections subscribe a doc that is patched and then removed: each connection gets both `tx`,
+the new connection's dropped by rule 2, each `gone` ends its own connection's subscription, and
+the change that follows on the new connection is refused (`unsubscribed_change`). `58`–`60` are
+a `ready` whose `version` its request does not allow (`ready_version`): none after a `tx`
+carrying the doc, one after `gone`, and one answering an `unsub`. `61`–`62` are a `ready` its
+own connection sent no `tx` of the doc for (`ready_before_data`): the doc came on the draining
+connection only, and only a patch came. `63`–`65` are a dropped change after the subscription
+ended that is not the `gone` the doc went by (`unsubscribed_change`): an older `gone`, a `gone`
+at the version a doc that is not gone holds, and data at the version of the `gone`. A listed
+member without data is no violation, and no fixture refuses one.
+
+A drain during which both connections subscribe one doc takes two hubs that answer at the same
+time, which the replay against a hub (below) does not produce, so no accepted fixture holds one.
+The replayers' tests hold two: the doc goes `gone` on the old connection and the new one closes
+before its own `gone`, and the answer to a resume arrives after the old connection's `gone`.
 
 A link client's tests feed it the server steps and compare its state and its outgoing messages
 with `expect` and the client steps.
@@ -244,7 +378,8 @@ conversation:
 - `sources` are the owners at the start: their `ver_base`, current `ver_g`, the kinds they own,
   and their docs, each with `data` and optionally `members`, `ver_g` (the transaction that last
   changed it, the owner's `ver_g` when absent) and the fields of a change.
-- `relations` are the kinds' relation declarations, `{field: {kind, many?, push?}}`.
+- `relations` are the kinds' relation declarations, `{field: {kind, many?, push?}}`; `push`
+  absent means pushed, and only `push: false` opts out, as for `pushed: true` above.
 - `events` maps a step's index to the operations that happen just before it: `commit` (the owner
   commits `changes`, at `ver_g` when given, else its next), `viewed` (another actor's presence),
   `restart` (the owner starts again under `ver_base`), `hub` (a new hub process under `ver_base`

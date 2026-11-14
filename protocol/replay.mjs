@@ -155,7 +155,9 @@ export function replay(fixture) {
   }
   const owners = {};
   const conns = [];
-  const open = new Map(); // id → {type, doc, conn, version, acked, seen}
+  // id → {type, doc, conn, version, acked, seen, sent}. A sub's `seen` says a tx on its connection carried
+  // the doc, whole or gone; `sent` is the version it last came at, null for gone.
+  const open = new Map();
   const used = new Set();
   const resync = new Set();
   const resend = [];
@@ -171,7 +173,6 @@ export function replay(fixture) {
   };
   const subscribed = (id) => conns.some((c) => !c.closed && c.subs.has(id));
   const pending_sub = (id) => [...open.values()].some((o) => o.type === 'sub' && o.doc === id);
-  const member_of_held = (id) => Object.entries(docs).some(([cid, d]) => (subscribed(cid) || pending_sub(cid)) && d.members?.some((m) => doc_id(m.kind, m.key) === id));
 
   function client(c, msg) {
     if (!c.welcomed) fail('before_welcome', `${msg.type} sent before welcome`);
@@ -180,7 +181,7 @@ export function replay(fixture) {
     if (used.has(msg.id)) fail('duplicate_id', `id ${msg.id} was used before`);
     used.add(msg.id);
     open.set(msg.id, { type: msg.type, doc: doc_id(msg.kind, msg.key), conn: c, version: msg.version ?? null,
-      acked: false, seen: false });
+      acked: false, seen: false, sent: null });
   }
 
   function answer(c, msg) {
@@ -222,15 +223,19 @@ export function replay(fixture) {
       return;
     }
     // ready
-    if (o.type === 'unsub') { c.subs.delete(o.doc); return; }
+    if (o.type === 'unsub') {
+      if ('version' in msg) fail('ready_version', `ready for the unsub of ${o.doc} carries a version`);
+      c.subs.delete(o.doc);
+      return;
+    }
     if (msg.unchanged) {
       if (!o.version || !same_version(msg.version, o.version) || !d || !same_version(d.version, o.version)) {
         fail('unchanged_mismatch', `unchanged answers a resume of exactly the version held, for ${o.doc}`);
       }
     } else {
-      if (!o.seen) fail('ready_before_data', `ready for ${o.doc} came before any tx carrying it`);
-      if ('version' in msg && d && !d.gone && !same_version(msg.version, d.version)) {
-        fail('ready_version', `ready for ${o.doc} names another version than its tx`);
+      if (!o.seen) fail('ready_before_data', `ready for ${o.doc} came before any tx on its connection carrying it`);
+      if (o.sent ? !same_version(msg.version, o.sent) : 'version' in msg) {
+        fail('ready_version', `ready for ${o.doc} carries the version of its tx, and none after gone`);
       }
     }
     if (!d.gone) c.subs.add(o.doc);
@@ -246,43 +251,46 @@ export function replay(fixture) {
       for (const d of Object.values(docs)) if (d.owner === tx.owner && d.version?.ver_base !== tx.ver_base) d.cached = true;
     }
     owners[tx.owner] = tx.ver_base;
-    // A member's last change rides in the tx that removes it from its collection.
-    const members_before = new Set(Object.keys(docs).filter(member_of_held));
-    const touched = [];
     for (const ch of tx.changes) {
       const id = doc_id(ch.kind, ch.key);
-      for (const o of open.values()) if (o.type === 'sub' && o.doc === id) o.seen = true;
+      for (const o of open.values()) {
+        if (o.type !== 'sub' || o.doc !== id || o.conn !== c || !('data' in ch || ch.gone)) continue;
+        o.seen = true;
+        o.sent = ch.gone ? null : { ver_base: tx.ver_base, ver_g: tx.ver_g };
+      }
       const d = (docs[id] ??= new_doc());
-      touched.push(id);
-      if (ch.pushed && !ch.gone) c.subs.add(id); // the hub subscribed this connection to a pushed referent
-      if (d.version && d.version.ver_base === tx.ver_base && tx.ver_g <= d.version.ver_g) continue; // duplicate or older
+      if (ch.pushed && !ch.gone) c.subs.add(id); // the hub subscribed this connection to a pushed doc
+      const dropped = !!d.version && d.version.ver_base === tx.ver_base && tx.ver_g <= d.version.ver_g;
+      // The gone the doc went by, once more: from another connection's hub, or repeated by the transport.
+      const gone_again = dropped && !!ch.gone && d.gone && tx.ver_g === d.version.ver_g;
+      // Rule 8, tested before the change is applied: a gone change ends the subscription it is tested against.
+      if (!subscribed(id) && !pending_sub(id) && !gone_again) fail('unsubscribed_change', `tx changes ${id}, which this tab has not subscribed`);
+      if (dropped) {
+        if (gone_again) c.subs.delete(id);
+        // Duplicate or older. A pushed doc sent whole at exactly the version held confirms a cached one.
+        if (ch.pushed && 'data' in ch && tx.ver_g === d.version.ver_g) { d.cached = false; resync.delete(id); }
+        continue;
+      }
       if ('patch' in ch) {
         if (!d.version || d.version.ver_base !== tx.ver_base || d.version.ver_g !== ch.base) { resync.add(id); continue; }
         d.data = merge_patch(d.data, ch.patch);
       } else if ('data' in ch) {
-        d.data = ch.data; d.gone = false;
+        d.data = ch.data; d.gone = false; d.error = null;
       } else if (ch.gone) {
         d.gone = true;
-        for (const c of conns) c.subs.delete(id);
+        c.subs.delete(id); // on this connection only: another's hub sends its own gone
       }
       for (const f of DOC_FIELDS) if (f in ch) d[f] = ch[f];
-      if ('members' in ch) d.members = ch.members;
+      if ('members' in ch) {
+        d.members = ch.members;
+        // Members are pointers: each listed doc has an entry, loading while its data is null.
+        for (const m of ch.members) docs[doc_id(m.kind, m.key)] ??= new_doc();
+      }
       if ('by' in ch) d.by = ch.by;
       d.owner = tx.owner;
       d.version = { ver_base: tx.ver_base, ver_g: tx.ver_g };
       d.cached = false;
       resync.delete(id);
-    }
-    for (const id of touched) {
-      for (const m of docs[id].members ?? []) {
-        const md = docs[doc_id(m.kind, m.key)];
-        if (!md || md.data === null || md.gone) fail('member_without_data', `${id} lists ${doc_id(m.kind, m.key)} without its data`);
-      }
-      if (!subscribed(id) && !pending_sub(id) && !members_before.has(id) && !member_of_held(id)) {
-        if (!touched.some((cid) => docs[cid].members?.some((m) => doc_id(m.kind, m.key) === id))) {
-          fail('unsubscribed_change', `tx changes ${id}, which this tab has not subscribed`);
-        }
-      }
     }
   }
 
@@ -294,7 +302,7 @@ export function replay(fixture) {
       resend.push(id);
     }
     for (const id of c.subs) {
-      if (!subscribed(id) && !pending_sub(id) && docs[id]) { docs[id].cached = true; resync.add(id); }
+      if (!subscribed(id) && !pending_sub(id) && docs[id] && !docs[id].gone) { docs[id].cached = true; resync.add(id); }
     }
     c.subs.clear();
   }

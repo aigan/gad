@@ -8,6 +8,7 @@
 // §§ 3.6–3.7; concept docs/concepts/link.md.
 //
 // @tt-about link
+import { relations_of } from './doc.mjs';
 import { world } from './engine.mjs';
 
 const { transaction } = world;
@@ -185,8 +186,8 @@ export class Link {
 
   /**
    * Docs restored from a local cache, `[{kind, key, owner, version, data,
-   * members?}]`: shown `cached`, never acted on, until the answer to their
-   * resume (rule 15).
+   * members?}]`: shown `cached`, never acted on, each until its own resume is
+   * answered or a `tx` carries it (rule 15). A list's answer confirms no member.
    */
   restore(entries) {
     transaction(() => {
@@ -273,18 +274,50 @@ export class Link {
     }
     this.#net('up');
     if (conn !== this.current) return;
-    // Resume every held doc not subscribed on another working connection and with no sub owed.
-    for (const [id, n] of this.wants) {
-      if (n < 1) continue;
-      const m = this.meta.get(id);
-      if (m.sub || this.#subscribed_live(id)) continue;
-      this.#subscribe(m.doc);
-    }
+    // The subs go first: a resume of each held doc that is on no working connection, and the subs
+    // that waited, each with the unsubs of its doc that waited ahead of it. Then presence, then the
+    // other requests that waited, in their order.
+    const rest = this.#send_subs(this.backlog.splice(0), this.#unfed(this.wants.keys()));
     for (const id of this.viewing.keys()) {
       const [kind, key] = split(id);
       this.#write(conn, { type: 'viewed', kind, key });
     }
-    for (const entry of this.backlog.splice(0)) this.#dispatch(entry);
+    for (const entry of rest) this.#dispatch(entry);
+  }
+
+  // The order of subs, in one place. Sends a resume of each doc in `resumes` and each sub among
+  // `waiting` as the entry it is, and returns the rest of `waiting` in its order. A sub goes out
+  // after those of the docs its doc names (`names`), depth first: an answer that brings a doc whole
+  // pushes only what the connection does not subscribe yet, so a held member or referent resumed
+  // first is not sent a second time. An unsub that waits ahead of the sub of its doc goes out with
+  // that sub, just before it, when a hold wants the doc: sent after it, the unsub would release what
+  // the sub had subscribed. With no hold the sub is the older request, sent again behind its unsub,
+  // and the unsub stays among the rest, after the sub: the doc ends released.
+  #send_subs(waiting, resumes) {
+    const subs = new Map(); // doc id → {doc, entries}; `entries` is null for a resume made here
+    for (const doc of resumes) subs.set(id_of(doc), { doc, entries: null });
+    const unsubs = new Map(); // doc → the unsubs of it met so far in `waiting`
+    for (const entry of waiting) {
+      const ahead = unsubs.get(entry.doc) ?? [];
+      if (entry.msg.type === 'unsub') unsubs.set(entry.doc, [...ahead, entry]);
+      if (entry.msg.type !== 'sub') continue;
+      const id = id_of(entry.doc);
+      subs.set(id, { doc: entry.doc, entries: this.wants.get(id) ? [...ahead, entry] : [entry] });
+    }
+    const sent = new Set();
+    const send = (id) => {
+      const sub = subs.get(id);
+      if (!sub) return;
+      subs.delete(id);
+      for (const named of names(sub.doc)) send(named);
+      if (!sub.entries) this.#subscribe(sub.doc);
+      for (const entry of sub.entries ?? []) {
+        sent.add(entry);
+        this.#dispatch(entry);
+      }
+    };
+    for (const id of [...subs.keys()]) send(id);
+    return waiting.filter((entry) => !sent.has(entry));
   }
 
   #closed(conn) {
@@ -300,26 +333,26 @@ export class Link {
       this.open.delete(id);
       // Rule 14: everything is sent again; an action keeps its req, so it runs once.
       this.resent.push(id);
+      entry.conn = null;
       resend.push(entry);
     }
+    const owed = []; // the ids this close leaves with a resume owed
     transaction(() => {
       for (const id of conn.subs) {
         const m = this.meta.get(id);
         if (!m || this.#subscribed_live(id) || m.sub) continue;
-        if (this.wants.get(id)) m.resync = true;
+        if (this.wants.get(id)) { m.resync = true; owed.push(id); }
         else m.pushed = false;
         if (m.doc.data !== undefined) this.store.set_facts(m.doc, { cached: true, live: false });
         else this.store.set_facts(m.doc, { live: false });
-        // A collection's members came on this connection with it: unconfirmed with it.
-        for (const doc of this.#members(m.doc)) {
-          const mid = id_of(doc);
-          if (conn.subs.has(mid) || this.#on_wire(mid)) continue;
-          this.store.set_facts(doc, doc.data !== undefined ? { cached: true, live: false } : { live: false });
-        }
       }
     });
     conn.subs.clear();
-    for (const entry of resend) { entry.conn = null; this.#dispatch(entry); }
+    // A connection welcomed before this close resumed only what was owed then, so the docs this
+    // close leaves owed are resumed on it now, in one order with the subs sent again. With no
+    // welcomed connection the requests wait, and the next welcome resumes the docs.
+    const rest = this.current?.welcomed ? this.#send_subs(resend, this.#unfed(owed)) : resend;
+    for (const entry of rest) this.#dispatch(entry);
     if (!this.stopped && !this.current) {
       if (!this.conns.some((c) => c.welcomed)) this.#net('down');
       this.#reconnect();
@@ -444,6 +477,9 @@ export class Link {
           return;
         }
         m.resync = false;
+        // A doc that went `gone` stays deleted when its source answers that it has none: that
+        // says what `gone` said, and `not_found` would draw the doc as missing.
+        if (doc.gone && msg.error.class === 'not_found') return;
         this.store.set_facts(doc, { error: { class: msg.error.class, why: msg.error.why }, live: false });
         return;
       }
@@ -459,18 +495,31 @@ export class Link {
         const facts = { subscribed: !doc.gone, live: !doc.gone, cached: false };
         if (doc.error && doc.error.from !== 'action') facts.error = null;
         this.store.set_facts(doc, facts);
-        // Rule 15: a collection's resume answers for its members too.
-        for (const member of this.#members(doc)) {
-          if (member.data !== undefined && !member.gone) this.store.set_facts(member, { live: true, cached: false });
-        }
       });
       this.store.recheck(doc);
-      for (const member of this.#members(doc)) { this.store.recheck(member); this.on_doc(member); }
       this.on_doc(doc);
+      // `unchanged` brings nothing of what the doc names (rule 7): a named doc that is held and on
+      // no connection, its own sub refused or the doc gone since, is asked for itself.
+      if (msg.unchanged) this.#send_subs([], this.#unfed(names(doc)));
       return;
     }
     if (type === 'unsub') {
-      conn.subs.delete(id_of(doc));
+      const id = id_of(doc);
+      conn.subs.delete(id);
+      if (!this.#subscribed_live(id)) {
+        // No working connection subscribes the doc now. The hub has released it, also when it pushed the
+        // doc on this connection before it ran the unsub, as for one sent again (rule 14) behind a list.
+        const m = this.#meta(doc);
+        m.pushed = false;
+        clearTimeout(m.grace);
+        m.grace = null;
+        // A hold taken while this unsub was in flight sent no sub, the doc being subscribed still.
+        // With no hold, a change that came meanwhile wrote the doc live, and nothing feeds it now.
+        if (!m.sub) {
+          if (this.wants.get(id)) this.#subscribe(doc);
+          else this.#released(doc);
+        }
+      }
       entry.resolve();
       return;
     }
@@ -489,14 +538,11 @@ export class Link {
     return this.conns.some((c) => !c.closed && !c.offline && c.subs.has(id));
   }
 
-  // The member docs of a collection this store has made.
-  #members(doc) {
-    const out = [];
-    for (const r of doc.members ?? []) {
-      const member = this.store.docs.get(`${r.kind}#${r.key}`);
-      if (member) out.push(member);
-    }
-    return out;
+  // The docs among `ids` that a store hold wants and that are not on the wire.
+  #unfed(ids) {
+    const docs = [];
+    for (const id of ids) if (this.wants.get(id) && !this.#on_wire(id)) docs.push(this.meta.get(id).doc);
+    return docs;
   }
 
   #meta(doc) {
@@ -536,12 +582,21 @@ export class Link {
       if (!this.wants.get(id) && !m.sub) { m.pushed = true; this.#grace(doc); }
     }
     const held = doc.version;
-    // Rule 2: a change older than, or equal to, what the doc holds is dropped.
-    if (held && held.ver_base === tx.ver_base && tx.ver_g <= held.ver_g) return;
+    if (held && held.ver_base === tx.ver_base && tx.ver_g <= held.ver_g) {
+      // Rule 2: a change older than, or equal to, what the doc holds is dropped. A pushed doc
+      // sent whole at exactly the version held confirms a cached one (rule 15).
+      if (ch.pushed && 'data' in ch && tx.ver_g === held.ver_g && doc.cached) {
+        m.resync = false;
+        this.store.set_facts(doc, { cached: false, live: !conn.closed });
+        this.on_doc(doc);
+      }
+      return;
+    }
     const version = { ver_base: tx.ver_base, ver_g: tx.ver_g };
     const change = { version };
     if ('patch' in ch) {
-      // Rule 3: a patch on a base the tab does not hold means a lost tx; resume.
+      // Rule 3: a patch on a base the tab does not hold means a lost tx; resume. A whole doc is
+      // always enough: `patch` is an optimisation, to remove if it ever complicates things.
       if (!held || held.ver_base !== tx.ver_base || held.ver_g !== ch.base) { this.#resync(doc); return; }
       change.patch = ch.patch;
     } else if ('data' in ch) {
@@ -576,13 +631,35 @@ export class Link {
     if (m.grace !== null) return;
     m.grace = setTimeout(() => {
       m.grace = null;
-      if (m.pushed && !this.wants.get(id_of(doc))) this.unsub(doc);
+      if (!m.pushed || this.wants.get(id_of(doc))) return;
+      this.unsub(doc);
+      this.#released(doc);
     }, this.push_grace_ms);
     m.grace.unref?.();
+  }
+
+  // The facts of a doc no hold asks for and the hub no longer feeds this tab, as those of a doc
+  // the store releases: its data stays, unconfirmed.
+  #released(doc) {
+    const facts = { subscribed: false, live: false };
+    if (doc.data !== undefined) facts.cached = true;
+    this.store.set_facts(doc, facts);
   }
 }
 
 function split(id) {
   const i = id.indexOf('/');
   return [id.slice(0, i), id.slice(i + 1)];
+}
+
+// The ids a doc names: its members, then the referents of its pushed relations. A relation is
+// pushed unless it is declared `push: false`. A `many` field that holds no list names nothing.
+function* names(doc) {
+  for (const member of doc.members ?? []) yield id_of(member);
+  for (const [field, spec] of Object.entries(relations_of(doc.constructor))) {
+    if (!spec.push) continue;
+    const keys = doc.data?.[field];
+    if (keys === undefined || keys === null || (spec.many && !Array.isArray(keys))) continue;
+    for (const key of spec.many ? keys : [keys]) yield `${spec.kind}/${key}`;
+  }
 }

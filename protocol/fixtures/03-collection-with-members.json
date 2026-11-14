@@ -1,6 +1,6 @@
 {
   "name": "03-collection-with-members",
-  "about": "A collection's first tx carries its members' data; a later add sends the member's data in the same tx, a removal its last change.",
+  "about": "A list's members are pointers the hub pushes: one of the list's own owner comes in the list's own tx, marked pushed, at first subscription and when added later; a member the list drops stays subscribed, so its change still arrives.",
   "steps": [
     {
       "event": "connect"
@@ -47,7 +47,8 @@
             "key": "b1",
             "data": {
               "name": "Main"
-            }
+            },
+            "pushed": true
           }
         ]
       }
@@ -90,7 +91,8 @@
             "key": "b2",
             "data": {
               "name": "Side"
-            }
+            },
+            "pushed": true
           }
         ]
       }
