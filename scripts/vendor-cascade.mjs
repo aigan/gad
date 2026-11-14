@@ -61,6 +61,18 @@ export function rewrite(text) {
   return { text: out, count };
 }
 
+const VENDORED = /(\bfrom\s*|\bimport\s*\(?\s*)(["'])(\.\.?\/[^"']*?)\.mjs\2/g;
+
+/** `rewrite` undone: `text` with each relative `.mjs` specifier pointing at `.js` again, and how many changed. */
+export function unrewrite(text) {
+  let count = 0;
+  const out = text.replace(VENDORED, (all, lead, quote, spec) => {
+    count++;
+    return `${lead}${quote}${spec}.js${quote}`;
+  });
+  return { text: out, count };
+}
+
 /**
  * Writes the vendored tree into `outDir` from `pkgDir`, a cascade.reactive
  * package directory (in a checkout, or exported from `commit`); returns the
