@@ -99,6 +99,27 @@ describe('requests of one order class about one doc keep their order', () => {
   });
 });
 
+// Wire rule 2: a change with no body builds on no version, so it applies only to a doc held current.
+// A correct hub sends none ahead of the answer to a sub it has read, so no fixture's `hub` section
+// produces these (fixture 88 is the shape it does): test/test_protocol.py holds the same two.
+describe('a change of fields alone before the doc whole', () => {
+  const VIEWERS = { viewers: ['user:bo'] };
+
+  it('leaves a doc whose first sub is open without a version, so the answer at that version applies', () => {
+    const got = replay({ steps: [...START, client(1, { type: 'sub', id: 1, ...B1 }), tx(1, 5, VIEWERS),
+      tx(1, 5, { data: { cols: 3 } }), server(1, { type: 'ready', id: 1, version: at(5) })] });
+    assert.deepEqual(compare({ open: [], resync: [], docs: { 'board/b1': { version: at(5), data: { cols: 3 }, cached: false } } }, got), []);
+  });
+
+  it('confirms nothing of a cached doc, so the answer to its resume at that version applies', () => {
+    const got = replay({ steps: [...START, client(1, { type: 'sub', id: 1, ...B1 }), tx(1, 4, { data: { cols: 3 } }),
+      server(1, { type: 'ready', id: 1, version: at(4) }), { event: 'close' }, { event: 'connect' }, welcome(2),
+      client(2, { type: 'sub', id: 2, ...B1, version: at(4) }), tx(2, 6, VIEWERS),
+      tx(2, 6, { data: { cols: 5 } }), server(2, { type: 'ready', id: 2, version: at(6) })] });
+    assert.deepEqual(compare({ open: [], resync: [], docs: { 'board/b1': { version: at(6), data: { cols: 5 }, cached: false } } }, got), []);
+  });
+});
+
 // Wire rule 5: `ready` names the version of the tx that answered the sub, and a live tx may pass it.
 describe('a ready beside a live tx of its doc', () => {
   const SUB = [...START, client(1, { type: 'sub', id: 1, ...B1 })];

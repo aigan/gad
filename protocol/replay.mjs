@@ -397,6 +397,13 @@ function apply_tx(m, c, tx) {
       if (continues) extend();
       continue;
     }
+    // Rule 2: a change with no body names no version it builds on, so it applies only to a doc held current.
+    // One held at no version, cached, or owed a resume keeps the version it holds, which the doc whole moves
+    // on; only an append that continues its stream is added (rule 19).
+    if (!('data' in ch) && !('patch' in ch) && !ch.gone && (!d.version || d.cached || resync.has(id))) {
+      if (continues) extend();
+      continue;
+    }
     // An append that neither continues nor repeats, outside a whole doc: one was lost, or the stream started over.
     if (a && !('data' in ch) && !continues && !repeats) { resync.add(id); continue; }
     if ('patch' in ch) {

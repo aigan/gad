@@ -126,6 +126,28 @@ class AnswerOrder(unittest.TestCase):
         self.assertEqual(replay.compare({'open': [], 'docs': {'board/b1': {'version': at(4), 'cached': False}}}, got), [])
 
 
+class FieldsBeforeTheWholeDoc(unittest.TestCase):
+    """Wire rule 2: a change with no body builds on no version, so it applies only to a doc held current.
+    A correct hub sends none ahead of the answer to a sub it has read, so no fixture's `hub` section produces
+    these (fixture 88 is the shape it does): test/protocol.test.mjs holds the same two."""
+
+    VIEWERS = {'viewers': ['user:bo']}
+
+    def test_a_doc_whose_first_sub_is_open_takes_the_answer_at_that_version(self):
+        got = replay.replay({'steps': START + [client(1, {'type': 'sub', 'id': 1, **B1}), tx(1, 5, self.VIEWERS),
+            tx(1, 5, {'data': {'cols': 3}}), server(1, {'type': 'ready', 'id': 1, 'version': at(5)})]})
+        want = {'open': [], 'resync': [], 'docs': {'board/b1': {'version': at(5), 'data': {'cols': 3}, 'cached': False}}}
+        self.assertEqual(replay.compare(want, got), [])
+
+    def test_a_cached_doc_takes_the_answer_to_its_resume_at_that_version(self):
+        got = replay.replay({'steps': START + [client(1, {'type': 'sub', 'id': 1, **B1}), tx(1, 4, {'data': {'cols': 3}}),
+            server(1, {'type': 'ready', 'id': 1, 'version': at(4)}), {'event': 'close'}, {'event': 'connect'}, welcome(2),
+            client(2, {'type': 'sub', 'id': 2, **B1, 'version': at(4)}), tx(2, 6, self.VIEWERS),
+            tx(2, 6, {'data': {'cols': 5}}), server(2, {'type': 'ready', 'id': 2, 'version': at(6)})]})
+        want = {'open': [], 'resync': [], 'docs': {'board/b1': {'version': at(6), 'data': {'cols': 5}, 'cached': False}}}
+        self.assertEqual(replay.compare(want, got), [])
+
+
 class ReadyBesideALiveTx(unittest.TestCase):
     """Wire rule 5: `ready` names the version of the tx that answered the sub, and a live tx may pass it."""
 

@@ -774,6 +774,14 @@ export class Link {
       if (continues) { this.store.apply(doc, append()); this.on_doc(doc); }
       return;
     }
+    // Rule 2: a change with no body names no version it builds on, so it applies only to a doc held
+    // current. One held at no version, cached, or owed a resume keeps its version, which the doc whole
+    // moves on: else the answer at that version would be dropped and stale data confirmed as current.
+    // Only an append that continues its stream is added (rule 19).
+    if (!('data' in ch) && !('patch' in ch) && !ch.gone && (!held || doc.cached || m.resync)) {
+      if (continues) { this.store.apply(doc, append()); this.on_doc(doc); }
+      return;
+    }
     // An append that neither continues nor repeats, outside a whole doc: one was lost, or the stream
     // started over. Nothing of it is applied, so no held item changes; the doc is resumed from its offset.
     if (a && !('data' in ch) && !continues && !repeats) { this.#resync(doc); return; }
