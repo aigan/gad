@@ -794,6 +794,70 @@ describe('action jobs settle on the answer\'s versions', () => {
     assert.equal(jobs(b), 0);
   });
 
+  // An action still sent as an HTTP POST: its answer may come before its tx.
+  function posting() {
+    const post = {};
+    post.answer = new Promise((resolve, reject) => Object.assign(post, { resolve, reject }));
+    post.via = (...args) => { post.args = args; return post.answer; };
+    return post;
+  }
+
+  it('sent by another path, waits for the version its answer names when the answer comes first', async () => {
+    const { b, tx, conn } = acting();
+    const post = posting();
+    b.stage({ n: 5 });
+    const done = b.save('set', { via: post.via });
+    await tick();
+    assert.deepEqual([post.args[0], post.args[1], post.args[2], post.args[3].version], [b, 'set', { n: 5 }, { ver_base: 'A', ver_g: 4 }]);
+    assert.equal(conn().sent.some((m) => m.type === 'method'), false, 'the link sent no method');
+    post.resolve({ result: 'ok', versions: [{ owner: 'r1', ver_base: 'A', ver_g: 5 }] });
+    await tick();
+    assert.deepEqual([b.data, b.doc_new, jobs(b), b.state], [{ n: 4 }, { n: 5 }, 1, 'updating'], 'the answer alone settles nothing');
+    const seen = [];
+    const r = world.repeat(() => { seen.push([b.data.n, jobs(b)]); });
+    tx(5, [{ kind: 'board', key: 'b', data: { n: 5 }, by: 'ann' }]);
+    world.retractRepeater?.(r);
+    assert.equal(await done, 'ok');
+    assert.deepEqual(seen, [[4, 1], [5, 0]], 'data and the cleared job together');
+    assert.equal(b.doc_new, undefined, 'the staged value leaves with the job');
+    assert.equal(b.acknowledged, true, 'its own change is no surprise');
+  });
+
+  it('sent by another path, clears at the answer when its tx came first', async () => {
+    const { b, tx } = acting();
+    const post = posting();
+    const done = b.action('set', { n: 5 }, { via: post.via });
+    await tick();
+    tx(5, [{ kind: 'board', key: 'b', data: { n: 5 }, by: 'ann' }]);
+    assert.equal(jobs(b), 1);
+    post.resolve({ versions: [{ owner: 'r1', ver_base: 'A', ver_g: 5 }] });
+    await done;
+    assert.equal(jobs(b), 0);
+  });
+
+  it('sent by another path, clears when a tx of a newer ver_base lands for the doc', async () => {
+    const { b, conn } = acting();
+    const post = posting();
+    const done = b.action('set', { n: 5 }, { via: post.via });
+    await tick();
+    post.resolve({ versions: [{ owner: 'r1', ver_base: 'A', ver_g: 5 }] });
+    await tick();
+    assert.equal(jobs(b), 1);
+    conn().deliver({ type: 'tx', owner: 'r1', ver_base: 'B', ver_g: 1, changes: [{ kind: 'board', key: 'b', data: { n: 5 } }] });
+    await done;
+    assert.equal(jobs(b), 0);
+  });
+
+  it('sent by another path, clears on a refusal with the action\'s error', async () => {
+    const { b } = acting();
+    const post = posting();
+    const done = b.action('set', { n: 9 }, { via: post.via });
+    await tick();
+    post.reject({ class: 'denied', why: 'stale version' });
+    await assert.rejects(done, (e) => e.class === 'denied');
+    assert.deepEqual([jobs(b), b.error.class, b.error.from], [0, 'denied', 'action']);
+  });
+
   it('clears on a refusal with the action\'s error, which leaves the doc usable', async () => {
     const { b, conn } = acting();
     const done = b.action('set', { n: 9 });
