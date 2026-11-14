@@ -10,6 +10,8 @@
 // 3. gad/cascade/ is what its provenance.json records: each module, with the
 //    vendor script's specifier rewrite undone, has the upstream file's sha256,
 //    and no module is unrecorded.
+// 4. The Python source library loads from the export as `protocol.source`, the
+//    path a consumer imports it by, and a connection it opens has `welcome` to send.
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,7 +20,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ROOT, git, sha256, unrewrite } from './vendor-cascade.mjs';
 
 const PATHS = ['gad', 'protocol'];
-const TRAVELS = ['gad/README.md', 'protocol/README.md', 'protocol/wire.md', 'protocol/source.md', 'gad/cascade/LICENSE', 'gad/cascade/provenance.json'];
+const TRAVELS = ['gad/README.md', 'protocol/README.md', 'protocol/wire.md', 'protocol/source.md', 'protocol/replay.py', 'protocol/source.py',
+  'gad/cascade/LICENSE', 'gad/cascade/provenance.json'];
 
 function listFiles(dir, rel = '') {
   return fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap((e) =>
@@ -49,6 +52,25 @@ process.stdout.write(JSON.stringify(problems));
   const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000, cwd: dir });
   if (res.status !== 0) return [`node exited ${res.status} loading the export: ${res.stderr.trim().split('\n')[0]}`];
   return JSON.parse(res.stdout);
+}
+
+/**
+ * Problems loading protocol/source.py from the export alone, in a python3 that
+ * reads no environment and no user site: only the export is on its path.
+ */
+function checkPython(dir) {
+  const script = `import json, sys
+sys.path.insert(0, sys.argv[1])
+from protocol import source
+conn = source.Source('router:check', build='export', ver_base='check-a').connect()
+print(json.dumps([json.loads(line) for line in conn.take()]))
+`;
+  const res = spawnSync('python3', ['-I', '-B', '-c', script, dir], { encoding: 'utf8', timeout: 30_000, cwd: dir });
+  if (res.error) return [`protocol/source.py: python3 did not run: ${res.error.message}`];
+  if (res.status !== 0) return [`protocol/source.py: ${res.stderr.trim().split('\n').at(-1)}`];
+  const sent = JSON.parse(res.stdout);
+  const welcome = sent.length === 1 && sent[0].type === 'welcome' && sent[0].owner === 'router:check' && sent[0].ver_base === 'check-a';
+  return welcome ? [] : [`protocol/source.py: a new connection has ${res.stdout.trim()} to send, not one welcome`];
 }
 
 /** Problems with gad/cascade/ against the provenance.json exported beside it. */
@@ -90,7 +112,7 @@ export function checkExport(repo, commit = 'HEAD') {
     execFileSync('tar', ['-x', '-C', dir], { input: tar });
     const problems = TRAVELS.filter((rel) => !fs.existsSync(path.join(dir, rel))).map((rel) => `${rel}: missing`);
     const { problems: vendored, provenance } = checkProvenance(dir);
-    problems.push(...vendored, ...checkImports(dir));
+    problems.push(...vendored, ...checkImports(dir), ...checkPython(dir));
     return { commit: full, provenance, problems };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

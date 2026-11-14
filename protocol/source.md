@@ -313,6 +313,63 @@ connection and the other had not received: the `result` of the first `method` in
 An `alive` or `working` step is left out of both comparisons: each is sent by a clock, and a replay
 passes no time.
 
+**Driving a source.** A fixture's server steps are in one order the rules allow, and a source may
+send them in another: its own requests and its answers to the hub's are two conversations (source
+rule 19), and nothing orders one against the other. `s30` lists the source's `sub` ahead of its
+answer to a hub `sub` that came first, `s32` sends an action again after the hub's resume is
+answered and `s34` before. So a source is compared as a hub is in `wire.md`, *Replaying a fixture
+against a hub*. It handles each client step when it is fed. It passes when each connection was
+sent the fixture's server messages, whatever their order, and the conversation it produced replays
+to the fixture's `expect` with no violation.
+
+- A driven source counts its ids from 1, and each reader op goes out under the `id` it carries.
+  The requests a source makes by itself take the ids that follow: after a `hello` it resumes the
+  docs it reads, in the order it first read them, and then sends again what the close left open,
+  in the order it was sent (`s32`, `s34`).
+- A `restart` op makes the source that welcomes the next `connect`. A connection still open then
+  is the old source's, and closes at its `close` step (`s07`).
+- After `stop` a source closes its connection itself once no id is open there, its own included,
+  so the `close` step that follows a `stop` is the source's (`s22`, `s37`).
+- A source says `no <kind> <key>` as the `why` of `not_found`, where `expect` holds an error
+  (`s10`).
+- A fixture refused at a server step is a conversation no correct source produces. Its `source`
+  section holds what tempts one: a read asked while 1 is spoken (`s40`), a read asked after `stop`
+  (`s44`), a second request, which takes the next id (`s45`), a doc that went while the hub was
+  away (`s27`), a commit marked `tentative`, which the source refuses (`s24`). Driven so, a source
+  sends the server steps before the refused one and never that one, and what it sent in its place
+  replays with no violation.
+- A fixture refused at a client step is the hub's violation. Fed the client steps up to it, a
+  source has sent the server steps before it. What a source does with the refused message is its
+  own, within *Transport*; gux's Python source ends the connection and sends nothing for it. In
+  `s23` the source has already ended the connection it said `offline` on, with nothing open there.
+- `s28` has no `source` section: its violation is the hub's toward a successor, and no one source
+  sees both connections.
+
+**Driving a hub.** A hub is compared the same way. It is fed each server step when the fixture
+reaches it, and it passes when it has sent each client step by the time the fixture holds it,
+has sent nothing else, and the conversation it produced, in the order it happened, replays to the
+fixture's `expect` with no violation. A hub may send a message sooner than the fixture lists it:
+it answers a source's `sub` when it arrives (`s37` lists that answer behind the source's
+`offline`), and sends its tabs' `viewed` again right behind its resumes (`s17`).
+
+- The other owners of the `hub` section answer at once, and their `set` is the action above: a
+  `patch` with its `base` and `by`. A doc one of them sends whole is as a tab gets it
+  (`wire.md`, *A change*): it carries `by` only in the `tx` of the action that made the change,
+  so not when it answers a resume (`s34`), and after that owner started again it carries the
+  fields the owner has set and no `null` for the others (`s35`).
+- A step `restart` without `of` is the `hub` op of the section: a new hub process, with every
+  tab's connection ended.
+- A fixture refused at a server step is the source's violation. Fed that step, a hub ends the
+  connection: gux's hub closes it with the fixture's code. A hub keeps no list of the ids it has
+  answered, so it sees the reused id of `s45` only while the first request is open: the fixture
+  is driven with the other owner not answering.
+- A fixture refused at a client step is a message no correct hub sends. Driven to that step, a
+  hub has sent something else, and what it sent replays with no violation: in `s20` the same
+  `sub`, behind its `hello`.
+- A refused fixture without a `tabs` section needs the tabs that put the hub in its situation:
+  one tab that subscribes `board` `b1` at step 3, a second one that does at step 6 (`s04`), the
+  action of step 6 (`s15`), and a `sub` of `b2` where the fixture has one (`s23`, `s28`).
+
 Fixtures a replayer accepts:
 
 - `s01` a connection opens with `welcome` and `hello`; a `sub` is answered by the doc and `ready`,

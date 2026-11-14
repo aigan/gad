@@ -1,8 +1,9 @@
 // checkExport, the check `npm run check:export` runs on a gux commit: gad/ and
-// protocol/ exported alone load, carry their instructions and the engine's
-// licence, and hold the engine provenance.json records. Each case commits this
-// working tree's gad/ and protocol/ to a temporary repository, so it tests what
-// is here, committed in gux or not.
+// protocol/ exported alone load, the Python source library among them, carry
+// their instructions and the engine's licence, and hold the engine
+// provenance.json records. Each case commits this working tree's gad/ and
+// protocol/ to a temporary repository, so it tests what is here, committed in
+// gux or not.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -56,6 +57,24 @@ describe('checkExport', () => {
     fs.writeFileSync(path.join(repo, 'gad/cascade/lib/extra.mjs'), 'export const extra = 1;\n');
     const r = checkExport(repo, commit('extra'));
     assert.deepEqual(r.problems, ['gad/cascade/lib/extra.mjs: not recorded in provenance.json']);
+    git('reset', '-q', '--hard', whole);
+  });
+
+  it('names the Python source library when it cannot load from the export', () => {
+    fs.rmSync(path.join(repo, 'protocol/replay.py'));
+    const r = checkExport(repo, commit('no replayer'));
+    assert.equal(r.problems.length, 2, r.problems.join('\n'));
+    assert.equal(r.problems[0], 'protocol/replay.py: missing');
+    assert.match(r.problems[1], /^protocol\/source\.py: \w*Error: .*replay/);
+    git('reset', '-q', '--hard', whole);
+  });
+
+  it('names a Python source library that loads and does not welcome', () => {
+    const file = path.join(repo, 'protocol/source.py');
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace("{'type': 'welcome',", "{'type': 'alive'} or {"));
+    const r = checkExport(repo, commit('no welcome'));
+    assert.equal(r.problems.length, 1, r.problems.join('\n'));
+    assert.match(r.problems[0], /^protocol\/source\.py: a new connection has \[\{"type": "alive"\}\] to send, not one welcome$/);
     git('reset', '-q', '--hard', whole);
   });
 

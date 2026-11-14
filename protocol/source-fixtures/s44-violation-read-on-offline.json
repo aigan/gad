@@ -57,6 +57,11 @@
     "actor": "hub",
     "docs": [],
     "events": {
+      "3": [
+        {
+          "op": "stop"
+        }
+      ],
       "4": [
         {
           "op": "sub",
