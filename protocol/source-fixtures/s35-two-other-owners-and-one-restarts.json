@@ -124,11 +124,7 @@
             "key": "t1",
             "data": {
               "branch": "main"
-            },
-            "flux": null,
-            "viewers": null,
-            "lock": null,
-            "not_live": null
+            }
           }
         ]
       }

@@ -169,8 +169,14 @@ does not travel. Read it in a gux working tree.
 - `devtools.mjs` is for a page to import while developing: it registers a Chrome DevTools
   formatter, so `console.log(doc)` shows `kind#key`, the doc's state and a table of what it holds
   once "Custom formatters" is enabled in the DevTools settings. It registers nothing in Node.
-- `hub.mjs` is an in-memory hub for tests and demos. `ws.mjs` and `hub-ws.mjs` serve a hub over
-  WebSocket in Node.
+- `hub.mjs` is the hub, with an in-memory source for tests and demos. `ws.mjs` and `hub-ws.mjs`
+  serve a hub over WebSocket in Node.
+- `hub-source.mjs` is the hub's end of the hop to a source in another process
+  (`protocol/source.md`): add a `RemoteSource` to the hub for each owner, call its
+  `connect({send, close})` for each connection to that owner, and hand it the lines you read.
+  It keeps one subscription per doc whatever the number of tabs, answers a second reader from
+  what it holds, and resumes by version on every new connection. The socket, who may connect and
+  which source serves a doc are yours.
 - A log, a feed or a trace is a doc with a stream: read it as `doc.stream`, `{id, at, end, items,
   more}` or `null`, where `more` says more of it is still arriving. The link adds each append at
   the offset the doc holds and resumes from that offset after a lost connection

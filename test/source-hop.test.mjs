@@ -1,0 +1,461 @@
+// The hub's end of the source hop (protocol/source.md): gad/hub.mjs with a
+// RemoteSource (gad/hub-source.mjs), driven through every fixture of
+// protocol/source-fixtures/ as source.md, *Fixtures*, says a hub is: by the
+// fixture's `tabs` and `hub` sections, fed the server steps, and compared on
+// what it sent.
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import { compare, load_source_fixtures, replay } from '../protocol/replay.mjs';
+import { Hub, Source } from '../gad/hub.mjs';
+import { LINE_MAX, RemoteSource, Violation, decode, encode, lines } from '../gad/hub-source.mjs';
+
+const fixtures = load_source_fixtures();
+
+// Canonical JSON, so messages compare whatever their key order.
+const canon = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x)
+  ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
+// No source fixture compares the `why` of a refusal (source.md, Fixtures).
+const plain = (msg) => canon(msg.error ? { ...msg, error: { class: msg.error.class } } : msg);
+// Sent by a clock, and a replay passes no time.
+const clocked = (msg) => msg.type === 'alive' || msg.type === 'working';
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const message = (step) => (step.event ? null : step.msg ?? decode(step.line));
+
+// Another owner of a fixture's `hub` section. "The action a fixture sends is `set`" (source.md,
+// Fixtures): one transaction whose change carries the params as a `patch`, with its `base` and
+// `by`, recorded under the actor and `req`. The in-memory `Source` commits an action's doc whole.
+class Owner extends Source {
+  run(name, kind, key, params, opts = {}) {
+    if (name !== 'set' || opts.req === undefined) return super.run(name, kind, key, params, opts);
+    const k = `${opts.actor}\n${opts.req}`;
+    if (!this.done.has(k)) {
+      const version = this.commit([{ kind, key, patch: params, by: opts.actor }]);
+      this.done.set(k, Promise.resolve({ result: undefined, versions: [version] }));
+    }
+    return this.done.get(k);
+  }
+}
+
+/**
+ * Drives a hub through `fixture.steps` up to `stop`. The hub is made with the
+ * `proto` and `build` of the fixture's `hello` step and serves the source as
+ * `hub.actor`; the other owners of the `hub` section are in-memory sources.
+ * `tabs.events` and `hub.events` happen before their step, a server step is fed
+ * to the hub as a line, and a client step must have been sent by then. `hold`
+ * keeps the other owners from answering a `sub`.
+ *
+ * Returns the conversation the hub really produced, in the order it happened,
+ * `left` (what the hub sent and no client step took), each tab's messages,
+ * `ended` (how the hub ended a connection itself) and `failed` (a client step
+ * the hub had not sent).
+ */
+async function drive(fixture, { stop = fixture.steps.length, hold = false } = {}) {
+  const hello = fixture.steps.map(message).find((m) => m?.type === 'hello');
+  const proto = hello?.proto ?? 1;
+  const actor = fixture.hub?.actor ?? (proto >= 2 ? 'hub:test' : null);
+  const gate = new Promise(() => {});
+  const owners = new Map((fixture.hub?.sources ?? []).map((s) => [s.owner, new Owner({ ...s, load: hold ? () => gate : undefined })]));
+  const local = new Set([...owners.values()].flatMap((s) => [...s.kinds]));
+  const tabs = new Map(); // tab → {conn, got}
+  const links = []; // every connection of the hop, in order: {handle, wire, pending, closed}
+  const conversation = [];
+  let hub = null;
+  let remote = null;
+  let hubs = 0;
+  const run = { ended: null, failed: null };
+
+  const start = () => {
+    remote = new RemoteSource({ serves: (kind) => !local.has(kind), actor, proto, build: hello?.build ?? 'h1' });
+    hub = new Hub({ ver_base: `hub-${++hubs}`, build: hello?.build ?? 'h1', sources: [...owners.values(), remote] });
+  };
+  start();
+
+  // Lets the hub serve what it received, then takes what it sent: to each tab, and on each
+  // connection of the hop, where a message joins the conversation at the place it was sent.
+  const settle = async () => {
+    hub.flush();
+    await tick();
+    await tick();
+    for (const t of tabs.values()) t.got.push(...t.conn.take().filter((m) => m.type !== 'welcome' && !clocked(m)));
+    for (const [n, link] of links.entries()) {
+      for (const msg of link.wire.splice(0)) {
+        if (clocked(msg)) continue;
+        const step = { from: 'client', msg, conn: n + 1 };
+        conversation.push(step);
+        link.pending.push(step);
+      }
+    }
+  };
+
+  const tab_op = ({ op, tab, ...fields }) => {
+    let t = tabs.get(tab);
+    if (!t || t.conn.closed) {
+      t = { conn: hub.connect({ actor: fixture.tabs.actors[tab] }), got: t?.got ?? [] };
+      tabs.set(tab, t);
+    }
+    if (op === 'close') t.conn.close(); else t.conn.receive({ type: op, ...fields });
+    hub.flush();
+  };
+
+  for (const [i, step] of fixture.steps.slice(0, stop).entries()) {
+    for (const op of fixture.hub?.events?.[i] ?? []) {
+      if (op.op === 'commit') owners.get(op.owner).commit(op.changes, { ver_g: op.ver_g });
+      else if (op.op === 'restart') owners.get(op.owner).restart(op.ver_base);
+      else if (op.op !== 'hub') throw new Error(`${fixture.name}: unknown hub op ${op.op}`);
+    }
+    for (const op of fixture.tabs?.events?.[i] ?? []) tab_op(op);
+    await settle();
+    const link = links[(step.conn ?? links.length) - 1];
+    if (step.event === 'connect') {
+      const made = { wire: [], pending: [], closed: false };
+      made.handle = remote.connect({ send: (line) => made.wire.push(decode(line)), close: (how) => { made.closed = true; run.ended = how; } });
+      links.push(made);
+      conversation.push(step);
+    } else if (step.event === 'close') {
+      // What the hub sent there and the source had not received is lost with the connection.
+      for (const lost of link.pending.splice(0)) conversation.splice(conversation.indexOf(lost), 1);
+      link.closed = true;
+      link.handle.closed();
+      conversation.push(step);
+    } else if (step.event === 'restart') {
+      // A new hub process (`hub` in the section's events): it holds nothing, and its tabs' connections ended.
+      if (!step.of) {
+        for (const t of tabs.values()) t.conn.close();
+        hub.detach();
+        remote.close();
+        start();
+      }
+      conversation.push(step);
+    } else if (step.from === 'client') {
+      const want = message(step);
+      if (clocked(want)) continue;
+      const at = link.pending.findIndex((p) => plain(p.msg) === plain(want));
+      if (at < 0) {
+        run.failed = `the hub had not sent step ${i}, ${canon(want)}; sent and not taken: ${canon(link.pending.map((p) => p.msg))}`;
+        break;
+      }
+      link.pending.splice(at, 1);
+    } else {
+      conversation.push(step.conn ? step : { ...step, conn: links.length });
+      link.handle.receive(step.line ?? encode(step.msg));
+      await settle();
+    }
+  }
+  await settle();
+  return Object.assign(run, { conversation: { ...fixture, steps: conversation }, left: links.flatMap((l) => l.pending.map((p) => p.msg)), tabs, links });
+}
+
+// The refused fixtures that carry no `tabs` section: what the hub's tabs do in each, so that the
+// hub is in the situation the fixture is about.
+const ann = { 1: 'user:ann', 2: 'user:ann' };
+const sub = (tab, id, key) => ({ op: 'sub', tab, id, kind: 'board', key });
+const TABS = {
+  s04: { actors: ann, events: { 3: [sub(1, 1, 'b1')], 6: [sub(2, 1, 'b1')] } },
+  s15: { actors: ann, events: { 3: [sub(1, 1, 'b1')], 6: [{ op: 'method', tab: 1, id: 2, req: 't1.1', name: 'set', kind: 'board', key: 'b1',
+    params: { cols: 5 }, version: { ver_base: 'r1-a', ver_g: 4 } }] } },
+  s20: { actors: ann, events: { 1: [sub(1, 1, 'b1')] } },
+  s23: { actors: ann, events: { 3: [sub(1, 1, 'b1')], 8: [sub(1, 2, 'b2')] } },
+  s24: { actors: ann, events: { 3: [sub(1, 1, 'b1')] } },
+  s27: { actors: ann, events: { 3: [sub(1, 1, 'b1')] } },
+  s28: { actors: ann, events: { 3: [sub(1, 1, 'b1')], 6: [sub(1, 2, 'b2')] } },
+};
+// `s45` reuses an id of a request the hub may have answered already. A hub keeps no list of the
+// ids it answered, so it sees the reuse only while the first request is open: the owner is held.
+const HELD = new Set(['s45']);
+
+describe('the hub passes the hub side of the source-hop fixtures', () => {
+  it('drives every fixture', () => {
+    const undriven = fixtures.filter((f) => !f.tabs && !TABS[f.name.slice(0, 3)]).map((f) => f.name);
+    assert.deepEqual(undriven, []);
+    assert.ok(fixtures.length >= 46);
+  });
+
+  for (const f of fixtures.filter((x) => !x.expect.violation)) {
+    it(`${f.name}`, async () => {
+      const { conversation, left, tabs, failed, ended } = await drive(f);
+      assert.equal(failed, null);
+      assert.equal(ended, null, 'the hub ended no connection');
+      assert.deepEqual(left.map(canon), [], 'messages the hub sent and the fixture does not hold');
+      assert.deepEqual(compare(f.expect, replay(conversation)), [], 'the conversation the hub produced');
+      for (const [tab, want] of Object.entries(f.tabs.sent ?? {})) {
+        assert.deepEqual(tabs.get(Number(tab)).got.map(plain), want.map(plain), `what tab ${tab} was sent`);
+      }
+    });
+  }
+
+  // A refused fixture is driven to the step a replayer refuses. When the source sent that step,
+  // the hub ends the connection for the same reason. When the hub would have, a correct hub in
+  // that situation sends something else: what it did send replays with no violation.
+  for (const f of fixtures.filter((x) => x.expect.violation)) {
+    it(`${f.name}`, async () => {
+      const short = f.name.slice(0, 3);
+      const { code, step } = f.expect.violation;
+      const fixture = f.tabs ? f : { ...f, tabs: TABS[short] };
+      const run = await drive(fixture, { stop: step, hold: HELD.has(short) });
+      assert.equal(run.failed, null);
+      const clean = replay({ ...run.conversation, expect: undefined });
+      assert.equal(clean.violation, null, 'what the hub sent before the refused step');
+      const last = f.steps[step];
+      if (last.from === 'server') {
+        assert.equal(run.ended, null);
+        run.links.at(-1).handle.receive(encode(last.msg));
+        assert.equal(run.ended?.code, code);
+        assert.equal(run.links.at(-1).handle.open, false);
+      } else {
+        // What the hub sent on the connection the refused step is on.
+        const sent = run.conversation.steps.filter((s) => s.from === 'client' && s.conn === run.links.length).map((s) => plain(s.msg));
+        // In `s20` the refused message is one the hub sends: behind its `hello`, where it is allowed.
+        if (code !== 'hello_not_first') assert.ok(!sent.includes(plain(last.msg)), 'the hub did not send the refused message');
+      }
+    });
+  }
+});
+
+// A source end for the cases no fixture holds: the test answers as the source.
+function world({ actor = null, others = [], ...opts } = {}) {
+  const remote = new RemoteSource({ kinds: ['board'], actor, build: 'h', ...opts });
+  const hub = new Hub({ ver_base: 'hub-1', build: 'h', sources: [remote, ...others] });
+  const sent = [];
+  const link = { ended: null };
+  const open = (welcome = {}) => {
+    link.handle = remote.connect({ send: (line) => sent.push(decode(line)), close: (how) => { link.ended = how; } });
+    link.handle.receive(encode({ type: 'welcome', ver_base: 'r1-a', build: 's', actor: 'hub', proto: 2, owner: 'router:r1', ...welcome }));
+  };
+  const feed = (msg) => link.handle.receive(encode(msg));
+  const doc = (key, data, ver_g, extra = {}) => ({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g,
+    changes: [{ kind: 'board', key, data, flux: null, viewers: null, lock: null, not_live: null, ...extra }] });
+  const take = (type) => sent.splice(0).filter((m) => !type || m.type === type);
+  return { remote, hub, sent, link, open, feed, doc, take };
+}
+
+const tab_sub = (conn, id, key, extra = {}) => { conn.receive({ type: 'sub', id, kind: 'board', key, ...extra }); conn.hub.flush(); };
+
+describe('one upstream subscription per doc', () => {
+  it('sends one sub for two tabs and a reading source, and one unsub after the last of them', async () => {
+    // r2 reads a doc of r1 through the hub, beside two tabs.
+    const w = world();
+    const r2 = new RemoteSource({ kinds: ['tree'], actor: 'router:r2', build: 'h' });
+    w.hub.add(r2);
+    const r2_sent = [];
+    const r2_link = r2.connect({ send: (line) => r2_sent.push(decode(line)) });
+    r2_link.receive(encode({ type: 'welcome', ver_base: 'r2-a', build: 's', actor: 'hub', proto: 2, owner: 'router:r2' }));
+    w.open();
+    w.take();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    const b = w.hub.connect({ actor: 'user:bob' });
+    tab_sub(a, 1, 'b1');
+    tab_sub(b, 1, 'b1');
+    r2_link.receive(encode({ type: 'sub', id: 1, kind: 'board', key: 'b1' }));
+    assert.deepEqual(w.take(), [{ type: 'sub', id: 1, kind: 'board', key: 'b1' }]);
+    w.feed(w.doc('b1', { name: 'Main' }, 4));
+    w.feed({ type: 'ready', id: 1, version: { ver_base: 'r1-a', ver_g: 4 } });
+    await tick();
+    for (const got of [a.take(), b.take(), r2_sent.splice(0)]) {
+      assert.deepEqual(got.filter((m) => m.type === 'tx').map((m) => [m.owner, m.ver_g, m.changes[0].data]), [['router:r1', 4, { name: 'Main' }]]);
+      assert.deepEqual(got.filter((m) => m.type === 'ready').map((m) => m.version), [{ ver_base: 'r1-a', ver_g: 4 }]);
+    }
+    // A third reader is answered from what the hub holds, and a change reaches all of them.
+    const c = w.hub.connect({ actor: 'user:cy' });
+    tab_sub(c, 1, 'b1');
+    assert.deepEqual(c.take().map((m) => m.type), ['welcome', 'tx', 'ready']);
+    w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g: 5, changes: [{ kind: 'board', key: 'b1', patch: { cols: 2 }, base: 4 }] });
+    for (const got of [a.take(), b.take(), c.take(), r2_sent.splice(0)]) assert.deepEqual(got.map((m) => m.changes[0].patch), [{ cols: 2 }]);
+    assert.deepEqual(w.take(), []);
+    // The readers leave one by one: an unsub, a closed tab, and the reading source's connection.
+    a.receive({ type: 'unsub', id: 2, kind: 'board', key: 'b1' });
+    w.hub.flush();
+    b.close();
+    c.close();
+    assert.deepEqual(w.take(), []);
+    assert.ok(w.remote.docs.has('board/b1'));
+    r2_link.closed();
+    assert.deepEqual(w.take(), [{ type: 'unsub', id: 2, kind: 'board', key: 'b1' }]);
+    assert.equal(w.remote.docs.has('board/b1'), false, 'a doc is held only while its upstream subscription is');
+    w.feed({ type: 'ready', id: 2 });
+    assert.equal(w.link.ended, null);
+  });
+
+  it('subscribes a member another remote owner holds, and pushes it when that owner answers', async () => {
+    const lists = new Source({ owner: 'nexus', ver_base: 'nx-a', ver_g: 3, kinds: ['list'],
+      docs: [{ kind: 'list', key: 'l1', data: {}, members: [{ kind: 'board', key: 'b1' }, { kind: 'board', key: 'b9' }] }] });
+    const w = world({ others: [lists] });
+    w.open();
+    w.take();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    a.receive({ type: 'sub', id: 1, kind: 'list', key: 'l1' });
+    w.hub.flush();
+    // Source rule 7: the source pushes nothing a doc names, so the hub asks for each member itself.
+    assert.deepEqual(w.take().map((m) => [m.type, m.key]), [['sub', 'b1'], ['sub', 'b9']]);
+    assert.deepEqual(a.take().filter((m) => m.type === 'tx').map((m) => m.changes.map((c) => c.key)), [['l1']]);
+    w.feed(w.doc('b1', { name: 'Main' }, 4));
+    w.feed({ type: 'ready', id: 1, version: { ver_base: 'r1-a', ver_g: 4 } });
+    w.feed({ type: 'nosub', id: 2, error: { class: 'not_found', why: 'no board b9' }, version: { ver_base: 'r1-a', ver_g: 4 } });
+    assert.deepEqual(a.take().map((m) => [m.owner, m.changes[0].key, m.changes[0].pushed]), [['router:r1', 'b1', true]]);
+    // The member no owner had is pushed when its owner makes it (source rule 9, wire rule 6).
+    w.feed(w.doc('b9', { name: 'Late' }, 5, { pushed: true }));
+    assert.deepEqual(a.take().map((m) => [m.changes[0].key, m.changes[0].pushed, m.ver_g]), [['b9', true, 5]]);
+    // The tab's connection closes: both members are released with it.
+    a.close();
+    assert.deepEqual(w.take().map((m) => [m.type, m.key]).sort(), [['unsub', 'b1'], ['unsub', 'b9']]);
+  });
+
+  it('answers a tab from what it holds while the connection is down, and resumes by version on the next', async () => {
+    const w = world();
+    w.open();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    tab_sub(a, 1, 'b1');
+    w.feed(w.doc('b1', { name: 'Main' }, 4));
+    w.feed({ type: 'ready', id: 1, version: { ver_base: 'r1-a', ver_g: 4 } });
+    await tick();
+    w.take();
+    a.take();
+    w.link.handle.closed();
+    const b = w.hub.connect({ actor: 'user:bob' });
+    tab_sub(b, 1, 'b1');
+    assert.deepEqual(b.take().map((m) => m.type), ['welcome', 'tx', 'ready']);
+    // A doc the hub does not hold waits for the next connection, with an action and a flux made meanwhile.
+    tab_sub(b, 2, 'b2');
+    b.receive({ type: 'method', id: 3, req: 't.1', name: 'set', kind: 'board', key: 'b1', params: { cols: 1 }, version: null });
+    b.receive({ type: 'flux', id: 4, kind: 'board', key: 'b1', field: 'name', value: 'x' });
+    w.hub.flush();
+    await tick();
+    assert.deepEqual(b.take(), [{ type: 'ack', id: 3 }]);
+    assert.deepEqual(w.take(), []);
+    w.open();
+    assert.deepEqual(w.take(), [
+      { type: 'hello', proto: 1, build: 'h' },
+      { type: 'sub', id: 2, kind: 'board', key: 'b1', version: { ver_base: 'r1-a', ver_g: 4 } },
+      { type: 'sub', id: 3, kind: 'board', key: 'b2' },
+      { type: 'method', id: 4, req: 't.1', name: 'set', kind: 'board', key: 'b1', params: { cols: 1 }, actor: 'user:bob' },
+      { type: 'flux', id: 5, kind: 'board', key: 'b1', field: 'name', value: 'x', actor: 'user:bob' },
+    ]);
+    w.feed({ type: 'ready', id: 2, version: { ver_base: 'r1-a', ver_g: 4 }, unchanged: true });
+    w.feed({ type: 'nosub', id: 3, error: { class: 'denied', why: 'not yours' } });
+    w.feed({ type: 'ack', id: 4 });
+    w.feed({ type: 'result', id: 4, error: { class: 'denied', why: 'no' } });
+    w.feed({ type: 'result', id: 5 });
+    await tick();
+    // Answers come in any order (wire rule 17).
+    assert.deepEqual(b.take().sort((x, y) => x.id - y.id), [
+      { type: 'nosub', id: 2, error: { class: 'denied', why: 'not yours' } },
+      { type: 'result', id: 3, error: { class: 'denied', why: 'no' } },
+      { type: 'result', id: 4 },
+    ]);
+    // The refused `sub` kept nothing: no request stands for b2.
+    assert.equal(w.remote.reqs.has('board/b2'), false);
+    assert.equal(w.remote.wants.has('board/b2'), false);
+  });
+
+  it('refuses an action without a req when its connection closes: it could run twice', async () => {
+    const w = world();
+    w.open();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    a.receive({ type: 'method', id: 1, name: 'set', kind: 'board', key: 'b1', params: {} });
+    w.hub.flush();
+    w.link.handle.closed();
+    await tick();
+    assert.deepEqual(a.take().at(-1), { type: 'result', id: 1, error: { class: 'transient', why: 'the connection to the source closed' } });
+    w.open();
+    assert.deepEqual(w.take('method').length, 1, 'sent once, on the connection that closed');
+  });
+
+  it('takes the doc whole that answers a resume at the version held, after a change of fields hid a lost tx', async () => {
+    const w = world();
+    w.open();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    tab_sub(a, 1, 'b1');
+    w.feed(w.doc('b1', { n: 1 }, 4));
+    w.feed({ type: 'ready', id: 1, version: { ver_base: 'r1-a', ver_g: 4 } });
+    await tick();
+    w.take();
+    // The tx at 5 is lost. A change of fields at 6 moves the version, and the patch at 7 is off its base.
+    w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'b1', viewers: ['user:bo'] }] });
+    w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g: 8, changes: [{ kind: 'board', key: 'b1', patch: { c: 3 }, base: 7 }] });
+    assert.deepEqual(w.take(), [{ type: 'sub', id: 2, kind: 'board', key: 'b1', version: { ver_base: 'r1-a', ver_g: 6 } }]);
+    // Nothing but the doc whole is taken until the resume is answered.
+    w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g: 9, changes: [{ kind: 'board', key: 'b1', viewers: null }] });
+    assert.equal(w.remote.docs.get('board/b1').ver_g, 6);
+    w.feed(w.doc('b1', { n: 2, c: 3 }, 9));
+    w.feed({ type: 'ready', id: 2, version: { ver_base: 'r1-a', ver_g: 9 } });
+    assert.deepEqual(w.remote.docs.get('board/b1').data, { n: 2, c: 3 });
+    assert.equal(w.link.ended, null);
+  });
+});
+
+describe('the connection to a source', () => {
+  it('says alive when it sent nothing, and ends a connection that delivers nothing', async () => {
+    const w = world({ alive_ms: 20, dead_ms: 120 });
+    const states = [];
+    w.remote.on_state = (s) => states.push(s);
+    w.open();
+    w.take();
+    await new Promise((r) => setTimeout(r, 70));
+    assert.ok(w.take().every((m) => m.type === 'alive'));
+    w.feed({ type: 'alive' });
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(w.link.ended, null, 'an alive counts as the connection living');
+    assert.ok(w.take('alive').length >= 1);
+    await new Promise((r) => setTimeout(r, 160));
+    assert.equal(w.link.ended?.code, 'dead');
+    assert.deepEqual(states, ['up', 'down']);
+  });
+
+  it('holds the hello of a successor until the connection that said offline has closed', () => {
+    const w = world();
+    const states = [];
+    w.remote.on_state = (s) => states.push(s);
+    w.open();
+    const old = w.link.handle;
+    w.feed({ type: 'offline' });
+    w.take();
+    w.open({ ver_base: 'r1-b' });
+    assert.deepEqual(w.take(), [], 'source rule 18');
+    old.closed();
+    assert.deepEqual(w.take(), [{ type: 'hello', proto: 1, build: 'h' }]);
+    assert.equal(w.remote.ver_base, 'r1-b');
+    assert.deepEqual(states, ['up', 'offline', 'down', 'up']);
+  });
+
+  it('reads lines from bytes, whatever the chunks, and refuses what is no line', () => {
+    const got = [];
+    const push = lines((line) => got.push(line));
+    const bytes = new TextEncoder().encode(`${JSON.stringify({ type: 'alive', note: 'å\n' })}\n{"type":"alive"}\n{"type"`);
+    for (let i = 0; i < bytes.length; i += 3) push(bytes.subarray(i, i + 3));
+    assert.deepEqual(got.map(decode), [{ type: 'alive', note: 'å\n' }, { type: 'alive' }]);
+    assert.throws(() => lines(() => {})(Uint8Array.of(0xff, 10)), (e) => e instanceof Violation && e.code === 'shape');
+    assert.throws(() => lines(() => {})(new Uint8Array(LINE_MAX + 1)), (e) => e.code === 'shape');
+    for (const bad of ['[1]\n', 'x\n', '{"id":1}\n', '{"type":"a"}\n{"type":"b"}\n']) assert.throws(() => decode(bad), (e) => e.code === 'shape', bad);
+    const w = world();
+    w.open();
+    w.link.handle.receive_bytes(new TextEncoder().encode('not json\n'));
+    assert.equal(w.link.ended?.code, 'shape');
+  });
+
+  it('serves a source its own reads only from proto 2, and never its own docs', async () => {
+    const jobs = new Source({ owner: 'nexus', ver_base: 'nx-a', ver_g: 7, kinds: ['job'], docs: [{ kind: 'job', key: 'j1', data: { n: 1 } }] });
+    const w = world({ actor: 'router:r1', others: [jobs] });
+    w.open();
+    assert.deepEqual(w.take(), [{ type: 'hello', proto: 2, build: 'h', actor: 'router:r1' }]);
+    w.feed({ type: 'sub', id: 1, kind: 'board', key: 'b1' });
+    w.feed({ type: 'method', id: 2, req: 'r.1', name: 'set', kind: 'board', key: 'b1', params: {} });
+    await tick();
+    assert.deepEqual(w.take().map((m) => [m.type, m.id, m.error?.class]), [['nosub', 1, 'denied'], ['ack', 2, undefined], ['result', 2, 'denied']]);
+    // A flux is none of a source's own messages.
+    w.feed({ type: 'flux', id: 3, kind: 'job', key: 'j1', field: 'n', value: 2 });
+    assert.equal(w.link.ended?.code, 'shape');
+    assert.throws(() => new RemoteSource({ proto: 2 }), TypeError);
+    assert.equal(new RemoteSource({}).proto, 1, 'a hub that names no actor speaks proto 1');
+  });
+
+  it('stops with its tabs and leaves the connection to a source open', async () => {
+    const w = world({ actor: 'router:r1' });
+    w.open();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    const report = await w.hub.stop({ timeout: 50 });
+    assert.deepEqual(report, { forced: [] });
+    assert.equal(a.closed, true);
+    assert.equal(w.link.handle.open, true);
+    assert.ok(!w.take().some((m) => m.type === 'offline'), 'the hop has no offline from the hub');
+  });
+});

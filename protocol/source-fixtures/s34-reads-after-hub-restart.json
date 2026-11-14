@@ -222,8 +222,7 @@
             "flux": null,
             "viewers": null,
             "lock": null,
-            "not_live": null,
-            "by": "router:r1"
+            "not_live": null
           }
         ]
       }
@@ -334,8 +333,7 @@
             "ver_g": 8
           },
           "cached": false,
-          "owner": "nexus",
-          "by": "router:r1"
+          "owner": "nexus"
         }
       }
     }

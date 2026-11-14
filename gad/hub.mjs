@@ -1,12 +1,13 @@
-// The in-memory hub: Gad's test double for the server half of the wire
-// protocol (protocol/wire.md). `Source` is an in-memory owner: it holds docs,
-// numbers its transactions, runs the kinds' actions and keeps presence and
-// flux. `Hub` is what a tab talks to: connections that are answered and fed the
-// sources' transactions, filtered to what each connection subscribes. The real hub
-// is the consumer's (the nexus's); this one exists so client and source
-// behaviour can be proven, and examples run, without it. Design: gux-test's
-// finding *A simplified Gad good enough for the nexus* §§ 3.1, 3.2, 3.9;
-// concept docs/concepts/memory-hub.md.
+// Gad's hub: the server half of the wire protocol (protocol/wire.md). `Hub` is
+// what a tab talks to: connections that are answered and fed the sources'
+// transactions, filtered to what each connection subscribes. `Source` is an
+// in-memory owner: it holds docs, numbers its transactions, runs the kinds'
+// actions and keeps presence and flux, so client and source behaviour can be
+// proven, and examples run, in one process. A source in another process is a
+// `RemoteSource` (gad/hub-source.mjs), which the hub reads the same way: its
+// docs are what that owner sent over the source hop (protocol/source.md).
+// Design: gux-test's finding *A simplified Gad good enough for the nexus*
+// §§ 3.1, 3.2, 3.9; concepts docs/concepts/memory-hub.md and remote-source.md.
 //
 // @tt-about memory-hub
 import { merge_patch } from './doc.mjs';
@@ -421,6 +422,8 @@ export class Source {
 }
 
 const REQUESTS = new Set(['sub', 'unsub', 'method', 'flux', 'unflux']);
+// What a source sends of its own on the source hop (source.md, A source that reads).
+const READS = new Set(['sub', 'unsub', 'method']);
 // Wire rule 17: on one connection, the messages of one class about one doc are served in the order
 // sent. A method has no class: it waits for nothing and holds nothing back.
 const ORDER_CLASS = Object.freeze({ sub: 'sub', unsub: 'sub', flux: 'flux', unflux: 'flux', viewed: 'presence', leaving: 'presence' });
@@ -445,6 +448,8 @@ class Connection {
     this.offline = false;
     this.closed = false;
     this.abandoned = []; // the ids still open when the connection closed
+    this.reader = null; // the source whose own reads this connection carries (source.md, A source that reads), else null
+    this.quiet = false; // a reader whose source said `offline`: its open ids are answered, and nothing else is sent
   }
 
   /** Receives one message from the tab. */
@@ -495,13 +500,24 @@ class Connection {
  * out in parts of at most `part_bytes` bytes of items, and `part_items` items:
  * the first with the doc, the rest one `tx` each with other messages free to
  * go between, and the `ready` of a `sub` after the last (wire rule 20).
+ *
+ * A source needs `owner`, `ver_base`, `ver_g`, `kinds`, `docs`, `hubs`,
+ * `reserved`, `run`, `flux`, `presence`, `release`, `unreserve` and
+ * `commit_pending`, as `Source` has them. Four more are optional, and are how a
+ * source in another process counts its readers (gad/hub-source.mjs):
+ * `serves(kind, key)` claims a doc it does not hold yet, `load` is given the
+ * connection as `client`, `want(kind, key, client)` says a connection is owed a
+ * doc another doc names, and `unwant(kind, key, client)` that it stopped
+ * reading one. `release(client)` ends everything of a closed connection.
  */
 export class Hub {
   constructor({ ver_base, build = 'dev', sources = [], relations = {}, auto = false, working_ms = WORKING_MS,
     part_bytes = PART_BYTES, part_items = Infinity } = {}) {
     if (typeof ver_base !== 'string') throw new TypeError('a hub needs a ver_base');
-    Object.assign(this, { ver_base, build, sources, relations, auto, working_ms, part_bytes, part_items });
-    for (const s of sources) s.hubs.add(this);
+    Object.assign(this, { ver_base, build, relations, auto, working_ms, part_bytes, part_items });
+    this.sources = [];
+    this.ids = 0; // the last id of a request this hub sent a source: one count for the hub process (source rule 13)
+    for (const s of sources) this.add(s);
     this.conns = new Set();
     this.queue = [];
     this.stopping = false;
@@ -513,16 +529,36 @@ export class Hub {
     this.stopped = null; // {promise, resolve, forced} once stop() ran
   }
 
+  /** Attaches a source, also after the hub was made: a router that registers while the hub runs. */
+  add(source) {
+    if (!this.sources.includes(source)) this.sources.push(source);
+    source.hubs.add(this);
+    source.attach?.(this);
+    return source;
+  }
+
+  /** The id of the next request this hub sends one of its sources (source rule 13). */
+  next_id() { return ++this.ids; }
+
   /**
    * Opens a connection for `actor`; its first message is `welcome`. `drained()`,
    * when given, resolves once the transport has room again: the hub waits for
    * it between the parts of a stream.
+   *
+   * With `reader`, a source, the connection carries that source's own reads
+   * (source.md, A source that reads): it is answered as a tab is, under
+   * `actor`, with these differences. It is sent no `welcome`, since the hop's
+   * `hello` opened it. Its `sub` or `method` of a doc `reader` serves is
+   * `denied` (source rule 22). Nothing a doc names is pushed to it (rule 23).
+   * Once `quiet` it is sent its answers and nothing else (rule 26). `stop()`
+   * neither tells it `offline` nor waits for it.
    */
-  connect({ actor, send, on_close, drained } = {}) {
-    if (this.stopping) throw new Error('the hub is stopping');
+  connect({ actor, send, on_close, drained, reader = null } = {}) {
+    if (this.stopping && !reader) throw new Error('the hub is stopping');
     const conn = new Connection(this, actor, send, on_close, drained);
+    conn.reader = reader;
     this.conns.add(conn);
-    conn.deliver({ type: 'welcome', ver_base: this.ver_base, build: this.build, actor });
+    if (!reader) conn.deliver({ type: 'welcome', ver_base: this.ver_base, build: this.build, actor });
     return conn;
   }
 
@@ -534,6 +570,7 @@ export class Hub {
    */
   receive(conn, msg) {
     if (conn.closed) return;
+    if (conn.reader && !READS.has(msg.type)) return this.close(conn, { code: 1008, why: `a source sends no ${msg.type}` });
     if (REQUESTS.has(msg.type)) {
       if (conn.jobs.has(msg.id)) return this.close(conn, { code: 1008, why: `id ${msg.id} is already open` });
       conn.jobs.add(msg.id);
@@ -653,11 +690,11 @@ export class Hub {
     let resolve;
     const promise = new Promise((r) => { resolve = r; });
     this.stopped = { promise, resolve, forced: [] };
-    for (const c of this.conns) { c.deliver({ type: 'offline' }); c.offline = true; }
+    for (const c of this.#tabs()) { c.deliver({ type: 'offline' }); c.offline = true; }
     this.#drain();
-    if (timeout !== undefined && this.conns.size) {
+    if (timeout !== undefined && this.#tabs().length) {
       const t = setTimeout(() => {
-        for (const c of [...this.conns]) {
+        for (const c of this.#tabs()) {
           this.stopped.forced.push({ actor: c.actor, jobs: [...c.jobs] });
           this.close(c, { code: 1001, why: 'stop deadline' });
         }
@@ -669,8 +706,11 @@ export class Hub {
     return promise;
   }
 
+  // The connections of tabs. A reader's lives and ends with its source's connection (gad/hub-source.mjs).
+  #tabs() { return [...this.conns].filter((c) => !c.reader); }
+
   #settled() {
-    if (!this.stopped || this.conns.size) return;
+    if (!this.stopped || this.#tabs().length) return;
     clearTimeout(this.stopped.timer);
     this.stopped.resolve({ forced: this.stopped.forced });
   }
@@ -685,7 +725,7 @@ export class Hub {
     conn.jobs.clear();
     for (const [id, n] of conn.viewing) {
       const [kind, key] = split(id);
-      for (let i = 0; i < n; i++) this.#source_of(kind)?.presence(kind, key, conn.actor, false);
+      for (let i = 0; i < n; i++) this.#source_of(kind, key)?.presence(kind, key, conn.actor, false);
     }
     // The tentative docs it reserved and nobody added end with it.
     for (const s of this.sources) s.release(conn);
@@ -699,12 +739,22 @@ export class Hub {
 
   #drain() {
     if (!this.stopping) return;
-    for (const c of [...this.conns]) if (!c.jobs.size && !this.queue.some(([q]) => q === c)) this.close(c);
+    for (const c of this.#tabs()) if (!c.jobs.size && !this.queue.some(([q]) => q === c)) this.close(c);
   }
 
+  // The source of a doc: the one that holds it, else the one that says it serves it, else the
+  // first that owns its kind. Several sources may own one kind (source.md, Scope).
   #source_of(kind, key) {
-    if (key !== undefined) for (const s of this.sources) if (s.docs.has(id_of(kind, key))) return s;
+    if (key !== undefined) {
+      for (const s of this.sources) if (s.docs.has(id_of(kind, key))) return s;
+      for (const s of this.sources) if (s.serves?.(kind, key)) return s;
+    }
     return this.sources.find((s) => s.kinds.has(kind));
+  }
+
+  // Source rule 22: a source reads only docs of other owners.
+  #own(conn, source) {
+    return conn.reader && source === conn.reader ? { class: 'denied', why: 'a source reads only docs of other owners' } : null;
   }
 
   // The one answer to a job. A second answer is a hub bug and throws; a closed
@@ -733,29 +783,42 @@ export class Hub {
       this.#source_of(kind, key)?.presence(kind, key, conn.actor, on);
       return;
     }
+    const source = this.#source_of(kind, key);
     if (msg.type === 'sub') {
-      const loading = this.#source_of(kind, key)?.load?.({ kind, key, actor: conn.actor, version: msg.version ?? null });
+      const own = this.#own(conn, source);
+      if (own) return this.#answer(conn, { type: 'nosub', id: msg.id, error: own });
+      // `client` lets a source in another process count this connection among the doc's readers.
+      const loading = source?.load?.({ kind, key, actor: conn.actor, version: msg.version ?? null, client: conn });
       if (typeof loading?.then !== 'function') return this.#sub(conn, msg);
       // Nothing is kept of the request while it loads: the doc is answered as it is when the load ends.
-      return Promise.resolve(loading).then(() => { if (!conn.closed) this.#sub(conn, msg); });
+      return Promise.resolve(loading).then(
+        () => { if (!conn.closed) this.#sub(conn, msg); },
+        // A refused load keeps nothing in `asked`, so the connection no longer reads the doc.
+        (e) => { if (!conn.asked.has(id) && !conn.subs.has(id)) source.unwant?.(kind, key, conn); throw e; },
+      );
     }
     if (msg.type === 'unsub') {
       conn.subs.delete(id);
       conn.asked.delete(id);
       conn.released.add(id);
       conn.streams.delete(id);
+      source?.unwant?.(kind, key, conn);
       return this.#answer(conn, { type: 'ready', id: msg.id });
     }
-    const source = this.#source_of(kind, key);
     if (msg.type === 'flux' || msg.type === 'unflux') {
+      const answer = (error) => this.#answer(conn, { type: 'result', id: msg.id, ...(error ? { error } : {}) });
       try {
         if (!source) throw new Refusal('not_found', `no ${kind} ${key}`);
-        source.flux(kind, key, msg.field, msg.type === 'flux' ? msg.value : undefined, conn.actor);
+        const sent = source.flux(kind, key, msg.field, msg.type === 'flux' ? msg.value : undefined, conn.actor);
+        // A source in another process answers when its owner has: the request stays open until then.
+        if (typeof sent?.then === 'function') return sent.then(() => answer(), (e) => answer(error_of(e)));
         source.commit_pending();
-        return this.#answer(conn, { type: 'result', id: msg.id });
-      } catch (e) { return this.#answer(conn, { type: 'result', id: msg.id, error: error_of(e) }); }
+        return answer();
+      } catch (e) { return answer(error_of(e)); }
     }
     if (msg.type === 'method') {
+      const own = this.#own(conn, source);
+      if (own) return this.#answer(conn, { type: 'result', id: msg.id, error: own });
       if (!source) return this.#answer(conn, { type: 'result', id: msg.id, error: { class: 'not_found', why: `no ${kind} ${key}` } });
       // The owner commits, and `relay` sends the tx, before this answer (wire rule 10).
       // A stream the action appended to may still be going out in parts: the answer follows the last (rule 20).
@@ -924,6 +987,9 @@ export class Hub {
     const [kind, key] = split(id);
     const source = this.#source_of(kind, key);
     const d = source?.docs.get(id);
+    // Source rule 7: a hub subscribes each doc its tabs are owed with a `sub` of its own. A source
+    // in another process is told here that this connection is owed the doc, held or not.
+    if (how === 'pushed') source?.want?.(kind, key, conn);
     if (!d) return;
     const c = { kind, key, data: d.data };
     if (d.members) c.members = d.members;
@@ -932,7 +998,8 @@ export class Hub {
     if (how === 'pushed') { c.pushed = true; conn.subs.add(id); }
     if (!groups.has(source)) groups.set(source, []);
     groups.get(source).push(c);
-    for (const named of this.#names(d)) this.#gather_pushed(conn, named, groups, seen);
+    // Source rule 23: nothing a doc names is pushed to a source that reads it.
+    if (!conn.reader) for (const named of this.#names(d)) this.#gather_pushed(conn, named, groups, seen);
   }
 
   // A member or a pushed referent: gathered only when the connection neither
@@ -1007,7 +1074,7 @@ export class Hub {
   relay(source, tx) {
     const by = new Map(tx.changes.filter((ch) => 'by' in ch).map((ch) => [id_of(ch.kind, ch.key), ch.by]));
     for (const conn of [...this.conns]) {
-      if (conn.closed) continue;
+      if (conn.closed || conn.quiet) continue;
       const changes = [];
       const seen = new Set();
       for (const ch of tx.changes) {
@@ -1038,10 +1105,10 @@ export class Hub {
       for (const ch of tx.changes) {
         const id = id_of(ch.kind, ch.key);
         if (ch.gone || conn.subs.has(id) || conn.released.has(id)) continue;
-        if (conn.asked.has(id) || (named ??= this.#named(conn)).has(id)) this.#gather(conn, id, groups, 'pushed', seen);
+        if (conn.asked.has(id) || (!conn.reader && (named ??= this.#named(conn)).has(id))) this.#gather(conn, id, groups, 'pushed', seen);
       }
       for (const c of changes.slice(0, direct)) {
-        if (c.gone) continue;
+        if (c.gone || conn.reader) continue;
         for (const m of c.members ?? []) this.#gather_pushed(conn, id_of(m.kind, m.key), groups, seen);
         const d = source.docs.get(id_of(c.kind, c.key));
         if (d) for (const id of this.#referents(d)) this.#gather_pushed(conn, id, groups, seen);
