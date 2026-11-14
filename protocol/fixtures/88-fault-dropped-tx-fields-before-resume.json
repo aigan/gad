@@ -1,0 +1,233 @@
+{
+  "name": "88-fault-dropped-tx-fields-before-resume",
+  "about": "Fault: a tx is lost, the next patch shows it, and a change of fields alone reaches the tab before the answer to its resume, at the version that answer carries. The change of fields builds on no version the tab holds, so it is not applied: the doc keeps the version held, and the whole doc at that version answers the resume with the current data.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "card",
+        "key": "a"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "card",
+            "key": "a",
+            "data": {
+              "n": 0
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 9,
+        "changes": [
+          {
+            "kind": "card",
+            "key": "a",
+            "patch": {
+              "m": 2
+            },
+            "base": 8
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 10,
+        "changes": [
+          {
+            "kind": "card",
+            "key": "a",
+            "viewers": [
+              "user:bo"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "card",
+        "key": "a",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 10,
+        "changes": [
+          {
+            "kind": "card",
+            "key": "a",
+            "data": {
+              "n": 1,
+              "m": 2
+            },
+            "flux": null,
+            "viewers": [
+              "user:bo"
+            ],
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 10
+        }
+      }
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+      "card/a": {
+        "data": {
+          "n": 1,
+          "m": 2
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 10
+        },
+        "viewers": [
+          "user:bo"
+        ],
+        "cached": false
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "kinds": [
+          "card"
+        ],
+        "docs": [
+          {
+            "kind": "card",
+            "key": "a",
+            "data": {
+              "n": 0
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "5": [
+        {
+          "op": "fault",
+          "conn": 1,
+          "fault": "drop"
+        },
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "card",
+              "key": "a",
+              "patch": {
+                "n": 1
+              }
+            }
+          ]
+        },
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "card",
+              "key": "a",
+              "patch": {
+                "m": 2
+              }
+            }
+          ]
+        }
+      ],
+      "6": [
+        {
+          "op": "viewed",
+          "actor": "user:bo",
+          "kind": "card",
+          "key": "a"
+        }
+      ]
+    }
+  }
+}

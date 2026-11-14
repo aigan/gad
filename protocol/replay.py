@@ -592,6 +592,13 @@ def new_model(key, conns, rules, strict):
                 if continues:
                     extend()
                 continue
+            # Rule 2: a change with no body names no version it builds on, so it applies only to a doc held current.
+            # One held at no version, cached, or owed a resume keeps the version it holds, which the doc whole moves
+            # on; only an append that continues its stream is added (rule 19).
+            if 'data' not in ch and 'patch' not in ch and not ch.get('gone') and (not ver or d['cached'] or i in resync):
+                if continues:
+                    extend()
+                continue
             # An append that neither continues nor repeats, outside a whole doc: one was lost, or the stream started over.
             if a and 'data' not in ch and not continues and not repeats:
                 resync.add(i)

@@ -236,6 +236,22 @@ describe('the link subscribes once per doc', () => {
     assert.deepEqual([u.data, u.live, u.cached, u.state], [{ n: 2 }, false, true, 'updating'], 'the hub feeds it no longer, and it reads so');
   });
 
+  it('keeps the version it holds through a change of fields alone while it resumes, so the answer at that version applies', () => {
+    const { link, conn, tx, board } = setup();
+    const b = board('b');
+    link.sub(b);
+    tx(7, [{ kind: 'board', key: 'b', data: { n: 0 } }]);
+    conn().deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 7 } });
+    tx(9, [{ kind: 'board', key: 'b', patch: { m: 2 }, base: 8 }]); // tx 8 was lost: the link resumes from 7
+    const resume = conn().sent.at(-1);
+    assert.deepEqual([resume.type, resume.version], ['sub', { ver_base: 'A', ver_g: 7 }]);
+    tx(10, [{ kind: 'board', key: 'b', viewers: ['user:bo'] }]); // sent before the hub read the resume
+    assert.deepEqual([b.data, b.version.ver_g, link.resync], [{ n: 0 }, 7, ['board/b']], 'nothing builds on what it lost');
+    tx(10, [{ kind: 'board', key: 'b', data: { n: 1, m: 2 }, viewers: ['user:bo'] }]);
+    conn().deliver({ type: 'ready', id: resume.id, version: { ver_base: 'A', ver_g: 10 } });
+    assert.deepEqual([b.data, b.version.ver_g, b.cached, link.resync], [{ n: 1, m: 2 }, 10, false, []]);
+  });
+
   it('ends released a doc whose hold ended before its sub was answered', () => {
     const { link, conn, tx, board } = setup();
     const b = board('b');

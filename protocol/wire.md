@@ -216,6 +216,13 @@ A change with no body changes only the doc's stream and the doc's fields below. 
    same `ver_base`. An older or equal one is dropped. A repeated `tx` therefore changes nothing.
    A doc sent whole at exactly the held `ver_g` still says whether it is `deriving`: no data
    changes, and the tab takes the mark or its absence.
+   A change with no body — no `data`, `patch` or `gone` — names no version it builds on, so it
+   applies only to a doc the tab holds current: one it holds a version of, that is not `cached`
+   (rules 4, 14, 15), and that it owes no resume (rules 3, 19). For any other doc it is dropped,
+   apart from an `append` that continues the held stream (rule 19), and the doc keeps the version
+   it holds until the doc whole or `gone` arrives. Otherwise a tab that lost a `tx` would take a
+   later change of fields, hold its version, and drop as equal the whole doc answering its
+   resume at that version: stale data confirmed as current.
    One part of a change is decided another way: its `append`, by its offset (rule 19).
 3. A patch whose `base` is not the doc's held `ver_g` (or whose `ver_base` differs) is not
    applied: a `tx` that touched the doc was lost. The tab resumes the doc (sends `sub` with its
@@ -235,7 +242,7 @@ A change with no body changes only the doc's stream and the doc's fields below. 
    version of that `tx`. The doc may change while the `sub` is served, so a live `tx` of it may
    reach the tab on either side of the answering `tx`, also between it and the `ready`: rule 2
    keeps the newer, and a hub sends such a change whole until the connection was sent the
-   version a patch builds on (rule 3). The `ready` therefore need not name the version the tab
+   version a patch builds on (rule 3), a change with no body too (rule 2). The `ready` therefore need not name the version the tab
    holds when it arrives. It is right when it names a version at which a `tx` on its connection
    carried the doc whole since the `sub`, and, with no `version`, only when one carried the doc
    `gone` (rule 7); anything else is `ready_version`. `ready` names what its own
@@ -420,7 +427,7 @@ A change with no body changes only the doc's stream and the doc's fields below. 
 ### Cache
 
 15. A doc restored from the local cache is `cached`: shown, never acted on, and confirmed only by
-    the answer to its own resume (rule 7), by a change that applies to it (rule 2), or by a
+    the answer to its own resume (rule 7), by a whole doc or a patch that applies to it (rule 2), or by a
     pushed change carrying its `data` at exactly the version held, whose body rule 2 drops. An
     answer about a list confirms none of its members. A cache written under an old `ver_base` is
     answered with fresh data or `gone`, never `unchanged`.
@@ -543,7 +550,8 @@ Each file in `fixtures/` is one conversation, from the tab's side:
 - `resync` is what the replayers compute. A doc joins it when a patch does not apply to it
   (rule 3), when an append is left out (rule 19, outcome 4), when the only connection that subscribes it closes (rule 14), and at each `connect`
   when it is `cached` and no open connection subscribes it, as a doc of the start cache is. It
-  leaves when its `sub` is answered `ready`, when a change applies to it, and when a pushed body
+  leaves when its `sub` is answered `ready`, when a whole doc, `gone` or a patch applies to it (a
+  change with no body does not, rule 2), and when a pushed body
   confirms it (rule 15). A doc that is `gone` never joins. In a link client a doc joins at a
   close only when a reader holds it then, and never at a `connect`: it leaves out a doc
   restored from the cache, or pushed, that nothing reads.
@@ -568,7 +576,8 @@ members and pushed docs:
 The fault matrix, `20`–`29`: `20`–`21` a dropped `tx`, `22` reordered `tx` of one owner, `23`
 `tx` of two owners in either order, `24` a duplicate `ver_g`, `25` a `ver_base` change,
 `26`–`27` a hub restart with requests open (`14` an action in transit when the hub closes),
-`28`–`29` a cache from an old `ver_base`, and `87` one hub that drains before its successor
+`28`–`29` a cache from an old `ver_base`, `88` a change of fields alone between a lost `tx` and
+the answer to the resume it caused, at the version of that answer (rule 2), and `87` one hub that drains before its successor
 starts, so that a connection between the two is refused (rule 13). A replayer accepts these, except `29`, an `unchanged`
 for another version than the one held (`unchanged_mismatch`).
 
