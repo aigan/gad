@@ -37,7 +37,11 @@
             "data": {
               "name": "Main",
               "cols": 3
-            }
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
           }
         ]
       }
@@ -144,7 +148,11 @@
             "data": {
               "name": "Main",
               "cols": 5
-            }
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
           }
         ]
       }

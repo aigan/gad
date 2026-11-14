@@ -562,9 +562,18 @@ export class Hub {
     return !h || (h.ver_base === version.ver_base && h.ver_g === version.ver_g);
   }
 
-  // The changes that bring a doc to this connection, grouped by owner: the doc,
-  // then its members and the referents of its pushed relations, each marked
-  // `pushed` and subscribed. One no source has adds nothing: `relay` pushes it
+  // A doc sent whole carries all four fields, `null` for each one unset: a tab
+  // keeps a field no change carries, so one it holds from before it lost the doc
+  // or the connection would outlive the source's clearing it. A field the
+  // change already carries stays.
+  #with_fields(c, d) {
+    for (const f of DOC_FIELDS) if (!(f in c)) c[f] = d.fields[f] ?? null;
+    return c;
+  }
+
+  // The changes that bring a doc to this connection, grouped by owner: the doc
+  // whole (`#with_fields`), then its members and the referents of its pushed
+  // relations, each marked `pushed` and subscribed. One no source has adds nothing: `relay` pushes it
   // when its owner makes it, as it does a doc the tab asked for itself.
   #gather(conn, id, groups, how, seen) {
     if (seen.has(id)) return;
@@ -575,7 +584,7 @@ export class Hub {
     if (!d) return;
     const c = { kind, key, data: d.data };
     if (d.members) c.members = d.members;
-    for (const f of DOC_FIELDS) if (d.fields[f] != null) c[f] = d.fields[f];
+    this.#with_fields(c, d);
     if (how === 'pushed') { c.pushed = true; conn.subs.add(id); }
     if (!groups.has(source)) groups.set(source, []);
     groups.get(source).push(c);
@@ -662,7 +671,7 @@ export class Hub {
         // is always enough: `patch` is an optimisation, to remove if it ever complicates things.
         const h = conn.held.get(id);
         if ('patch' in c && h && h.ver_base === tx.ver_base && h.ver_g >= c.base) c.base = h.ver_g;
-        else if ('patch' in c) { delete c.patch; delete c.base; c.data = source.docs.get(id).data; }
+        else if ('patch' in c) { delete c.patch; delete c.base; const d = source.docs.get(id); c.data = d.data; this.#with_fields(c, d); }
         changes.push(c);
         seen.add(id);
       }

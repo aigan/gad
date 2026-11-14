@@ -280,6 +280,7 @@ export function replay(fixture) {
         d.gone = true;
         c.subs.delete(id); // on this connection only: another's hub sends its own gone
       }
+      // A field changes only when the change carries it, and null clears it. A hub sends all four with a whole doc.
       for (const f of DOC_FIELDS) if (f in ch) d[f] = ch[f];
       if ('members' in ch) {
         d.members = ch.members;

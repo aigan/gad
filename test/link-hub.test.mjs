@@ -719,6 +719,57 @@ describe('resumes through Store, Link and Hub', () => {
   });
 });
 
+describe('a doc sent whole shows its source\'s fields through Store, Link and Hub', () => {
+  const fields = (doc) => ({ flux: doc.flux, viewers: doc.viewers, lock: doc.lock, not_live: doc.not_live });
+
+  it('clears the lock of a listed member that went and was made again', async () => {
+    const w = lists_world([job('j')], { jobs: [job('j')] });
+    const t = list_tab(w);
+    const page = rows_reader(t, { states: true });
+    const j = t.store.peek('job', 'j');
+    await until(() => page.last() === 'j=1:normal', 'the row');
+    const blank = fields(j);
+    w.nexus.commit([{ kind: 'job', key: 'j', lock: { why: 'busy' } }]);
+    await until(() => page.last() === 'j=1:locked', 'the locked row');
+    w.nexus.commit([{ kind: 'job', key: 'j', gone: true }]);
+    await until(() => page.last() === 'j=deleted', 'the row that went');
+    assert.deepEqual(j.lock, { why: 'busy' }, 'the tab keeps what it showed');
+    w.nexus.commit([{ kind: 'job', key: 'j', data: { n: 5 } }]);
+    await until(() => j.data?.n === 5, 'the member made again');
+    assert.deepEqual([page.last(), fields(j)], ['j=5:normal', blank], 'its source set no field');
+    assert.equal(t.replayed().violation, null);
+    page.dispose();
+  });
+
+  it('clears on resume a not_live its source cleared while the tab was away', async () => {
+    const w = lists_world([], { cards: [card('a')] });
+    const t = list_tab(w);
+    const a = t.store.peek('card', 'a');
+    t.link.sub(a);
+    await until(() => a.data?.n === 1 && a.live, 'the card');
+    const blank = fields(a);
+    w.router.commit([{ kind: 'card', key: 'a', not_live: { why: 'source down' } }]);
+    await until(() => a.not_live, 'not live');
+    await reconnect(w, t, () => w.router.commit([{ kind: 'card', key: 'a', not_live: null }]));
+    assert.deepEqual([t.bodies('card/a', 2), fields(a)], [1, blank], 'sent whole, with the cleared field');
+    assert.equal(t.replayed().violation, null);
+  });
+
+  it('keeps a lock through a data change that does not carry it, until null clears it', async () => {
+    const w = lists_world([], { cards: [card('a')] });
+    const t = list_tab(w);
+    const a = t.store.peek('card', 'a');
+    t.link.sub(a);
+    await until(() => a.data?.n === 1 && a.live, 'the card');
+    w.router.commit([{ kind: 'card', key: 'a', lock: { why: 'closing' } }]);
+    w.router.commit([{ kind: 'card', key: 'a', data: { n: 2 } }]);
+    await until(() => a.data.n === 2, 'the data change');
+    assert.deepEqual(a.lock, { why: 'closing' });
+    w.router.commit([{ kind: 'card', key: 'a', lock: null }]);
+    await until(() => a.lock === null, 'the lock cleared');
+  });
+});
+
 describe('links over WebSocket', () => {
   it('two stores and an upgrade with an action in flight, over Node\'s WebSocket client', async () => {
     let release;

@@ -99,6 +99,8 @@ function setup({ docs = [], actions, authorize, relations, kinds = [] } = {}) {
 const board = (key, data) => ({ kind: 'board', key, data });
 const job = (key, data) => ({ kind: 'job', key, data });
 const ref = (kind, key) => ({ kind, key });
+// A change as the hub sends a doc whole: all four fields, null for each one its source has not set.
+const whole = (c) => ({ flux: null, viewers: null, lock: null, not_live: null, ...c });
 
 /**
  * A hub over `sources` with one connection for user:ann whose conversation is
@@ -308,7 +310,7 @@ describe('collections and pushed relations', () => {
     const t = talk([boards, users], { relations });
     const out = await t.ask({ type: 'sub', kind: 'board', key: 'b1' });
     assert.deepEqual(out.map((m) => [m.type, m.owner]), [['tx', 'nexus'], ['tx', 'r1'], ['ready', undefined]]);
-    assert.deepEqual(out[0].changes, [{ kind: 'user', key: 'ann', data: { n: 'Ann' }, pushed: true }]);
+    assert.deepEqual(out[0].changes, [whole({ kind: 'user', key: 'ann', data: { n: 'Ann' }, pushed: true })]);
     boards.commit([{ kind: 'board', key: 'b1', patch: { owner: 'bo' } }]);
     users.commit([{ kind: 'user', key: 'bo', data: { n: 'Bo' } }]);
     assert.deepEqual(t.heard().map((m) => [m.owner, m.changes[0].key, m.changes[0].pushed ?? false]), [['r1', 'b1', false], ['nexus', 'bo', true]],
@@ -334,8 +336,8 @@ describe('collections and pushed relations', () => {
     const t = talk([router, nexus]);
     const out = await t.ask({ type: 'sub', kind: 'boards', key: 'all' });
     assert.deepEqual(out, [
-      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 3, changes: [{ kind: 'job', key: 'j1', data: { state: 'queued' }, pushed: true }] },
-      { type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 7, changes: [{ kind: 'boards', key: 'all', data: {}, members: [ref('job', 'j1')] }] },
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 3, changes: [whole({ kind: 'job', key: 'j1', data: { state: 'queued' }, pushed: true })] },
+      { type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 7, changes: [whole({ kind: 'boards', key: 'all', data: {}, members: [ref('job', 'j1')] })] },
       { type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 7 } },
     ]);
     nexus.commit([{ kind: 'job', key: 'j1', patch: { state: 'running' } }]);
@@ -355,7 +357,7 @@ describe('collections and pushed relations', () => {
     const members = [ref('job', 'j1'), ref('job', 'j2')];
     router.commit([{ kind: 'boards', key: 'all', members }]);
     assert.deepEqual(t.heard(), [
-      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 3, changes: [{ kind: 'job', key: 'j2', data: { state: 'new' }, pushed: true }] },
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 3, changes: [whole({ kind: 'job', key: 'j2', data: { state: 'new' }, pushed: true })] },
       { type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 8, changes: [{ kind: 'boards', key: 'all', members }] },
     ], 'only the member the connection does not subscribe yet');
     nexus.commit([{ kind: 'job', key: 'j2', patch: { state: 'queued' } }]);
@@ -376,7 +378,7 @@ describe('collections and pushed relations', () => {
     assert.deepEqual(await t.ask({ type: 'sub', kind: 'job', key: 'j9' }), [{ type: 'nosub', id: 2, error: not_found }]);
     nexus.commit([{ kind: 'job', key: 'j9', data: { state: 'late' } }]);
     assert.deepEqual(t.heard(), [
-      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 4, changes: [{ kind: 'job', key: 'j9', data: { state: 'late' }, pushed: true }] },
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 4, changes: [whole({ kind: 'job', key: 'j9', data: { state: 'late' }, pushed: true })] },
     ]);
     nexus.commit([{ kind: 'job', key: 'j9', patch: { state: 'run' } }]);
     assert.deepEqual(t.heard()[0].changes, [{ kind: 'job', key: 'j9', patch: { state: 'run' }, base: 4 }], 'and it stays subscribed');
@@ -400,7 +402,7 @@ describe('collections and pushed relations', () => {
     assert.deepEqual(t.heard().map((m) => m.owner), ['r1'], 'a list change pushes nothing for the missing member');
     nexus.commit([{ kind: 'job', key: 'j1', data: { n: 2 } }]);
     assert.deepEqual(t.heard(), [
-      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 5, changes: [{ kind: 'job', key: 'j1', data: { n: 2 }, pushed: true }] },
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 5, changes: [whole({ kind: 'job', key: 'j1', data: { n: 2 }, pushed: true })] },
     ], 'the list names it still, so it is pushed again without the list changing');
     nexus.commit([{ kind: 'job', key: 'j1', patch: { n: 3 } }]);
     assert.deepEqual(t.heard()[0].changes, [{ kind: 'job', key: 'j1', patch: { n: 3 }, base: 5 }], 'and it is subscribed again');
@@ -417,7 +419,7 @@ describe('collections and pushed relations', () => {
     assert.deepEqual(await t.ask({ type: 'sub', kind: 'boards', key: 'all', version: v }), [{ type: 'ready', id: 2, version: v, unchanged: true }]);
     nexus.commit([{ kind: 'job', key: 'j9', data: { state: 'late' } }]);
     assert.deepEqual(t.heard(), [
-      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 4, changes: [{ kind: 'job', key: 'j9', data: { state: 'late' }, pushed: true }] },
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 4, changes: [whole({ kind: 'job', key: 'j9', data: { state: 'late' }, pushed: true })] },
     ]);
     assert.deepEqual([...t.conn.subs], ['boards/all', 'job/j9']);
     const seen = t.replayed(cache);
@@ -436,7 +438,7 @@ describe('collections and pushed relations', () => {
     assert.equal((await t.ask({ type: 'sub', kind: 'job', key: 'j9' }))[0].type, 'nosub', 'the tab asks again while no source has it');
     nexus.commit([{ kind: 'job', key: 'j9', data: { n: 2 } }]);
     assert.deepEqual(t.heard(), [
-      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 6, changes: [{ kind: 'job', key: 'j9', data: { n: 2 }, pushed: true }] },
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 6, changes: [whole({ kind: 'job', key: 'j9', data: { n: 2 }, pushed: true })] },
     ]);
     assert.equal(t.replayed().violation, null);
   });
@@ -449,13 +451,13 @@ describe('collections and pushed relations', () => {
     assert.deepEqual([[...t.conn.subs], [...t.conn.asked]], [['job/j1'], ['job/j9', 'job/j1']], 'a refused sub subscribes nothing and is kept');
     nexus.commit([{ kind: 'job', key: 'j9', data: { n: 9 } }]);
     assert.deepEqual(t.heard(), [
-      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 4, changes: [{ kind: 'job', key: 'j9', data: { n: 9 }, pushed: true }] },
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 4, changes: [whole({ kind: 'job', key: 'j9', data: { n: 9 }, pushed: true })] },
     ]);
     nexus.commit([{ kind: 'job', key: 'j1', gone: true }]);
     assert.deepEqual([t.heard()[0].changes, [...t.conn.subs]], [[{ kind: 'job', key: 'j1', gone: true }], ['job/j9']], 'gone ends the subscription');
     nexus.commit([{ kind: 'job', key: 'j1', data: { n: 2 }, by: 'bo' }]);
     assert.deepEqual(t.heard(), [
-      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 6, changes: [{ kind: 'job', key: 'j1', data: { n: 2 }, pushed: true, by: 'bo' }] },
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 6, changes: [whole({ kind: 'job', key: 'j1', data: { n: 2 }, pushed: true, by: 'bo' })] },
     ], 'made again: pushed whole, with the actor');
     nexus.commit([{ kind: 'job', key: 'j1', patch: { n: 3 } }, { kind: 'job', key: 'j9', patch: { n: 10 } }]);
     assert.deepEqual(t.heard()[0].changes, [{ kind: 'job', key: 'j1', patch: { n: 3 }, base: 6 }, { kind: 'job', key: 'j9', patch: { n: 10 }, base: 4 }],
@@ -513,7 +515,7 @@ describe('collections and pushed relations', () => {
     assert.deepEqual([t.heard(), [...t.conn.subs]], [[], ['board/b1']], 'neither pushed nor subscribed');
     users.commit([{ kind: 'user', key: 'di', data: { n: 'Di' } }]);
     assert.deepEqual(t.heard(), [
-      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 9, changes: [{ kind: 'user', key: 'di', data: { n: 'Di' }, pushed: true }] },
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 9, changes: [whole({ kind: 'user', key: 'di', data: { n: 'Di' }, pushed: true })] },
     ]);
     assert.equal(t.replayed().violation, null);
   });
@@ -529,7 +531,7 @@ describe('collections and pushed relations', () => {
     assert.deepEqual([...t.conn.subs], ['boards/all'], 'the resume subscribed no member');
     nexus.commit([{ kind: 'job', key: 'j1', patch: { n: 2 } }]);
     assert.deepEqual(t.heard(), [
-      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 4, changes: [{ kind: 'job', key: 'j1', data: { n: 2 }, pushed: true }] },
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 4, changes: [whole({ kind: 'job', key: 'j1', data: { n: 2 }, pushed: true })] },
     ], 'the doc, not the patch the connection has no base for');
     nexus.commit([{ kind: 'job', key: 'j1', patch: { n: 3 } }]);
     assert.deepEqual(t.heard()[0].changes, [{ kind: 'job', key: 'j1', patch: { n: 3 }, base: 4 }], 'subscribed from then on');
@@ -563,7 +565,7 @@ describe('collections and pushed relations', () => {
     const [tx, result] = await ask({ type: 'method', name: 'add', kind: 'boards', key: 'all', params: { name: 'New' }, version: null });
     assert.deepEqual(tx.changes, [
       { kind: 'boards', key: 'all', members: [ref('board', 'board-1')], by: 'ann' },
-      { kind: 'board', key: 'board-1', data: { name: 'New' }, pushed: true, by: 'ann' },
+      whole({ kind: 'board', key: 'board-1', data: { name: 'New' }, pushed: true, by: 'ann' }),
     ]);
     assert.equal(result.result, 'board-1');
   });
@@ -585,7 +587,7 @@ describe('collections and pushed relations', () => {
     source.restart('B');
     assert.deepEqual(keys(), [['all', 'b2']], 'nor does its owner starting again');
     const [tx] = await ask({ type: 'sub', kind: 'board', key: 'b1' });
-    assert.deepEqual(tx.changes, [{ kind: 'board', key: 'b1', data: { n: 3 } }], 'the tab asks for it again itself');
+    assert.deepEqual(tx.changes, [whole({ kind: 'board', key: 'b1', data: { n: 3 } })], 'the tab asks for it again itself');
     await ask({ type: 'unsub', kind: 'boards', key: 'all' });
     await ask({ type: 'unsub', kind: 'board', key: 'b1' });
     await ask({ type: 'unsub', kind: 'board', key: 'b2' });
@@ -601,6 +603,74 @@ describe('collections and pushed relations', () => {
     assert.equal(tx.ver_g, 2, 'sent at the owner\'s current ver_g, above the doc\'s last change');
     source.commit([{ kind: 'board', key: 'b', patch: { n: 2 } }]);
     assert.equal(conn.take()[0].changes[0].base, 2);
+  });
+});
+
+describe('a doc sent whole carries its source\'s fields', () => {
+  it('push a locked member made again with every field, so the lock the tab held is cleared', async () => {
+    const { router, nexus } = two_owners([ref('job', 'j')], [job('j', { n: 1 })]);
+    const t = talk([router, nexus]);
+    await t.ask({ type: 'sub', kind: 'boards', key: 'all' });
+    nexus.commit([{ kind: 'job', key: 'j', lock: { why: 'busy' } }]);
+    nexus.commit([{ kind: 'job', key: 'j', gone: true }]);
+    t.heard();
+    assert.deepEqual(t.replayed().docs['job/j'].lock, { why: 'busy' }, 'the tab holds the lock of the doc that went');
+    nexus.commit([{ kind: 'job', key: 'j', data: { n: 5 } }]);
+    assert.deepEqual(t.heard().at(-1), {
+      type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 6,
+      changes: [{ kind: 'job', key: 'j', data: { n: 5 }, flux: null, viewers: null, lock: null, not_live: null, pushed: true }],
+    });
+    const seen = t.replayed();
+    assert.deepEqual([seen.violation, seen.docs['job/j'].data, seen.docs['job/j'].lock], [null, { n: 5 }, null]);
+  });
+
+  it('answer a resume with every field, so a not_live cleared while the tab was away is cleared', async () => {
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 30, kinds: ['card'], docs: [{ kind: 'card', key: 'a', data: { n: 1 } }] });
+    const hub = new Hub({ ver_base: 'H', sources: [source] });
+    const first = hub.connect({ actor: 'ann' });
+    first.receive({ type: 'sub', id: 1, kind: 'card', key: 'a' });
+    await hub.flush();
+    source.commit([{ kind: 'card', key: 'a', not_live: { why: 'source down' } }]);
+    first.close();
+    source.commit([{ kind: 'card', key: 'a', not_live: null }]);
+    const second = hub.connect({ actor: 'ann' });
+    second.take();
+    second.receive({ type: 'sub', id: 2, kind: 'card', key: 'a', version: { ver_base: 'A', ver_g: 31 } });
+    await hub.flush();
+    assert.deepEqual(second.take(), [
+      { type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 32, changes: [{ kind: 'card', key: 'a', data: { n: 1 }, flux: null, viewers: null, lock: null, not_live: null }] },
+      { type: 'ready', id: 2, version: { ver_base: 'A', ver_g: 32 } },
+    ]);
+  });
+
+  it('send the fields that are set with a whole doc, and the others as null', async () => {
+    const { source, ask } = setup({ docs: [board('b', { n: 1 })] });
+    source.commit([{ kind: 'board', key: 'b', lock: { why: 'closing' } }]);
+    const [tx] = await ask({ type: 'sub', kind: 'board', key: 'b' });
+    assert.deepEqual(tx.changes, [{ kind: 'board', key: 'b', data: { n: 1 }, flux: null, viewers: null, lock: { why: 'closing' }, not_live: null }]);
+  });
+
+  it('relay a source\'s data change as it was committed: a field it does not carry is not sent, and null clears one', async () => {
+    const { source, conn, ask } = setup({ docs: [board('b', { n: 1 })] });
+    await ask({ type: 'sub', kind: 'board', key: 'b' });
+    source.commit([{ kind: 'board', key: 'b', lock: { why: 'closing' } }]);
+    source.commit([{ kind: 'board', key: 'b', data: { n: 2 } }]);
+    source.commit([{ kind: 'board', key: 'b', lock: null }]);
+    assert.deepEqual(conn.take().map((m) => m.changes[0]), [
+      { kind: 'board', key: 'b', lock: { why: 'closing' } },
+      { kind: 'board', key: 'b', data: { n: 2 } },
+      { kind: 'board', key: 'b', lock: null },
+    ]);
+  });
+
+  it('send every field with a whole doc that stands in for a patch the connection cannot apply', async () => {
+    const { source, conn, ask } = setup({ docs: [board('b', { n: 1 })] });
+    await ask({ type: 'sub', kind: 'board', key: 'b' });
+    source.commit([{ kind: 'board', key: 'b', lock: { why: 'closing' } }]);
+    conn.take();
+    conn.held.delete('board/b'); // the connection was not sent the version the patch builds on
+    source.commit([{ kind: 'board', key: 'b', patch: { n: 2 } }]);
+    assert.deepEqual(conn.take()[0].changes, [{ kind: 'board', key: 'b', data: { n: 2 }, flux: null, viewers: null, lock: { why: 'closing' }, not_live: null }]);
   });
 });
 
@@ -638,7 +708,7 @@ describe('presence, flux and restarts', () => {
     assert.equal((await ask({ type: 'sub', kind: 'boards', key: 'all', version: v }))[0].unchanged, true);
     assert.deepEqual([[...conn.held.keys()], [...conn.subs]], [['boards/all'], ['boards/all']], 'the answer records no member as sent and subscribes none');
     source.commit([{ kind: 'board', key: 'b', data: { x: 1 } }]);
-    assert.deepEqual(conn.take().map((m) => m.changes), [[{ kind: 'board', key: 'b', data: { x: 1 }, pushed: true }]],
+    assert.deepEqual(conn.take().map((m) => m.changes), [[whole({ kind: 'board', key: 'b', data: { x: 1 }, pushed: true })]],
       'the member it was never sent is pushed when it changes');
     assert.deepEqual(await ask({ type: 'sub', kind: 'boards', key: 'all', version: v }), [{ type: 'ready', id: 2, version: v, unchanged: true }]);
     source.commit([{ kind: 'boards', key: 'all', patch: { title: 'All' } }]);
@@ -658,7 +728,7 @@ describe('presence, flux and restarts', () => {
       [{ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 }, unchanged: true }], 'the list did not change');
     assert.equal(t.replayed(cache).docs['job/j1'].cached, true, 'which confirms nothing about its member');
     assert.deepEqual(await t.ask({ type: 'sub', kind: 'job', key: 'j1', version: { ver_base: 'N', ver_g: 7 } }), [
-      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 8, changes: [{ kind: 'job', key: 'j1', data: { n: 2 } }] },
+      { type: 'tx', owner: 'nexus', ver_base: 'N', ver_g: 8, changes: [whole({ kind: 'job', key: 'j1', data: { n: 2 } })] },
       { type: 'ready', id: 2, version: { ver_base: 'N', ver_g: 8 } },
     ]);
     const seen = t.replayed(cache);

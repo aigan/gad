@@ -69,6 +69,10 @@
             "data": {
               "state": "queued"
             },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
             "pushed": true
           }
         ]
@@ -93,7 +97,11 @@
                 "kind": "job",
                 "key": "j1"
               }
-            ]
+            ],
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
           }
         ]
       }

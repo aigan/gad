@@ -44,7 +44,11 @@
                 "kind": "job",
                 "key": "j9"
               }
-            ]
+            ],
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
           },
           {
             "kind": "board",
@@ -52,6 +56,10 @@
             "data": {
               "name": "Main"
             },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
             "pushed": true
           }
         ]
@@ -102,6 +110,10 @@
             "data": {
               "state": "queued"
             },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
             "pushed": true
           }
         ]

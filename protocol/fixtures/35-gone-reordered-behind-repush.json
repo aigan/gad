@@ -40,7 +40,11 @@
                 "kind": "board",
                 "key": "b1"
               }
-            ]
+            ],
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
           },
           {
             "kind": "board",
@@ -48,6 +52,10 @@
             "data": {
               "name": "Main"
             },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
             "pushed": true
           }
         ]
@@ -78,6 +86,10 @@
             "data": {
               "name": "Main again"
             },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
             "pushed": true
           }
         ]

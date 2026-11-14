@@ -45,7 +45,11 @@
             "key": "b1",
             "data": {
               "name": "Main"
-            }
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
           }
         ]
       }
@@ -74,7 +78,11 @@
             "key": "b2",
             "data": {
               "name": "Side"
-            }
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
           }
         ]
       }

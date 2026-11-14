@@ -36,7 +36,11 @@
             "key": "b1",
             "data": {
               "name": "Main"
-            }
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
           }
         ]
       }
@@ -82,6 +86,10 @@
             "data": {
               "name": "Again"
             },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
             "pushed": true
           }
         ]

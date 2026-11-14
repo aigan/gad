@@ -624,6 +624,7 @@ export class Link {
     m.owner = tx.owner;
     const facts = { cached: false };
     if (!ch.gone) facts.live = !conn.closed;
+    // A field changes only when the change carries it, and null clears it. A hub sends all four with a whole doc.
     for (const f of FIELDS) if (f in ch) facts[f] = ch[f] ?? (f === 'flux' || f === 'viewers' ? EMPTY : null);
     this.store.set_facts(doc, facts);
     this.store.apply(doc, change);
