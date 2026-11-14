@@ -184,8 +184,11 @@ export const PART_BYTES = 64 * 1024;
  * offsets count what `measure(item)` returns for each item, 1 by default, so
  * they are row numbers; a source that tails a file measures bytes.
  * `actions` are `{kind: {name(params, tx)}}`, called with a frozen view of the
- * doc as `this`; `authorize({actor, kind, key, name, params, doc})` returns a
- * reason to refuse, or nothing. `load({kind, key, actor, version})` makes a
+ * doc as `this`. `authorize` are the handlers by kind, `{kind: handler}`: an
+ * action runs only when `handler({actor, kind, key, name, params, doc})` of its
+ * doc's kind returns `true`. A string it returns is the reason of the refusal,
+ * and a kind with no handler is refused, so a source given no handlers refuses
+ * every action. A handler answers at once: a promise is not `true`. `load({kind, key, actor, version})` makes a
  * `sub` slow, as a source that has to read the doc first: a hub answers the
  * `sub` of one of this source's docs only once the promise it returns has
  * settled, with the doc as it is then, and answers `nosub` when it rejects (a
@@ -197,7 +200,8 @@ export const PART_BYTES = 64 * 1024;
 export class Source {
   constructor({ owner, ver_base, ver_g = 0, kinds = [], docs = [], actions = {}, authorize, load, measure = () => 1 } = {}) {
     if (typeof owner !== 'string' || typeof ver_base !== 'string') throw new TypeError('a source needs an owner and a ver_base');
-    Object.assign(this, { owner, ver_base, ver_g, actions, authorize, load, measure });
+    if (authorize !== undefined && (authorize === null || typeof authorize !== 'object')) throw new TypeError('authorize is the handlers by kind: {kind: handler}');
+    Object.assign(this, { owner, ver_base, ver_g, actions, authorize: authorize ?? {}, load, measure });
     this.unreachable = null; // `{why}` while a hub cannot reach this owner (wire rule 21): never, for a source in the hub's process
     this.kinds = new Set(kinds);
     this.docs = new Map();
@@ -372,7 +376,7 @@ export class Source {
   /**
    * Runs action `name` on a doc for `actor`, decided against `version`.
    * Refuses a doc it does not have (`not_found`), an older version (`denied`)
-   * and what `authorize` refuses (`denied`). A dry run, and an action that
+   * and an action the handler of its kind does not allow (`denied`). A dry run, and an action that
    * changes nothing, commit nothing. Resolves with `{result, versions}`.
    * With `req`, a run of the same actor and `req` happens once: a repeat gets
    * the first run's answer, or waits for it (wire rule 16). A refusal and a
@@ -403,8 +407,10 @@ export class Source {
     const doc = this.view(kind, key);
     if (!doc) throw new Refusal('not_found', `no ${kind} ${key}`);
     if (version && (version.ver_base !== this.ver_base || version.ver_g < doc.version.ver_g)) throw new Refusal('denied', 'stale version');
-    const why = this.authorize?.({ actor, kind, key, name, params, doc });
-    if (why) throw new Refusal('denied', why);
+    // Deny by default: only `true` from the kind's own handler lets the action run.
+    const handler = Object.hasOwn(this.authorize, kind) ? this.authorize[kind] : undefined;
+    const allowed = typeof handler === 'function' ? handler({ actor, kind, key, name, params, doc }) : undefined;
+    if (allowed !== true) throw new Refusal('denied', typeof allowed === 'string' && allowed ? allowed : `no handler allows ${kind}.${name}`);
     const fn = (Object.hasOwn(this.actions, kind) && Object.hasOwn(this.actions[kind], name) ? this.actions[kind][name] : undefined)
       ?? (Object.hasOwn(BUILTIN, name) ? BUILTIN[name] : undefined);
     if (!fn) throw new Refusal('not_found', `no action ${kind}.${name}`);

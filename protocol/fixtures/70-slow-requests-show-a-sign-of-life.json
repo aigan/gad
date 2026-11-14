@@ -225,6 +225,9 @@
         "kinds": [
           "board"
         ],
+        "allow": [
+          "board"
+        ],
         "docs": [
           {
             "kind": "board",
