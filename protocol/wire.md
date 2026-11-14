@@ -11,6 +11,27 @@ The design comes from gux-test's finding *A simplified Gad good enough for the n
 (2026-11-12, §§ 3.1, 3.5–3.7, 3.9) and the nexus signal-grain finding (§§ 3.4, 3.12–3.13).
 The reasons behind the rules are in the `link` concept (`docs/concepts/link.md`).
 
+## Scope
+
+This document and the fixtures in `fixtures/` are the contract of one hop: a page and its hub.
+They define nothing about the hop behind the hub, between a hub and the sources it serves docs
+from.
+
+- **The hub-to-source contract is the consumer's.** Whoever builds a hub writes that contract and
+  its fixtures, and owns them, unless a later recorded agreement with gux moves them here. No
+  fixture in `fixtures/` is a conversation of that hop, and no rule below is a rule of it.
+- **It lives beside the copy of this directory, never inside it.** The copy is replaced whole and
+  never edited (`README.md`), so a consumer's own contract and fixtures go in a directory of
+  their own next to it.
+- **What it settles is its own.** How many upstream subscriptions a doc takes whatever the number
+  of tabs, how a hub resumes after a source or the hub itself starts again, what a hub answers
+  for a doc it subscribes upstream and whose source has not made it yet, how a source and a hub
+  of different versions talk, and the upstream transport: one JSON object per line, for example.
+  *Transport* below is the framing of the page's WebSocket and says nothing about that hop.
+- **This document names sources only as a tab sees them.** A *source*, an *owner*, what happens
+  *upstream* and a fixture's `hub` section say what a hub holds and what a tab can observe through
+  it. They do not say how a hub learns it from a source.
+
 ## Transport
 
 - One WebSocket per tab, text frames, one JSON object per frame. The framing is Gad's own
