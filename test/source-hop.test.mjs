@@ -327,7 +327,7 @@ describe('one upstream subscription per doc', () => {
       { type: 'hello', proto: 1, build: 'h' },
       { type: 'sub', id: 2, kind: 'board', key: 'b1', version: { ver_base: 'r1-a', ver_g: 4 } },
       { type: 'sub', id: 3, kind: 'board', key: 'b2' },
-      { type: 'method', id: 4, req: 't.1', name: 'set', kind: 'board', key: 'b1', params: { cols: 1 }, actor: 'user:bob' },
+      { type: 'method', id: 4, req: 't.1', name: 'set', kind: 'board', key: 'b1', params: { cols: 1 }, version: null, actor: 'user:bob' },
       { type: 'flux', id: 5, kind: 'board', key: 'b1', field: 'name', value: 'x', actor: 'user:bob' },
     ]);
     w.feed({ type: 'ready', id: 2, version: { ver_base: 'r1-a', ver_g: 4 }, unchanged: true });

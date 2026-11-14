@@ -183,7 +183,7 @@ export class RemoteSource {
    */
   run(name, kind, key, params = {}, { actor, version = null, req } = {}) {
     return this.#request('method', { type: 'method', ...(req === undefined ? {} : { req }), name, kind, key, params,
-      ...(version ? { version } : {}), actor });
+      version: version ?? null, actor });
   }
 
   /** Forwards a `flux`, or with `value` undefined an `unflux`, with its actor. Settles with the owner's answer. */
