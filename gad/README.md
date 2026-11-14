@@ -40,6 +40,9 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) link
   most one connection and sends each refused request once.
 - `on_wake` holds everything but a request a stopping hub refused during a drain, which is sent
   on the next connection's `welcome`.
+- A request-fed kind retries a `transient` read on its own: `request(kind, load, {wait})` takes
+  the same kind of `wait`, asked with `what: 'read'`, and `wake()` from `/gad/request.mjs` makes
+  every waiting read now. Its `on_wake` holds every read; call both wakes on the same events.
 - Never use `retry_ms` to switch retries off. `silence_ms` and `ack_min_ms` are the protocol's
   deadlines for an open connection, not retries; no policy changes them.
 

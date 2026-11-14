@@ -25,6 +25,41 @@ export const READ_DEADLINE_MS = 30_000;
 /** The first retry's wait; each later one doubles it (ms). */
 export const RETRY_MS = 1000;
 
+/** The default `wait` of a reader: a `transient` read again after `retry_ms`, doubling. */
+export function backoff({ retry_ms = RETRY_MS } = {}) {
+  return ({ attempt }) => retry_ms * 2 ** (attempt - 1);
+}
+
+/** A `wait` for a host that reads again on its own events: every retry waits for `wake()`. */
+export const on_wake = () => null;
+
+// Each retry that waits, by the function that makes it now.
+const waiting = new Set();
+
+/**
+ * The host's event: every read retry that waits is made now, whether `wait`
+ * held it or gave it a time. Each is made once, however often this is called.
+ */
+export function wake() {
+  for (const go of [...waiting]) go();
+}
+
+// Wait `ms`, or for `wake()` when it is `null`. A cancelled or superseded read
+// stops waiting through `entry.retry`, so no attempt is left hanging.
+function pause(entry, ms) {
+  return new Promise((resolve) => {
+    const go = () => {
+      clearTimeout(timer);
+      waiting.delete(go);
+      if (entry.retry === go) entry.retry = null;
+      resolve();
+    };
+    const timer = typeof ms === 'number' ? setTimeout(go, ms) : null;
+    waiting.add(go);
+    entry.retry = go;
+  });
+}
+
 // One read state per doc, shared by every reader of it, since the doc has one
 // `reading` fact: plain bookkeeping that no reader depends on.
 const entries = new WeakMap();
@@ -47,6 +82,7 @@ function entry_of(doc) {
       last: Promise.resolve(),
       dropped: let_go(), // lets every waiter go when the read is cancelled
       reader: null,      // the request whose load the next attempt runs
+      retry: null,       // ends the wait of a retry that waits
     };
     entries.set(doc, entry);
   }
@@ -60,14 +96,17 @@ const waits = (entry) => Promise.race([entry.last, entry.dropped.promise]);
  * `load(key, {signal, doc})`, which returns the doc's data (`undefined` is
  * `null`, none) or throws. A thrown `{class}` of `ERROR_CLASSES` keeps its
  * class, a deadline is `transient`, and anything else is `internal`; only
- * `transient` is retried, `retries` times, after `RETRY_MS`, doubling.
+ * `transient` is retried, `retries` times, when `wait({what: 'read',
+ * attempt, error})` says: after the ms it returns, or at `wake()` when it
+ * returns `null`. The default `wait` is `backoff()`: `RETRY_MS`, doubling.
  * Marks the kind as fed by requests, never by the link.
  */
-export function request(kind, load, { mode = 'join', deadline = READ_DEADLINE_MS, retries = 2 } = {}) {
+export function request(kind, load, { mode = 'join', deadline = READ_DEADLINE_MS, retries = 2, wait = backoff() } = {}) {
   const name = typeof kind === 'string' ? kind : kind?.kind;
   if (typeof name !== 'string') throw new TypeError('request needs a kind or its name');
   if (typeof load !== 'function') throw new TypeError(`request ${name}: load is not a function`);
   check_mode(mode);
+  if (typeof wait !== 'function') throw new TypeError(`request ${name}: wait is not a function`);
 
   const reader = {
     kind: name,
@@ -96,6 +135,7 @@ export function request(kind, load, { mode = 'join', deadline = READ_DEADLINE_MS
       if (entry === undefined || !entry.pending) return;
       entry.req++;
       entry.abort?.abort();
+      entry.retry?.();
       entry.again = false;
       entry.pending = false;
       entry.last = Promise.resolve();
@@ -121,7 +161,9 @@ export function request(kind, load, { mode = 'join', deadline = READ_DEADLINE_MS
     entry.reader = reader;
     entry.pending = true;
     entry.again = false;
-    entry.last = run(doc, entry, ++entry.req, 0);
+    const mine = ++entry.req;
+    entry.retry?.(); // a `latest` read ends the older one's wait
+    entry.last = run(doc, entry, mine, 0);
     return waits(entry);
   }
 
@@ -158,7 +200,7 @@ export function request(kind, load, { mode = 'join', deadline = READ_DEADLINE_MS
     // A newer read answers for this one: whoever waits on this one waits for that one.
     if (!current()) return entry.last;
     if (error !== undefined && error.class === 'transient' && attempt < entry.reader.config.retries) {
-      await new Promise((resolve) => setTimeout(resolve, RETRY_MS * 2 ** attempt));
+      await pause(entry, entry.reader.config.wait({ what: 'read', attempt: attempt + 1, error }));
       if (!current()) return entry.last;
       return run(doc, entry, mine, attempt + 1);
     }
@@ -178,7 +220,7 @@ export function request(kind, load, { mode = 'join', deadline = READ_DEADLINE_MS
     store.set_facts(doc, { reading: false });
   }
 
-  reader.config = Object.freeze({ load, deadline, retries });
+  reader.config = Object.freeze({ load, deadline, retries, wait });
   fed_by_request(name, reader);
   return Object.freeze(reader);
 }
