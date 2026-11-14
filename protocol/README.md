@@ -1,8 +1,8 @@
 # The Gad wire protocol
 
-This directory is the protocol between a Gad page and a hub, and between a hub and its sources. It
-comes from the gux repository, beside `gad/`, the page library. A hub or a source in any language
-takes this directory without `gad/`.
+This directory contains the protocol references and implementations for communication between a Gad page and a hub, and between a hub and its sources. It
+comes from the gux repository, beside `gad/`, the page library. Authors of hubs or sources in any language
+can copy this directory without `gad/`.
 
 - `wire.md` defines the messages and the rules of the page hop.
 - `fixtures/` holds conversations of the page hop as JSON. A fixture's `hub` section lets a hub
@@ -38,18 +38,18 @@ language replay the same conversations. A source replays them as a hub replays `
 receives the client steps and its answers are compared with the server steps.
 
 From `proto` 2 a source also reads: it subscribes to another owner's doc, and acts on it, through
-the hub and on the same connection (`source.md`, *A source that reads*). A peer of `proto` 1 is
-sent none of it.
+the hub and on the same connection (`source.md`, *A source that reads*). These requests are not sent to a peer that uses `proto` 1.
 
 The consumer decides how a hub and a source are connected, who may connect, and which source
-serves a doc (`source.md`, *Scope*). Keep what you add for that, and any fixtures of your own, in
-a directory beside this copy, never inside it, so replacing the copy removes nothing of yours.
+serves a doc (`source.md`, *Scope*). Store your connection configuration and any
+fixtures of your own in a directory beside this copy. Keeping them outside the copied directory
+prevents an update from removing them.
 
 ## A source in Python
 
 A router written in Python imports `source.py` and writes no protocol code. The library needs
 Python 3.11 or later and nothing outside the standard library. gux drives every fixture in
-`source-fixtures/` that a source can be driven through, all but `s28`, through it.
+`source-fixtures/` that a source can be driven through, all except `s28`, through the library.
 
 It uses `replay.py`, so copy this directory whole. Put the directory that holds your copy on the
 import path and import `protocol.source`:
@@ -100,23 +100,23 @@ def serve(sock):  # one connection to a hub, whoever opened it
         writer.join()
 ```
 
-The library touches no socket and starts no thread. You open the connection, decide who may
-connect, and open it again after it closed (`source.md`, *Scope*). Every call may come from any
+Your application owns the sockets and threads; the library creates neither. You open the connection, decide who may
+connect, and open it again after it closed (`source.md`, *Scope*). You may call any library method from any
 thread.
 
 - **Reading.** Hand `conn.receive` each line you read, with its line feed.
 - **Writing.** The library queues the lines for a hub and never writes them. `conn.take()` gives
   you what is queued, in order, and forgets it; write it from one thread per connection.
-  `connect(wake)` names what tells you there is something to take: the library calls
+  Pass a callback to `connect(wake)` to be notified when output is available: the library calls
   `wake(conn)` outside its lock, on the thread that made the call, each time a call into it
-  queued lines for that connection or ended it. Make it cheap, as the event above. A hub that
+  queued lines for that connection or ended it. Keep this callback brief, for example by setting an event as above. A hub that
   stops reading then blocks its own writer and nothing else, and `conn.pending` says how many
   lines wait.
 - **Ending.** The library ends a connection when a hub broke the contract or was silent for
   60 s, and when the source handed over. `conn.drained` then says that it ended and that every
   line it queued was taken: write what you took and close the transport. Test `drained`, never
-  `ended` after a `take()`, which can miss the last lines. A connection ended in order whose last
-  lines nobody takes for 60 s is given up on, and `drained` turns true. Call `conn.end()` when
+  `ended` after a `take()`, which can miss the last lines. If a connection ends normally but its last queued
+  lines are not taken within 60 s, the library discards them and sets `drained` to true. Call `conn.end()` when
   the transport closed or you want the connection gone; what was not taken is dropped.
 
 What the library does for you:
@@ -125,11 +125,11 @@ What the library does for you:
   `ver_g`. A change carries `data`, `patch` (an RFC 7396 merge patch) or `gone: True`, and may
   carry `lock`, `not_live`, `members` and `deriving`. The library keeps its own copy of each doc,
   answers every `sub` and resume from it, and sends a change to the connections that have the doc.
-  A value that is not JSON, and a doc or a transaction that would not fit a line of 16 MiB, is
-  refused with `ValueError` and changes nothing. Pass `docs=[…]` to `Source` for the docs you hold
+  A value that is not JSON, and a doc or transaction that would not fit a line of 16 MiB, causes
+  `ValueError`. The library leaves its state unchanged. Pass `docs=[…]` to `Source` for the docs you hold
   at the start.
 - **Wanted docs.** `on_wanted(kind, key)` is called when a hub first asks for a doc and
-  `on_unwanted(kind, key)` when no request for it stands any more, 60 s after a connection that
+  `on_unwanted(kind, key)` when no request for it remains registered, 60 s after a connection that
   held one closed. Derive and watch only wanted docs. For a doc the library does not hold yet, the
   hub's `sub` stays open until you `commit` its `data` or call `router.absent(kind, key)`. The
   library answers from its copy for as long as it holds one: when you stop keeping a doc current
@@ -146,8 +146,8 @@ What the library does for you:
   does not hold it checks only that the version is from this start. The record is a dict of the last 10 000 answers unless you
   pass `record=`, a mapping from `(actor, req)` to the answer. Back it with the store that holds
   the action's effect, written in the same commit, so a repeat after your restart finds it
-  (`wire.md`, rule 16). When your record cannot be written, `done` raises and the action is
-  still yours to answer: call `done` again when it can. An `on_method` that raises after it
+  (`wire.md`, rule 16). When your record cannot be written, `done` raises and your application
+  still needs to answer the action: call `done` again when it can. An `on_method` that raises after it
   committed is answered with what it changed, never with an error.
 - **Reading another owner's doc.** `read = router.read(kind, key, on_change)` holds a doc of the
   nexus or of another router over the same connection. `read.doc` is `None` until something of
@@ -165,19 +165,20 @@ What the library does for you:
   a request still open, and for the end of the 60 s a doc stays wanted. Read it again after each
   tick and at least every 20 s; nothing comes due sooner than 20 s after it began. The library
   never opens a connection and never retries by a clock.
-- **Handing over.** `router.stop()` says `offline` and returns. Each connection ends once what is
-  open on it is answered, a `sub` of a doc you are still deriving included, so keep committing.
+- **Handing over.** `router.stop()` says `offline` and returns. Each connection ends once all
+  requests open on it are answered. These include subscriptions to docs you are still deriving,
+  so continue committing their data.
   When `router.conns` is empty, start the successor's `Source`, under a new `ver_base`
-  (`source.md`, source rule 18). After `stop()` the library sends nothing of your own:
+  (`source.md`, source rule 18). After `stop()` the library sends no new requests on behalf of your application:
   `router.unanswered()` lists your actions that got no answer, for the successor to send again
   with `act(…, req=req)`.
 - **A hub that breaks the contract.** The library ends that connection, sets `conn.violation`
   and calls `on_violation(conn, violation)`; `violation.code` is one of the replayers' codes.
 
-The hooks run inside the library's lock, and may call back into it. Hand long work to a thread of
-your own and return. A hook that raises does not stop the library's own work: the exception is
-raised from the call into the library that was running, `conn.receive` for a hook a hub's line
-caused, once that call has finished. An `on_method` that raises before it changed or answered
+The hooks run inside the library's lock, and may call back into it. For long operations, start work on an application
+thread and return from the hook. A hook that raises does not stop the library's own work: the exception is
+raised from the call into the library that was running, `conn.receive` when a received line
+triggered the hook, once that call has finished. An `on_method` that raises before it changed or answered
 anything refuses its action as `internal` instead.
 
 `wire.md`, `source.md` and this file are the documentation that travels. gux's knowledge base
