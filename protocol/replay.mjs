@@ -11,6 +11,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 
 const ERROR_CLASSES = ['not_found', 'denied', 'transient', 'internal'];
 const REQUESTS = { sub: ['ready', 'nosub'], unsub: ['ready'], method: ['result'], flux: ['result'], unflux: ['result'] };
+// Rule 17: requests of one class about one doc are served in the order sent on their connection. A method has none.
+const ORDER_CLASS = { sub: 'sub', unsub: 'sub', flux: 'flux', unflux: 'flux' };
 const CHANGE_FIELDS = ['kind', 'key', 'data', 'patch', 'base', 'gone', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live', 'pushed'];
 const DOC_FIELDS = ['flux', 'viewers', 'lock', 'not_live'];
 
@@ -155,8 +157,8 @@ export function replay(fixture) {
   }
   const owners = {};
   const conns = [];
-  // id → {type, doc, conn, version, acked, seen, sent}. A sub's `seen` says a tx on its connection carried
-  // the doc, whole or gone; `sent` is the version it last came at, null for gone.
+  // id → {type, doc, conn, version, acked, sent, gone}, in the order sent. A sub's `sent` is every version
+  // at which a tx on its connection carried the doc whole since the sub; `gone` says one carried it gone.
   const open = new Map();
   const used = new Set();
   const resync = new Set();
@@ -181,7 +183,7 @@ export function replay(fixture) {
     if (used.has(msg.id)) fail('duplicate_id', `id ${msg.id} was used before`);
     used.add(msg.id);
     open.set(msg.id, { type: msg.type, doc: doc_id(msg.kind, msg.key), conn: c, version: msg.version ?? null,
-      acked: false, seen: false, sent: null });
+      acked: false, sent: [], gone: false });
   }
 
   function answer(c, msg) {
@@ -189,6 +191,13 @@ export function replay(fixture) {
     if (!o) fail(used.has(msg.id) ? 'double_answer' : 'unknown_id', `${msg.type} for id ${msg.id}, which is not open`);
     if (o.conn !== c) fail('wrong_connection', `id ${msg.id} is answered on another connection than it was sent on`);
     if (!REQUESTS[o.type].includes(msg.type)) fail('wrong_answer', `${o.type} is not answered by ${msg.type}`);
+    const order = ORDER_CLASS[o.type];
+    for (const [id, p] of open) {
+      if (!order || id === msg.id) break; // `open` is in send order: only what was sent before this request
+      if (p.conn === c && p.doc === o.doc && ORDER_CLASS[p.type] === order) {
+        fail('answer_order', `${o.type} id ${msg.id} is answered while ${p.type} id ${id}, sent before it for ${o.doc}, is open`);
+      }
+    }
     open.delete(msg.id);
     return o;
   }
@@ -233,9 +242,10 @@ export function replay(fixture) {
         fail('unchanged_mismatch', `unchanged answers a resume of exactly the version held, for ${o.doc}`);
       }
     } else {
-      if (!o.seen) fail('ready_before_data', `ready for ${o.doc} came before any tx on its connection carrying it`);
-      if (o.sent ? !same_version(msg.version, o.sent) : 'version' in msg) {
-        fail('ready_version', `ready for ${o.doc} carries the version of its tx, and none after gone`);
+      if (!o.sent.length && !o.gone) fail('ready_before_data', `ready for ${o.doc} came before any tx on its connection carrying it`);
+      // Rule 5: the version of the tx that answered the sub. A live tx may have passed it, so any whole-doc version counts.
+      if ('version' in msg ? !o.sent.some((v) => same_version(v, msg.version)) : !o.gone) {
+        fail('ready_version', `ready for ${o.doc} names a version a tx on its connection carried it whole at, and none only after gone`);
       }
     }
     if (!d.gone) c.subs.add(o.doc);
@@ -255,8 +265,7 @@ export function replay(fixture) {
       const id = doc_id(ch.kind, ch.key);
       for (const o of open.values()) {
         if (o.type !== 'sub' || o.doc !== id || o.conn !== c || !('data' in ch || ch.gone)) continue;
-        o.seen = true;
-        o.sent = ch.gone ? null : { ver_base: tx.ver_base, ver_g: tx.ver_g };
+        if (ch.gone) o.gone = true; else o.sent.push({ ver_base: tx.ver_base, ver_g: tx.ver_g });
       }
       const d = (docs[id] ??= new_doc());
       if (ch.pushed && !ch.gone) c.subs.add(id); // the hub subscribed this connection to a pushed doc

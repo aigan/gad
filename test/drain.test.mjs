@@ -48,7 +48,8 @@ describe('the drain', () => {
     assert.equal(closed.code, 1001);
     assert.deepEqual(report, { forced: [], destroyed: 0 });
     const answers = a.got.filter((m) => 'id' in m && m.type !== 'ack').map((m) => [m.id, m.type, m.error?.class ?? null]);
-    assert.deepEqual(answers, [[1, 'ready', null], [2, 'result', null], [3, 'result', 'transient']]);
+    assert.deepEqual(answers, [[1, 'ready', null], [3, 'result', 'transient'], [2, 'result', null]],
+      'the late request is refused when it arrives, not behind the action still running');
     assert.deepEqual(a.got.filter((m) => m.type === 'ack').map((m) => m.id), [2, 3], 'each method acked on receipt, the late one too');
     const types = a.got.map((m) => m.type);
     assert.ok(types.indexOf('offline') < types.lastIndexOf('tx'), 'the held action committed after offline');
@@ -64,17 +65,21 @@ describe('the drain', () => {
     await a.open;
     a.send({ type: 'method', id: 1, name: 'hold', kind: 'board', key: 'b', params: {}, version: null });
     a.send({ type: 'sub', id: 2, kind: 'board', key: 'b' });
+    a.send({ type: 'method', id: 3, name: 'hold', kind: 'board', key: 'b', params: {}, version: null });
     while (!h.started()) await ms(2);
+    await a.until((g) => g.some((m) => m.type === 'ack' && m.id === 3) && g.some((m) => m.type === 'ready'));
+    const answered = () => a.got.filter((m) => 'id' in m && m.type !== 'ack').map((m) => [m.id, m.type]);
+    assert.deepEqual(answered(), [[2, 'ready']], 'the sub behind the held action is answered: only the actions stay open');
     const t0 = Date.now();
     const report = await s.link.stop({ timeout: 1300 });
     const took = Date.now() - t0;
     assert.equal((await a.closed).code, 1001);
-    assert.deepEqual(report.forced, [{ actor: 'anonymous', jobs: [1, 2] }]);
+    assert.deepEqual(report.forced, [{ actor: 'anonymous', jobs: [1, 3] }]);
     assert.equal(report.destroyed, 0, 'the close handshake finished inside the bridge level');
     assert.ok(took >= 290 && took < 1300, `the hub level ended at ${took} ms, about 300`);
     h.held.resolve();
     await ms(10);
-    assert.deepEqual(a.got.filter((m) => 'id' in m && m.type !== 'ack'), [], 'nothing answered after the forced close');
+    assert.deepEqual(answered(), [[2, 'ready']], 'nothing answered after the forced close');
     await s.end();
   });
 
@@ -109,7 +114,9 @@ describe('request accounting', () => {
     await a.until((g) => g.some((m) => m.id === 10));
     await ms(10);
     const ids = a.got.filter((m) => 'id' in m && m.type !== 'ack').map((m) => m.id);
-    assert.deepEqual(ids, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'each id once, in order');
+    assert.deepEqual([...ids].sort((x, y) => x - y), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'each id once');
+    const no_method = ids.filter((id) => ![3, 4, 5, 6].includes(id));
+    assert.deepEqual(no_method, [1, 2, 7, 8, 9, 10], 'what the hub answers by itself comes in the order sent; an action is answered when its owner is done');
     const err = (id) => a.got.find((m) => m.id === id && m.type !== 'ack').error?.class;
     assert.deepEqual([2, 3, 4, 5, 6, 8].map(err), ['not_found', 'denied', 'internal', 'not_found', 'denied', 'not_found']);
     const conn = [...s.hub.conns][0];

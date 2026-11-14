@@ -12,6 +12,8 @@ from pathlib import Path
 ERROR_CLASSES = ('not_found', 'denied', 'transient', 'internal')
 REQUESTS = {'sub': ('ready', 'nosub'), 'unsub': ('ready',), 'method': ('result',),
             'flux': ('result',), 'unflux': ('result',)}
+# Rule 17: requests of one class about one doc are served in the order sent on their connection. A method has none.
+ORDER_CLASS = {'sub': 'sub', 'unsub': 'sub', 'flux': 'flux', 'unflux': 'flux'}
 CHANGE_FIELDS = ('kind', 'key', 'data', 'patch', 'base', 'gone', 'by', 'members', 'flux', 'viewers', 'lock', 'not_live', 'pushed')
 DOC_FIELDS = ('flux', 'viewers', 'lock', 'not_live')
 FIXTURES = Path(__file__).parent / 'fixtures'
@@ -258,8 +260,8 @@ def replay(fixture):
                                              'data': c['data'], 'cached': True}
     owners = {}
     conns = []
-    # id → request record, in send order. A sub's `seen` says a tx on its connection carried the doc,
-    # whole or gone; `sent` is the version it last came at, None for gone.
+    # id → request record, in the order sent. A sub's `sent` is every version at which a tx on its
+    # connection carried the doc whole since the sub; `gone` says one carried it gone.
     open_ = {}
     used = set()
     resync = set()
@@ -290,7 +292,7 @@ def replay(fixture):
             fail('duplicate_id', f"id {msg['id']} was used before")
         used.add(msg['id'])
         open_[msg['id']] = {'type': msg['type'], 'doc': doc_id(msg['kind'], msg['key']), 'conn': c,
-                            'version': msg.get('version'), 'acked': False, 'seen': False, 'sent': None}
+                            'version': msg.get('version'), 'acked': False, 'sent': [], 'gone': False}
 
     def answer(c, msg):
         o = open_.get(msg['id'])
@@ -300,6 +302,13 @@ def replay(fixture):
             fail('wrong_connection', f"id {msg['id']} is answered on another connection than it was sent on")
         if msg['type'] not in REQUESTS[o['type']]:
             fail('wrong_answer', f"{o['type']} is not answered by {msg['type']}")
+        order = ORDER_CLASS.get(o['type'])
+        for i, p in open_.items():
+            if order is None or i == msg['id']:
+                break  # `open_` is in send order: only what was sent before this request
+            if p['conn'] is c and p['doc'] == o['doc'] and ORDER_CLASS.get(p['type']) == order:
+                fail('answer_order', f"{o['type']} id {msg['id']} is answered while {p['type']} id {i}, "
+                                     f"sent before it for {o['doc']}, is open")
         del open_[msg['id']]
         return o
 
@@ -355,10 +364,12 @@ def replay(fixture):
                     or not same_version(d['version'], o['version']):
                 fail('unchanged_mismatch', f"unchanged answers a resume of exactly the version held, for {o['doc']}")
         else:
-            if not o['seen']:
+            if not o['sent'] and not o['gone']:
                 fail('ready_before_data', f"ready for {o['doc']} came before any tx on its connection carrying it")
-            if (not same_version(msg.get('version'), o['sent'])) if o['sent'] else ('version' in msg):
-                fail('ready_version', f"ready for {o['doc']} carries the version of its tx, and none after gone")
+            # Rule 5: the version of the tx that answered the sub. A live tx may have passed it, so any whole-doc version counts.
+            if (not any(same_version(v, msg['version']) for v in o['sent'])) if 'version' in msg else (not o['gone']):
+                fail('ready_version', f"ready for {o['doc']} names a version a tx on its connection carried it whole at, "
+                                      'and none only after gone')
         if not d['gone']:
             c.subs.add(o['doc'])
         d['cached'] = False
@@ -379,8 +390,10 @@ def replay(fixture):
             for o in open_.values():
                 if o['type'] != 'sub' or o['doc'] != i or o['conn'] is not c or not ('data' in ch or ch.get('gone')):
                     continue
-                o['seen'] = True
-                o['sent'] = None if ch.get('gone') else {'ver_base': vb, 'ver_g': g}
+                if ch.get('gone'):
+                    o['gone'] = True
+                else:
+                    o['sent'].append({'ver_base': vb, 'ver_g': g})
             d = docs.setdefault(i, new_doc())
             if ch.get('pushed') and not ch.get('gone'):
                 c.subs.add(i)  # the hub subscribed this connection to a pushed doc

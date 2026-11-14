@@ -48,8 +48,8 @@ The reasons behind the rules are in the `link` concept (`docs/concepts/link.md`)
 
 Every message except presence carries an `id`, a positive integer unique for the tab's lifetime
 (a counter that never resets, across connections). Each id is answered exactly once, on the
-connection it was sent on. A connection's unanswered ids are its **jobs**; the tab and the hub
-count them the same way.
+connection it was sent on, when its answer is ready: answers come in any order (rule 17). A
+connection's unanswered ids are its **jobs**; the tab and the hub count them the same way.
 
 | Message | Answered by |
 |---|---|
@@ -137,7 +137,9 @@ A change with no body changes only the doc's fields below. Optional fields, each
 
 ### Order and application
 
-1. Messages on one connection arrive in the order they were sent. Across owners there is no
+1. Messages on one connection arrive in the order they were sent. That is the order of delivery,
+   in each direction, and nothing more: it does not say in what order a hub serves the requests
+   it received, or answers them (rule 17). Across owners there is no
    order: one owner's `tx` and another's may come either way round, and the tab accepts both.
    That holds for a pushed doc and the doc that names it: either one's `tx` may come first. A
    hub sends the pushed doc's first where it can (rule 6).
@@ -157,8 +159,14 @@ A change with no body changes only the doc's fields below. Optional fields, each
 ### Subscribing and resuming
 
 5. A `sub` without `version` is answered by a `tx` carrying the doc (its data at the owner's
-   current `ver_g`, taken under the writer's lock) and then `ready {id, version}` naming that
-   version (`ready_version` when it names another or none). `ready` names what its own
+   current `ver_g`, taken under the writer's lock) and then `ready {id, version}` naming the
+   version of that `tx`. The doc may change while the `sub` is served, so a live `tx` of it may
+   reach the tab on either side of the answering `tx`, also between it and the `ready`: rule 2
+   keeps the newer, and a hub sends such a change whole until the connection was sent the
+   version a patch builds on (rule 3). The `ready` therefore need not name the version the tab
+   holds when it arrives. It is right when it names a version at which a `tx` on its connection
+   carried the doc whole since the `sub`, and, with no `version`, only when one carried the doc
+   `gone` (rule 7); anything else is `ready_version`. `ready` names what its own
    connection sent, whatever another connection delivered first (rule 13). `ready` before any
    `tx` on its connection carrying the doc, as `data` or `gone`, is an error
    (`ready_before_data`). A collection's `ready` speaks for the list alone: the tab holds its
@@ -243,6 +251,24 @@ A change with no body changes only the doc's fields below. Optional fields, each
     `tx` of those owners up to those `ver_g` that touches this connection's subscriptions, so
     when the answer arrives the tab already holds the action's effect on what it shows.
 11. A refused method answers `result {id, error}` and changes nothing.
+17. Answers come in any order. An answer is paired with its request by `id` alone, and the order
+    answers arrive in says nothing about the order the requests were sent in. A hub serves a
+    request when it arrives and makes none wait for another: requests take different times, and
+    a slow one holds back only what this rule names. On one connection, the requests of one
+    **order class** about one doc are served in the order they were sent. The classes are `sub`
+    with `unsub`, `flux` with `unflux`, and `viewed` with `leaving`. So an `unsub` sent behind
+    the `sub` of its doc ends that subscription however long the `sub` took, a `sub` sent behind
+    an `unsub` leaves the connection subscribed, and the last `flux` or `unflux` of a field
+    stands. An answer to a request while an earlier request of its class, doc and connection is
+    still open is an error (`answer_order`).
+
+    Everything else is independent. No request waits for one about another doc, for one of
+    another class, or for one on another connection. A `method` waits for nothing and holds
+    nothing back: a hub hands it to its owner when it arrives, and in what order an owner runs
+    the actions it is handed is the owner's own, within rules 10 and 16. Authorization carries
+    no order either: a hub decides what an actor may read or do from the source's state and the
+    actor, never from which request it served first. A tab sends a named doc's `sub` before its
+    list's (rule 6), so no `sub` can be what allows a later one.
 
 ### Offline and drain
 
@@ -373,7 +399,18 @@ outcome:
 - `37` a subscribed doc that goes `gone` and is made again: the hub pushes it, nothing naming it
   (rule 8).
 
-Fixtures `40` and up are conversations a replayer must refuse, each for one violation. `45` is a
+Fixtures `66`–`68` are conversations a replayer accepts:
+
+- `66` a `sub` its connection left open, for a doc the tab no longer holds, which is ended and
+  not sent again (rule 14);
+- `67` an action answered after a `sub` sent behind it, its `tx` still before its `result`
+  (rules 17 and 10). A hub may send the same messages in another order: the in-memory hub runs
+  an action that does not wait at once, so its `tx` comes before the later `sub`'s answer;
+- `68` a live `tx` that carries the doc whole between the `tx` that answered a `sub` and its
+  `ready`, which names the answering `tx`'s version (rule 5). The in-memory hub sends that
+  `ready` before the live `tx`, the other order.
+
+Fixtures `40`–`65` and `69` are conversations a replayer must refuse, each for one violation. `45` is a
 member's data in its list's `tx` without the `pushed` mark (`unsubscribed_change`). `56` is
 fixture `18`'s conversation followed by a change of the gone member without the mark: `gone`
 ended the subscription the hub made (`unsubscribed_change`). `57` is a drain during which both
@@ -385,8 +422,9 @@ carrying the doc, one after `gone`, and one answering an `unsub`. `61`–`62` ar
 own connection sent no `tx` of the doc for (`ready_before_data`): the doc came on the draining
 connection only, and only a patch came. `63`–`65` are a dropped change after the subscription
 ended that is not the `gone` the doc went by (`unsubscribed_change`): an older `gone`, a `gone`
-at the version a doc that is not gone holds, and data at the version of the `gone`. A listed
-member without data is no violation, and no fixture refuses one.
+at the version a doc that is not gone holds, and data at the version of the `gone`. `69` is an
+`unsub` answered while the `sub` of its doc, sent ahead of it, is still open (`answer_order`).
+A listed member without data is no violation, and no fixture refuses one.
 
 A drain during which both connections subscribe one doc takes two hubs that answer at the same
 time, which the replay against a hub (below) does not produce, so no accepted fixture holds one.
