@@ -1,0 +1,214 @@
+{
+  "name": "s11-subscribed-but-not-derived-yet",
+  "about": "The source has not derived a doc yet: its sub stays open and says working, while a sub sent after it, for a doc the source has, is answered at once. The first is answered when the doc is derived.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s1",
+        "actor": "hub",
+        "proto": 1,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 1,
+        "build": "h1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b2"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "working",
+        "id": 1
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b2",
+            "data": {
+              "name": "Side",
+              "cols": 1
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 5
+        }
+      }
+    }
+  ],
+  "expect": {
+    "proto": 1,
+    "open": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Main",
+          "cols": 3
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "cached": false,
+        "owner": "router:r1"
+      },
+      "board/b2": {
+        "data": {
+          "name": "Side",
+          "cols": 1
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 5
+        },
+        "cached": false,
+        "owner": "router:r1"
+      }
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 1,
+    "build": "s1",
+    "actor": "hub",
+    "docs": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+          "name": "Main",
+          "cols": 3
+        }
+      }
+    ],
+    "slow": [
+      {
+        "kind": "board",
+        "key": "b2"
+      }
+    ],
+    "events": {
+      "8": [
+        {
+          "op": "derive",
+          "kind": "board",
+          "key": "b2",
+          "data": {
+            "name": "Side",
+            "cols": 1
+          }
+        }
+      ]
+    }
+  },
+  "tabs": {
+    "actors": {
+      "1": "user:ann"
+    },
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "tab": 1,
+          "id": 1,
+          "kind": "board",
+          "key": "b2"
+        }
+      ],
+      "4": [
+        {
+          "op": "sub",
+          "tab": 1,
+          "id": 2,
+          "kind": "board",
+          "key": "b1"
+        }
+      ]
+    }
+  }
+}

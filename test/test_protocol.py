@@ -201,6 +201,70 @@ class Tentative(unittest.TestCase):
                 self.assertEqual(replay.compare(case['expect'], replay.replay({'steps': case['steps']})), [])
 
 
+def message_of(step):
+    return replay.from_line(step['line']) if 'line' in step else step['msg']
+
+
+class SourceHop(unittest.TestCase):
+    """The hop behind the hub (protocol/source.md): test/protocol.test.mjs replays the same fixtures."""
+
+    def test_every_source_fixture(self):
+        # @tt-exercises protocol/replay.py
+        fixtures = replay.load_source_fixtures()
+        self.assertGreater(len(fixtures), 20)
+        for f in fixtures:
+            with self.subTest(f['name']):
+                self.assertEqual(f.get('hop'), 'source')
+                self.assertEqual(replay.compare(f['expect'], replay.replay(f)), [])
+
+    def test_a_message_survives_its_line(self):
+        count = 0
+        for f in replay.load_source_fixtures():
+            for n, step in enumerate(f['steps']):
+                if 'from' not in step:
+                    continue
+                with self.subTest(f['name'], step=n):
+                    msg = message_of(step)
+                    line = replay.to_line(msg)
+                    self.assertEqual(line.count('\n'), 1)
+                    self.assertEqual(replay.from_line(line), msg)
+                    count += 1
+        self.assertGreater(count, 100)
+
+    def test_a_line_is_one_json_object_ended_by_one_line_feed(self):
+        hello = '{"type":"hello","proto":1,"build":"h1"}'
+        self.assertEqual(replay.from_line(hello + '\n'), {'type': 'hello', 'proto': 1, 'build': 'h1'})
+        refused = {'no line feed': hello, 'two line feeds': hello + '\n\n', 'a line feed inside': '{"type":\n"alive"}\n',
+                   'an array': '[{"type":"alive"}]\n', 'invalid JSON': '{"type":"alive"\n', 'NaN': '{"type":"flux","value":NaN}\n',
+                   'not a string': {'type': 'alive'}}
+        for name, line in refused.items():
+            with self.subTest(name):
+                with self.assertRaises(replay.Violation) as raised:
+                    replay.from_line(line)
+                self.assertEqual(raised.exception.code, 'shape')
+
+    def test_only_a_hub_restarts(self):
+        page = next(f for f in replay.load_fixtures() if not f['expect'].get('violation'))
+        got = replay.replay({**page, 'steps': page['steps'] + [{'event': 'restart'}]})
+        self.assertEqual(replay.compare({'violation': {'code': 'fixture', 'step': len(page['steps'])}}, got), [])
+        closed = replay.replay({'steps': START + [{'event': 'close'}, {'event': 'restart'}]})
+        self.assertEqual(replay.compare({'violation': {'code': 'fixture', 'step': 3}}, closed), [])
+
+    def test_an_id_is_used_again_only_after_a_restart(self):
+        one = [{'event': 'connect'},
+               server(1, {'type': 'welcome', 'ver_base': 'r1-a', 'build': 's1', 'actor': 'hub', 'proto': 1, 'owner': 'router:r1'}),
+               client(1, {'type': 'hello', 'proto': 1, 'build': 'h1'}), client(1, {'type': 'sub', 'id': 1, **B1}),
+               {'event': 'close'}]
+        two = [{**step, 'conn': 2} if 'from' in step else step for step in one[:4]]
+        again = replay.replay({'hop': 'source', 'steps': one + two})
+        self.assertEqual(replay.compare({'violation': {'code': 'duplicate_id', 'step': 8}}, again), [])
+        restarted = replay.replay({'hop': 'source', 'steps': one + [{'event': 'restart'}] + two})
+        self.assertEqual(replay.compare({'proto': 1, 'open': [1], 'resend': [], 'resync': [], 'docs': {}}, restarted), [])
+        # A hub restarts with no connection open.
+        early = replay.replay({'hop': 'source', 'steps': one[:4] + [{'event': 'restart'}]})
+        self.assertEqual(replay.compare({'violation': {'code': 'fixture', 'step': 4}}, early), [])
+
+
 class MergePatch(unittest.TestCase):
     def test_rfc7396(self):
         keep = {'deep': [1]}

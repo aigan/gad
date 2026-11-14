@@ -2,7 +2,7 @@
 
 Gad is reactive client-server state management on cascade.reactive. This directory is the whole
 library, and a consumer uses it by copying it. It comes from the gux repository, together with
-`protocol/`, the wire protocol between a page and a hub.
+`protocol/`, the wire protocol between a page and a hub, and between a hub and its sources.
 
 ## Copying Gad into a consumer
 
@@ -92,6 +92,7 @@ Never edit the copy; the next replacement loses the change.
 - `cascade/LICENSE`. The engine's ISC licence requires its notice in every copy, so keep it.
 - `cascade/provenance.json`, the engine's version, source commit and file hashes.
 - `protocol/README.md` and `protocol/wire.md`, the messages and rules of the wire protocol.
+- `protocol/source.md`, the messages and rules of the hop between a hub and its sources.
 
 gux's knowledge base under `docs/` (the concepts and the setup guide) is not in any commit and
 does not travel. Read it in a gux working tree.

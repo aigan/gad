@@ -1,0 +1,302 @@
+{
+  "name": "s25-flux-presence-and-a-tab-that-closes",
+  "about": "A tab says it is about to change a field, takes that back, and looks at the doc; each is forwarded with its actor. The tab's connection then closes without leaving, and the hub sends leaving for the count the tab still held, then unsub, since no tab reads the doc.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s1",
+        "actor": "hub",
+        "proto": 1,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 1,
+        "build": "h1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "flux",
+        "id": 2,
+        "kind": "board",
+        "key": "b1",
+        "field": "name",
+        "value": "Ours",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 5,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "flux": {
+              "name": {
+                "by": "user:ann",
+                "value": "Ours"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "result",
+        "id": 2
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "unflux",
+        "id": 3,
+        "kind": "board",
+        "key": "b1",
+        "field": "name",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 6,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "flux": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "result",
+        "id": 3
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "viewed",
+        "kind": "board",
+        "key": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "viewers": [
+              "user:ann"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "leaving",
+        "kind": "board",
+        "key": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 8,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "viewers": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "unsub",
+        "id": 4,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 4
+      }
+    }
+  ],
+  "expect": {
+    "proto": 1,
+    "open": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Main",
+          "cols": 3
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 8
+        },
+        "flux": null,
+        "viewers": null,
+        "cached": false
+      }
+    }
+  },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 1,
+    "build": "s1",
+    "actor": "hub",
+    "docs": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+          "name": "Main",
+          "cols": 3
+        }
+      }
+    ]
+  },
+  "tabs": {
+    "actors": {
+      "1": "user:ann"
+    },
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "tab": 1,
+          "id": 1,
+          "kind": "board",
+          "key": "b1"
+        }
+      ],
+      "6": [
+        {
+          "op": "flux",
+          "tab": 1,
+          "id": 2,
+          "kind": "board",
+          "key": "b1",
+          "field": "name",
+          "value": "Ours"
+        }
+      ],
+      "9": [
+        {
+          "op": "unflux",
+          "tab": 1,
+          "id": 3,
+          "kind": "board",
+          "key": "b1",
+          "field": "name"
+        }
+      ],
+      "12": [
+        {
+          "op": "viewed",
+          "tab": 1,
+          "kind": "board",
+          "key": "b1"
+        }
+      ],
+      "14": [
+        {
+          "op": "close",
+          "tab": 1
+        }
+      ]
+    }
+  }
+}
