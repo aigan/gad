@@ -85,7 +85,7 @@ export function check_message(from, msg) {
       if ('version' in msg) check_version(msg.version, 'ready version');
       if ('unchanged' in msg && msg.unchanged !== true) fail('shape', 'unchanged is true or absent');
     }
-    else if (t === 'ack') { fields(msg, ['id']); id(); }
+    else if (t === 'ack' || t === 'working') { fields(msg, ['id']); id(); }
     else if (t === 'nosub') { fields(msg, ['id', 'error']); id(); check_error(msg.error, 'nosub error'); }
     else if (t === 'result') {
       fields(msg, ['id'], ['result', 'error', 'versions']); id();
@@ -219,6 +219,14 @@ export function replay(fixture) {
       if (o.conn !== c) fail('wrong_connection', `id ${msg.id} is acked on another connection than it was sent on`);
       if (o.acked) fail('double_ack', `id ${msg.id} was acked before`);
       o.acked = true;
+      return;
+    }
+    if (msg.type === 'working') {
+      // Rule 18: a sign of life for a request still being served. It answers nothing.
+      const o = open.get(msg.id);
+      if (!o) fail('working_not_open', `working for id ${msg.id}, which is not open`);
+      if (o.conn !== c) fail('wrong_connection', `working for id ${msg.id} came on another connection than its request`);
+      if (o.type === 'method' && !o.acked) fail('working_before_ack', `working for id ${msg.id} came before its ack`);
       return;
     }
     const pending = open.get(msg.id);

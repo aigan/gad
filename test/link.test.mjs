@@ -649,6 +649,48 @@ describe('connections come and go', () => {
     assert.deepEqual(conns[1].sent.map((m) => [m.type, m.req]), [['method', 't.1']]);
   });
 
+  // Wire rule 18, on a mocked clock: `silence_ms` is 60 here, and a hub says `working` every 40.
+  it('keeps a connection whose open sub and action keep saying working, sends nothing again, and takes each answer once', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { link, conns, board, tx } = setup({ silence_ms: 60 });
+    const b = board('b');
+    link.sub(b);
+    const acted = link.method(b, 'set', { n: 1 }, { version: null });
+    conns[0].deliver({ type: 'ack', id: 2 });
+    for (let i = 0; i < 10; i++) {
+      t.mock.timers.tick(40);
+      conns[0].deliver({ type: 'working', id: 1 + (i % 2) });
+    }
+    assert.deepEqual([conns.length, conns[0].closed, link.resent, [...link.open.keys()], conns[0].sent.map((m) => m.type), b.data],
+      [1, false, [], [1, 2], ['sub', 'method'], undefined], 'open through 400 ms: no working was taken for an answer');
+    tx(2, [{ kind: 'board', key: 'b', data: { n: 1 } }]);
+    conns[0].deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 2 } });
+    conns[0].deliver({ type: 'result', id: 2, versions: [{ owner: 'r1', ver_base: 'A', ver_g: 2 }] });
+    assert.deepEqual(await acted, { result: undefined, versions: [{ owner: 'r1', ver_base: 'A', ver_g: 2 }] });
+    t.mock.timers.tick(600);
+    assert.deepEqual([conns.length, conns[0].closed, link.open.size, b.live, b.data, conns[0].sent.length], [1, false, 0, true, { n: 1 }, 2]);
+  });
+
+  it('closes the connection silence_ms after the last working, and sends the sub and the action again', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { link, conns, board, welcome } = setup({ silence_ms: 60 });
+    link.sub(board('b'));
+    link.method(board('b'), 'set', {}, { version: null }).catch(() => {});
+    conns[0].deliver({ type: 'ack', id: 2 });
+    for (let i = 0; i < 4; i++) {
+      t.mock.timers.tick(40);
+      conns[0].deliver({ type: 'working', id: 1 });
+    }
+    t.mock.timers.tick(59);
+    assert.deepEqual([conns[0].closed, conns.length], [false, 1], 'one working is enough for the connection: no request has a clock of its own');
+    t.mock.timers.tick(1);
+    assert.deepEqual([conns[0].closed, link.resent], [true, [1, 2]], 'the hub stopped saying anything');
+    t.mock.timers.tick(0);
+    assert.equal(conns.length, 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.id, m.req]), [['sub', 3, undefined], ['method', 4, 't.1']]);
+  });
+
   it('presence is re-sent on every new connection and carries no id', async () => {
     const { link, conns, board, welcome } = setup();
     const b = board('b');

@@ -101,6 +101,8 @@ const BUILTIN = Object.freeze({
 
 /** How many answered request keys a source keeps (wire rule 16): far more than reconnects take. */
 export const KEEP_REQS = 10_000;
+/** How long a request is open before its hub says `working`, and how often it says so again (ms; wire rule 18). */
+export const WORKING_MS = 20_000;
 
 /**
  * An in-memory owner. `docs` are `{kind, key, data, members?, ver_g?, …fields}`;
@@ -302,6 +304,7 @@ class Connection {
     this.released = new Set(); // doc ids the tab unsubscribed and has not asked for again: never pushed
     this.asked = new Set(); // doc ids the tab sent `sub` for and has not unsubscribed since, served or not
     this.jobs = new Set(); // ids received and not yet answered
+    this.working = new Map(); // job id → the timer that says `working` for it until its answer (wire rule 18)
     this.turns = new Map(); // order class + doc id → the last message of that class still being served
     this.viewing = new Map(); // doc id → count of viewed without leaving
     this.faults = [];
@@ -353,12 +356,14 @@ class Connection {
  * gives a kind's); `auto` starts what arrives on a macrotask, for live use,
  * where tests call `flush()` themselves. Requests are served as they arrive:
  * a slow one holds back only the later ones of its own order class and doc on
- * its connection (wire rule 17).
+ * its connection (wire rule 17). A request still open after `working_ms` is
+ * said to be `working`, and again every `working_ms` until its answer, so a
+ * page can tell it from a dead connection (wire rule 18).
  */
 export class Hub {
-  constructor({ ver_base, build = 'dev', sources = [], relations = {}, auto = false } = {}) {
+  constructor({ ver_base, build = 'dev', sources = [], relations = {}, auto = false, working_ms = WORKING_MS } = {}) {
     if (typeof ver_base !== 'string') throw new TypeError('a hub needs a ver_base');
-    Object.assign(this, { ver_base, build, sources, relations, auto });
+    Object.assign(this, { ver_base, build, sources, relations, auto, working_ms });
     for (const s of sources) s.hubs.add(this);
     this.conns = new Set();
     this.queue = [];
@@ -393,11 +398,26 @@ export class Hub {
       conn.jobs.add(msg.id);
       // Wire rule 9: a method is acked on receipt; its result follows.
       if (msg.type === 'method') conn.deliver({ type: 'ack', id: msg.id });
+      this.#working(conn, msg.id);
     } else if (msg.type !== 'viewed' && msg.type !== 'leaving') {
       return this.close(conn, { code: 1008, why: `the hub receives no ${msg.type}` });
     }
     this.queue.push([conn, msg, conn.offline]);
     if (this.auto && !this.timer) this.timer = setTimeout(() => { this.timer = null; this.flush(); }, 0);
+  }
+
+  // Wire rule 18: a job still open after `working_ms` says so, and again every `working_ms`, until
+  // its answer or the close ends the timer. A page sees no ping, so this is what tells it a slow
+  // request from a dead connection. The timer holds no process open.
+  #working(conn, id) {
+    const timer = setInterval(() => conn.deliver({ type: 'working', id }), this.working_ms);
+    timer.unref?.();
+    conn.working.set(id, timer);
+  }
+
+  #worked(conn, id) {
+    clearInterval(conn.working.get(id));
+    conn.working.delete(id);
   }
 
   /**
@@ -515,6 +535,7 @@ export class Hub {
     conn.closed = true;
     this.queue = this.queue.filter(([c]) => c !== conn);
     conn.abandoned = [...conn.jobs];
+    for (const id of conn.jobs) this.#worked(conn, id);
     conn.jobs.clear();
     for (const [id, n] of conn.viewing) {
       const [kind, key] = split(id);
@@ -543,6 +564,7 @@ export class Hub {
   #answer(conn, msg) {
     if (conn.closed) return;
     if (!conn.jobs.delete(msg.id)) throw new Error(`id ${msg.id} answered twice or never asked`);
+    this.#worked(conn, msg.id);
     conn.deliver(msg);
   }
 

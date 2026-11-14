@@ -150,6 +150,33 @@ class ReadyBesideALiveTx(unittest.TestCase):
         self.assertEqual(replay.compare(want, got), [])
 
 
+def working(conn, i):
+    return server(conn, {'type': 'working', 'id': i})
+
+
+class Working(unittest.TestCase):
+    """Wire rule 18: `working` is a sign of life for a request still open on its connection, a
+    method only after its ack. test/protocol.test.mjs holds the same conversations."""
+
+    def test_accepted_for_a_sub_an_acked_method_and_a_held_unsub_also_after_offline(self):
+        got = replay.replay({'steps': START + [
+            client(1, {'type': 'sub', 'id': 1, **B1}), client(1, {'type': 'unsub', 'id': 2, **B1}), client(1, method(3)),
+            server(1, {'type': 'ack', 'id': 3}), working(1, 1), working(1, 2), working(1, 3),
+            server(1, {'type': 'offline'}), working(1, 3), working(1, 1)]})
+        self.assertEqual(replay.compare({'open': [1, 2, 3], 'resync': [], 'docs': {}}, got), [])
+
+    def test_refused_for_an_id_that_was_never_sent(self):
+        got = replay.replay({'steps': START + [client(1, {'type': 'sub', 'id': 1, **B1}), working(1, 2)]})
+        self.assertEqual(replay.compare({'violation': {'code': 'working_not_open', 'step': 3}}, got), [])
+
+    def test_refused_on_another_connection_and_with_more_than_an_id(self):
+        open_ = START + [client(1, {'type': 'sub', 'id': 1, **B1}), {'event': 'connect'}, welcome(2)]
+        got = replay.replay({'steps': open_ + [working(2, 1)]})
+        self.assertEqual(replay.compare({'violation': {'code': 'wrong_connection', 'step': 5}}, got), [])
+        more = replay.replay({'steps': open_ + [server(1, {'type': 'working', 'id': 1, 'done': 0.5})]})
+        self.assertEqual(replay.compare({'violation': {'code': 'shape', 'step': 5}}, more), [])
+
+
 class MergePatch(unittest.TestCase):
     def test_rfc7396(self):
         keep = {'deep': [1]}
