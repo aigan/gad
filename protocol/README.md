@@ -14,6 +14,8 @@ can copy this directory without `gad/`.
   cannot produce (`wire.md`, *Fixtures*).
 - `replay.mjs` and `replay.py` are reference replayers. They agree on every fixture.
 - `source.py` is the source's end of `source.md` as a Python library (*A source in Python*, below).
+- `host.py` optionally hosts a `source.py` source over sockets on one event loop (*One event loop
+  instead of threads*, below).
 
 ## Copying it into a hub
 
@@ -202,10 +204,15 @@ What the library does for you:
 - **The clock.** `router.deadline()` is the next moment, on `time.monotonic()`, at which the
   library needs `router.tick()`: for `alive`, for a connection that went silent, for `working` on
   a request still open, for the end of the 60 s a doc stays wanted, and for a change a paced
-  commit holds. Read it again after each tick and at least every 20 s; nothing but a held
-  change comes due sooner than 20 s after it began. A held change can be due sooner, so read
-  the deadline again after each `commit` with `pace` and wake the thread that waits for it. The
-  library never opens a connection and never retries by a clock.
+  commit holds. Each is something the protocol owes at a moment known in advance, so a wait
+  armed at the deadline is not polling: nothing is looked at to see whether it changed, and an
+  idle source wakes once per 20 s per connection to say `alive`. Only a call into the library
+  moves the deadline. Read it again after `tick` and after any call you made since you armed the
+  wait. A loop that makes its calls on its own thread reads it once per turn. A call from another
+  thread that queues lines wakes that loop through `wake`. A call that queues nothing can still
+  bring the deadline forward: a `commit` with `pace` that held its change. After such a call, wake
+  the waiting thread yourself. The threaded example above leaves the clock to you: one thread
+  that waits until the deadline and is woken after such a call does it. The library never opens a connection and never retries by a clock.
 - **Handing over.** `router.stop()` says `offline` and returns. Each connection ends once all
   requests open on it are answered. These include subscriptions to docs you are still deriving,
   so continue committing their data.
@@ -221,6 +228,48 @@ thread and return from the hook. A hook that raises does not stop the library's 
 raised from the call into the library that was running, `conn.receive` when a received line
 triggered the hook, once that call has finished. An `on_method` that raises before it changed or answered
 anything refuses its action as `internal` instead.
+
+### One event loop instead of threads
+
+`host.py` is an optional helper that hosts every connection of one `Source` on one thread with
+`selectors`, which is epoll on Linux. Use it instead of the threaded example when you want one
+loop. It is not part of the library: `source.py` still creates no socket, thread or timer, and you
+still dial or accept, decide who may connect, and decide when to connect again.
+
+```python
+import selectors, socket, threading
+from protocol import host, source
+
+router = source.Source('router:r1', build='2026-11-14', on_wanted=derive, on_unwanted=drop, on_method=run)
+loop = host.Host(router, on_closed=lost)  # lost(conn) runs on the loop's thread after a socket closed
+
+def dial():
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.connect(HUB_SOCKET)
+    loop.add(sock)  # from any thread; the host owns and closes the socket from here on
+
+threading.Thread(target=loop.run).start()  # or call loop.run() on a thread you already have
+dial()
+
+def on_progress(job, data):  # on another thread
+    if router.commit([{'kind': 'job', 'key': job, 'data': data}], pace=2) is None:
+        loop.rearm()  # the change was held: the wait may now end sooner
+```
+
+Each turn of `loop.run()` waits until a socket is readable, a socket with output waiting is
+writable, another thread woke it, or `router.deadline()` came, whichever is first. It never wakes
+on a fixed period. Then it hands `receive` each whole line read and keeps a partial one, calls
+`tick` when the deadline came, and writes what the library queued without blocking, keeping
+what the socket did not take for when it is writable. It takes new lines only once the last ones
+are written, so lines a hub does not read stay in the library, which ends that connection after
+60 s. It closes a socket once `drained` says the library is done with it and everything taken is
+written, and calls `on_closed(conn)`. `loop.close()` ends every connection and returns from `run`.
+
+Call the library from any thread. A call that queues lines wakes the loop through the `wake`
+callback the host passes to `connect`. A `commit` with `pace` that held its change queues nothing,
+so call `loop.rearm()` after it, as above, unless you made it on the loop's thread, in a hook. A
+hook's exception is raised from `run` once that turn is done; to keep the loop going, call
+`loop.step()` yourself and handle it.
 
 ## Testing against a hub
 
