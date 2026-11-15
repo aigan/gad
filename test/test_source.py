@@ -1593,6 +1593,12 @@ class Reading(unittest.TestCase):
         hub.say(nexus(9, {'data': {'tries': 2}, 'pushed': True}))  # the request stands: the doc is pushed when it is made
         self.assertEqual((again.doc['data'], again.doc['error'], hub.conn.read_subs, hub.code()), ({'tries': 2}, None, {('job', 'j1')}, None))
 
+    def test_a_resume_answered_not_found_ends_the_subscription_it_resumed(self):
+        src, hub, read = reading()
+        hub.say(nexus(9, {'patch': {}, 'base': 8}))  # off its base: the doc is resumed, id 2, on the connection that subscribes it
+        hub.say({'type': 'nosub', 'id': 2, 'error': {'class': 'not_found', 'why': 'no job j1'}})
+        self.assertEqual((read.doc['version'], read.doc['error']['class'], hub.conn.read_subs, hub.code()), (None, 'not_found', set(), None))
+
     def test_an_action_a_hook_asks_for_while_a_connection_closes_goes_out_behind_the_actions_sent_again(self):
         src, _, _ = make()
         old = Hub(src)
@@ -2743,6 +2749,35 @@ class ReadingEdges(unittest.TestCase):
         self.assertTrue(read.doc['cached'])
         new.say({'type': 'ready', 'id': resume['id'], 'version': at(7)})
         self.assertEqual((read.doc['cached'], new.code()), (False, None))
+
+    def released_held_again_and_fed(self):
+        """A doc released and held again, sent whole before the unsub is answered: its new sub, id 3, is open."""
+        src, hub, read = reading()
+        read.release()
+        heard = []
+        again = src.read('job', 'j1', lambda read: heard.append(read.doc['cached']))
+        hub.say(nexus(8, {'data': {'tries': 1}}))
+        hub.say({'type': 'ready', 'id': 2})
+        self.assertEqual((again.doc['version'], hub.conn.read_subs, hub.code()), (at(8), set(), None),
+                         'the answered unsub ended the subscription, and the sub behind it is not answered yet')
+        return src, hub, again, heard
+
+    def test_a_doc_whose_new_sub_is_open_at_the_close_stays_confirmed_while_another_connection_takes_the_sub(self):
+        src, hub, again, heard = self.released_held_again_and_fed()
+        new = Hub(src)
+        self.assertEqual(new.take(), [], 'the sub is still open on the first connection')
+        hub.conn.end()
+        self.assertEqual(new.take(), [{'type': 'sub', 'id': 4, **J1, 'version': at(8)}])
+        self.assertEqual((again.doc['cached'], heard), (False, [False]), 'wire rule 14: the connection did not subscribe the doc')
+        new.say({'type': 'ready', 'id': 4, 'version': at(8), 'unchanged': True})
+        self.assertEqual((again.doc['cached'], new.conn.read_subs, new.code()), (False, {('job', 'j1')}, None))
+
+    def test_a_doc_whose_new_sub_is_open_at_the_close_is_unconfirmed_when_no_connection_takes_the_sub(self):
+        src, hub, again, heard = self.released_held_again_and_fed()
+        hub.conn.end()
+        self.assertEqual((again.doc['cached'], heard), (True, [False, True]))
+        new = Hub(src)
+        self.assertEqual(new.take(), [{'type': 'sub', 'id': 4, **J1, 'version': at(8)}])
 
     def test_a_cached_doc_pushed_whole_at_the_version_held_is_confirmed_and_its_holds_hear(self):
         src, _, _ = make()
