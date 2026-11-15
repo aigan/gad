@@ -807,7 +807,8 @@ export class Hub {
     return this.sources.find((s) => s.kinds.has(kind));
   }
 
-  // Source rule 22: a source reads only docs of other owners.
+  // Source rule 22 ("Each doc comes under its own owner's version"), its second sentence: a source
+  // reads only docs of other owners, so its `sub` or `method` of a doc it serves itself is `denied`.
   #own(conn, source) {
     return conn.reader && source === conn.reader ? { class: 'denied', why: 'a source reads only docs of other owners' } : null;
   }
