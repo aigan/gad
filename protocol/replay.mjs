@@ -119,7 +119,8 @@ export function check_message(from, msg, hop = 'page') {
     else fail('shape', `the client sends no ${t}`);
   } else if (from === 'server') {
     if (t === 'welcome') {
-      fields(msg, ['ver_base', 'build', 'actor', ...(source ? ['proto', 'owner'] : [])]);
+      fields(msg, ['ver_base', 'build', 'actor', ...(source ? ['proto', 'owner'] : [])], source ? [] : ['session', 'tab']);
+      if (('session' in msg) !== ('tab' in msg) || ('session' in msg && (!is_str(msg.session) || !is_str(msg.tab)))) fail('shape', 'welcome names a session and a tab together, as strings');
       if (!is_str(msg.ver_base) || !is_str(msg.build) || !is_str(msg.actor)) fail('shape', 'welcome fields are strings');
       if (source && (!is_int(msg.proto, 1) || !is_str(msg.owner))) fail('shape', 'a source welcome needs a proto of 1 or more and its owner');
     }

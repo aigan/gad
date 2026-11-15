@@ -111,7 +111,7 @@ connection's unanswered ids are its **jobs**; the tab and the hub count them the
 
 | Message | Means |
 |---|---|
-| `{type: "welcome", ver_base, build, actor}` | The first message on every connection. `ver_base` is the hub's own; the tab reloads if the received `build` differs from its own |
+| `{type: "welcome", ver_base, build, actor, session?, tab?}` | The first message on every connection. `ver_base` is the hub's own; the tab reloads if the received `build` differs from its own. A hub that keeps session docs names the connection's two, both or neither: `session` is the key of the `session` doc of the tab's device, and `tab` the key of the `tab` doc of this connection |
 | `{type: "tx", owner, ver_base, ver_g, changes}` | One owner's transaction. The tab applies all its changes at once, in one cascade `transaction` |
 | `{type: "ready", id, version?, unchanged?}` | Answers `sub` (with `version`, except after `gone`: rule 7) and `unsub` (without) |
 | `{type: "nosub", id, error}` | Answers a `sub` the hub cannot serve. After `not_found` the hub keeps the request (rule 8) |

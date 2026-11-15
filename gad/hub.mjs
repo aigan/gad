@@ -458,6 +458,9 @@ class Connection {
     this.reader = null; // the source whose own reads this connection carries (source.md, A source that reads), else null
     this.quiet = false; // a reader whose source said `offline`: its open ids are answered, and nothing else is sent
     this.told = new Set(); // the sources this connection was told the hub cannot reach (wire rule 21)
+    this.device = null; // what the consumer's hub tells devices apart by, when it does (gad/hub-session.mjs)
+    this.session = null; // the keys of this connection's session and tab docs, set by a source's `joined`
+    this.tab = null;
   }
 
   /** Receives one message from the tab. */
@@ -516,7 +519,8 @@ class Connection {
  * `serves(kind, key)` claims a doc it does not hold yet, `load` is given the
  * connection as `client`, `want(kind, key, client)` says a connection is owed a
  * doc another doc names, and `unwant(kind, key, client)` that it stopped
- * reading one. `release(client)` ends everything of a closed connection.
+ * reading one. `release(client)` ends everything of a closed connection, and
+ * the optional `joined(client)` is told of each new one before its `welcome`.
  */
 export class Hub {
   constructor({ ver_base, build = 'dev', sources = [], relations = {}, auto = false, working_ms = WORKING_MS,
@@ -586,12 +590,18 @@ export class Hub {
    * Once `quiet` it is sent its answers and nothing else (rule 26). `stop()`
    * neither tells it `offline` nor waits for it.
    */
-  connect({ actor, send, on_close, drained, reader = null } = {}) {
+  connect({ actor, device = null, send, on_close, drained, reader = null } = {}) {
     if (this.stopping && !reader) throw new Error('the hub is stopping');
     const conn = new Connection(this, actor, send, on_close, drained);
     conn.reader = reader;
+    conn.device = device;
     this.conns.add(conn);
-    if (!reader) conn.deliver({ type: 'welcome', ver_base: this.ver_base, build: this.build, actor });
+    // Before the welcome: the connection has no sub yet, so what a source commits here is not sent on it.
+    for (const s of this.sources) s.joined?.(conn);
+    if (!reader) {
+      conn.deliver({ type: 'welcome', ver_base: this.ver_base, build: this.build, actor,
+        ...(conn.session == null ? {} : { session: conn.session, tab: conn.tab }) });
+    }
     return conn;
   }
 
