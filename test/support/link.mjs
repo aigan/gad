@@ -18,17 +18,18 @@ export function scripted() {
 }
 
 /**
- * A transport to whichever hub `hub()` returns at connect time, as `actor`.
+ * A transport to whichever hub `hub()` returns at connect time, as `actor`, on `device` when given.
  * Messages cross as JSON in a microtask each way. `conns` are the hub's
  * connections, newest last.
  */
-export function in_memory(hub, { actor = 'user:ann' } = {}) {
+export function in_memory(hub, { actor = 'user:ann', device } = {}) {
   const conns = [];
   const transport = ({ on_message, on_close }) => {
     let closed = false;
     const close_once = (code) => queueMicrotask(() => { if (!closed) { closed = true; on_close({ code }); } });
     const conn = hub().connect({
       actor,
+      device,
       send: (msg) => queueMicrotask(() => { if (!closed) on_message(JSON.parse(JSON.stringify(msg))); }),
       on_close: (code) => close_once(code),
     });

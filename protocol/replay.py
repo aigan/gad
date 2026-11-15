@@ -190,7 +190,10 @@ def check_message(sender, msg, hop='page'):
             fail('shape', f'the client sends no {t}')
     elif sender == 'server':
         if t == 'welcome':
-            fields(msg, ('ver_base', 'build', 'actor', *(('proto', 'owner') if source else ())))
+            fields(msg, ('ver_base', 'build', 'actor', *(('proto', 'owner') if source else ())),
+                   () if source else ('session', 'tab'))
+            if ('session' in msg) != ('tab' in msg) or ('session' in msg and not (is_str(msg['session']) and is_str(msg['tab']))):
+                fail('shape', 'welcome names a session and a tab together, as strings')
             if not all(is_str(msg[f]) for f in ('ver_base', 'build', 'actor')):
                 fail('shape', 'welcome fields are strings')
             if source and (not is_int(msg['proto'], 1) or not is_str(msg['owner'])):

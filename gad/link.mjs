@@ -130,6 +130,8 @@ export class Link {
     this.resent = []; // ids a dead connection left open (rule 14): each sent again, but a sub nobody holds
     this.reload = false;
     this.actor = null;
+    this.session_key = null; // the keys of this connection's session and tab docs, when the hub has them (gad/session.mjs)
+    this.tab_key = null;
     this.skipped = 0; // changes of a kind the store does not know
     this.failures = 0;
     this.timer = null; // the reconnect that waits its time
@@ -389,6 +391,8 @@ export class Link {
     // A welcome ends a run of failures, except during a handover: a stopping hub welcomes too.
     if (!conn.handover) this.failures = 0;
     this.actor = msg.actor ?? null;
+    this.session_key = msg.session ?? null;
+    this.tab_key = msg.tab ?? null;
     if (this.store.agent === null && this.actor !== null) this.store.agent = this.actor;
     if (this.build !== null && msg.build !== this.build && !this.reload) {
       this.reload = true;

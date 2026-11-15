@@ -174,6 +174,13 @@ does not travel. Read it in a gux working tree.
   once "Custom formatters" is enabled in the DevTools settings. It registers nothing in Node.
 - `hub.mjs` is the hub, with an in-memory source for tests and demos. `ws.mjs` and `hub-ws.mjs`
   serve a hub over WebSocket in Node.
+- `hub-session.mjs` gives a hub session docs: add a `SessionSource` to the hub's sources and give
+  `attach` a `device_of(req)` that names each connection's device, as the value of a cookie you
+  set. The hub then publishes a `session` doc per device, whose members are a `tab` doc per
+  connection, and names a tab's two in `welcome`. A page registers `Session` and `Tab` of
+  `session.mjs`, reads `store.doc('session', link.session_key)`, and calls its `logout()`, which
+  every tab of the device sees as `logged_out`. The cookie, who the actor is, and what a logout
+  ends, in `on_logout({device, actor})`, are yours. A hub given no device has no session docs.
 - `hub-source.mjs` is the hub's end of the hop to a source in another process
   (`protocol/source.md`): add a `RemoteSource` to the hub for each owner, call its
   `connect({send, close})` for each connection to that owner, and hand it the lines you read.
