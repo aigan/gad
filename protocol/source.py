@@ -1161,8 +1161,9 @@ class Source:
                 c.read_released[i] = left
             else:
                 c.read_released.pop(i, None)
-            if i not in c.read_standing:  # a sub sent behind the unsub leaves the connection subscribed
-                c.read_subs.discard(i)
+            # The subscription ended here, as a tab's does. A sub sent behind the unsub subscribes the
+            # connection again at its own ready, and until then is a request open on it (wire rule 14).
+            c.read_subs.discard(i)
         elif current:
             d = self.read_docs.setdefault(i, _read_doc())
             if t == 'nosub':

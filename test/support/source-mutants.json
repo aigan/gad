@@ -1454,26 +1454,13 @@
   ]
  },
  {
-  "id": "reader-unsub_ready_always_unsubscribes",
-  "batch": "reader",
-  "what": "unsub ready always unsubscribes",
-  "edits": [
-   {
-    "old": "            if i not in c.read_standing:  # a sub sent behind the unsub leaves the connection subscribed\n                c.read_subs.discard(i)",
-    "new": "            if True:\n                c.read_subs.discard(i)"
-   }
-  ],
-  "class": "out-of-scope",
-  "why": "as r2-N29"
- },
- {
   "id": "reader-unsub_ready_never_unsubscribes",
   "batch": "reader",
   "what": "unsub ready never unsubscribes",
   "edits": [
    {
-    "old": "            if i not in c.read_standing:  # a sub sent behind the unsub leaves the connection subscribed\n                c.read_subs.discard(i)",
-    "new": "            if False:\n                c.read_subs.discard(i)"
+    "old": "            # connection again at its own ready, and until then is a request open on it (wire rule 14).\n            c.read_subs.discard(i)",
+    "new": "            # connection again at its own ready, and until then is a request open on it (wire rule 14).\n            if False:\n                c.read_subs.discard(i)"
    }
   ]
  },
@@ -5951,15 +5938,13 @@
  {
   "id": "r2-N29",
   "batch": "general-r2",
-  "what": "_answered: an unsub answered ends the subscription a later sub made",
+  "what": "_answered: an unsub answered leaves the connection subscribed while a sub stands behind it",
   "edits": [
    {
-    "old": "            if i not in c.read_standing:  # a sub sent behind",
-    "new": "            if True:  # a sub sent behind"
+    "old": "            # connection again at its own ready, and until then is a request open on it (wire rule 14).\n            c.read_subs.discard(i)",
+    "new": "            # connection again at its own ready, and until then is a request open on it (wire rule 14).\n            if i not in c.read_standing:\n                c.read_subs.discard(i)"
    }
-  ],
-  "class": "out-of-scope",
-  "why": "differs only in whether a doc fed by a released subscription and held again is marked cached when the connection closes with its new sub open; source-library states that case both ways (filed for triage)"
+  ]
  },
  {
   "id": "r2-N30",
@@ -9742,8 +9727,8 @@
   "what": "_answered: an unsub answered leaves the connection subscribed",
   "edits": [
    {
-    "old": "            if i not in c.read_standing:  # a sub sent behind the unsub leaves the connection subscribed\n                c.read_subs.discard(i)",
-    "new": "            pass"
+    "old": "            # connection again at its own ready, and until then is a request open on it (wire rule 14).\n            c.read_subs.discard(i)",
+    "new": "            # connection again at its own ready, and until then is a request open on it (wire rule 14).\n            pass"
    }
   ]
  },
