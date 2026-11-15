@@ -1102,6 +1102,37 @@ describe('links over WebSocket', () => {
       await new Promise((r) => server.close(r));
     }
   });
+
+  it('a page of build b1 served b2 on its upgrade is told to reload once and keeps working; a page of b2 is not', async () => {
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'], docs: [{ kind: 'board', key: 'b', data: { n: 0 } }], authorize: { board: open } });
+    const server = http.createServer((req, res) => res.end());
+    const hub = new Hub({ ver_base: 'H1', build: 'b0', sources: [source], auto: true });
+    // The serving build comes with the upgrade, as a proxy in front of the hub would name it.
+    attach(server, hub, { actor_of: () => 'user:ann', build_of: async (req) => new URL(req.url, 'http://x').searchParams.get('served') });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const page = (build) => {
+      const reloads = [];
+      const store = new Store().register(Board);
+      const link = new Link({ store, transport: websocket_transport(`ws://127.0.0.1:${server.address().port}/gad?served=b2`), retry_ms: 1, build, on_reload: (b) => reloads.push(b) });
+      links.push(link);
+      link.start();
+      const b = store.peek('board', 'b');
+      link.sub(b);
+      return { link, b, reloads };
+    };
+    try {
+      const old = page('b1');
+      const fresh = page('b2');
+      await until(() => live(old.b) && live(fresh.b), 'both subscribed', 5000);
+      await old.b.action('set', { n: 1 });
+      await until(n_is(fresh.b, 1), 'the old page\'s action in the fresh page', 5000);
+      assert.deepEqual([old.reloads, old.link.reload, fresh.reloads, fresh.link.reload, hub.build], [['b2'], true, [], false, 'b0']);
+    } finally {
+      for (const l of links.splice(0)) l.stop();
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    }
+  });
 });
 
 // A log on the link (wire rules 19 and 20): a doc with a stream, read while its source appends.

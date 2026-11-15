@@ -580,7 +580,8 @@ export class Hub {
   /**
    * Opens a connection for `actor`; its first message is `welcome`. `drained()`,
    * when given, resolves once the transport has room again: the hub waits for
-   * it between the parts of a stream.
+   * it between the parts of a stream. `build` names the build this connection
+   * is served, which its `welcome` carries; left out, that is the hub's own.
    *
    * With `reader`, a source, the connection carries that source's own reads
    * (source.md, A source that reads): it is answered as a tab is, under
@@ -590,7 +591,7 @@ export class Hub {
    * Once `quiet` it is sent its answers and nothing else (rule 26). `stop()`
    * neither tells it `offline` nor waits for it.
    */
-  connect({ actor, device = null, send, on_close, drained, reader = null } = {}) {
+  connect({ actor, device = null, build = null, send, on_close, drained, reader = null } = {}) {
     if (this.stopping && !reader) throw new Error('the hub is stopping');
     const conn = new Connection(this, actor, send, on_close, drained);
     conn.reader = reader;
@@ -599,7 +600,7 @@ export class Hub {
     // Before the welcome: the connection has no sub yet, so what a source commits here is not sent on it.
     for (const s of this.sources) s.joined?.(conn);
     if (!reader) {
-      conn.deliver({ type: 'welcome', ver_base: this.ver_base, build: this.build, actor,
+      conn.deliver({ type: 'welcome', ver_base: this.ver_base, build: build ?? this.build, actor,
         ...(conn.session == null ? {} : { session: conn.session, tab: conn.tab }) });
     }
     return conn;

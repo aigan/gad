@@ -173,7 +173,11 @@ does not travel. Read it in a gux working tree.
   formatter, so `console.log(doc)` shows `kind#key`, the doc's state and a table of what it holds
   once "Custom formatters" is enabled in the DevTools settings. It registers nothing in Node.
 - `hub.mjs` is the hub, with an in-memory source for tests and demos. `ws.mjs` and `hub-ws.mjs`
-  serve a hub over WebSocket in Node.
+  serve a hub over WebSocket in Node. A hub welcomes every connection with its one `build`. When
+  your server names the build per upgrade, give `attach` a `build_of(req)`, sync or async: its
+  value is that connection's `welcome.build`, and null gives the hub's own. Name the build your
+  server serves on that upgrade, never the one the page says it runs, so that a page of another
+  build still reloads.
 - `hub-session.mjs` gives a hub session docs: add a `SessionSource` to the hub's sources and give
   `attach` a `device_of(req)` that names each connection's device, as the value of a cookie you
   set. The hub then publishes a `session` doc per device, whose members are a `tab` doc per

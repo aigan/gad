@@ -9,10 +9,14 @@ import { upgrade } from './ws.mjs';
  * Serves `hub` on `server`'s upgrades to `path`. `actor_of(req)` names the
  * connection's actor, or null to refuse it (403). `device_of(req)` names the
  * device it comes from, as a cookie's value, for a hub with a `SessionSource`
- * (gad/hub-session.mjs); by default no connection has one. The other options are
- * `WsSocket`'s. Returns `{sockets, stop}`.
+ * (gad/hub-session.mjs); by default no connection has one. `build_of(req)` names
+ * the build this connection is served, which its `welcome` carries; null, or no
+ * `build_of`, gives the hub's own. Name what the server serves on this upgrade,
+ * never the build the page says it runs: a page of another build must reload.
+ * Each of the three may be async. The other options are `WsSocket`'s. Returns
+ * `{sockets, stop}`.
  */
-export function attach(server, hub, { path = '/gad', actor_of = () => 'anonymous', device_of = () => null, ...ws_opts } = {}) {
+export function attach(server, hub, { path = '/gad', actor_of = () => 'anonymous', device_of = () => null, build_of = () => null, ...ws_opts } = {}) {
   const sockets = new Set();
   let stopping = false;
   let empty = () => {};
@@ -30,6 +34,7 @@ export function attach(server, hub, { path = '/gad', actor_of = () => 'anonymous
     const actor = await actor_of(req);
     if (actor == null) return reject(socket, 403, 'Forbidden');
     const device = await device_of(req) ?? null;
+    const build = await build_of(req) ?? null;
     const ws = await upgrade(req, socket, head, ws_opts);
     if (!ws) return;
     if (stopping || hub.stopping) { ws.start().close(1001, 'stopping'); return; }
@@ -37,6 +42,7 @@ export function attach(server, hub, { path = '/gad', actor_of = () => 'anonymous
     const conn = hub.connect({
       actor,
       device,
+      build,
       send: (msg) => ws.send(JSON.stringify(msg)),
       on_close: (code, why) => ws.close(code, why),
       // The hub waits for this between the parts of a stream (wire rule 20), so a slow tab is not
