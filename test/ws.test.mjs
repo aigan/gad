@@ -135,6 +135,53 @@ describe('the bridge with a real client', () => {
     await s.end();
   });
 
+  it('welcome each connection with the build its own upgrade names, when a later upgrade connects first', async () => {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const asked = [];
+    // The first upgrade's build is still being looked up while the second is welcomed.
+    const build_of = async (req) => {
+      const build = new URL(req.url, 'http://x').searchParams.get('build');
+      asked.push(build);
+      if (build === 'b1') await gate;
+      return build;
+    };
+    const s = await serve_hub({ ws: { build_of }, hub: { build: 'b0' } });
+    const clients = [];
+    try {
+      const first = client(`${s.url}?build=b1`);
+      clients.push(first);
+      while (!asked.includes('b1')) await new Promise((r) => setTimeout(r, 1));
+      const second = client(`${s.url}?build=b2`);
+      clients.push(second);
+      await second.until((g) => g.length >= 1);
+      assert.deepEqual([second.got[0].build, first.got.length], ['b2', 0]);
+      release();
+      await first.until((g) => g.length >= 1);
+      assert.deepEqual([first.got[0].build, s.hub.build], ['b1', 'b0']);
+    } finally {
+      release();
+      await Promise.all(clients.map((c) => c.open.then(() => { c.ws.close(); return c.closed; })));
+      await s.end();
+    }
+  });
+
+  it('take a build_of that answers at once, and welcome with the hub\'s build when it names none or is left out', async () => {
+    const build_of = (req) => new URL(req.url, 'http://x').searchParams.get('build');
+    for (const [ws, query, build] of [[{ build_of }, '?build=b2', 'b2'], [{ build_of }, '', 'b0'], [{}, '?build=b2', 'b0']]) {
+      const s = await serve_hub({ ws, hub: { build: 'b0' } });
+      const c = client(s.url + query);
+      try {
+        await c.until((g) => g.length >= 1);
+        assert.deepEqual([c.got[0].type, c.got[0].build, s.hub.build], ['welcome', build, 'b0']);
+      } finally {
+        c.ws.close();
+        await c.closed;
+        await s.end();
+      }
+    }
+  });
+
   it('close 1002 on an unmasked frame and 1007 on a frame that is not a JSON message', async () => {
     const s = await serve_hub();
     for (const [frame, code] of [[client_frame(0x1, '{}', { mask: false }), 1002], [client_frame(0x1, '[1]'), 1007], [client_frame(0x1, 'nope'), 1007]]) {

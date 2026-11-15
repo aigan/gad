@@ -904,6 +904,12 @@ describe('request accounting, faults and the drain', () => {
     assert.equal(source.ver_g, 1);
   });
 
+  it('welcome a connection with the build it is given, and with the hub\'s own when given none', () => {
+    const hub = new Hub({ ver_base: 'H', build: 'b1', sources: [] });
+    const welcomed = (opts) => { const got = []; hub.connect({ actor: 'ann', send: (m) => got.push(m), ...opts }); return got[0].build; };
+    assert.deepEqual([welcomed({ build: 'b2' }), welcomed({}), welcomed({ build: null }), hub.build], ['b2', 'b1', 'b1', 'b1']);
+  });
+
   it('process what arrives on its own in auto mode', async () => {
     const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', {})] });
     const hub = new Hub({ ver_base: 'H', sources: [source], auto: true });
