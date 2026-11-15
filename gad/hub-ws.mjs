@@ -48,6 +48,9 @@ export function attach(server, hub, { path = '/gad', actor_of = () => 'anonymous
       // The hub waits for this between the parts of a stream (wire rule 20), so a slow tab is not
       // sent a body faster than it reads one.
       drained: () => ws.drained(),
+      // The hub closes a connection that holds more than its `max_buffered` unsent (1013), so a
+      // tab that reads slower than its docs change cannot grow this socket's buffer without end.
+      buffered: () => ws.buffered,
     });
     ws.on_message = (text) => {
       let msg;

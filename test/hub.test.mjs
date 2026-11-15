@@ -1436,3 +1436,81 @@ describe('a tentative doc is reserved for one connection', () => {
     assert.equal(t.replayed().violation, null);
   });
 });
+
+describe('a tab that reads slower than its docs change', () => {
+  const bytes = (msg) => Buffer.byteLength(JSON.stringify(msg));
+  const SUB = { type: 'sub', kind: 'board', key: 'b' };
+
+  it('close with 1013 the connection whose transport holds more than max_buffered unsent, and send every change to the others', async () => {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', { n: 0 })], authorize: { board: open },
+      actions: { board: { async held(_, tx) { await gate; tx.set(this, { held: true }); } } } });
+    const hub = new Hub({ ver_base: 'H', sources: [source], max_buffered: 1000 });
+    // A transport that hands nothing on: every message it is given stays in its buffer.
+    const slow = { got: [], unsent: 0, before: [], closed: null };
+    const slow_conn = hub.connect({ actor: 'ann', buffered: () => slow.unsent, on_close: (code, why) => { slow.closed = { code, why }; },
+      send: (m) => { slow.before.push(slow.unsent); slow.unsent += bytes(m); slow.got.push(m); } });
+    const fast = [];
+    const fast_conn = hub.connect({ actor: 'bo', buffered: () => 0, send: (m) => fast.push(m) });
+    slow_conn.receive({ id: 1, ...SUB });
+    fast_conn.receive({ id: 1, ...SUB });
+    slow_conn.receive({ type: 'method', id: 2, req: 'r.held', name: 'held', kind: 'board', key: 'b', params: {}, version: null });
+    hub.flush();
+    await tick();
+    assert.deepEqual([slow.closed, [...slow_conn.jobs]], [null, [2]], 'open below the bound, with an action still running');
+
+    const pad = 'x'.repeat(300);
+    let n = 0;
+    while (!slow.closed && n < 20) source.commit([{ kind: 'board', key: 'b', patch: { n: ++n, pad } }]);
+    assert.deepEqual(slow.closed, { code: 1013, why: 'slow reader' });
+    assert.ok(slow.before.at(-1) <= 1000 && slow.unsent > 1000, `closed by the message that passed the bound: ${slow.before.at(-1)} then ${slow.unsent} bytes`);
+    assert.ok(slow.before.every((b) => b <= 1000), 'and by no message before it');
+    assert.deepEqual([hub.conns.has(slow_conn), slow_conn.abandoned], [false, [2]], 'its open id is abandoned, for the tab to send again');
+
+    const sent = slow.got.length;
+    source.commit([{ kind: 'board', key: 'b', patch: { n: ++n } }]);
+    assert.equal(slow.got.length, sent, 'nothing more is sent on it');
+    const seen = fast.filter((m) => m.type === 'tx').flatMap((m) => m.changes).map((c) => c.patch?.n).filter((v) => v !== undefined);
+    assert.deepEqual(seen, Array.from({ length: n }, (_, i) => i + 1), 'the other connection was sent every change, in order');
+    release();
+    await hub.flush();
+  });
+
+  it('answer the resume of a tab closed as a slow reader with the current doc, on no patch base', async () => {
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', { n: 0 })] });
+    const hub = new Hub({ ver_base: 'H', sources: [source], max_buffered: 100 });
+    let unsent = 0;
+    const slow = hub.connect({ actor: 'ann', buffered: () => unsent, send: (m) => { if (m.type === 'tx') unsent += bytes(m); } });
+    slow.receive({ id: 1, ...SUB });
+    await hub.flush();
+    // The tab read the sub's answer and nothing since: it holds the doc at A/1.
+    unsent = 0;
+    for (let n = 1; n <= 5; n++) source.commit([{ kind: 'board', key: 'b', patch: { n, pad: 'x'.repeat(60) } }]);
+    assert.equal(slow.closed, true);
+
+    const v = { ver_base: 'A', ver_g: 1 };
+    const next = hub.connect({ actor: 'ann' });
+    const steps = [{ event: 'connect' }, ...next.take().map((msg) => ({ from: 'server', msg }))];
+    const sub = { id: 1, ...SUB, version: v };
+    steps.push({ from: 'client', msg: sub });
+    next.receive(sub);
+    await hub.flush();
+    const answer = next.take();
+    assert.deepEqual(answer, [
+      { type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 6, changes: [whole({ kind: 'board', key: 'b', data: { n: 5, pad: 'x'.repeat(60) } })] },
+      { type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 6 } },
+    ]);
+    const seen = replay({ start: { cache: [{ kind: 'board', key: 'b', owner: 'r1', version: v, data: { n: 0 } }] }, steps: [...steps, ...answer.map((msg) => ({ from: 'server', msg }))] });
+    assert.deepEqual([seen.violation, seen.docs['board/b'].data.n, seen.docs['board/b'].cached, seen.open], [null, 5, false, []]);
+  });
+
+  it('never close a connection whose transport reports no buffer, nor one at exactly the bound', () => {
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', { n: 0 })] });
+    const hub = new Hub({ ver_base: 'H', sources: [source], max_buffered: 10 });
+    const plain = hub.connect({ actor: 'ann', send() {} });
+    const at = hub.connect({ actor: 'bo', send() {}, buffered: () => 10 });
+    const over = hub.connect({ actor: 'cy', send() {}, buffered: () => 11 });
+    assert.deepEqual([plain.closed, at.closed, over.closed], [false, false, true]);
+  });
+});

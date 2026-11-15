@@ -304,3 +304,42 @@ describe('backpressure', () => {
     sock.emit('close');
   });
 });
+
+describe('a slow reader on a real socket', () => {
+  it('is closed once its socket holds more than max_buffered unsent, while another client is sent the latest change', async () => {
+    const MAX = 64 * 1024;
+    const s = await serve_hub({ hub: { max_buffered: MAX }, ws: { close_ms: 50 } });
+    const SUB = { type: 'sub', id: 1, kind: 'board', key: 'b' };
+    const slow = await raw(s.port);
+    slow.sock.write(client_frame(0x1, JSON.stringify(SUB)));
+    const wait = async (pred, what) => { for (let i = 0; !pred(); i++) { assert.ok(i < 2000, what); await new Promise((r) => setTimeout(r, 1)); } };
+    await wait(() => [...s.hub.conns][0]?.subs.has('board/b'), 'the slow client subscribed');
+    const conn = [...s.hub.conns][0];
+    const ws = [...s.link.sockets][0];
+    slow.sock.pause(); // it reads nothing from here on
+    const c = client(s.url);
+    await c.open;
+    c.send(SUB);
+    await c.until((g) => g.some((m) => m.type === 'ready'));
+
+    const pad = 'x'.repeat(256 * 1024);
+    let n = 0;
+    let most = 0;
+    while (!conn.closed && n < 400) {
+      s.source.commit([{ kind: 'board', key: 'b', patch: { n: ++n, pad } }]);
+      most = Math.max(most, ws.buffered);
+      await new Promise((r) => setImmediate(r));
+    }
+    assert.ok(conn.closed, `still open after ${n} changes of 256 KiB`);
+    assert.equal(s.hub.conns.has(conn), false);
+    assert.ok(most > MAX && most <= MAX + 2 * pad.length, `at most the bound and the message that passed it were unsent: ${most} bytes`);
+    await c.until((g) => g.some((m) => m.type === 'tx' && m.changes[0].patch?.n === n));
+    assert.equal(s.hub.conns.size, 1, 'the client that reads stays connected');
+    slow.sock.resume();
+    await new Promise((r) => { slow.sock.once('close', r); });
+    await wait(() => s.link.sockets.size === 1, 'the slow socket is ended');
+    c.ws.close();
+    await c.closed;
+    await s.end();
+  });
+});
