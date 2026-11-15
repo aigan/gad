@@ -78,6 +78,15 @@ describe('checkExport', () => {
     git('reset', '-q', '--hard', whole);
   });
 
+  it('names a test hub that a Python test cannot start from the export', () => {
+    fs.rmSync(path.join(repo, 'gad/test-hub.mjs'));
+    const r = checkExport(repo, commit('no test hub'));
+    assert.equal(r.problems.length, 2, r.problems.join('\n'));
+    assert.equal(r.problems[0], 'gad/test-hub.mjs: missing');
+    assert.match(r.problems[1], /^protocol\/testhub\.py: test\/test_testhub\.py failed against the export: FAILED/);
+    git('reset', '-q', '--hard', whole);
+  });
+
   it('names a file a protocol document points to outside the export, and one that left it', () => {
     fs.appendFileSync(path.join(repo, 'protocol/wire.md'), '\nMore conversations are in `test/support/more-cases.json`, and `kind/key` names a doc.\n');
     fs.rmSync(path.join(repo, 'protocol/cases/stream-cases.json'));

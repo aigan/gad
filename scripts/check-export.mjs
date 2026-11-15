@@ -14,6 +14,10 @@
 //    path a consumer imports it by, and a connection it opens has `welcome` to send.
 // 5. Every file or directory a protocol document names is in the export: under
 //    protocol/, or under gad/ when the document says so.
+// 6. test/test_testhub.py passes against the export: a Python test starts the
+//    exported gad/test-hub.mjs through the exported protocol/testhub.py, and a
+//    reader and a source linked at two protos run through it. Needs Node 22.3
+//    and Python 3.11.
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,7 +27,7 @@ import { ROOT, git, sha256, unrewrite } from './vendor-cascade.mjs';
 
 const PATHS = ['gad', 'protocol'];
 const TRAVELS = ['gad/README.md', 'protocol/README.md', 'protocol/wire.md', 'protocol/source.md', 'protocol/replay.py', 'protocol/source.py',
-  'gad/cascade/LICENSE', 'gad/cascade/provenance.json'];
+  'protocol/testhub.py', 'gad/test-hub.mjs', 'gad/cascade/LICENSE', 'gad/cascade/provenance.json'];
 
 function listFiles(dir, rel = '') {
   return fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap((e) =>
@@ -73,6 +77,17 @@ print(json.dumps([json.loads(line) for line in conn.take()]))
   const sent = JSON.parse(res.stdout);
   const welcome = sent.length === 1 && sent[0].type === 'welcome' && sent[0].owner === 'router:check' && sent[0].ver_base === 'check-a';
   return welcome ? [] : [`protocol/source.py: a new connection has ${res.stdout.trim()} to send, not one welcome`];
+}
+
+/** Problems running test/test_testhub.py against the export: the test hub as a Python test uses it. */
+function checkTestHub(dir) {
+  const res = spawnSync('python3', ['-I', '-B', '-m', 'unittest', 'discover', '-s', path.join(ROOT, 'test'), '-p', 'test_testhub.py'],
+    { encoding: 'utf8', timeout: 120_000, cwd: dir, env: { ...process.env, GUX_EXPORT: dir } });
+  if (res.error) return [`protocol/testhub.py: python3 did not run: ${res.error.message}`];
+  const last = res.stderr.trim().split('\n').at(-1);
+  if (res.status !== 0) return [`protocol/testhub.py: test/test_testhub.py failed against the export: ${last}`];
+  if (/skipped/.test(last)) return [`protocol/testhub.py: test/test_testhub.py skipped against the export: ${last}`];
+  return [];
 }
 
 /**
@@ -136,7 +151,9 @@ export function checkExport(repo, commit = 'HEAD') {
     const missing = TRAVELS.filter((rel) => !fs.existsSync(path.join(dir, rel)));
     const problems = missing.map((rel) => `${rel}: missing`);
     const { problems: vendored, provenance } = checkProvenance(dir);
-    problems.push(...vendored, ...checkImports(dir), ...checkPython(dir), ...checkPointers(dir, missing));
+    // A library that does not load fails the test hub's test too: one cause, one report.
+    const python = checkPython(dir);
+    problems.push(...vendored, ...checkImports(dir), ...python, ...(python.length ? [] : checkTestHub(dir)), ...checkPointers(dir, missing));
     return { commit: full, provenance, problems };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

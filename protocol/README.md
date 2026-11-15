@@ -134,6 +134,45 @@ What the library does for you:
   hub's `sub` stays open until you `commit` its `data` or call `router.absent(kind, key)`. The
   library answers from its copy for as long as it holds one: when you stop keeping a doc current
   at `on_unwanted`, call `router.forget(kind, key)`, and derive it again when it is next wanted.
+- **How often a doc is sent.** You choose a rate for each doc; the hub and the page choose none.
+  A doc is sent in one of three ways:
+  - *At once.* `router.commit([…])` sends the change now. Use it for what a person did.
+    `action.commit([…])` always goes at once.
+  - *Paced.* `router.commit([…], pace=5)` changes a doc at most once in 5 s. A doc committed
+    less than 5 s ago keeps its data for now and the library holds the change. A later paced
+    change of the same doc takes the held one's place, so the newest value is the one sent.
+    `router.tick()` commits it when the 5 s have passed, and `router.deadline()` names that
+    moment. `commit` returns `None` when it held every change. A doc that no commit changed
+    within the pace goes at once, and so does the first data of a doc a hub waits for. A paced
+    change carries the doc whole, `data` or `gone`; a `patch` with `pace` causes `ValueError`.
+  - *On demand.* Derive a doc from `on_wanted` and stop at `on_unwanted` (*Wanted docs*, above).
+
+  A commit without `pace` drops the change the library holds for its docs, and so do
+  `router.absent` and `router.forget`. A held change is older than the change that dropped it,
+  so what a person did is never followed by data from before it. Derive the doc again after the
+  action when you need the two combined.
+
+  ```python
+  def on_method(action):                  # a person moved a card: every tab sees it now
+      action.commit([{'kind': 'board', 'key': action.key, 'patch': action.params}])
+      action.done()
+
+  def on_progress(job, data):             # a running job reports many times a second
+      router.commit([{'kind': 'job', 'key': job, 'data': data}], pace=2)
+      rearm()                             # the wait for router.deadline() may now end sooner
+
+  def on_wanted(kind, key):               # derived only while a hub asks for it
+      if kind == 'log':
+          start_deriving(key)
+
+  def on_unwanted(kind, key):
+      if kind == 'log':
+          stop_deriving(key)
+          router.forget(kind, key)
+  ```
+
+  This paces what the source sends. `track`'s `pace` in `gad/` paces how often a page draws
+  data it already received, and saves nothing on the connection.
 - **Actions.** `on_method(action)` gets each action a hub hands over, with `actor`, `name`, `kind`,
   `key`, `params`, `version`, `req` and `dry_run`. Change your docs with `action.commit([…])` and
   answer once with `action.done(result)` or `action.refuse('denied', why)`, then or later; raising
@@ -162,9 +201,11 @@ What the library does for you:
   none of this.
 - **The clock.** `router.deadline()` is the next moment, on `time.monotonic()`, at which the
   library needs `router.tick()`: for `alive`, for a connection that went silent, for `working` on
-  a request still open, and for the end of the 60 s a doc stays wanted. Read it again after each
-  tick and at least every 20 s; nothing comes due sooner than 20 s after it began. The library
-  never opens a connection and never retries by a clock.
+  a request still open, for the end of the 60 s a doc stays wanted, and for a change a paced
+  commit holds. Read it again after each tick and at least every 20 s; nothing but a held
+  change comes due sooner than 20 s after it began. A held change can be due sooner, so read
+  the deadline again after each `commit` with `pace` and wake the thread that waits for it. The
+  library never opens a connection and never retries by a clock.
 - **Handing over.** `router.stop()` says `offline` and returns. Each connection ends once all
   requests open on it are answered. These include subscriptions to docs you are still deriving,
   so continue committing their data.
@@ -180,6 +221,64 @@ thread and return from the hook. A hook that raises does not stop the library's 
 raised from the call into the library that was running, `conn.receive` when a received line
 triggered the hook, once that call has finished. An `on_method` that raises before it changed or answered
 anything refuses its action as `internal` instead.
+
+## Testing against a hub
+
+`testhub.py` starts Gad's own hub, `gad/test-hub.mjs`, in a Node process for a Python test, and
+connects a `Source` to it over a Unix socket. It needs `gad/` from the same gux commit beside this
+directory, Node 22.3 or later on the path and Python 3.11 or later, and nothing outside the standard
+library. The hub holds in-memory docs, and every actor may run the built-in `set` on them.
+
+A tool or a test that reads Gad state needs no tab client: a reader is a `Source` that owns no docs.
+Its connection is a source connection, the hub's `RemoteSource`, so the hub admits it at `proto` 2
+only when the hub names the actor it serves that source as. The hub runs the reader's `sub` and
+`method` as that actor (`source.md`, *A source that reads*). A hub that names no actor speaks
+`proto` 1, and a reader reads nothing there.
+
+```python
+import queue
+from protocol import source, testhub
+
+def test_a_tool_reads_the_board():
+    docs = [{'kind': 'board', 'key': 'b1', 'data': {'title': 'one'}}]
+    with testhub.Hub(docs=docs, sources=[{'name': 'reader', 'actor': 'tool:reader'}]) as hub:
+        reader = source.Source('tool:reader', build='test')  # owns no docs
+        link = testhub.connect(reader, hub.socket('reader'))
+        try:
+            seen = queue.Queue()
+            read = reader.read('board', 'b1', lambda r: seen.put(r.doc))
+
+            def until(data):  # on_change runs on the link's reader thread
+                while (seen.get(timeout=10) or {}).get('data') != data:
+                    pass
+
+            until({'title': 'one'})
+            hub.commit([{'kind': 'board', 'key': 'b1', 'patch': {'title': 'two'}}])
+            until({'title': 'two'})
+            read.release()
+        finally:
+            link.close()
+```
+
+- **`Hub(docs, sources)`** starts the process in a new temporary directory and returns once every
+  socket listens; the process says so, so nothing sleeps. Each of `sources`, `{name, actor, kinds}`,
+  is one socket, `hub.socket(name)`: `actor` is the reader's actor, or `None` for a hub that speaks
+  `proto` 1, and `kinds` are the kinds a source on it owns. Leaving the `with`, also by an
+  exception, ends the process, killing it after `timeout`, and removes the directory and its sockets.
+- **Driving it.** `hub.commit(changes)` changes the in-memory docs. `hub.tab(name, msg)` sends a
+  message as a tab, so a test reads a source's own docs as a page would. `hub.drop(name)` ends that
+  socket's connections, for a test of reconnection: connect again with a new `testhub.connect`.
+- **What it saw.** `hub.events` lists what the hub reported, in order: `{source, got}` for each line
+  a source sent, `{source, sent}` for each line the hub sent it, `{source, state}` for `up` and
+  `down` and `offline`, and `{tab, got}` for each message a tab got. `hub.wait(test)` returns the first event
+  `test` accepts and raises `TimeoutError` after `timeout`. `hub.got(source=name)` lists the
+  messages a source sent.
+- **`testhub.connect(source, path)`** hosts one connection as *A source in Python* does, with a
+  thread that ticks the source's clock, and returns a `Link`. `link.close()` ends it.
+
+A source linked to several hubs sends its own reads and actions only on a connection that speaks
+`proto` 2, the newest one, also when a `proto` 1 connection is newer; while none is up an action
+waits, and a reconnect resumes the reads. Both hubs still read the docs the source owns.
 
 `wire.md`, `source.md` and this file are the documentation that travels. gux's knowledge base
 is not in any commit you copy, so no file here points into it.
