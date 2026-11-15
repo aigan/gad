@@ -27,7 +27,7 @@ import { ROOT, git, sha256, unrewrite } from './vendor-cascade.mjs';
 
 const PATHS = ['gad', 'protocol'];
 const TRAVELS = ['gad/README.md', 'protocol/README.md', 'protocol/wire.md', 'protocol/source.md', 'protocol/replay.py', 'protocol/source.py',
-  'protocol/testhub.py', 'gad/test-hub.mjs', 'gad/cascade/LICENSE', 'gad/cascade/provenance.json'];
+  'protocol/testhub.py', 'protocol/host.py', 'gad/test-hub.mjs', 'gad/cascade/LICENSE', 'gad/cascade/provenance.json'];
 
 function listFiles(dir, rel = '') {
   return fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap((e) =>
