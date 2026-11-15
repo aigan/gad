@@ -20,6 +20,9 @@ library, and a consumer uses it by copying it. It comes from the gux repository,
 4. To update, replace both directories whole from a newer gux commit, so a removed file does not
    stay behind, and record the new commit.
 
+For a complete first app, follow [the copied app guide](app-guide.md): a Node hub, a Python
+source in another process, and a tracked page with an action round trip.
+
 ## When the link tries again
 
 `Link` schedules two attempts: a reconnect when no connection is left, and a request the hub
@@ -189,6 +192,7 @@ Never edit the copy; the next replacement loses the change.
 ## What travels with the copy
 
 - This file.
+- [app-guide.md](app-guide.md), the complete first app using only the copy.
 - `cascade/LICENSE`. The engine's ISC licence requires its notice in every copy, so keep it.
 - `cascade/provenance.json`, the engine's version, source commit and file hashes.
 - `protocol/README.md` and `protocol/wire.md`, the messages and rules of the wire protocol.
