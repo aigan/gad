@@ -60,8 +60,8 @@
   "what": "commit returns later version",
   "edits": [
    {
-    "old": "            self._publish([self._apply(c, i, data, size, by) for c, i, data, size in plans])\n            return version",
-    "new": "            self._publish([self._apply(c, i, data, size, by) for c, i, data, size in plans])\n            return {'owner': self.owner, 'ver_base': self.ver_base, 'ver_g': self.ver_g}"
+    "old": "        self._publish([self._apply(c, i, data, size, by) for c, i, data, size in plans])\n        return version",
+    "new": "        self._publish([self._apply(c, i, data, size, by) for c, i, data, size in plans])\n        return {'owner': self.owner, 'ver_base': self.ver_base, 'ver_g': self.ver_g}"
    }
   ]
  },
@@ -531,8 +531,8 @@
   "what": "doc limit off by one",
   "edits": [
    {
-    "old": "                    if size > DOC_LIMIT:\n",
-    "new": "                    if size > DOC_LIMIT + 1:\n"
+    "old": "            if size > DOC_LIMIT:\n",
+    "new": "            if size > DOC_LIMIT + 1:\n"
    }
   ]
  },
@@ -2368,8 +2368,8 @@
   "what": "commit lets the library-owned fields through",
   "edits": [
    {
-    "old": "                    if f in c:\n                        raise ValueError(f'{f} on a change is the library\\'s to write')",
-    "new": "                    pass"
+    "old": "            if f in c:\n                raise ValueError(f'{f} on a change is the library\\'s to write')",
+    "new": "            pass"
    }
   ]
  },
@@ -2414,8 +2414,8 @@
   "what": "commit returns the ver_g after publishing",
   "edits": [
    {
-    "old": "            return version  # publishing",
-    "new": "            return {'owner': self.owner, 'ver_base': self.ver_base, 'ver_g': self.ver_g}  # publishing"
+    "old": "        return version  # publishing",
+    "new": "        return {'owner': self.owner, 'ver_base': self.ver_base, 'ver_g': self.ver_g}  # publishing"
    }
   ]
  },
@@ -2462,7 +2462,7 @@
   "what": "commit: a non-object change not refused cleanly",
   "edits": [
    {
-    "old": "                if not replay.is_obj(c):\n                    raise ValueError('a change is an object')\n",
+    "old": "        if not replay.is_obj(c):\n            raise ValueError('a change is an object')\n",
     "new": ""
    }
   ]
@@ -7727,8 +7727,8 @@
   "what": "commit: a patch nested too deep raises RecursionError",
   "edits": [
    {
-    "old": "                    except RecursionError:\n                        raise ValueError(f\"{c['kind']} {c['key']}: a patch nested deeper than this source reads\") from None",
-    "new": "                    except ZeroDivisionError:\n                        raise"
+    "old": "            except RecursionError:\n                raise ValueError(f\"{c['kind']} {c['key']}: a patch nested deeper than this source reads\") from None",
+    "new": "            except ZeroDivisionError:\n                raise"
    }
   ]
  },
@@ -7751,8 +7751,8 @@
   "what": "commit: a doc measured over the limit is let through",
   "edits": [
    {
-    "old": "                    if size > DOC_LIMIT:\n                        raise ValueError",
-    "new": "                    if False:\n                        raise ValueError"
+    "old": "            if size > DOC_LIMIT:\n                raise ValueError",
+    "new": "            if False:\n                raise ValueError"
    }
   ]
  },
@@ -7801,8 +7801,8 @@
   "what": "commit: a change of fields only wipes the data (_KEEP)",
   "edits": [
    {
-    "old": "                data = _KEEP\n",
-    "new": "                data = None\n"
+    "old": "        data = _KEEP\n",
+    "new": "        data = None\n"
    }
   ]
  },
@@ -7882,8 +7882,8 @@
   "what": "commit: data and patch together: the patch wins silently",
   "edits": [
    {
-    "old": "                elif 'data' in c:\n                    data = c['data']",
-    "new": "                if 'data' in c:\n                    data = c['data']"
+    "old": "        elif 'data' in c:\n            data = c['data']",
+    "new": "        if 'data' in c:\n            data = c['data']"
    }
   ],
   "class": "equivalent",
@@ -10248,8 +10248,8 @@
   "what": "commit: only the first change of a transaction is applied",
   "edits": [
    {
-    "old": "            self._publish([self._apply(c, i, data, size, by) for c, i, data, size in plans])",
-    "new": "            self._publish([self._apply(c, i, data, size, by) for c, i, data, size in plans[:1]])"
+    "old": "        self._publish([self._apply(c, i, data, size, by) for c, i, data, size in plans])",
+    "new": "        self._publish([self._apply(c, i, data, size, by) for c, i, data, size in plans[:1]])"
    }
   ]
  },
@@ -10373,8 +10373,8 @@
   "what": "commit takes two versions",
   "edits": [
    {
-    "old": "            self.ver_g += 1\n            version = {'owner'",
-    "new": "            self.ver_g += 2\n            version = {'owner'"
+    "old": "        self.ver_g += 1\n        version = {'owner'",
+    "new": "        self.ver_g += 2\n        version = {'owner'"
    }
   ],
   "control": true
@@ -10739,5 +10739,181 @@
   ],
   "class": "equivalent",
   "why": "actions wait unsorted only after `stop`, when nothing sends them and `unanswered` sorts them itself"
+ },
+ {
+  "id": "paced-1",
+  "batch": "paced",
+  "what": "held at the boundary",
+  "edits": [
+   {
+    "old": "if d is not None and now < d['at'] + pace:",
+    "new": "if d is not None and now <= d['at'] + pace:"
+   }
+  ]
+ },
+ {
+  "id": "paced-2",
+  "batch": "paced",
+  "what": "every paced change of a held doc waits",
+  "edits": [
+   {
+    "old": "if d is not None and now < d['at'] + pace:",
+    "new": "if d is not None:"
+   }
+  ]
+ },
+ {
+  "id": "paced-3",
+  "batch": "paced",
+  "what": "a held change is due an interval after it was handed over",
+  "edits": [
+   {
+    "old": "'due': d['at'] + pace}",
+    "new": "'due': now + pace}"
+   }
+  ]
+ },
+ {
+  "id": "paced-4",
+  "batch": "paced",
+  "what": "nothing is held",
+  "edits": [
+   {
+    "old": "            self.paced.update(held)\n",
+    "new": "            pass\n"
+   }
+  ]
+ },
+ {
+  "id": "paced-5",
+  "batch": "paced",
+  "what": "a commit keeps what is held for its docs",
+  "edits": [
+   {
+    "old": "        for _, i, _, _ in plans:\n            self.paced.pop(i, None)\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "paced-6",
+  "batch": "paced",
+  "what": "forget keeps what is held",
+  "edits": [
+   {
+    "old": "            self.paced.pop(i, None)\n            d = self.docs.pop(i, None)",
+    "new": "            d = self.docs.pop(i, None)"
+   }
+  ]
+ },
+ {
+  "id": "paced-7",
+  "batch": "paced",
+  "what": "deadline leaves out held changes",
+  "edits": [
+   {
+    "old": "            times += [h['due'] for h in self.paced.values()]\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "paced-8",
+  "batch": "paced",
+  "what": "tick commits a held change only after its moment",
+  "edits": [
+   {
+    "old": "                if now < h['due']:\n                    break",
+    "new": "                if now <= h['due']:\n                    break"
+   }
+  ]
+ },
+ {
+  "id": "paced-9",
+  "batch": "paced",
+  "what": "tick takes held changes in the order held",
+  "edits": [
+   {
+    "old": "for i, h in sorted(self.paced.items(), key=lambda item: item[1]['due']):",
+    "new": "for i, h in list(self.paced.items()):"
+   }
+  ]
+ },
+ {
+  "id": "paced-10",
+  "batch": "paced",
+  "what": "tick puts all that is due in one line",
+  "edits": [
+   {
+    "old": "                if total + h['length'] > DOC_LIMIT:",
+    "new": "                if False:"
+   }
+  ]
+ },
+ {
+  "id": "paced-11",
+  "batch": "paced",
+  "what": "tick does not count what a transaction holds",
+  "edits": [
+   {
+    "old": "                plans.append(h['plan'])\n                total += h['length']",
+    "new": "                plans.append(h['plan'])"
+   }
+  ]
+ },
+ {
+  "id": "paced-12",
+  "batch": "paced",
+  "what": "a patch may be paced",
+  "edits": [
+   {
+    "old": "                    if 'patch' in c:\n                        raise ValueError(f\"{c['kind']} {c['key']}: a paced change carries the doc whole, data or gone\")\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "paced-13",
+  "batch": "paced",
+  "what": "a negative pace is taken",
+  "edits": [
+   {
+    "old": " or not pace >= 0):",
+    "new": "):"
+   }
+  ]
+ },
+ {
+  "id": "paced-14",
+  "batch": "paced",
+  "what": "a bool is a pace",
+  "edits": [
+   {
+    "old": "(isinstance(pace, bool) or not isinstance(pace, (int, float))",
+    "new": "(not isinstance(pace, (int, float))"
+   }
+  ]
+ },
+ {
+  "id": "paced-15",
+  "batch": "paced",
+  "what": "a commit does not note when",
+  "edits": [
+   {
+    "old": "        d['at'] = self.clock()\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "paced-16",
+  "batch": "paced",
+  "what": "a doc held from the start was committed at 0",
+  "edits": [
+   {
+    "old": "                                                      'at': NEVER, **doc}",
+    "new": "                                                      'at': 0, **doc}"
+   }
+  ]
  }
 ]

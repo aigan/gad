@@ -1016,6 +1016,146 @@ class Commit(unittest.TestCase):
             source.DOC_LIMIT = limit
 
 
+class Paced(unittest.TestCase):
+    """`commit(..., pace=)`: a doc changes at most once per interval, with the newest value, and a
+    change committed without a pace is never followed by an older one."""
+
+    def paced(self, **options):
+        src, clock, seen = make(**options)
+        hub = Hub(src)
+        hub.say(sub(1))
+        hub.take()
+        self.assertEqual(src.commit([{**B1, 'data': {'cols': 4}}], pace=5), {'owner': 'router:r1', **r1(5)},
+                         'a doc no commit changed yet goes at once')
+        hub.take()
+        return src, clock, hub
+
+    def data(self, hub):
+        return [(m['ver_g'], [c.get('data', c.get('gone')) for c in m['changes']]) for m in hub.take()]
+
+    def test_a_burst_is_published_once_per_interval_with_the_newest_value(self):
+        src, clock, hub = self.paced()
+        for now, cols in ((1, 5), (2, 6), (4.5, 7)):
+            clock.now = now
+            self.assertIsNone(src.commit([{**B1, 'data': {'cols': cols}}], pace=5), 'held: nothing was committed now')
+        self.assertEqual((hub.take(), src.ver_g, src.deadline()), ([], 5, 5))
+        clock.now = 4.9
+        src.tick()
+        self.assertEqual(hub.take(), [], 'not due yet')
+        clock.now = 5
+        src.tick()
+        self.assertEqual((self.data(hub), src.paced, src.deadline()), ([(6, [{'cols': 7}])], {}, 25))
+        clock.now = 6
+        self.assertIsNone(src.commit([{**B1, 'data': {'cols': 8}}], pace=5))
+        self.assertEqual(src.deadline(), 10, 'an interval after the doc was last committed')
+        clock.now = 10
+        src.tick()
+        self.assertEqual((self.data(hub), hub.replayed()['violation']), ([(7, [{'cols': 8}])], None))
+
+    def test_a_change_after_a_quiet_interval_and_one_a_sub_waits_for_go_at_once(self):
+        src, clock, hub = self.paced()
+        clock.now = 5
+        self.assertEqual(src.commit([{**B1, 'data': {'cols': 5}}], pace=5), {'owner': 'router:r1', **r1(6)})
+        self.assertEqual(src.commit([{**B1, 'data': {'cols': 6}}], pace=0), {'owner': 'router:r1', **r1(7)}, 'no pace at all')
+        hub.take()
+        hub.say(sub(2, B2))
+        self.assertEqual(src.commit([{**B2, 'data': {}}], pace=30), {'owner': 'router:r1', **r1(8)})
+        self.assertEqual((hub.types(), src.paced), (['tx', 'ready'], {}))
+
+    def test_an_actions_own_change_goes_at_once_and_no_older_held_change_follows_it(self):
+        src, clock, hub = self.paced(on_method=lambda action: (action.commit([{**B1, 'patch': action.params}]), action.done()))
+        clock.now = 1
+        src.commit([{**B1, 'data': {'cols': 9}}], pace=5)
+        hub.say(method(2, version=r1(5)))
+        self.assertEqual([m['type'] for m in hub.out], ['ack', 'tx', 'result'])
+        self.assertEqual((hub.take()[1]['changes'][0]['patch'], src.paced), ({'cols': 5}, {}))
+        clock.now = 5
+        src.tick()
+        self.assertEqual((hub.take(), src.docs[('board', 'b1')]['data']), ([], {'cols': 5}))
+        self.assertIsNone(src.commit([{**B1, 'data': {'cols': 6}}], pace=5), 'the action is the doc\'s last commit')
+        self.assertEqual(src.deadline(), 6)
+
+    def test_a_commit_without_a_pace_a_gone_and_a_forget_drop_what_is_held(self):
+        for drop in ('commit', 'absent', 'forget'):
+            with self.subTest(drop=drop):
+                src, clock, seen = make()
+                hub = Hub(src)
+                src.commit([{**B1, 'data': {'cols': 4}}], pace=5)
+                clock.now = 1
+                src.commit([{**B1, 'data': {'cols': 9}}], pace=5)
+                self.assertEqual(src.deadline(), 5)
+                if drop == 'commit':
+                    src.commit([{**B1, 'data': {'cols': 5}}])
+                else:
+                    getattr(src, drop)('board', 'b1')
+                self.assertEqual((src.paced, src.deadline()), ({}, 20))
+                clock.now = 5
+                src.tick()
+                self.assertEqual((src.ver_g, (src.docs.get(('board', 'b1')) or {}).get('data')),
+                                 {'commit': (6, {'cols': 5}), 'absent': (6, None), 'forget': (5, None)}[drop])
+
+    def test_a_held_gone_removes_the_doc_when_it_is_due(self):
+        src, clock, hub = self.paced()
+        clock.now = 2
+        self.assertIsNone(src.commit([{**B1, 'gone': True}], pace=5))
+        self.assertIn(('board', 'b1'), src.docs)
+        clock.now = 5
+        src.tick()
+        self.assertEqual((self.data(hub), list(src.docs), hub.replayed()['violation']), ([(6, [True])], [], None))
+
+    def test_one_call_commits_what_is_due_and_holds_the_rest_and_a_tick_commits_all_that_is_due_as_one_transaction(self):
+        src, clock, hub = self.paced()
+        clock.now = 1
+        self.assertEqual(src.commit([{**B1, 'data': {'cols': 5}}, {**B2, 'data': {'n': 1}}], pace=5), {'owner': 'router:r1', **r1(6)})
+        self.assertEqual((hub.take(), list(src.paced), src.docs[('board', 'b2')]['data']), ([], [('board', 'b1')], {'n': 1}))
+        hub.say(sub(2, B2))
+        hub.take()
+        clock.now = 3
+        src.commit([{**B2, 'data': {'n': 2}}], pace=5)
+        self.assertEqual(src.deadline(), 5)
+        clock.now = 5
+        src.tick()
+        self.assertEqual((self.data(hub), src.deadline()), ([(7, [{'cols': 5}])], 6), 'b2 is due a second later')
+        clock.now = 5.5
+        src.commit([{**B1, 'data': {'cols': 6}}, {**B2, 'data': {'n': 3}}], pace=5)
+        clock.now = 10
+        src.tick()
+        self.assertEqual((self.data(hub), src.paced), ([(8, [{'n': 3}, {'cols': 6}])], {}), 'the one due first leads')
+
+    def test_a_tick_commits_only_what_is_due_whatever_order_it_was_held_in(self):
+        src, clock, hub = self.paced()
+        clock.now = 2
+        src.commit([{**B2, 'data': {'n': 1}}])
+        clock.now = 3
+        src.commit([{**B2, 'data': {'n': 2}}], pace=5)
+        src.commit([{**B1, 'data': {'cols': 5}}], pace=5)
+        clock.now = 5
+        src.tick()
+        self.assertEqual((self.data(hub), list(src.paced), src.deadline()), ([(7, [{'cols': 5}])], [('board', 'b2')], 7))
+
+    def test_refuses_a_patch_and_a_pace_that_is_no_time_and_a_refused_call_holds_nothing(self):
+        src, clock, hub = self.paced()
+        clock.now = 1
+        for changes, pace in (([{**B1, 'patch': {'cols': 5}}], 5), ([{**B1, 'data': {}}], -1), ([{**B1, 'data': {}}], '5'),
+                              ([{**B1, 'data': {}}], True), ([{**B1, 'data': {}}], float('nan')),
+                              ([{**B1, 'data': {'cols': 5}}, {**B2, 'gone': True}], 5),
+                              ([{**B1, 'data': {'cols': 5}}, {**B1, 'data': {'cols': 6}}], 5)):
+            with self.subTest(changes=changes, pace=pace):
+                with self.assertRaises(ValueError):
+                    src.commit(changes, pace=pace)
+        self.assertEqual((src.paced, src.ver_g, src.docs[('board', 'b1')]['data'], hub.take()), ({}, 5, {'cols': 4}, []))
+
+    def test_held_changes_too_large_for_one_line_are_committed_as_two_transactions(self):
+        src, clock, hub = self.paced()
+        src.commit([{**B2, 'data': {}}])
+        clock.now = 1
+        big = 'x' * (9 * 1024 * 1024)
+        src.commit([{**B1, 'data': {'s': big}}, {**B2, 'data': {'s': big}}], pace=5)
+        clock.now = 5
+        src.tick()
+        self.assertEqual((src.ver_g, src.paced, [m['ver_g'] for m in hub.take()]), (8, {}, [7]))
+
+
 class Presence(unittest.TestCase):
     """Source rules 11 and 12: a viewed counts for its connection until its leaving, whatever the doc's state."""
 

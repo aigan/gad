@@ -35,6 +35,7 @@ ALIVE_S = 20  # source.md, Transport: a side that sent nothing for this long say
 SILENCE_S = 60  # … and a connection that delivered nothing for this long is dead
 WORKING_S = 20  # wire rule 18: a request still open says working this often
 WANTED_S = 60  # source rule 17: a closed connection's docs stay wanted this long
+NEVER = float('-inf')  # when a doc that no commit changed yet was last committed
 MAX_LINE = 16 * 1024 * 1024
 FLUX_LIMIT = 65536  # a doc's flux as JSON
 VIEWERS_LIMIT = 65536  # the viewers a doc lists, as JSON
@@ -315,7 +316,9 @@ class Source:
             doc, length = _copy({'kind': d['kind'], 'key': d['key'], 'data': d['data'], **{f: d.get(f) for f in DOC_FIELDS}}, 'a doc')
             if length > DOC_LIMIT:
                 raise ValueError(f"{d['kind']} {d['key']} would not fit a line of 16 MiB")
-            self.docs[doc_id(d['kind'], d['key'])] = {'ver_g': d.get('ver_g', ver_g), 'deriving': False, 'size': length, **doc}
+            self.docs[doc_id(d['kind'], d['key'])] = {'ver_g': d.get('ver_g', ver_g), 'deriving': False, 'size': length,
+                                                      'at': NEVER, **doc}
+        self.paced = {}  # doc id → the change `commit(..., pace=)` holds for it: its plan, its length and when it is due
         self.missing = set()  # wanted doc ids the source has none of: the host said so, or the doc went gone
         self.wanted = set()  # doc ids the host was told are wanted
         self.linger = {}  # doc id → when a closed connection's request stops keeping it wanted
@@ -362,58 +365,88 @@ class Source:
                 c.end()
             raise
 
-    def commit(self, changes, *, by=None):
+    def commit(self, changes, *, by=None, pace=None):
         """Commits one transaction: a list of `{kind, key}` with `data`, `patch` or `gone`, and optionally
-        `lock`, `not_live`, `members` and `deriving`. It is sent to each connection that has the doc
-        returns its `{owner, ver_base, ver_g}`, or None for no changes
+        `lock`, `not_live`, `members` and `deriving`. It is sent to each connection that has the doc.
+        With `pace`, a number of seconds, a doc committed less than that long ago is not changed now: its
+        change is held, in place of one held before, and `tick` commits it when that time has passed
+        (`deadline` names the moment). A commit without `pace` drops what is held for its docs, so a held
+        change never follows a newer one. A paced change carries the doc whole, `data` or `gone`
+        returns its `{owner, ver_base, ver_g}`, or None when nothing was committed now
         raises ValueError, with nothing changed, for a change the source hop does not carry, the docs do
-        not allow, or that makes a doc too large for a line."""
+        not allow, or that makes a doc too large for a line, and for a `patch` with `pace`."""
         with self._entry:
-            plans, seen, total = [], set(), 0
+            if pace is not None and (isinstance(pace, bool) or not isinstance(pace, (int, float)) or not pace >= 0):
+                raise ValueError('pace is a number of seconds')
+            now = self.clock()
+            plans, held, seen, total = [], {}, set(), 0
             for raw in list(changes):
-                c, length = _copy(raw, 'a change')
-                if not replay.is_obj(c):
-                    raise ValueError('a change is an object')
-                for f in OWN_FIELDS:
-                    if f in c:
-                        raise ValueError(f'{f} on a change is the library\'s to write')
-                try:
-                    replay.check_change({**c, 'base': 0} if 'patch' in c else c, 'source')
-                except Violation as e:
-                    raise ValueError(str(e)) from None
-                i = doc_id(c['kind'], c['key'])
+                c, i, data, size, length = self._plan(raw)
                 if i in seen:
                     raise ValueError(f"{c['kind']} {c['key']} changes twice in one transaction")
                 seen.add(i)
                 d = self.docs.get(i)
-                if d is None and 'data' not in c:
-                    raise ValueError(f"{c['kind']} {c['key']} is not a doc of this source: a doc is made with data")
-                data = _KEEP
-                if 'patch' in c:
-                    try:
-                        data = replay.merge_patch(d['data'], c['patch'])
-                    except RecursionError:
-                        raise ValueError(f"{c['kind']} {c['key']}: a patch nested deeper than this source reads") from None
-                elif 'data' in c:
-                    data = c['data']
-                # `size` is an upper bound of the doc whole, names and fields too, cheap to keep: only a doc
-                # near the limit is measured.
-                size = 0 if c.get('gone') else length if d is None else d['size'] + length
-                if size > DOC_LIMIT:
-                    fields = {f: c[f] if f in c else d and d[f] for f in DOC_FIELDS}
-                    size = len(json.dumps([c['kind'], c['key'], d['data'] if data is _KEEP else data, fields]))
-                    if size > DOC_LIMIT:
-                        raise ValueError(f"{c['kind']} {c['key']} would not fit a line of 16 MiB")
+                if pace is not None:
+                    if 'patch' in c:
+                        raise ValueError(f"{c['kind']} {c['key']}: a paced change carries the doc whole, data or gone")
+                    if d is not None and now < d['at'] + pace:
+                        held[i] = {'plan': (c, i, data, size), 'length': length, 'due': d['at'] + pace}
+                        continue
                 total += length
                 plans.append((c, i, data, size))
-            if not plans:
-                return None
             if total > DOC_LIMIT:  # one transaction is one tx, which is one line
                 raise ValueError('the changes of this transaction would not fit a line of 16 MiB')
-            self.ver_g += 1
-            version = {'owner': self.owner, 'ver_base': self.ver_base, 'ver_g': self.ver_g}
-            self._publish([self._apply(c, i, data, size, by) for c, i, data, size in plans])
-            return version  # publishing may close a connection, whose presence is withdrawn in a later transaction
+            self.paced.update(held)
+            return self._transact(plans, by)
+
+    def _plan(self, raw):
+        """Checks one change the host handed over against the docs as they are
+        returns `(the change copied, doc id, the doc's data after it or _KEEP, the doc's size, the change's length)`
+        raises ValueError for a change that cannot be committed."""
+        c, length = _copy(raw, 'a change')
+        if not replay.is_obj(c):
+            raise ValueError('a change is an object')
+        for f in OWN_FIELDS:
+            if f in c:
+                raise ValueError(f'{f} on a change is the library\'s to write')
+        try:
+            replay.check_change({**c, 'base': 0} if 'patch' in c else c, 'source')
+        except Violation as e:
+            raise ValueError(str(e)) from None
+        i = doc_id(c['kind'], c['key'])
+        d = self.docs.get(i)
+        if d is None and 'data' not in c:
+            raise ValueError(f"{c['kind']} {c['key']} is not a doc of this source: a doc is made with data")
+        data = _KEEP
+        if 'patch' in c:
+            try:
+                data = replay.merge_patch(d['data'], c['patch'])
+            except RecursionError:
+                raise ValueError(f"{c['kind']} {c['key']}: a patch nested deeper than this source reads") from None
+        elif 'data' in c:
+            data = c['data']
+        # `size` is an upper bound of the doc whole, names and fields too, cheap to keep: only a doc
+        # near the limit is measured.
+        size = 0 if c.get('gone') else length if d is None else d['size'] + length
+        if size > DOC_LIMIT:
+            fields = {f: c[f] if f in c else d and d[f] for f in DOC_FIELDS}
+            size = len(json.dumps([c['kind'], c['key'], d['data'] if data is _KEEP else data, fields]))
+            if size > DOC_LIMIT:
+                raise ValueError(f"{c['kind']} {c['key']} would not fit a line of 16 MiB")
+        return c, i, data, size, length
+
+    def _transact(self, plans, by=None):
+        """Commits checked changes as one transaction at the next `ver_g`. A change held for one of
+        its docs is older than this one and is dropped
+        returns its `{owner, ver_base, ver_g}`, or None for no changes."""
+        if not plans:
+            return None
+        for _, i, _, _ in plans:
+            self.paced.pop(i, None)
+        self.ver_g += 1
+        version = {'owner': self.owner, 'ver_base': self.ver_base, 'ver_g': self.ver_g}
+        self._publish([self._apply(c, i, data, size, by) for c, i, data, size in plans])
+        return version  # publishing may close a connection, whose presence is withdrawn in a later transaction
 
     def absent(self, kind, key):
         """Says the source has no such doc. A `sub` waiting for it is answered `not_found`, a resume
@@ -436,6 +469,7 @@ class Source:
             i = doc_id(kind, key)
             if i in self.wanted:
                 raise ValueError(f'{kind} {key} is wanted')
+            self.paced.pop(i, None)
             d = self.docs.pop(i, None)
             if d:
                 self.forgot_g = max(self.forgot_g, d['ver_g'])
@@ -528,11 +562,13 @@ class Source:
             for c in self.conns:
                 times += [c.sent_at + ALIVE_S, c.heard_at + SILENCE_S]
                 times += [o['said'] + WORKING_S for o in c.open.values()]
+            times += [h['due'] for h in self.paced.values()]
             return min(times) if times else None
 
     def tick(self):
         """Does what the clock asks: `alive` on a connection it sent nothing on for 20 s, a connection
-        silent for 60 s ended, `working` for each request open 20 s, and the wanted window's end."""
+        silent for 60 s ended, `working` for each request open 20 s, the wanted window's end, and each
+        change `commit(..., pace=)` held until now."""
         with self._entry:
             now = self.clock()
             for c in list(self.conns):
@@ -556,6 +592,16 @@ class Source:
                 if now >= until and self.linger.get(i) == until:  # a hook this tick called may have opened a new window
                     del self.linger[i]
                     self._edge(i)
+            plans, total = [], 0
+            for i, h in sorted(self.paced.items(), key=lambda item: item[1]['due']):
+                if now < h['due']:
+                    break
+                if total + h['length'] > DOC_LIMIT:  # one transaction is one line: the rest go in the next
+                    self._transact(plans)
+                    plans, total = [], 0
+                plans.append(h['plan'])
+                total += h['length']
+            self._transact(plans)
 
     def _hook(self, hook, *args):
         """Calls a hook of the host's. What it raises waits for the end of the call into the library."""
@@ -626,6 +672,7 @@ class Source:
         d['deriving'] = c.get('deriving') is True
         d['ver_g'] = self.ver_g
         d['size'] = size
+        d['at'] = self.clock()
         if 'data' in c:
             out = self._whole(i)
         elif d['deriving']:
