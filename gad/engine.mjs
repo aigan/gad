@@ -47,9 +47,20 @@ export function detached(...args) {
     dispose() {
       if (stopped) return;
       stopped = true;
-      world.retractRepeater(repeater);
+      world.withoutRecording(() => world.retractRepeater(repeater));
     },
   };
+}
+
+/**
+ * Dispose `recorder`, an invalidator, or nothing when it is `null`, apart from
+ * the caller's recording. cascade calls a source's `onRemovedLastObserver`
+ * with a recorded read, so a recorder disposed inside a draw would leave that
+ * draw observing every doc the disposed one read
+ * (test/engine-facts.test.mjs pins it).
+ */
+export function dispose(recorder) {
+  if (recorder) world.withoutRecording(() => recorder.dispose());
 }
 
 /**
@@ -63,19 +74,19 @@ export function until(pred) {
     let done = false;
     const check = () => {
       if (done) return;
-      invalidator?.dispose();
+      dispose(invalidator);
       let value;
       try {
         invalidator = world.invalidateOnChange(() => { value = pred(); }, check);
       } catch (error) {
         done = true;
-        invalidator?.dispose();
+        dispose(invalidator);
         reject(error);
         return;
       }
       if (value) {
         done = true;
-        invalidator.dispose();
+        dispose(invalidator);
         resolve(value);
       }
     };
@@ -118,7 +129,7 @@ export function reads_of(fn) {
   }, () => {});
   const reads = sources_of(invalidator).map(({ handler, key }) => (
     { object: handler.proxy, key, stored: Object.hasOwn(handler.target, key) }));
-  invalidator.dispose();
+  dispose(invalidator);
   return { value, error, reads };
 }
 

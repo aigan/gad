@@ -7,7 +7,10 @@ import { world } from '../gad/engine.mjs';
 import { Doc, Store, can_act } from '../gad/doc.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { Cache } from '../gad/cache.mjs';
+import { Hub, Source } from '../gad/hub.mjs';
+import { Link } from '../gad/link.mjs';
 import { track, settled, configure } from '../gad/track.mjs';
+import { in_memory, until } from './support/link.mjs';
 
 const { transaction } = world;
 
@@ -150,6 +153,69 @@ describe('combined() against member_docs', () => {
     assert.deepEqual(ids.host.out, ['card#b'], 'membership still redraws both');
     assert.equal(ids.draws, 2);
     rows.disconnect(); ids.disconnect();
+  });
+});
+
+describe('a host that draws hosts', () => {
+  it('through Store, Link and Hub: a card that leaves takes its docs out of link.wants, and the rest stay', async () => {
+    class Column extends Doc { static kind = 'column'; }
+    class Person extends Doc { static kind = 'person'; }
+    const open = () => true;
+    const source = new Source({
+      owner: 'r1', ver_base: 'A', ver_g: 1, authorize: { column: open, card: open, person: open },
+      docs: [
+        { kind: 'column', key: 'todo', data: { cards: ['a', 'b'] } },
+        { kind: 'card', key: 'a', data: { title: 'A', by: 'ann' } },
+        { kind: 'card', key: 'b', data: { title: 'B', by: 'bo' } },
+        { kind: 'person', key: 'ann', data: { name: 'Ann' } },
+        { kind: 'person', key: 'bo', data: { name: 'Bo' } },
+      ],
+    });
+    const hub = new Hub({ ver_base: 'H1', sources: [source], auto: true });
+    const s = new Store().register(Column, Card, Person);
+    const link = new Link({ store: s, transport: in_memory(() => hub).transport, retry_ms: 1 });
+    link.start();
+    const wanted = () => [...link.wants.keys()].sort();
+
+    // The card host: its own docs, read in its own draw.
+    const cards = new Map();
+    const card = (key) => track(stand_in(`card-${key}`), (h) => {
+      const data = s.doc('card', key).data;
+      h.out = data && `${data.title} ${s.doc('person', data.by).data?.name ?? '…'}`;
+    });
+    // The column host: which cards there are, and a host per card kept by key.
+    const column = track(stand_in('column'), (h) => {
+      const keys = s.doc('column', 'todo').data?.cards ?? [];
+      for (const [key, t] of cards) if (!keys.includes(key)) { t.disconnect(); cards.delete(key); }
+      for (const key of keys) if (!cards.has(key)) cards.set(key, card(key));
+      h.out = keys.join(',');
+    });
+    try {
+      await until(() => cards.get('a')?.host.out === 'A Ann' && cards.get('b')?.host.out === 'B Bo', 'both cards drawn');
+      await settled();
+      assert.deepEqual(wanted(), ['card/a', 'card/b', 'column/todo', 'person/ann', 'person/bo']);
+
+      const b = cards.get('b');
+      const drawn = [column.draws, b.draws];
+      source.commit([{ kind: 'card', key: 'b', patch: { title: 'B2' } }]);
+      await until(() => b.host.out === 'B2 Bo', 'the card redrawn for its own doc');
+      assert.deepEqual([column.draws, b.draws], [drawn[0], drawn[1] + 1], 'and the column not');
+
+      source.commit([{ kind: 'column', key: 'todo', patch: { cards: ['b'] } }]);
+      await until(() => column.host.out === 'b', 'card a left');
+      await settled();
+      assert.deepEqual(wanted(), ['card/b', 'column/todo', 'person/bo'],
+        'card a and the person only it read are no longer wanted; the column, card b and its person are');
+
+      source.commit([{ kind: 'person', key: 'bo', patch: { name: 'Bodil' } }]);
+      await until(() => b.host.out === 'B2 Bodil', 'the remaining card still answers its docs');
+    } finally {
+      for (const t of cards.values()) t.disconnect();
+      column.disconnect();
+      await settled();
+      link.stop();
+    }
+    assert.deepEqual(wanted(), [], 'every host gone, nothing is wanted');
   });
 });
 

@@ -6,7 +6,7 @@
 // §§ 3.6 and 3.8; concept docs/concepts/track.md.
 //
 // @tt-about track
-import { world, observed_by, guard_writes } from './engine.mjs';
+import { world, observed_by, guard_writes, dispose } from './engine.mjs';
 import { Doc, checks_pending } from './doc.mjs';
 
 /** Thrown by a draw that lacks data: what was drawn stays, and nothing is reported. */
@@ -78,8 +78,9 @@ export function track(host, draw, { pace = 0, name } = {}) {
       queued.delete(handle);
       restate.delete(handle);
       if (handle.timer !== null) { clear_pace(handle); }
-      handle.recorder?.dispose();
-      handle.state_recorder?.dispose();
+      // Without recording: a host stopped from another host's draw leaves that draw's reads alone.
+      dispose(handle.recorder);
+      dispose(handle.state_recorder);
       handle.recorder = handle.state_recorder = null;
     },
     request_update(reason = 'request') {
@@ -194,7 +195,7 @@ function redraw_now(handle) {
 function redraw(handle) {
   if (!handle.connected) return [];
   const errors = [];
-  handle.recorder?.dispose();
+  dispose(handle.recorder);
   handle.draws++;
   handle.last_draw = Date.now();
   const outer = current;
@@ -225,7 +226,7 @@ function redraw(handle) {
 // draws nothing. `loading` shows only once the doc's one delay has passed.
 function show_state(handle) {
   if (!handle.connected) return;
-  handle.state_recorder?.dispose();
+  dispose(handle.state_recorder);
   const docs = handle.recorder ? observed_by(handle.recorder).filter((o) => o instanceof Doc) : [];
   let rung = handle.error !== null ? 'error' : '';
   handle.state_recorder = world.invalidateOnChange(`state ${handle.name}`, () => {
