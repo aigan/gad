@@ -1562,7 +1562,7 @@
   "what": "restart marks all read",
   "edits": [
    {
-    "old": "            for i in c.read_subs:\n                d = self.read_docs.get(i)",
+    "old": "            for i in c.read_subs | c.read_standing:\n                d = self.read_docs.get(i)",
     "new": "            for i in list(self.read_docs):\n                d = self.read_docs.get(i)"
    }
   ]
@@ -1584,12 +1584,23 @@
   "what": "restart mark skips released",
   "edits": [
    {
-    "old": "            for i in c.read_subs:\n                d = self.read_docs.get(i)",
-    "new": "            for i in c.read_subs:\n                if i not in c.read_standing and c.read_released.get(i):\n                    continue\n                d = self.read_docs.get(i)"
+    "old": "            for i in c.read_subs | c.read_standing:\n                d = self.read_docs.get(i)",
+    "new": "            for i in c.read_subs | c.read_standing:\n                if i not in c.read_standing and c.read_released.get(i):\n                    continue\n                d = self.read_docs.get(i)"
    }
   ],
   "class": "equivalent",
   "why": "the library has this test already, two lines down"
+ },
+ {
+  "id": "reader-restart_marks_only_answered",
+  "batch": "reader",
+  "what": "restart marks only docs whose sub was answered",
+  "edits": [
+   {
+    "old": "            for i in c.read_subs | c.read_standing:\n",
+    "new": "            for i in c.read_subs:\n"
+   }
+  ]
  },
  {
   "id": "reader-release_clears_refused",
@@ -9942,7 +9953,7 @@
   "what": "_read_tx: an owner's restart marks docs fed by any connection",
   "edits": [
    {
-    "old": "            for i in c.read_subs:\n                d = self.read_docs.get(i)",
+    "old": "            for i in c.read_subs | c.read_standing:\n                d = self.read_docs.get(i)",
     "new": "            for i in list(self.read_docs):\n                d = self.read_docs.get(i)"
    }
   ]
