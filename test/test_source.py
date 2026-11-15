@@ -2334,6 +2334,448 @@ class MoreReading(unittest.TestCase):
         self.assertEqual([m['version'] for m in hub.take()], [None, at(7)])
 
 
+J3 = {'kind': 'job', 'key': 'j3'}
+BUSY = {'class': 'transient', 'why': 'busy'}
+
+
+def lost(hub):
+    """The hub sends job/j1 a patch off the base held, and the source resumes the doc
+    returns the id of that resume."""
+    hub.say(nexus(9, {'patch': {'tries': 2}, 'base': 8}))
+    return hub.take()[-1]['id']
+
+
+class OwningEdges(unittest.TestCase):
+    """What a rerun of the review's mutations found untested on the owning side
+    (docs/findings/2026-11-15-which-mutations-the-python-source-tests-catch.md)."""
+
+    def test_the_host_hears_a_doc_is_wanted_before_its_sub_is_answered(self):
+        src, _, _ = make()
+        src.on_wanted = lambda kind, key: src.commit([{**B1, 'data': {'cols': 9}}])
+        hub = Hub(src)
+        hub.say(sub(1))
+        out = hub.take()
+        self.assertEqual([(m['type'], m.get('ver_g')) for m in out], [('tx', 5), ('ready', None)], 'what the hook committed is what answers')
+        self.assertEqual(out[0]['changes'][0]['data'], {'cols': 9})
+
+    def test_a_flux_fits_at_exactly_64_kib_of_all_its_fields_and_not_one_character_over(self):
+        src, _, _ = make()
+        hub = Hub(src)
+
+        def flux(i, field, n):
+            hub.say({'type': 'flux', 'id': i, **B1, 'field': field, 'value': 'x' * n, **ANN})
+            return [m for m in hub.take() if m['type'] == 'result'][0].get('error', {}).get('class')
+
+        fits = source.FLUX_LIMIT - len(json.dumps({'a': {'by': 'user:ann', 'value': ''}}))
+        self.assertEqual((flux(1, 'a', fits + 1), flux(2, 'a', fits)), ('denied', None))
+        self.assertEqual(flux(3, 'b', fits), 'denied', 'the limit is for the fields together')
+        self.assertEqual(list(src.fluxes[('board', 'b1')]), ['a'])
+
+    def test_a_doc_fits_at_exactly_the_limit_and_not_one_character_over(self):
+        limit = source.DOC_LIMIT
+        source.DOC_LIMIT = 1000
+        try:
+            src, _, _ = make()
+            room = 1000 - len(json.dumps(['board', 'b1', '', {f: None for f in source.DOC_FIELDS}]))
+            with self.assertRaises(ValueError):
+                src.commit([{**B1, 'data': 'x' * (room + 1)}])
+            self.assertEqual(src.commit([{**B1, 'data': 'x' * room}])['ver_g'], 5)
+        finally:
+            source.DOC_LIMIT = limit
+
+    def test_a_change_that_is_no_object_or_nests_too_deep_is_refused_as_a_value_error(self):
+        src, _, _ = make()
+        deep = []
+        for _ in range(100000):
+            deep = [deep]
+        patch = at_bottom = {}
+        for _ in range(3000):
+            at_bottom['a'] = {}
+            at_bottom = at_bottom['a']
+        for bad in ([5], ['x'], [None], [[B1]], [{**B1, 'data': deep}], [{**B1, 'patch': patch}]):
+            with self.assertRaises(ValueError):
+                src.commit(bad)
+        self.assertEqual((src.ver_g, src.docs[('board', 'b1')]['data']), (4, {'cols': 3}))
+
+    def test_a_result_that_would_not_fit_a_line_is_refused(self):
+        actions = []
+        src, _, _ = make(on_method=actions.append)
+        hub = Hub(src)
+        hub.say(method(1))
+        line = source.MAX_LINE
+        source.MAX_LINE = 2000
+        try:
+            with self.assertRaises(ValueError):
+                actions[0].done('x' * 3000)
+        finally:
+            source.MAX_LINE = line
+        self.assertEqual((actions[0].answered, src.record), (False, {}))
+
+    def test_one_tick_ends_every_silent_connection(self):
+        src, clock, _ = make()
+        one, two = Hub(src), Hub(src)
+        clock.now = 60
+        src.tick()
+        self.assertEqual((one.ended, two.ended, src.conns), (True, True, []))
+
+    def test_a_connection_silent_for_60_s_is_ended_whatever_the_clock_read_when_it_was_heard(self):
+        src, clock, _ = make()
+        clock.now = 495.43508709194094  # a float h for which (h + 60) - h is below 60
+        hub = Hub(src)
+        clock.now = clock.now + 60
+        src.tick()
+        self.assertTrue(hub.ended)
+
+    def test_the_deadline_is_the_earliest_of_every_connection(self):
+        src, clock, _ = make()
+        one, two = Hub(src), Hub(src)
+        clock.now = 5
+        one.say(sub(1))
+        self.assertEqual((src.conns[0], src.deadline()), (one.conn, 20), 'the second connection is due first')
+
+    def test_a_doc_an_action_takes_away_names_its_actor(self):
+        def run(action):
+            action.commit([{**B1, 'gone': True}])
+            action.done()
+
+        src, _, _ = make(on_method=run)
+        hub = Hub(src)
+        hub.say(sub(1))
+        hub.take()
+        hub.say(method(2))
+        tx = [m for m in hub.take() if m['type'] == 'tx'][0]
+        self.assertEqual(tx['changes'], [{**B1, 'gone': True, 'by': 'user:ann'}])
+
+    def test_the_welcome_names_the_actor_given_and_the_connection_keeps_the_hubs_build(self):
+        src, _, _ = make(actor='svc')
+        conn = src.connect()
+        self.assertEqual(replay.from_line(conn.take()[0])['actor'], 'svc')
+        conn.receive(bytearray(replay.to_line(HELLO).encode()))
+        self.assertEqual((conn.violation, conn.hello, conn.build), (None, True, 'h'))
+        conn.receive(bytearray(b'\xff\n'))
+        self.assertEqual(conn.violation.code, 'shape')
+
+    def test_the_counts_a_closed_connection_carried_are_withdrawn_in_one_transaction(self):
+        src, _, _ = make(docs=[{**B1, 'data': {}}, {**B2, 'data': {}}])
+        viewer, watcher = Hub(src), Hub(src)
+        watcher.say(sub(1))
+        watcher.say(sub(2, B2))
+        viewer.say({'type': 'viewed', **B1, **ANN})
+        viewer.say({'type': 'viewed', **B2, **ANN})
+        watcher.take()
+        viewer.conn.end()
+        out = watcher.take()
+        self.assertEqual([(m['type'], [(c['key'], c['viewers']) for c in m['changes']]) for m in out], [('tx', [('b1', None), ('b2', None)])])
+
+    def test_not_found_is_above_every_version_a_forgotten_doc_was_sent_at_whatever_the_order_forgotten(self):
+        src, _, _ = make(docs=[{**B1, 'data': {}, 'ver_g': 4}, {**B2, 'data': {}, 'ver_g': 2}])
+        src.forget('board', 'b1')
+        src.forget('board', 'b2')
+        src.on_wanted = src.absent
+        hub = Hub(src)
+        hub.say(sub(1))
+        self.assertEqual(hub.take()[0]['version'], r1(5))
+
+    def test_an_action_keeps_the_version_it_was_asked_with_whatever_the_host_does_to_its_own(self):
+        src, _, _ = make()
+        version = at(7)
+        src.act('job', 'j1', 'set', {}, version=version)
+        version['ver_g'] = 9
+        self.assertEqual(src.unanswered()[0]['version'], at(7))
+
+    def test_an_action_that_names_a_version_above_its_docs_is_run(self):
+        ran = []
+
+        def run(action):
+            ran.append(action.version)
+            action.done()
+
+        src, _, _ = make(on_method=run)
+        hub = Hub(src)
+        hub.say(method(1, version=r1(9)))
+        self.assertEqual((ran, 'error' in hub.take()[-1]), ([r1(9)], False))
+
+    def test_a_line_too_long_to_send_ends_the_connection_and_nothing_is_queued_behind_it(self):
+        line, limit = source.MAX_LINE, source.DOC_LIMIT
+        source.MAX_LINE, source.DOC_LIMIT = 2000, 1950
+        try:
+            src, _, _ = make()
+            src.commit([{**B1, 'data': 'x' * 1800}])
+            hub = Hub(src)
+            hub.say({'type': 'flux', 'id': 1, **B1, 'field': 'cols', 'value': 'y' * 300, **ANN})
+            hub.take()
+            hub.say(sub(2))  # the doc whole, with its flux, is longer than a line
+            self.assertEqual((hub.ended, hub.conn.pending, hub.take(), hub.conn.drained), (True, 0, [], True))
+        finally:
+            source.MAX_LINE, source.DOC_LIMIT = line, limit
+
+    def test_a_transaction_keeps_its_version_on_a_connection_served_after_one_it_ended(self):
+        line, limit = source.MAX_LINE, source.DOC_LIMIT
+        source.MAX_LINE, source.DOC_LIMIT = 2000, 1950
+        try:
+            b3 = {'kind': 'board', 'key': 'b3'}
+            src, _, _ = make()
+            src.on_wanted = lambda kind, key: (kind, key) in src.docs or src.absent(kind, key)
+            big, small = Hub(src), Hub(src)
+            big.say(sub(1, B2))
+            big.say(sub(2, b3))
+            big.say({'type': 'viewed', **B1, **ANN})
+            small.say(sub(1, B2))
+            small.say(sub(2))
+            small.take()
+            version = src.commit([{**B2, 'data': 'x' * 900}, {**b3, 'data': 'y' * 900}])
+            self.assertTrue(big.ended)
+            sent = {m['changes'][0]['key']: m['ver_g'] for m in small.take() if m['type'] == 'tx'}
+            self.assertEqual(sent, {'b1': version['ver_g'] + 1, 'b2': version['ver_g']})
+        finally:
+            source.MAX_LINE, source.DOC_LIMIT = line, limit
+
+    def test_a_hook_called_while_a_violation_closes_the_connection_sees_the_violation(self):
+        src, _, _ = make()
+        hub = Hub(src)
+        seen = []
+        src.read('job', 'j1', lambda read: seen.append(hub.conn.violation and hub.conn.violation.code))
+        hub.say(nexus(7, {'data': {}}))
+        hub.say({'type': 'ready', 'id': 1, 'version': at(7)})
+        del seen[:]
+        hub.say({'type': 'ready', 'id': 99})
+        self.assertEqual(seen, ['unknown_id'])
+
+
+class ReadingEdges(unittest.TestCase):
+    """What the same rerun found untested on the reading side."""
+
+    def test_a_doc_is_not_deriving_once_the_connection_that_fed_it_closed(self):
+        src, hub, read = reading()
+        hub.say(nexus(8, {'data': {}, 'deriving': True}))
+        self.assertTrue(read.doc['deriving'])
+        hub.conn.end()
+        self.assertEqual((read.doc['cached'], read.doc['deriving']), (True, False))
+
+    def test_a_resume_answered_after_one_refused_for_now_clears_the_error(self):
+        src, hub, read = reading()
+        hub.say({'type': 'nosub', 'id': lost(hub), 'error': BUSY})
+        self.assertEqual(read.doc['error'], BUSY)
+        src.read('job', 'j1')
+        again = hub.take()[-1]
+        self.assertEqual((again['type'], again['version']), ('sub', at(7)))
+        hub.say({'type': 'ready', 'id': again['id'], 'version': at(7), 'unchanged': True})
+        self.assertEqual((read.doc['error'], hub.code()), (None, None))
+
+    def test_a_subscription_whose_resume_was_refused_for_now_is_still_fed_and_asked_on_the_next_connection(self):
+        src, hub, read = reading()
+        hub.say({'type': 'nosub', 'id': lost(hub), 'error': BUSY})
+        hub.say(nexus(10, {'data': {'tries': 9}}))
+        self.assertEqual((hub.code(), read.doc['data'], read.doc['version']), (None, {'tries': 9}, at(10)))
+        later = Hub(src)
+        self.assertEqual([(m['type'], m['version']) for m in later.take()], [('sub', at(10))])
+
+    def test_what_a_subscription_feeds_after_every_hold_went_is_kept_for_nobody(self):
+        src, hub, read = reading()
+        hub.say({'type': 'nosub', 'id': lost(hub), 'error': BUSY})
+        read.release()
+        hub.say(nexus(10, {'data': {'tries': 9}}))
+        self.assertEqual((hub.code(), src.read_docs), (None, {}))
+
+    def test_an_owner_that_started_again_is_told_once_to_the_holds_of_a_doc_it_has_not_sent_again(self):
+        src, _, _ = make()
+        hub = Hub(src)
+        heard = []
+        one = src.read('job', 'j1', lambda read: heard.append(read.doc['cached']))
+        src.read('job', 'j2')
+        for i, doc in ((1, J1), (2, J2)):
+            hub.say(nexus(7, {'data': {}}, doc))
+            hub.say({'type': 'ready', 'id': i, 'version': at(7)})
+        del heard[:]
+        hub.say(nexus(1, {'data': {}}, J2, ver_base='nx-b'))
+        hub.say(nexus(1, {'data': {}}, J2, ver_base='nx-c'))
+        self.assertEqual((heard, one.doc['cached'], hub.code()), ([True], True, None))
+
+    def test_an_owners_start_is_known_from_a_doc_pushed_with_no_answer_before_it(self):
+        src, _, _ = make()
+        hub = Hub(src)
+        one = src.read('job', 'j1')
+        src.read('job', 'j2')
+        for i, doc in ((1, J1), (2, J2)):
+            hub.say({'type': 'nosub', 'id': i, 'error': {'class': 'not_found', 'why': f"no job {doc['key']}"}})
+        hub.say(nexus(4, {'data': {}, 'pushed': True}))
+        hub.say(nexus(1, {'data': {}, 'pushed': True}, J2, ver_base='nx-b'))
+        self.assertEqual((one.doc['cached'], hub.code()), (True, None))
+
+    def test_an_owners_new_start_on_one_connection_is_seen_there_though_another_connection_carried_it_before(self):
+        src, _, _ = make()
+        old = Hub(src)
+        one = src.read('job', 'j1')
+        src.read('job', 'j3')
+        for i, doc in ((1, J1), (2, J3)):
+            old.say(nexus(7, {'data': {}}, doc))
+            old.say({'type': 'ready', 'id': i, 'version': at(7)})
+        new = Hub(src)
+        two = src.read('job', 'j2')
+        new.say(nexus(8, {'data': {}}, J2))
+        new.say(nexus(1, {'data': {}}, J2, ver_base='nx-b'))
+        new.say({'type': 'ready', 'id': 3, 'version': {'ver_base': 'nx-b', 'ver_g': 1}})
+        self.assertEqual((one.doc['cached'], two.doc['cached']), (False, False), 'what the old connection fed is not unconfirmed by the new one')
+        old.say(nexus(1, {'data': {}}, J3, ver_base='nx-b'))
+        self.assertEqual((one.doc['cached'], old.code(), new.code()), (True, None, None))
+
+    def test_an_owners_new_start_leaves_a_doc_already_held_under_it_confirmed(self):
+        src, _, _ = make()
+        old = Hub(src)
+        one = src.read('job', 'j1')
+        new_start = {'ver_base': 'nx-b', 'ver_g': 7}
+        old.say(nexus(7, {'data': {}}, ver_base='nx-b'))
+        old.say({'type': 'ready', 'id': 1, 'version': new_start})
+        new = Hub(src)
+        old.conn.end()
+        src.read('job', 'j2')
+        self.assertEqual([m['id'] for m in new.take()], [2, 3])
+        new.say(nexus(3, {'data': {}}, J2))  # a late one of the owner's start before
+        new.say({'type': 'ready', 'id': 2, 'version': new_start, 'unchanged': True})
+        new.say({'type': 'ready', 'id': 3, 'version': at(3)})
+        self.assertFalse(one.doc['cached'])
+        new.say(nexus(1, {'data': {}}, J2, ver_base='nx-b'))
+        self.assertEqual((one.doc['cached'], new.code()), (False, None))
+
+    def test_releasing_one_doc_leaves_the_open_sub_of_another_its_answer(self):
+        src, _, _ = make()
+        hub = Hub(src)
+        one = src.read('job', 'j1')
+        heard = []
+        src.read('job', 'j2', lambda read: heard.append(read.doc['version']))
+        one.release()
+        hub.say(nexus(7, {'data': {}}, J2))
+        hub.say({'type': 'ready', 'id': 2, 'version': at(7)})
+        self.assertEqual((heard, ('job', 'j2') in hub.conn.read_subs), ([at(7), at(7)], True))
+
+    def test_answers_the_hub_may_not_give_end_the_connection(self):
+        src, _, _ = make()
+        hub = Hub(src)
+        src.read('job', 'j1').release()
+        hub.say({'type': 'ready', 'id': 1, 'version': at(7), 'unchanged': True})
+        self.assertEqual(hub.code(), 'unchanged_mismatch', 'unchanged for a sub that named no version, though its hold is gone')
+
+        src, hub, read = reading()
+        hub.say({'type': 'ready', 'id': lost(hub), 'version': at(9)})
+        self.assertEqual(hub.code(), 'ready_before_data', 'a resume answered with no doc and not unchanged')
+
+        src, hub, read = reading()
+        read.release()
+        src.read('job', 'j1')
+        hub.say({'type': 'ready', 'id': 2, 'version': at(7)})
+        self.assertEqual(hub.code(), 'ready_version', 'the unsub of a doc that is read again')
+
+        src, _, _ = make()
+        hub = Hub(src)
+        src.read('job', 'j1')
+        src.read('job', 'j2')
+        hub.say(nexus(7, {'data': {}}, J2))
+        hub.say({'type': 'ready', 'id': 1, 'version': at(7)})
+        self.assertEqual(hub.code(), 'ready_before_data', 'the doc that came was another')
+
+        src, _, _ = make()
+        hub = Hub(src)
+        src.read('job', 'j1')
+        hub.say(nexus(7, {'lock': None}))
+        hub.say({'type': 'ready', 'id': 1, 'version': at(7)})
+        self.assertEqual(hub.code(), 'ready_before_data', 'a change of fields is not the doc')
+
+    def test_a_doc_that_came_on_one_connection_does_not_answer_for_a_sub_on_another(self):
+        src, _, _ = make()
+        old = Hub(src)
+        first = src.read('job', 'j1')
+        new = Hub(src)
+        first.release()
+        src.read('job', 'j1')
+        self.assertEqual(([m['type'] for m in old.take()], [m['type'] for m in new.take()]), (['sub', 'unsub'], ['sub']))
+        old.say(nexus(7, {'data': {}}))
+        new.say({'type': 'ready', 'id': 3, 'version': at(7)})
+        self.assertEqual((old.code(), new.code()), (None, 'ready_before_data'))
+
+    def test_fields_under_another_start_than_the_one_held_are_not_applied(self):
+        src, hub, read = reading()
+        hub.say(nexus(1, {'lock': {'why': 'gate'}}, ver_base='nx-b'))
+        d = read.doc
+        self.assertEqual((d['version'], d['lock'], d['cached'], hub.code()), (at(7), None, True, None))
+
+    def test_a_change_behind_an_older_one_in_the_same_transaction_is_applied(self):
+        src, hub, read = reading()
+        two = src.read('job', 'j2')
+        hub.say(nexus(7, {'data': {}}, J2))
+        hub.say({'type': 'ready', 'id': 2, 'version': at(7)})
+        hub.say(nexus(9, {'data': {'tries': 1}}))
+        hub.say({'type': 'tx', 'owner': 'nexus', 'ver_base': 'nx-a', 'ver_g': 8,
+                 'changes': [{**J1, 'patch': {'tries': 5}, 'base': 7}, {**J2, 'data': {'n': 2}}]})
+        self.assertEqual((read.doc['data'], two.doc['data'], two.doc['version'], hub.code()), ({'tries': 1}, {'n': 2}, at(8), None))
+
+    def test_a_hold_hears_once_of_a_transaction_that_changes_its_doc_twice_over(self):
+        src, _, _ = make()
+        hub = Hub(src)
+        heard = []
+        src.read('job', 'j1', lambda read: heard.append(read.doc['version']['ver_base']))
+        hub.say(nexus(7, {'data': {}}))
+        hub.say({'type': 'ready', 'id': 1, 'version': at(7)})
+        del heard[:]
+        hub.say(nexus(1, {'data': {}}, ver_base='nx-b'))  # the owner started again, and sends the doc in the same tx
+        self.assertEqual(heard, ['nx-b'])
+
+    def test_an_older_doc_sent_whole_changes_nothing(self):
+        src, hub, read = reading()
+        hub.say(nexus(6, {'data': {'old': True}, 'deriving': True}))
+        self.assertEqual((read.doc['data'], read.doc['deriving'], read.doc['version']), ({'tries': 0}, False, at(7)))
+
+    def test_a_hold_released_by_another_holds_hook_leaves_the_rest_to_hear(self):
+        src, _, _ = make()
+        hub = Hub(src)
+        heard = []
+        src.read('job', 'j1', lambda read: read.release())
+        src.read('job', 'j1', lambda read: heard.append(read.doc['version']))
+        src.read('job', 'j1', lambda read: heard.append(read.doc['version']))
+        hub.say(nexus(7, {'data': {}}))
+        self.assertEqual(heard, [at(7), at(7)])
+
+    def test_a_cached_doc_stays_cached_until_its_resume_is_answered_though_the_doc_came_whole(self):
+        src, hub, read = reading()
+        new = Hub(src)
+        hub.conn.end()
+        resume = new.take()[-1]
+        new.say(nexus(7, {'data': {'tries': 0}}))
+        self.assertTrue(read.doc['cached'])
+        new.say({'type': 'ready', 'id': resume['id'], 'version': at(7)})
+        self.assertEqual((read.doc['cached'], new.code()), (False, None))
+
+    def test_a_cached_doc_pushed_whole_at_the_version_held_is_confirmed_and_its_holds_hear(self):
+        src, _, _ = make()
+        hub = Hub(src)
+        heard = []
+        read = src.read('job', 'j1', lambda read: heard.append(read.doc['cached']))
+        hub.say(nexus(7, {'data': {'tries': 0}}))
+        hub.say({'type': 'ready', 'id': 1, 'version': at(7)})
+        new = Hub(src)
+        hub.conn.end()
+        del heard[:]
+        new.say(nexus(7, {'data': {'tries': 0}, 'pushed': True}))
+        self.assertEqual((heard, read.doc['cached'], new.code()), ([False], False, None))
+
+    def test_a_resume_answered_by_the_doc_whole_at_the_version_held_is_not_asked_again(self):
+        src, hub, read = reading()
+        resume = lost(hub)
+        hub.say(nexus(7, {'data': {'tries': 0}}))
+        hub.say({'type': 'ready', 'id': resume, 'version': at(7)})
+        self.assertEqual((hub.take(), hub.code(), src.behind), ([], None, set()))
+
+    def test_no_resume_goes_out_at_a_ready_on_a_connection_the_source_said_offline_on(self):
+        src, _, _ = make()
+        hub = Hub(src)
+        src.read('job', 'j1')
+        hub.say(nexus(7, {'data': {'tries': 0}}))
+        hub.say(nexus(9, {'patch': {'tries': 2}, 'base': 8}))  # a tx was lost while the sub is open
+        src.stop()
+        hub.take()
+        hub.say({'type': 'ready', 'id': 1, 'version': at(7)})
+        self.assertEqual((hub.take(), hub.ended, hub.code()), ([], True, None))
+
+
 def serve(src, sock, sendall=None):
     """What a host does with one connection: protocol/README.md, A source in Python, has the same two loops.
     `sendall` stands in for the socket's, for a test that holds a write up."""
