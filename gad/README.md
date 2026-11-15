@@ -195,6 +195,8 @@ Never edit the copy; the next replacement loses the change.
 - `protocol/source.md`, the messages and rules of the hop between a hub and its sources.
 - `protocol/source.py`, the source's end of that hop as a Python library, with `protocol/replay.py`,
   which it uses.
+- `test-hub.mjs` and `protocol/testhub.py`, a hub a Python test starts and connects a source or a
+  reader to (`protocol/README.md`, *Testing against a hub*).
 
 gux's knowledge base under `docs/` (the concepts and the setup guide) is not in any commit and
 does not travel. Read it in a gux working tree.
@@ -226,6 +228,9 @@ does not travel. Read it in a gux working tree.
   It keeps one subscription per doc whatever the number of tabs, answers a second reader from
   what it holds, and resumes by version on every new connection. The socket, who may connect and
   which source serves a doc are yours.
+- `test-hub.mjs` is a program a test starts with `node`: a hub over in-memory docs with a
+  `RemoteSource` on a Unix socket per source, driven by JSON lines on stdin, for a test in another
+  language. `protocol/testhub.py` starts it from Python.
 - A log, a feed or a trace is a doc with a stream: read it as `doc.stream`, `{id, at, end, items,
   more}` or `null`, where `more` says more of it is still arriving. The link adds each append at
   the offset the doc holds and resumes from that offset after a lost connection
