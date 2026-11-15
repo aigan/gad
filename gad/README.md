@@ -129,6 +129,14 @@ it working.
   so its host redraws on any member's change. A host that draws only which members there are,
   such as a list whose rows are elements of their own, reads `member_docs` and redraws only
   when the membership changes. Use it for a list under a steady writer.
+- **A host that draws hosts.** A column whose cards are hosts of their own keeps each card's
+  handle by key. Its draw calls `track()` for a card that arrived and `disconnect()` on the
+  handle of one that left; a card that is an element does both from `connectedCallback` and
+  `disconnectedCallback`. Each host records what its own draw read: a card's doc redraws that
+  card alone, and when the last card reading a doc leaves, the doc is released while the docs
+  the other hosts read stay subscribed. Never wrap the `track()` call in
+  `world.withoutRecording`: cascade pauses every recording inside it, so the card's draw
+  records nothing and never runs again.
 - **Time.** A draw or computed value that reads `Date.now()` records no input and never runs
   again. Keep the time in a doc, `store.local('clock', 'page', {now})`, and `apply` a new `now`
   at the next moment the page knows something changes; what reads it redraws then.

@@ -4,7 +4,7 @@
 // half is smoke/track-page.mjs (node scripts/smoke.mjs track).
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { world, has_sinks } from '../gad/engine.mjs';
+import { world, has_sinks, observed_by } from '../gad/engine.mjs';
 import { Doc, Store, UPDATING_AFTER_MS } from '../gad/doc.mjs';
 import { track, WAIT, need, row, settled, configure, REASONS_KEPT } from '../gad/track.mjs';
 
@@ -138,6 +138,62 @@ describe('disconnect and reconnect', () => {
     t.disconnect();
     await settled();
     assert.deepEqual(log, ['sub item#d2', 'unsub item#d2']);
+  });
+});
+
+// A list whose cards are hosts of their own, started and stopped from the
+// list's draw: each host records what its own draw read, and nothing more.
+describe('nested hosts', () => {
+  const docs_of = (t) => observed_by(t.recorder).filter((o) => o instanceof Doc).map((d) => world.withoutRecording(() => d.id));
+
+  it('a host started and stopped from another host\'s draw records and releases only its own docs', async () => {
+    const { s, log } = store();
+    answer(s, s.doc('item', 'list'), { cards: ['a', 'b'] });
+    for (const key of ['a', 'b', 'a-own', 'shared']) answer(s, s.doc('item', key), { title: key });
+    const cards = new Map();
+    const card = (key) => track(stand_in(key), (h) => {
+      const own = key === 'a' ? s.doc('item', 'a-own').data.title : '-';
+      h.out = [s.doc('item', key).data.title, own, s.doc('item', 'shared').data.title].join(' ');
+    });
+    const list = track(stand_in('list'), (h) => {
+      const keys = s.doc('item', 'list').data.cards;
+      for (const [key, t] of cards) if (!keys.includes(key)) { t.disconnect(); cards.delete(key); }
+      for (const key of keys) if (!cards.has(key)) cards.set(key, card(key));
+      h.out = keys.join(',');
+    });
+    const a = cards.get('a');
+    const b = cards.get('b');
+    await settled();
+    assert.deepEqual(docs_of(list), ['item#list'], 'starting a card records nothing in the list');
+    assert.deepEqual(docs_of(a), ['item#a-own', 'item#a', 'item#shared']);
+    assert.deepEqual(docs_of(b), ['item#b', 'item#shared']);
+
+    s.apply(s.doc('item', 'a'), { data: { title: 'A' } });
+    await settled();
+    assert.deepEqual([list.draws, a.draws, b.draws], [1, 2, 1], 'a card\'s change redraws that card alone');
+    assert.equal(a.host.out, 'A a-own shared');
+
+    log.length = 0;
+    s.apply(s.doc('item', 'list'), { data: { cards: ['b'] } });
+    await settled();
+    assert.equal(list.host.out, 'b');
+    assert.equal(a.connected, false);
+    assert.deepEqual(docs_of(list), ['item#list'], 'stopping a card records nothing in the list');
+    assert.deepEqual(log.sort(), ['unsub item#a', 'unsub item#a-own'], 'the docs only the removed card read are released');
+    assert.equal(has_sinks(s.doc('item', 'shared'), 'doc_db'), true, 'a doc the remaining card reads stays');
+
+    s.apply(s.doc('item', 'shared'), { data: { title: 'S' } });
+    await settled();
+    assert.deepEqual([list.draws, a.draws, b.draws], [2, 2, 2], 'the remaining card still answers its own docs');
+    assert.equal(b.host.out, 'b - S');
+
+    log.length = 0;
+    s.apply(s.doc('item', 'list'), { data: { cards: [] } });
+    await settled();
+    assert.deepEqual(log.sort(), ['unsub item#b', 'unsub item#shared'], 'the last reader gone, the shared doc is released');
+    assert.deepEqual(docs_of(list), ['item#list']);
+    list.disconnect();
+    await settled();
   });
 });
 

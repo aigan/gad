@@ -227,6 +227,32 @@ describe('the internals Gad reads (has_sinks, reads_of)', () => {
     inv.dispose();
   });
 
+  it('calls onRemovedLastObserver with a recorded read, so a disposal inside a recording is one Gad makes without recording', async () => {
+    const { world: W, dispose, reads_of, until, detached } = await import('../gad/engine.mjs');
+    class K {
+      constructor() { this.v = 1; }
+      onRemovedLastObserver() {}
+    }
+    const k = W.observable(new K());
+    const keys = (recorder) => recorder.sources.map((set) => String((set.isRoot ? set : set.parent).key));
+    const reader = () => W.invalidateOnChange(() => k.v, () => {});
+
+    const raw = W.invalidateOnChange(() => { reader().dispose(); }, () => {});
+    assert.deepEqual(keys(raw), ['onRemovedLastObserver'],
+      'cascade: the caller now observes the object the disposed recorder read; a refresh that ends this lets dispose() go');
+    raw.dispose();
+
+    const clean = W.invalidateOnChange(() => {
+      dispose(reader());
+      dispose(null);
+      reads_of(() => k.v);
+      until(() => k.v);
+      detached('facts-detached', () => { k.v; }).dispose();
+    }, () => {});
+    assert.deepEqual(keys(clean), [], 'dispose, reads_of, until and detached().dispose leave the caller\'s reads alone');
+    clean.dispose();
+  });
+
   it('asks onWriteGlobal before each write, with the writer\'s context in state.context (the draw-write guard)', () => {
     const contexts = [];
     let refuse = false;
