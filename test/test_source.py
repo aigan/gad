@@ -2323,6 +2323,17 @@ class MoreReading(unittest.TestCase):
         new.say(nexus(1, {'data': {'tries': 0}}, ver_base='nx-b'))
         self.assertEqual((read.doc['cached'], other.doc['cached']), (False, True))
 
+    def test_an_owner_restart_unconfirms_a_doc_held_whose_sub_is_not_yet_answered(self):
+        src, _, _ = make()
+        hub = Hub(src)
+        one = src.read('job', 'j1')
+        src.read('job', 'j2')
+        hub.say(nexus(7, {'data': {}}))  # j1 whole; its sub, id 1, is not answered
+        hub.say(nexus(7, {'data': {}}, J2))
+        hub.say({'type': 'ready', 'id': 2, 'version': at(7)})
+        hub.say(nexus(1, {'data': {}}, J2, ver_base='nx-b'))  # the owner started again
+        self.assertEqual((one.doc['cached'], hub.replayed()['reads']['docs']['job/j1']['cached']), (True, True))
+
     def test_its_actions_are_listed_and_sent_again_in_the_order_they_were_asked(self):
         src, hub, read = reading()
         src.act('job', 'j1', 'first')

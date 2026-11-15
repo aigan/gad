@@ -1205,8 +1205,9 @@ class Source:
         before = c.read_owners.get(owner)
         c.read_owners[owner] = vb
         if before is not None and before != vb:
-            # The owner started again. What this connection fed of it is unconfirmed until it is sent again.
-            for i in c.read_subs:
+            # The owner started again. What this connection fed of it is unconfirmed until it is sent again,
+            # a doc fed before its sub was answered too.
+            for i in c.read_subs | c.read_standing:
                 d = self.read_docs.get(i)
                 if c.read_released.get(i) and i not in c.read_standing:
                     continue  # a subscription the source gave up here: the doc, if read again, is fed elsewhere
