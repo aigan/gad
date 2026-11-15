@@ -177,6 +177,9 @@ export const KEEP_REQS = 10_000;
 export const WORKING_MS = 20_000;
 /** The most bytes of items, as JSON, a hub sends of a stream in one part (wire rule 20). */
 export const PART_BYTES = 64 * 1024;
+// The most bytes a connection's transport may hold unsent: the message limit of wire.md § Transport,
+// so the largest message sent to an idle tab stays within it.
+export const MAX_BUFFERED = 16 * 1024 * 1024;
 
 /**
  * An in-memory owner. `docs` are `{kind, key, data, members?, stream?, ver_g?, …fields}`,
@@ -437,8 +440,8 @@ const ORDER_CLASS = Object.freeze({ sub: 'sub', unsub: 'sub', flux: 'flux', unfl
 
 /** One tab's connection to a hub. Messages it sends land in `out`, or go to `send` when given. */
 class Connection {
-  constructor(hub, actor, send, on_close, drained) {
-    Object.assign(this, { hub, actor, send_fn: send, on_close, drained_fn: drained });
+  constructor(hub, actor, send, on_close, drained, buffered) {
+    Object.assign(this, { hub, actor, send_fn: send, on_close, drained_fn: drained, buffered_fn: buffered });
     this.out = [];
     this.subs = new Set(); // doc ids subscribed, pushed ones included
     this.streams = new Map(); // doc id → {stream, end}: how far this connection was sent the doc's stream
@@ -496,6 +499,9 @@ class Connection {
   #write(msg) {
     const wire = JSON.parse(JSON.stringify(msg));
     if (this.send_fn) this.send_fn(wire); else this.out.push(wire);
+    // A tab that reads slower than its docs change is closed at the bound and resumes by version,
+    // so no connection holds more unsent than the bound and the message that passed it.
+    if (this.buffered_fn?.() > this.hub.max_buffered) this.hub.close(this, { code: 1013, why: 'slow reader' });
   }
 }
 
@@ -510,7 +516,10 @@ class Connection {
  * page can tell it from a dead connection (wire rule 18). A doc's stream goes
  * out in parts of at most `part_bytes` bytes of items, and `part_items` items:
  * the first with the doc, the rest one `tx` each with other messages free to
- * go between, and the `ready` of a `sub` after the last (wire rule 20).
+ * go between, and the `ready` of a `sub` after the last (wire rule 20). A
+ * connection whose transport holds more than `max_buffered` bytes unsent after
+ * a send is closed with 1013: its tab reads slower than its docs change, and
+ * resumes each doc by version on its next connection.
  *
  * A source needs `owner`, `ver_base`, `ver_g`, `kinds`, `docs`, `hubs`,
  * `reserved`, `run`, `flux`, `presence`, `release`, `unreserve` and
@@ -524,9 +533,9 @@ class Connection {
  */
 export class Hub {
   constructor({ ver_base, build = 'dev', sources = [], relations = {}, auto = false, working_ms = WORKING_MS,
-    part_bytes = PART_BYTES, part_items = Infinity } = {}) {
+    part_bytes = PART_BYTES, part_items = Infinity, max_buffered = MAX_BUFFERED } = {}) {
     if (typeof ver_base !== 'string') throw new TypeError('a hub needs a ver_base');
-    Object.assign(this, { ver_base, build, relations, auto, working_ms, part_bytes, part_items });
+    Object.assign(this, { ver_base, build, relations, auto, working_ms, part_bytes, part_items, max_buffered });
     this.sources = [];
     this.ids = 0; // the last id of a request this hub sent a source: one count for the hub process (source rule 13)
     for (const s of sources) this.add(s);
@@ -580,7 +589,9 @@ export class Hub {
   /**
    * Opens a connection for `actor`; its first message is `welcome`. `drained()`,
    * when given, resolves once the transport has room again: the hub waits for
-   * it between the parts of a stream. `build` names the build this connection
+   * it between the parts of a stream. `buffered()`, when given, returns the
+   * bytes the transport holds unsent: the hub asks it after each send and
+   * closes the connection (1013) above `max_buffered`. `build` names the build this connection
    * is served, which its `welcome` carries; left out, that is the hub's own.
    *
    * With `reader`, a source, the connection carries that source's own reads
@@ -591,9 +602,9 @@ export class Hub {
    * Once `quiet` it is sent its answers and nothing else (rule 26). `stop()`
    * neither tells it `offline` nor waits for it.
    */
-  connect({ actor, device = null, build = null, send, on_close, drained, reader = null } = {}) {
+  connect({ actor, device = null, build = null, send, on_close, drained, buffered, reader = null } = {}) {
     if (this.stopping && !reader) throw new Error('the hub is stopping');
-    const conn = new Connection(this, actor, send, on_close, drained);
+    const conn = new Connection(this, actor, send, on_close, drained, buffered);
     conn.reader = reader;
     conn.device = device;
     this.conns.add(conn);

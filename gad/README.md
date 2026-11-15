@@ -79,6 +79,33 @@ one of these:
   those, and after a connection lost with no `offline`, the link waits for `wake()`. It is a few timed tries for a hub that said it was stopping, not a
   loop that looks again for ever; whether your host's rules allow it is yours to decide.
 
+## A tab that reads slower than its docs change
+
+The hub sends a change to every tab that subscribes the doc at once, and waits for no tab. What a
+tab has not read yet waits in its socket's buffer in the hub's process. The hub bounds that buffer
+for each connection:
+
+- **The unit** is bytes: what the connection's socket holds unsent, `WsSocket.buffered`.
+- **The bound** is the hub's `max_buffered` option, 16 MiB unless you set another:
+  `new Hub({max_buffered: 4 * 1024 * 1024})`. The default is the message limit, so the largest
+  message sent to an idle tab stays within it. Set it above the largest burst a healthy tab is
+  sent at once, which is the answer to its first subs.
+- **At the limit** the hub closes the connection with close code 1013 (`slow reader`). It asks
+  after each message it sends, so a connection holds at most the bound and the one message that
+  passed it, and its socket is ended within `close_ms` (1 s).
+
+No other tab waits for the slow one or loses a change. The closed tab does what it does after any
+lost connection: it reconnects when `wait` says, resumes each doc by its version, and sends again
+every request still open, an action under its `req`, so it runs once (`protocol/wire.md`, rules
+14 and 16). The hub answers a resume with the doc as it is now, whole, so the changes the tab
+missed arrive as one doc and none of them as a patch. A tab that stays too slow is closed again
+each time it falls behind, and holds the current data after each resume.
+
+A doc's stream never reaches the bound by itself: the hub sends the next part only when the socket
+has drained. Give a transport of your own the same two hooks in `hub.connect`: `drained()`, and
+`buffered()` returning the bytes it holds unsent. A connection given no `buffered` is never closed
+for it.
+
 ## An action sent by another path
 
 `doc.action(name, params)` sends the action as a method over the link. A page whose hub still

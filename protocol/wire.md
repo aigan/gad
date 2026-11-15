@@ -47,8 +47,10 @@ own.
 - **Limits and close codes.** Client frames are masked and text; a message is at most 16 MiB
   unless the hub sets otherwise. The hub closes a connection with 1002 for a framing error, 1003
   for a binary frame, 1007 for text that is not UTF-8 or not a JSON object with a `type`, 1008 for
-  an id that is already open or a type the hub does not take, 1009 over the size limit, and 1001
-  when it is stopping. gux's own hub implements this side in `gad/`, beside this directory in its repository.
+  an id that is already open or a type the hub does not take, 1009 over the size limit, 1001
+  when it is stopping, and 1013 when the tab reads slower than its docs change and more is unsent
+  to it than the hub allows. A tab treats that close as any other: it resumes its docs and sends
+  its open requests again (rule 14). gux's own hub implements this side in `gad/`, beside this directory in its repository.
   The hub must keep outgoing messages within the same limit. A doc's stream may exceed that
   limit and is sent in parts (rule 20). Every other doc must fit in one message; the source
   must split larger content into separate docs. A request over the limit is not sent in

@@ -142,6 +142,32 @@ describe('links on the in-memory hub', () => {
     assert.equal(t.link.resent.length, 1, 'sent again, never reported uncertain');
   });
 
+  it('a tab closed as a slow reader resumes the current doc, and its action in flight runs once', async () => {
+    let release;
+    let runs = 0;
+    const gate = new Promise((r) => { release = r; });
+    const w = world_of({ actions: { board: { async slow(_, tx) { runs++; await gate; tx.set(this, { n: 9 }); return 'slow'; } } } });
+    let unsent = 0;
+    const { transport, conns } = in_memory(w.hub, { buffered: () => unsent });
+    const ann = tab(transport);
+    const bo = tab(in_memory(w.hub, { actor: 'user:bo' }).transport);
+    await until(() => live(ann.b) && live(bo.b), 'both subscribed');
+    const slow = ann.b.action('slow', {});
+    await new Promise((r) => setTimeout(r, 5));
+    unsent = Infinity; // ann's socket stopped handing bytes on
+    w.source.commit([{ kind: 'board', key: 'b', patch: { n: 1 } }]);
+    assert.deepEqual([conns[0].closed, conns[0].abandoned.length], [true, 1], 'the hub closed it with the action still open');
+    unsent = 0;
+    w.source.commit([{ kind: 'board', key: 'b', patch: { n: 2 } }]);
+    await until(() => n_is(ann.b, 2)() && n_is(bo.b, 2)(), 'the current doc in both tabs');
+    assert.equal(conns.length, 2, 'ann on a new connection');
+    release();
+    assert.equal(await slow, 'slow', 'the action sent again waited for the run already going');
+    assert.equal(runs, 1, 'its req kept it from running twice');
+    await until(() => n_is(ann.b, 9)() && n_is(bo.b, 9)(), 'its effect in both');
+    assert.equal(ann.link.resent.length, 1, 'the one request the closed connection left open');
+  });
+
   it('one hub that drains before its successor starts: a bounded number of attempts, and the action in transit runs once', async () => {
     let runs = 0;
     const w = world_of({ actions: { board: { set(params, tx) { runs++; tx.set(this, params); return 'set'; } } } });
