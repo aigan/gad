@@ -280,7 +280,10 @@ replaces its previous value in full:
      accepts either order (rule 1). A hub that must first ask another process for a member
      sends the list at once, pushes each member as its answer comes, and answers the list's
      `sub` with `ready` once every member it asked for is answered, pushed or not. The list is
-     not held back until its members arrive: its rows load by themselves.
+     not held back until its members arrive: its rows load by themselves. A later `members`
+     change is: the hub holds it, and every later change from that process, until the member it
+     names is answered, and sends them in one `tx` with the member, whole. An answer to an
+     action whose change is held follows that `tx`.
    - A tab that holds no data of a listed member waits for the `ready` of the list's open `sub`
      before it sends its own `sub` for that member, and then asks only for a member the hub
      did not push, which is answered `not_found` or refused. So a list of any length costs one

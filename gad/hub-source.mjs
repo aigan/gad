@@ -110,6 +110,12 @@ export function lines(on_line) {
  * it: the last one to leave sends one `unsub` and drops the doc.
  */
 export class RemoteSource {
+  // Wire rule 6: while a member a relayed tx names is owed (`defer`), that tx and every later one
+  // are kept here, and the answers to actions wait behind them.
+  #kept = [];
+  #owed = new Set();
+  #after = [];
+
   constructor({ kinds = [], serves, actor = null, proto = actor === null ? 1 : PROTO, build = 'dev',
     alive_ms = ALIVE_MS, dead_ms = DEAD_MS, on_state = () => {} } = {}) {
     if (!Number.isInteger(proto) || proto < 1 || proto > PROTO) throw new TypeError(`a hub speaks proto 1 to ${PROTO}`);
@@ -209,6 +215,19 @@ export class RemoteSource {
     if (c && !c.closed && !c.offline) this.#write(c, { type: on ? 'viewed' : 'leaving', kind, key, actor });
   }
 
+  /**
+   * The hub would relay `tx` before the members it names that this source is still asked for:
+   * `waits` holds the promises `want` gave. Keeps the tx, and every tx after it, until each of
+   * those is answered, then relays them as one tx (wire rule 6). Returns whether it kept the tx.
+   */
+  defer(tx, waits) {
+    const owed = [...this.reqs.values()].filter((r) => r.state === 'asking' && waits.includes(r.promise));
+    if (!owed.length) return false;
+    for (const r of owed) this.#owed.add(r);
+    this.#kept.push(tx);
+    return true;
+  }
+
   // The owner commits; a hub has nothing of its own to commit for it.
   commit_pending() { return null; }
 
@@ -276,7 +295,37 @@ export class RemoteSource {
   #settled(r, state) {
     const { resolve } = r;
     Object.assign(r, { state, entry: null, promise: null, resolve: null, reject: null });
+    // Before anything that awaited the answer: the kept tx goes out ahead of the `ready` it holds back.
+    this.#release();
     resolve?.();
+  }
+
+  // The kept txs go out once no member they wait for is still being asked for: as one tx of whole
+  // docs at the version held now, since a tab may have been answered a doc at a later version
+  // meanwhile, which a kept patch could not build on. The relay may keep it again for what the new
+  // docs name. The answers that waited behind it follow.
+  #release() {
+    if (!this.#kept.length) return;
+    for (const r of this.#owed) if (r.state === 'asking' && this.reqs.get(id_of(r.kind, r.key)) === r) return;
+    this.#owed.clear();
+    const kept = this.#kept.splice(0);
+    const changes = new Map();
+    for (const tx of kept) {
+      for (const ch of tx.changes) {
+        const id = id_of(ch.kind, ch.key);
+        const d = this.docs.get(id);
+        // A doc no reader wants any more was dropped, not removed: nothing is relayed of it.
+        if (!d && !this.reqs.has(id)) { changes.delete(id); continue; }
+        const c = d ? { kind: ch.kind, key: ch.key, data: d.data, ...(d.members ? { members: d.members } : {}), ...d.fields,
+          ...(d.deriving ? { deriving: true } : {}) } : { kind: ch.kind, key: ch.key, gone: true };
+        if ('by' in ch) c.by = ch.by;
+        changes.set(id, c);
+      }
+    }
+    const tx = { type: 'tx', owner: this.owner, ver_base: this.ver_base, ver_g: this.ver_g, changes: [...changes.values()] };
+    for (const hub of this.hubs) hub.relay(this, tx);
+    if (this.#kept.length) return;
+    for (const f of this.#after.splice(0)) f();
   }
 
   // The `sub` of a doc: a resume with the version held when the hub holds it (wire rule 7).
@@ -315,6 +364,7 @@ export class RemoteSource {
       this.requests.push(u);
       this.#write(c, { ...u.body, id: u.id });
     }
+    this.#release();
     // A hub request that waited on it ends: its connection has closed.
     r.resolve?.();
   }
@@ -491,8 +541,12 @@ export class RemoteSource {
       this.#resumed(e);
       return;
     }
-    if (msg.error) e.reject(new Refusal(msg.error.class, msg.error.why));
-    else e.resolve({ result: msg.result, versions: msg.versions ?? [] });
+    // An answer follows the tx of its effect, which may be kept (`defer`).
+    const answer = () => {
+      if (msg.error) e.reject(new Refusal(msg.error.class, msg.error.why));
+      else e.resolve({ result: msg.result, versions: msg.versions ?? [] });
+    };
+    if (this.#kept.length) this.#after.push(answer); else answer();
   }
 
   #sub_answered(e, msg) {
@@ -522,6 +576,7 @@ export class RemoteSource {
     // the hub releases it for them; a doc held from before stays until its readers go.
     this.reqs.delete(e.doc);
     r.entry = null;
+    this.#release();
     r.reject(new Refusal(msg.error?.class ?? 'internal', msg.error?.why ?? ''));
   }
 
@@ -551,6 +606,7 @@ export class RemoteSource {
     if (tx.ver_g > this.ver_g) this.ver_g = tx.ver_g;
     if (!changes.length) return;
     const relayed = { type: 'tx', owner: tx.owner, ver_base: tx.ver_base, ver_g: tx.ver_g, changes };
+    if (this.#kept.length) { this.#kept.push(relayed); return; }
     for (const hub of this.hubs) hub.relay(this, relayed);
   }
 

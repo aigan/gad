@@ -1060,8 +1060,9 @@ export class Hub {
     // Source rule 7: a hub subscribes each doc its tabs are owed with a `sub` of its own. A source
     // in another process is told here that this connection is owed the doc, held or not.
     if (how === 'pushed') {
+      // A doc held meanwhile, while its source is asked for it again, is pushed as held.
       const asked = source?.want?.(kind, key, conn);
-      if (waits && typeof asked?.then === 'function') waits.push(asked);
+      if (waits && !d && typeof asked?.then === 'function') waits.push(asked);
     }
     if (!d) return;
     const c = { kind, key, data: d.data };
@@ -1147,6 +1148,10 @@ export class Hub {
    */
   relay(source, tx) {
     const by = new Map(tx.changes.filter((ch) => 'by' in ch).map((ch) => [id_of(ch.kind, ch.key), ch.by]));
+    // Rule 6: a member a source in another process still owes is pushed in the tx that names it,
+    // so each connection's part is worked out first, and such a source may keep the tx until then.
+    const waits = [];
+    const out = [];
     for (const conn of [...this.conns]) {
       if (conn.closed || conn.quiet) continue;
       const changes = [];
@@ -1179,18 +1184,20 @@ export class Hub {
       for (const ch of tx.changes) {
         const id = id_of(ch.kind, ch.key);
         if (ch.gone || conn.subs.has(id) || conn.released.has(id)) continue;
-        if (conn.asked.has(id) || (!conn.reader && (named ??= this.#named(conn)).has(id))) this.#gather(conn, id, groups, 'pushed', seen);
+        if (conn.asked.has(id) || (!conn.reader && (named ??= this.#named(conn)).has(id))) this.#gather(conn, id, groups, 'pushed', seen, waits);
       }
       for (const c of changes.slice(0, direct)) {
         if (c.gone || conn.reader) continue;
-        for (const m of c.members ?? []) this.#gather_pushed(conn, id_of(m.kind, m.key), groups, seen);
+        for (const m of c.members ?? []) this.#gather_pushed(conn, id_of(m.kind, m.key), groups, seen, waits);
         const d = source.docs.get(id_of(c.kind, c.key));
-        if (d) for (const id of this.#referents(d)) this.#gather_pushed(conn, id, groups, seen);
+        if (d) for (const id of this.#referents(d)) this.#gather_pushed(conn, id, groups, seen, waits);
       }
       // A doc this tx made or changed and a change here names keeps the tx's `by`.
       for (const c of changes.slice(direct)) if (by.has(id_of(c.kind, c.key))) c.by = by.get(id_of(c.kind, c.key));
-      this.#send_groups(conn, groups);
+      out.push([conn, groups]);
     }
+    if (waits.length && source.defer?.(tx, waits)) return;
+    for (const [conn, groups] of out) if (!conn.closed) this.#send_groups(conn, groups);
   }
 }
 
