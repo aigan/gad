@@ -277,8 +277,17 @@ replaces its previous value in full:
      member's subscription, so unless the tab sends `sub` for it, a later change of that member
      comes marked `pushed` or not at all (rule 8).
    - A hub sends a pushed member's `tx` before the `tx` that names it where it can, and a tab
-     accepts either order (rule 1). If the list arrives first and the tab reads a row before its member's
-     `tx` arrives, the tab sends an extra `sub` and receives the member's data twice.
+     accepts either order (rule 1). A hub that must first ask another process for a member
+     sends the list at once, pushes each member as its answer comes, and answers the list's
+     `sub` with `ready` once every member it asked for is answered, pushed or not. The list is
+     not held back until its members arrive: its rows load by themselves.
+   - A tab that holds no data of a listed member waits for the `ready` of the list's open `sub`
+     before it sends its own `sub` for that member, and then asks only for a member the hub
+     did not push, which is answered `not_found` or refused. So a list of any length costs one
+     `sub`, one `ready` and each member's body once. A tab that reads a row before its member's
+     `tx` arrives and sends its own `sub` at once may receive the member's data twice; a hub
+     whose answer to that `sub` waited while it pushed the member answers `ready` without the
+     data again (rule 5).
    - When a tab sends several `sub`s at once, at the `welcome` or again after a connection
      closed, it sends what a doc names before the doc, so a list sent again pushes only the
      members the connection does not subscribe. A list first read later than its rows' docs were

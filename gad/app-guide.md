@@ -270,3 +270,37 @@ its admitted actor. Do not put private docs behind this admission expecting acti
 or a `load` wrapper to protect their reads. The source-reader hop (proto 2) is a separate
 capability: give `RemoteSource` an application-assigned `actor` to enable it. This source
 needs no reads of its own, so the hub leaves that actor unset and uses proto 1.
+
+## A list that never flashes
+
+A collection's rows arrive in whatever pieces the hub sends: the list before its members, the
+members in batches, the list again as it grows, a member twice. A list drawn from them stays
+still when each row keeps its slot and its element from the first draw:
+
+```js
+import { html, render } from 'lit';
+import { repeat } from 'lit/directives/repeat.js';
+
+track(host, () => {
+  const shown = store.doc('jobs', 'board').combined();
+  if (!shown) return; // the membership has not arrived
+  render(html`<ul>${repeat(shown.rows, (row) => row.id, (row) => html`<li>${
+    row.doc.data ? row.doc.data.title : row.doc.shown_state}</li>`)}</ul>`, host);
+});
+```
+
+- Draw the rows of `combined()`: one for every listed member, in the list's own order. A
+  member whose data has not come is a row too, and `row.doc.state` says whether it is loading
+  or missing; draw it in its slot, and its data fills that slot when it comes.
+- Key each row by `row.id` (`kind#key`), with Lit's `repeat` or any keyed list, so a row keeps
+  its element while others arrive, change or leave. Drawing the rows with `map` hands a row's
+  element to its neighbour.
+- Do not sort or filter over member data before all of it has arrived. A list such as "the 20
+  newest ended" re-sorts with every batch; derive it once the members it reads are live, or
+  order it by the collection's own membership.
+- Do not wait for the whole list before the first draw: the reader asks for nothing per row.
+  The hub pushes each member, the link sends no `sub` of its own for a listed member until the
+  list's answer, and each member's body comes once.
+
+This is how gux-test's `gux-list` drew its rows (`gux-test: public/components/gux/list.mjs`).
+`smoke/list-page.mjs` in gux draws 1000 rows this way through four kinds of chunked delivery.

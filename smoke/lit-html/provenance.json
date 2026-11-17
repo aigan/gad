@@ -1,0 +1,12 @@
+{
+  "upstream": "lit-html 3.3.3 from the npm registry, as tt-skills copies it",
+  "from": "tt-skills nexus2/vendor/lit/lit-html/ at commit 8c4c9b2f4 (nexus2/vendor/lit-copy.json: https://registry.npmjs.org/lit-html/-/lit-html-3.3.3.tgz)",
+  "rule": "Each file is that file byte for byte; never edited here. Only the smoke list page loads it: gad/ imports no Lit.",
+  "files": {
+    "smoke/lit-html/lit-html.mjs": { "from": "nexus2/vendor/lit/lit-html/lit-html.mjs", "blob": "288f76b5962aa3a0205527015c77bbcdef2ee7e5" },
+    "smoke/lit-html/directive.mjs": { "from": "nexus2/vendor/lit/lit-html/directive.mjs", "blob": "afda9bd2d6f8568bdd1d359d75e655f1ca6e8469" },
+    "smoke/lit-html/directive-helpers.mjs": { "from": "nexus2/vendor/lit/lit-html/directive-helpers.mjs", "blob": "3304c1083bf9d42207c6420ff673b1e3179f0a1e" },
+    "smoke/lit-html/directives/repeat.mjs": { "from": "nexus2/vendor/lit/lit-html/directives/repeat.mjs", "blob": "119956b7f4626659145d9da95ef9d97b23619744" },
+    "smoke/lit-html/LICENSE": { "from": "nexus2/vendor/lit/lit-html/LICENSE", "blob": "c8ed22676f584c76cf822d4d2336ce869077e14a" }
+  }
+}

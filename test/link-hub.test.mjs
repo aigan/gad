@@ -369,14 +369,15 @@ describe('a collection through Store, Link and Hub', () => {
     page.dispose();
   });
 
-  it('takes the list before its member, the other order the wire allows: the row loads by itself, for one sub and one repeated body', async () => {
+  it('takes the list before its member, the other order the wire allows: the row loads by itself, with no sub of its own and no repeated body', async () => {
     const w = lists_world([card('a'), job('j')], { cards: [card('a')], jobs: [job('j')] });
     const t = list_tab(w);
     t.conns[0].fault('reorder'); // the nexus tx with the pushed job comes after the router's
     const page = rows_reader(t);
     await until(() => page.last() === 'a=1,j=1' && t.link.open.size === 0, 'both rows');
     assert.ok(page.frames.some((f) => /^a=1,j=(initiating|loading)$/.test(f)), `the row was drawn loading beside the other: ${page.frames}`);
-    assert.deepEqual([t.sent('sub'), t.bodies('job/j')], [['cards/all', 'job/j'], 2]);
+    // The member is owed as a push while the list's sub is open, so the tab does not ask for it (wire rule 6).
+    assert.deepEqual([t.sent('sub'), t.bodies('job/j')], [['cards/all'], 1]);
     w.nexus.commit([{ kind: 'job', key: 'j', patch: { n: 2 } }]);
     await until(() => page.last() === 'a=1,j=2', 'nothing is stuck');
     assert.equal(t.replayed().violation, null);
@@ -1365,5 +1366,134 @@ describe('a tentative doc through Store, Link and Hub', () => {
     assert.deepEqual([next.entry.key, next.entry.tentative], ['todo-2', true]);
     assert.equal(ann.replayed().violation, null);
     for (const d of [holder, next.holder, ann.page]) d.dispose();
+  });
+});
+
+describe('a collection of 1000 members relayed through a RemoteSource, read by combined()', () => {
+  const N = 1000;
+  // A job about the size of the nexus board's: a title, a state and a few fields.
+  const job = (i, n = 1) => ({ title: `job ${i} of the board, with a title of a usual length`, state: 'ended', n,
+    started: '2026-11-17T12:00:00Z', ended: '2026-11-17T12:05:00Z', repo: 'example/app', branch: `feature-${i % 37}` });
+  const keys = (n, from = 0) => Array.from({ length: n }, (_, i) => ({ kind: 'job', key: `j${i + from}` }));
+
+  // A hub over one owner in another process that answers each `sub` with its `tx` and `ready`, as
+  // nexus 1 does, and a tab on Store and Link that draws the board's rows. `missing` lists keys the
+  // owner answers `not_found`. Counts what crosses the tab's connection, in each direction.
+  function relayed({ missing = [] } = {}) {
+    const remote = new RemoteSource({ kinds: ['jobs', 'job'] });
+    const hub = new Hub({ ver_base: 'H1', sources: [remote], auto: true });
+    const owner = { members: keys(N), ver_g: 1, subs: 0 };
+    let handle = null;
+    const say = (msg) => handle.receive(encode(msg));
+    handle = remote.connect({ send: (line) => {
+      const m = decode(line);
+      if (m.type !== 'sub') return;
+      owner.subs++;
+      setTimeout(() => {
+        if (missing.includes(m.key)) { say({ type: 'nosub', id: m.id, error: { class: 'not_found', why: 'no such job' } }); return; }
+        const ch = m.kind === 'jobs' ? { kind: 'jobs', key: 'board', data: {}, members: owner.members }
+          : { kind: 'job', key: m.key, data: job(Number(m.key.slice(1))) };
+        say({ type: 'tx', owner: 'r1', ver_base: 'A', ver_g: owner.ver_g, changes: [ch] });
+        say({ type: 'ready', id: m.id, version: { ver_base: 'A', ver_g: owner.ver_g } });
+      }, 0);
+    } });
+    say({ type: 'welcome', ver_base: 'A', build: 's', actor: 'hub', proto: 1, owner: 'r1' });
+    const seen = { sub: 0, ready: 0, tx: 0, bytes: 0, bodies: new Map() };
+    const transport = ({ on_message, on_close }) => {
+      const conn = hub.connect({ actor: 'user:ann', on_close, send: (msg) => {
+        const text = JSON.stringify(msg);
+        seen.bytes += text.length;
+        if (msg.type === 'ready') seen.ready++;
+        if (msg.type === 'tx') {
+          seen.tx++;
+          for (const c of msg.changes) if ('data' in c) seen.bodies.set(`${c.kind}/${c.key}`, (seen.bodies.get(`${c.kind}/${c.key}`) ?? 0) + 1);
+        }
+        queueMicrotask(() => on_message(JSON.parse(text)));
+      } });
+      return { send: (msg) => { if (msg.type === 'sub') seen.sub++; const m = JSON.parse(JSON.stringify(msg)); queueMicrotask(() => conn.receive(m)); },
+        close: () => conn.close() };
+    };
+    const store = new Store().register(Job, Jobs);
+    const link = new Link({ store, transport, retry_ms: 1 });
+    links.push(link);
+    link.start();
+    const board = store.doc('jobs', 'board');
+    const drawn = { rows: undefined };
+    const draw = detached(() => { drawn.rows = board.combined()?.rows; });
+    return { owner, say, seen, board, drawn, draw, store, twice: () => [...seen.bodies.values()].filter((n) => n > 1).length };
+  }
+
+  const all_in = (w) => () => w.drawn.rows?.length === w.owner.members.length && w.drawn.rows.every((r) => r.doc.data !== undefined);
+
+  it('sends one sub, receives one ready and each member\'s body once, and measures the list sent whole', async () => {
+    const t0 = Date.now();
+    const w = relayed();
+    await until(all_in(w), 'every row with its data', 20_000);
+    const ms = Date.now() - t0;
+    await until(() => w.seen.ready === 1, 'the list\'s ready');
+    assert.deepEqual([w.seen.sub, w.seen.ready, w.twice()], [1, 1, 0]);
+    assert.equal(w.seen.bodies.size, N + 1, 'the list and each member, once');
+    assert.equal(w.owner.subs, N + 1, 'the hub asks its source once for the list and once for each member');
+    assert.deepEqual(w.drawn.rows.map((r) => r.id), w.owner.members.map((m) => `job#${m.key}`), 'in the list\'s own order');
+    // The measurement the paging task's band is re-derived from (task 20261117-134010).
+    console.log(`# ${N} members sent whole: ${w.seen.tx} tx, ${w.seen.bytes} bytes, ${ms} ms to every row`);
+    w.draw.dispose();
+  });
+
+  it('pushes no member the connection already subscribes when the list later changes', async () => {
+    const w = relayed();
+    await until(all_in(w), 'every row with its data', 20_000);
+    w.seen.bodies.clear();
+    // The owner moves the board: reversed, one member left out and one new one added, in one tx.
+    w.owner.ver_g = 2;
+    w.owner.members = [...keys(N - 1, 1).reverse(), { kind: 'job', key: `j${N}` }];
+    w.say({ type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 2, changes: [{ kind: 'jobs', key: 'board', data: {}, members: w.owner.members }] });
+    await until(() => w.drawn.rows?.[0]?.id === `job#j${N - 1}` && w.drawn.rows.at(-1).doc.data !== undefined, 'the moved board with the new member\'s data', 5000);
+    assert.deepEqual(w.drawn.rows.map((r) => r.id), w.owner.members.map((m) => `job#${m.key}`));
+    // The new member reaches the tab in a tx of its own after the list's: that is task
+    // 20261117-155836, so this asks only that no unchanged member is sent again.
+    assert.deepEqual([...w.seen.bodies.keys()].sort(), [`job/j${N}`, 'jobs/board'], 'only the list and its new member');
+    assert.equal(w.twice(), 0);
+    w.draw.dispose();
+  });
+
+  it('asks for a member its source does not have after the list\'s ready, and shows it missing in its slot', async () => {
+    const w = relayed({ missing: ['j7'] });
+    await until(() => w.drawn.rows?.[7]?.doc.error, 'the missing member\'s answer', 20_000);
+    assert.equal(w.drawn.rows[7].id, 'job#j7');
+    assert.equal(w.drawn.rows[7].doc.state, 'missing');
+    assert.equal(w.seen.sub, 2, 'the list, then the member the hub could not push');
+    assert.equal(w.twice(), 0);
+    w.draw.dispose();
+  });
+});
+
+describe('a tab\'s own sub of a listed member whose push its hub still waits for', () => {
+  it('is answered without the member\'s body again', async () => {
+    const remote = new RemoteSource({ kinds: ['jobs', 'job'] });
+    const hub = new Hub({ ver_base: 'H1', sources: [remote], auto: true });
+    const asked = [];
+    const handle = remote.connect({ send: (line) => { const m = decode(line); if (m.type === 'sub') asked.push(m); } });
+    const say = (msg) => handle.receive(encode(msg));
+    say({ type: 'welcome', ver_base: 'A', build: 's', actor: 'hub', proto: 1, owner: 'r1' });
+    const got = [];
+    const conn = hub.connect({ actor: 'user:ann', send: (msg) => got.push(msg) });
+    conn.receive({ type: 'sub', id: 1, kind: 'jobs', key: 'board' });
+    await until(() => asked.length === 1, 'the hub\'s sub of the list');
+    say({ type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 1, changes: [{ kind: 'jobs', key: 'board', data: {}, members: [{ kind: 'job', key: 'j1' }] }] });
+    say({ type: 'ready', id: asked[0].id, version: { ver_base: 'A', ver_g: 1 } });
+    await until(() => asked.length === 2, 'the hub\'s own sub of the member');
+    // The tab reads the row before the member's push and asks for it itself.
+    conn.receive({ type: 'sub', id: 2, kind: 'job', key: 'j1' });
+    await new Promise((resolve) => setTimeout(resolve, 5)); // the hub takes it up and waits on its source
+    say({ type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 1, changes: [{ kind: 'job', key: 'j1', data: { n: 1 } }] });
+    say({ type: 'ready', id: asked[1].id, version: { ver_base: 'A', ver_g: 1 } });
+    await until(() => got.filter((m) => m.type === 'ready').length === 2, 'both answers');
+    const bodies = got.filter((m) => m.type === 'tx').flatMap((m) => m.changes).filter((c) => c.key === 'j1');
+    assert.equal(bodies.length, 1, 'the push alone');
+    assert.equal(bodies[0].pushed, true);
+    const order = got.filter((m) => m.type !== 'welcome').map((m) => (m.type === 'tx' ? `tx ${m.changes.map((c) => c.key).join(',')}` : `${m.type} ${m.id}`));
+    assert.deepEqual(order.slice(0, 2), ['tx board', 'tx j1'], 'the list goes out at once, and both answers after the member\'s push');
+    assert.deepEqual(order.slice(2).sort(), ['ready 1', 'ready 2']);
   });
 });

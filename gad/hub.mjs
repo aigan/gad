@@ -848,7 +848,7 @@ export class Hub {
       if (typeof loading?.then !== 'function') return this.#sub(conn, msg);
       // Nothing is kept of the request while it loads: the doc is answered as it is when the load ends.
       return Promise.resolve(loading).then(
-        () => { if (!conn.closed) this.#sub(conn, msg); },
+        () => { if (!conn.closed) return this.#sub(conn, msg, true); },
         // A refused load keeps nothing in `asked`, so the connection no longer reads the doc.
         (e) => { if (!conn.asked.has(id) && !conn.subs.has(id)) source.unwant?.(kind, key, conn); throw e; },
       );
@@ -897,7 +897,7 @@ export class Hub {
     throw new Error(`the hub receives no ${msg.type}`);
   }
 
-  #sub(conn, msg) {
+  #sub(conn, msg, waited = false) {
     const { kind, key, version } = msg;
     const id = id_of(kind, key);
     conn.released.delete(id);
@@ -939,15 +939,27 @@ export class Hub {
       conn.held.set(id, { ver_base: version.ver_base, ver_g: version.ver_g });
       return this.#answer(conn, { type: 'ready', id: msg.id, version: { ver_base: version.ver_base, ver_g: version.ver_g }, unchanged: true });
     }
+    // A sub that waited for its source, of a doc the connection was pushed whole meanwhile at the
+    // version its source holds now, is answered without the doc again: that push is a `tx` on its
+    // connection that carried the doc whole since the sub (rule 5).
+    const h = conn.held.get(id);
+    if (waited && conn.subs.has(id) && !d.stream && h && h.ver_base === source.ver_base && h.ver_g === d.ver_g) {
+      return this.#answer(conn, { type: 'ready', id: msg.id, version: { ver_base: h.ver_base, ver_g: h.ver_g } });
+    }
     conn.subs.add(id);
     const groups = new Map([[source, []]]);
-    this.#gather(conn, id, groups, 'sub', new Set());
+    // Rule 6: the list goes out now, and its `ready` after every member a source in another process
+    // still owes was answered, so each push it can give arrives first and the tab need not ask.
+    const waits = [];
+    this.#gather(conn, id, groups, 'sub', new Set(), waits);
     this.#send_groups(conn, groups);
-    const ready = { type: 'ready', id: msg.id, version: { ver_base: source.ver_base, ver_g: source.ver_g } };
     // Rule 20: the answer follows the last part of the doc's stream, so the sub stays a job meanwhile.
     const parts = conn.parts.get(id);
-    if (!parts) return this.#answer(conn, ready);
-    return parts.then(() => { if (!conn.closed) this.#answer(conn, ready); });
+    if (parts) waits.push(parts);
+    // It names the version this answer sent the doc whole at.
+    const ready = { type: 'ready', id: msg.id, version: { ver_base: source.ver_base, ver_g: source.ver_g } };
+    if (!waits.length) return this.#answer(conn, ready);
+    return Promise.allSettled(waits).then(() => { if (!conn.closed) this.#answer(conn, ready); });
   }
 
   /**
@@ -1038,7 +1050,8 @@ export class Hub {
   // whole (`#with_fields`, `#with_stream`), then its members and the referents of its pushed
   // relations, each marked `pushed` and subscribed. One no source has adds nothing: `relay` pushes it
   // when its owner makes it, as it does a doc the tab asked for itself.
-  #gather(conn, id, groups, how, seen) {
+  // `waits`, when given, collects the answers such a source still owes for what is gathered.
+  #gather(conn, id, groups, how, seen, waits) {
     if (seen.has(id)) return;
     seen.add(id);
     const [kind, key] = split(id);
@@ -1046,7 +1059,10 @@ export class Hub {
     const d = source?.docs.get(id);
     // Source rule 7: a hub subscribes each doc its tabs are owed with a `sub` of its own. A source
     // in another process is told here that this connection is owed the doc, held or not.
-    if (how === 'pushed') source?.want?.(kind, key, conn);
+    if (how === 'pushed') {
+      const asked = source?.want?.(kind, key, conn);
+      if (waits && typeof asked?.then === 'function') waits.push(asked);
+    }
     if (!d) return;
     const c = { kind, key, data: d.data };
     if (d.members) c.members = d.members;
@@ -1056,13 +1072,13 @@ export class Hub {
     if (!groups.has(source)) groups.set(source, []);
     groups.get(source).push(c);
     // Source rule 23: nothing a doc names is pushed to a source that reads it.
-    if (!conn.reader) for (const named of this.#names(d)) this.#gather_pushed(conn, named, groups, seen);
+    if (!conn.reader) for (const named of this.#names(d)) this.#gather_pushed(conn, named, groups, seen, waits);
   }
 
   // A member or a pushed referent: gathered only when the connection neither
   // subscribes it nor released it, so no doc is sent twice or pushed back.
-  #gather_pushed(conn, id, groups, seen) {
-    if (!conn.subs.has(id) && !conn.released.has(id)) this.#gather(conn, id, groups, 'pushed', seen);
+  #gather_pushed(conn, id, groups, seen, waits) {
+    if (!conn.subs.has(id) && !conn.released.has(id)) this.#gather(conn, id, groups, 'pushed', seen, waits);
   }
 
   // The ids of the referents of a doc's pushed relations.
