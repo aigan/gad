@@ -1,0 +1,12 @@
+{
+  "upstream": "lit-html 3.3.3 from the npm registry",
+  "from": "https://registry.npmjs.org/lit-html/-/lit-html-3.3.3.tgz",
+  "rule": "Each file is that file byte for byte; never edited here. Only the smoke list page loads it: gad/ imports no Lit.",
+  "files": {
+    "smoke/lit-html/lit-html.mjs": { "from": "package/lit-html", "blob": "288f76b5962aa3a0205527015c77bbcdef2ee7e5" },
+    "smoke/lit-html/directive.mjs": { "from": "package/directive", "blob": "afda9bd2d6f8568bdd1d359d75e655f1ca6e8469" },
+    "smoke/lit-html/directive-helpers.mjs": { "from": "package/directive-helpers", "blob": "3304c1083bf9d42207c6420ff673b1e3179f0a1e" },
+    "smoke/lit-html/directives/repeat.mjs": { "from": "package/directives/repeat", "blob": "119956b7f4626659145d9da95ef9d97b23619744" },
+    "smoke/lit-html/LICENSE": { "from": "package/LICENSE", "blob": "c8ed22676f584c76cf822d4d2336ce869077e14a" }
+  }
+}

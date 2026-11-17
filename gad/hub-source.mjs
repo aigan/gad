@@ -156,11 +156,16 @@ export class RemoteSource {
     return r.state === 'asking' ? r.promise : undefined;
   }
 
-  /** A connection is owed a doc that another doc names (source rule 7): the hub's own `sub`, if none stands. */
+  /**
+   * A connection is owed a doc that another doc names (source rule 7): the hub's own `sub`, if none
+   * stands. Returns a promise that settles once the source answered it, while it is being asked
+   * for, so the hub can answer the doc that names it after its push; nothing once it is answered.
+   */
   want(kind, key, client) {
     const id = id_of(kind, key);
     this.#want(id, client);
-    if (!this.reqs.has(id)) this.#ask(kind, key);
+    const r = this.reqs.get(id) ?? this.#ask(kind, key);
+    return r.state === 'asking' ? r.promise : undefined;
   }
 
   /** A connection stopped reading a doc. The last one to do so ends the request and drops the doc. */

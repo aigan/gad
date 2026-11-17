@@ -191,7 +191,17 @@ export class Link {
     clearTimeout(m.grace);
     m.grace = null;
     if (m.pushed) { m.pushed = false; return; } // the hub already holds it for this connection
-    if (!this.#on_wire(id)) this.#subscribe(doc);
+    if (this.#on_wire(id)) return;
+    // Rule 6: a doc with no data that a sub still open names comes pushed before that sub's
+    // answer, which asks for it then if it did not (`#answer`). Meanwhile it is loading, as a doc
+    // on the wire. A doc with data is resumed at once, by its version.
+    if (world.withoutRecording(() => doc.data) === undefined && this.#owed(id)) {
+      queueMicrotask(() => {
+        if (this.wants.get(id) && doc.data === undefined && !doc.subscribed && !doc.gone) this.store.set_facts(doc, { subscribed: true });
+      });
+      return;
+    }
+    this.#subscribe(doc);
   }
 
   /** A store hold ends; the last sends `unsub`. Also releases a pushed doc no hold asked for. */
@@ -662,6 +672,8 @@ export class Link {
           this.#retry(entry, msg.error);
           return;
         }
+        // What a hold read of the doc's names while its sub was open is asked for now.
+        this.#send_subs([], this.#unfed(names(doc)));
         m.resync = false;
         // The hub keeps a `sub` it answered `not_found` until the `unsub` (wire rule 8).
         if (msg.error?.class === 'not_found') conn.asked.add(id_of(doc));
@@ -688,9 +700,10 @@ export class Link {
       });
       this.store.recheck(doc);
       this.on_doc(doc);
-      // `unchanged` brings nothing of what the doc names (rule 7): a named doc that is held and on
-      // no connection, its own sub refused or the doc gone since, is asked for itself.
-      if (msg.unchanged) this.#send_subs([], this.#unfed(names(doc)));
+      // A named doc that a hold wants and that is on no connection is asked for itself: the hub
+      // pushed what it could before this answer (rule 6), and `unchanged` brings nothing of what
+      // the doc names (rule 7). So is one no source has, refused, or unsubscribed on this connection.
+      this.#send_subs([], this.#unfed(names(doc)));
       return;
     }
     if (type === 'unsub') {
@@ -723,6 +736,16 @@ export class Link {
   // Whether `id` is subscribed on, or has a sub owed to, a connection that still takes work.
   #on_wire(id) {
     return !!this.meta.get(id)?.sub || this.#subscribed_live(id);
+  }
+
+  // Whether a sub open on the current working connection names `id`: the hub owes it as a push.
+  #owed(id) {
+    const conn = this.current;
+    if (!conn || !conn.welcomed || conn.offline || conn.closed) return false;
+    for (const entry of this.open.values()) {
+      if (entry.conn === conn && entry.msg.type === 'sub' && id_of(entry.doc) !== id && named_ids(entry.doc).has(id)) return true;
+    }
+    return false;
   }
 
   #subscribed_live(id) {
@@ -888,6 +911,19 @@ export class Link {
 function split(id) {
   const i = id.indexOf('/');
   return [id.slice(0, i), id.slice(i + 1)];
+}
+
+// The ids a doc names, as a set kept while its members and data stay the same objects.
+const NAMED = new WeakMap();
+// Read apart from any recording: `sub` runs in a draw's read path.
+function named_ids(doc) {
+  return world.withoutRecording(() => {
+    const members = doc.members;
+    const data = doc.data;
+    let n = NAMED.get(doc);
+    if (!n || n.members !== members || n.data !== data) NAMED.set(doc, n = { members, data, ids: new Set(names(doc)) });
+    return n.ids;
+  });
 }
 
 // The ids a doc names: its members, then the referents of its pushed relations. A relation is
