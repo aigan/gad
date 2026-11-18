@@ -22,6 +22,7 @@
     "smoke:cache": "node scripts/smoke.mjs cache",
     "smoke:demos": "node scripts/smoke.mjs demos",
     "smoke:devtools": "node scripts/smoke.mjs devtools",
-    "measure:tabs": "node scripts/tabs.mjs"
+    "measure:tabs": "node scripts/tabs.mjs",
+    "measure:large": "node scripts/large-collection.mjs"
   }
 }

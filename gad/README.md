@@ -167,6 +167,20 @@ it working.
   the other hosts read stay subscribed. Never wrap the `track()` call in
   `world.withoutRecording`: cascade pauses every recording inside it, so the card's draw
   records nothing and never runs again.
+- **A large collection.** A list of a thousand members whose data arrives one answer at a time
+  draws either way without holding the page:
+  - *Member hosts.* The list host reads `member_docs` and draws a host per member, kept by key,
+    as in *A host that draws hosts*. A member's answer draws its own host; the list draws again
+    only when its membership changes.
+  - *One paced host.* A flat list that reads every member's data takes `track(host, draw, {pace:
+    100})` or `{pace: 'frame'}`: answers arriving meanwhile join one draw per interval, and each
+    draw shows the rows that have data next to those still loading.
+
+  `pace` throttles content draws only. The host's `data-state` and `aria-busy` follow each doc
+  on their own: a doc whose state changes, a member passing the one delay included, costs that
+  one doc, however many docs the host draws, and is written in the same flush. Neither needs a
+  change to the copy or answers grouped into socket chunks. `scripts/large-collection.mjs` in
+  gux measures both at 1691 members.
 - **Time.** A draw or computed value that reads `Date.now()` records no input and never runs
   again. Keep the time in a doc, `store.local('clock', 'page', {now})`, and `apply` a new `now`
   at the next moment the page knows something changes; what reads it redraws then.
