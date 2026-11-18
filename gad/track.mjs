@@ -64,7 +64,8 @@ export function track(host, draw, { pace = 0, name } = {}) {
     host, draw, pace,
     name: name ?? host.localName ?? host.constructor?.name ?? 'host',
     connected: false, draws: 0, error: null, waiting: false, state: '',
-    reasons: [], recorder: null, state_recorder: null, last_draw: -Infinity, timer: null,
+    reasons: [], recorder: null, watches: new Map(), dirty: new Set(), counts: {},
+    last_draw: -Infinity, timer: null,
     connect() {
       if (handle.connected) return handle;
       handle.connected = true;
@@ -80,8 +81,8 @@ export function track(host, draw, { pace = 0, name } = {}) {
       if (handle.timer !== null) { clear_pace(handle); }
       // Without recording: a host stopped from another host's draw leaves that draw's reads alone.
       dispose(handle.recorder);
-      dispose(handle.state_recorder);
-      handle.recorder = handle.state_recorder = null;
+      handle.recorder = null;
+      unwatch_all(handle);
     },
     request_update(reason = 'request') {
       note(handle, reason);
@@ -176,7 +177,7 @@ function flush() {
     const states = [...restate];
     restate.clear();
     for (const handle of states) {
-      try { show_state(handle); } catch (error) { errors.push([error, handle]); }
+      try { restate_dirty(handle); } catch (error) { errors.push([error, handle]); }
     }
   } finally {
     scheduled = false;
@@ -222,21 +223,73 @@ function redraw(handle) {
 }
 
 // The host's data-state and aria-busy, from the shown state of the docs its
-// draw read, in a recorder of their own: a state change sets attributes and
-// draws nothing. `loading` shows only once the doc's one delay has passed.
+// draw read. Each doc has a watch of its own, a recorder apart from the draw's,
+// so a state change sets attributes and draws nothing, and costs that one doc's
+// watch however many docs the host shows: a list of members passing the one
+// delay one by one never re-reads the whole list. `loading` shows only once the
+// doc's one delay has passed.
 function show_state(handle) {
   if (!handle.connected) return;
-  dispose(handle.state_recorder);
-  const docs = handle.recorder ? observed_by(handle.recorder).filter((o) => o instanceof Doc) : [];
+  const docs = new Set(handle.recorder ? observed_by(handle.recorder).filter((o) => o instanceof Doc) : []);
+  for (const doc of [...handle.watches.keys()]) if (!docs.has(doc)) unwatch(handle, doc);
+  for (const doc of docs) if (!handle.watches.has(doc) || handle.dirty.has(doc)) watch(handle, doc);
+  handle.dirty.clear();
+  write_state(handle);
+}
+
+// After a state change: re-watch only the docs whose state changed.
+function restate_dirty(handle) {
+  if (!handle.connected) return;
+  for (const doc of handle.dirty) if (handle.watches.has(doc)) watch(handle, doc);
+  handle.dirty.clear();
+  write_state(handle);
+}
+
+// What one doc adds to the ladder, read in a recorder that marks the doc dirty when it changes.
+function watch(handle, doc) {
+  unwatch(handle, doc);
+  const rungs = [];
+  let failed = null;
+  // The catch inside the callback, as for a draw: an escaping throw would leak the recorder.
+  const recorder = world.invalidateOnChange(`state ${handle.name}`, () => {
+    try {
+      const r = RUNG_OF_STATE[doc.shown_state];
+      if (r !== undefined) rungs.push(r);
+      if (doc.shown_stale) rungs.push('stale');
+    } catch (error) { failed = error; }
+  }, () => {
+    if (!handle.connected || handle.watches.get(doc)?.recorder !== recorder) return;
+    handle.dirty.add(doc);
+    restate.add(handle);
+    schedule();
+  });
+  for (const r of rungs) handle.counts[r] = (handle.counts[r] ?? 0) + 1;
+  handle.watches.set(doc, { recorder, rungs });
+  if (failed !== null) throw failed;
+}
+
+function unwatch(handle, doc) {
+  const w = handle.watches.get(doc);
+  if (w === undefined) return;
+  handle.watches.delete(doc);
+  dispose(w.recorder);
+  for (const r of w.rungs) handle.counts[r]--;
+}
+
+function unwatch_all(handle) {
+  for (const { recorder } of handle.watches.values()) dispose(recorder);
+  handle.watches.clear();
+  handle.dirty.clear();
+  handle.counts = {};
+}
+
+function write_state(handle) {
   let rung = handle.error !== null ? 'error' : '';
-  handle.state_recorder = world.invalidateOnChange(`state ${handle.name}`, () => {
-    for (const doc of docs) {
-      if (rung === 'error') break;
-      for (const r of [RUNG_OF_STATE[doc.shown_state], doc.shown_stale ? 'stale' : undefined]) {
-        if (r !== undefined && (rung === '' || RUNGS[r] > RUNGS[rung])) rung = r;
-      }
+  if (rung === '') {
+    for (const [r, n] of Object.entries(handle.counts)) {
+      if (n > 0 && (rung === '' || RUNGS[r] > RUNGS[rung])) rung = r;
     }
-  }, () => { if (handle.connected) { restate.add(handle); schedule(); } });
+  }
   handle.state = rung;
   const host = handle.host;
   if (typeof host.setAttribute !== 'function') return;

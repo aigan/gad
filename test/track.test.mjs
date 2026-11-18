@@ -292,6 +292,69 @@ describe('data-state', () => {
     await settled();
   });
 
+  it('costs one state read per doc passing the delay, however many docs the host shows', async (ctx) => {
+    ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    let reads = 0;
+    class Counted extends Doc {
+      static kind = 'counted';
+      get shown_state() { reads++; return super.shown_state; }
+    }
+    const cost = {};
+    for (const [observed, waiting] of [[100, 10], [1000, 10], [1000, 100]]) {
+      const s = new Store({ source: { sub() {}, unsub() {} } }).register(Counted);
+      s.net.link = 'up';
+      const docs = Array.from({ length: observed }, (_, i) => s.doc('counted', `${observed}-${waiting}-${i}`));
+      const t = track(stand_in(), (h) => { h.out = docs.filter((d) => d.data !== undefined).length; });
+      for (const doc of docs.slice(waiting)) answer(s, doc, { v: 1 });
+      await flush();
+      // Each waiting doc starts a millisecond after the last, so their delays end in separate
+      // timer callbacks, with microtasks between, as answers reach a page one by one.
+      for (const doc of docs.slice(0, waiting)) {
+        s.set_facts(doc, { subscribed: true });
+        ctx.mock.timers.tick(1);
+        await flush();
+      }
+      const drawn = t.draws;
+      ctx.mock.timers.tick(UPDATING_AFTER_MS - waiting - 2);
+      await flush();
+      assert.equal(t.host.getAttribute('data-state'), null, 'not before the delay');
+      reads = 0;
+      for (let i = 0; i < waiting + 2; i++) { ctx.mock.timers.tick(1); await flush(); }
+      cost[`${observed}x${waiting}`] = reads;
+      assert.equal(t.host.getAttribute('data-state'), 'loading');
+      assert.equal(t.draws, drawn, 'the delay passing draws no content');
+      t.disconnect();
+    }
+    // The cost follows the waiting docs alone: before, every one re-read the whole host.
+    assert.deepEqual(cost, { '100x10': 10, '1000x10': 10, '1000x100': 100 });
+    ctx.mock.timers.tick(10);
+  });
+
+  it('forgets a doc the draw stops reading and falls back when the highest rung clears', async () => {
+    const { s } = store();
+    const a = answer(s, s.doc('item', 'f1'), { v: 1 });
+    const b = answer(s, s.doc('item', 'f2'), { v: 2 });
+    const o = world.observable({ both: true });
+    const t = track(stand_in(), (h) => { h.out = a.data.v + (o.both ? b.data.v : 0); });
+    s.set_facts(a, { flux: { f1: { field: 'v' } } });
+    s.set_facts(b, { lock: { why: 'closing' } });
+    await flush();
+    assert.equal(t.state, 'flux');
+    s.set_facts(a, { flux: {} });
+    await flush();
+    assert.equal(t.state, 'locked', 'falls back to the rung another doc holds');
+    o.both = false;
+    await flush();
+    assert.equal(t.state, '', 'a doc no longer drawn adds nothing');
+    s.set_facts(b, { lock: null });
+    s.set_facts(b, { deriving: true });
+    await flush();
+    assert.equal(t.state, '', 'nor moves the host when it changes');
+    assert.equal(t.draws, 2);
+    t.disconnect();
+    await settled();
+  });
+
   it('shows error for a draw that threw', () => {
     const t = track(stand_in(), () => { throw new Error('no'); });
     assert.equal(t.host.getAttribute('data-state'), 'error');
