@@ -50,7 +50,8 @@ const EMPTY = Object.freeze({});
 // release check is queued, and its prepared values. A property on the doc,
 // Symbol-keyed or not, would be reactive on cascade 3.0, so it lives here.
 const books = new WeakMap();
-// `queue` chains the doc's actions, each sent once the one before settled;
+// `queue` chains the doc's queued actions (`save()`, `{queue: true}`), each sent once the
+// queued one before it settled; an action without `queue` is sent at once;
 // `answered` holds, per job, what settles it on the next applied version.
 // `surprises` holds the version keys of the surprises since the doc was last acknowledged.
 const new_book = (store, local) => ({ store, local, timer: null, held: false, checking: false, prepared: new Map(),
@@ -271,14 +272,17 @@ export class Doc {
   /**
    * Ask the source to run action `name` with `params`, as a job on this doc:
    * `{kind, label, deadline}`, kind `delete` for the action `delete`, else
-   * `update`. The job shows at once; the action is sent once the doc's earlier
-   * actions have settled, with the doc's version then. It resolves with the
+   * `update`. The job shows at once, and the action carries the doc's version
+   * as it is when sent. It resolves with the
    * answer's `result` once settled, and rejects with the action's error. A
    * `params.dry_run` is no job: sent at once, its body is its caller's alone.
    * `options.via(doc, name, params, {version, signal})` sends this one action
    * by another path than the source's `method`, an HTTP POST for one; it
    * resolves `{result, versions}` or throws `{class, why}` as `method` does,
    * and the job then waits until the doc holds the version the answer names.
+   * `options.queue` sends it only once the doc's earlier queued actions have
+   * settled, so it carries the version they produced; without it the action is
+   * sent at once, beside any still pending. `save()` always queues.
    * Refused while `can_act(this)` gives a reason, and on a derived or local doc.
    */
   action(name, params = {}, options = {}) {
@@ -299,7 +303,7 @@ export class Doc {
   save(name = 'set', options = {}) {
     const staged = this.doc_new;
     if (staged === undefined) return Promise.reject(new Error(`${this.id}: nothing staged to save`));
-    return this.action(name, staged, { ...options, staged });
+    return this.action(name, staged, { ...options, staged, queue: true });
   }
 
   /**
@@ -861,9 +865,10 @@ export class Store {
    * unanswered at its deadline may still run: its job stays, marked `late`, and
    * the answer settles it whenever it comes. Nothing reports it as failed, so
    * nobody sends it again under a new `req`. An answered action whose change
-   * the doc never shows reports at the deadline counted from then.
+   * the doc never shows reports at the deadline counted from then. With `queue`
+   * it is sent once the doc's earlier queued actions settled; without, at once.
    */
-  act(doc, name, params, { kind, label = name, deadline = ACTION_DEADLINE_MS, staged, via } = {}) {
+  act(doc, name, params, { kind, label = name, deadline = ACTION_DEADLINE_MS, staged, via, queue = false } = {}) {
     const source = this.source;
     if (typeof (via ?? source?.method) !== 'function') {
       return Promise.reject(new Error(`${doc.id}: the source has no method path for action ${name}`));
@@ -881,7 +886,8 @@ export class Store {
           done();
         });
       });
-      book.queue = book.queue.then(send);
+      if (queue) book.queue = book.queue.then(send);
+      else send();
     });
   }
 

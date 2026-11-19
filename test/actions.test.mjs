@@ -1,5 +1,6 @@
 // Local actions (gad/doc.mjs, stage 6): `doc.action` writes a job at once and
-// sends the method with the doc's version; actions on one doc queue in order;
+// sends the method with the doc's version; an action is sent at once, and the
+// queued ones on a doc (`save()`, `{queue: true}`) wait in order;
 // dry runs are their caller's; the interim settling (answer, then the next
 // applied version; no change; a late job past the deadline); action errors; `save` of `doc_new`;
 // and `can_act` with the derived lock. Every method answer is a deferred the
@@ -133,12 +134,40 @@ describe('doc.action records a job at once', () => {
   });
 });
 
-describe('actions on one doc queue in order', () => {
+describe('an action is sent at once, beside one still pending', () => {
+  it('sends a second independent action on the doc before the first is answered', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'pane', 'p', { n: 1 }, 3);
+    const start = doc.action('herdr-start');
+    const shell = doc.action('herdr-shell');
+    await drain();
+    assert.deepEqual(src.calls.map((c) => c.name), ['herdr-start', 'herdr-shell'], 'both reach the source while the first is held');
+    assert.deepEqual(src.calls[1].version, { ver_base: 1, ver_g: 3 });
+    assert.equal(jobs(doc).length, 2);
+    src.calls[1].resolve({ result: 'shell', versions: [] });
+    assert.equal(await shell, 'shell');
+    assert.equal(jobs(doc).length, 1, 'the slow one is still pending');
+    src.calls[0].resolve({ result: 'started', versions: [] });
+    assert.equal(await start, 'started');
+  });
+
+  it('does not hold a queued action behind an earlier independent one', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'mix', { title: 'a' });
+    doc.action('slow');
+    doc.stage({ title: 'b' });
+    doc.save();
+    await drain();
+    assert.deepEqual(src.calls.map((c) => c.name), ['slow', 'set']);
+  });
+});
+
+describe('queued actions on one doc wait in order', () => {
   it('shows both as jobs and sends the second after the first settles, with the newer version', async () => {
     const { s, src } = setup();
     const doc = live(s, 'session', 'q', { n: 1 }, 1);
-    const first = doc.action('inc');
-    const second = doc.action('inc');
+    const first = doc.action('inc', {}, { queue: true });
+    const second = doc.action('inc', {}, { queue: true });
     assert.equal(jobs(doc).length, 2);
     await drain();
     assert.equal(src.calls.length, 1, 'the second waits');
@@ -156,11 +185,32 @@ describe('actions on one doc queue in order', () => {
     assert.equal(jobs(doc).length, 0);
   });
 
+  it('sends a second save after the first settles, with the version the first produced', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'saves', { title: 'a' }, 4);
+    doc.stage({ title: 'b' });
+    const first = doc.save();
+    doc.stage({ title: 'c' });
+    const second = doc.save();
+    await drain();
+    assert.equal(src.calls.length, 1, 'the second save waits');
+    assert.deepEqual(src.calls[0].version, { ver_base: 1, ver_g: 4 });
+    src.calls[0].resolve({ versions: [{ owner: 'r', ver_base: 1, ver_g: 5 }] });
+    s.apply(doc, { data: { title: 'b' }, version: { ver_base: 1, ver_g: 5 }, by: 'me' });
+    await first;
+    await drain();
+    assert.equal(src.calls.length, 2);
+    assert.equal(src.calls[1].params.title, 'c');
+    assert.deepEqual(src.calls[1].version, { ver_base: 1, ver_g: 5 }, 'it carries the first save\'s version');
+    src.calls[1].resolve({ versions: [] });
+    await second;
+  });
+
   it('sends the next queued action after a failure too', async () => {
     const { s, src } = setup();
     const doc = live(s, 'session', 'qf');
-    const first = doc.action('a');
-    const second = doc.action('b');
+    const first = doc.action('a', {}, { queue: true });
+    const second = doc.action('b', {}, { queue: true });
     await drain();
     src.calls[0].reject(new Error('boom'));
     await assert.rejects(first, (e) => e.class === 'internal' && e.why === 'boom');
@@ -259,9 +309,9 @@ describe('interim settling', () => {
     const { s, src } = setup();
     const doc = live(s, 'session', 'late');
     let outcome = 'pending';
-    const done = doc.action('slow');
+    const done = doc.action('slow', {}, { queue: true });
     done.then(() => { outcome = 'resolved'; }, () => { outcome = 'rejected'; });
-    doc.action('next');
+    doc.action('next', {}, { queue: true });
     await drain();
     assert.equal(jobs(doc)[0].late, undefined);
     t.mock.timers.tick(ACTION_DEADLINE_MS);
@@ -421,7 +471,7 @@ describe('can_act', () => {
     doc.action('delete');
     assert.match(can_act(doc), /being deleted/);
     await drain();
-    assert.equal(src.calls.length, 1);
+    assert.deepEqual(src.calls.map((c) => c.name), ['inc', 'delete'], 'neither is queued, so both are sent');
   });
 
   it('stops on a delete job on an ancestor through ancestor relations, recursively, and not other relations', () => {
