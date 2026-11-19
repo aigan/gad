@@ -139,7 +139,7 @@ await doc.save('set', { via: post });
   and a staged `doc_new` stay until the doc holds the answered version, or one of a newer
   `ver_base`, and clear in the same transaction as the data. An answer without `versions`
   names nothing to wait for, and its job clears at once.
-- Everything else is the same job: one queue per doc, `can_act`, the deadline, `job.late`.
+- Everything else is the same job: `{queue: true}` and `save()`'s queue, `can_act`, the deadline, `job.late`.
 - Pass `via` where the action is called. Which actions are still POSTs is the page's own table.
 
 ## Patterns for a page
