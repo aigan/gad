@@ -3,7 +3,8 @@
 // `_send`), `nosniff`, and its MIME types. Only for the smoke page and local
 // checks; it is not part of what a consumer copies.
 //
-//   node scripts/serve.mjs [port]     then open http://127.0.0.1:<port>/smoke/
+//   node scripts/serve.mjs [port] [address]   then open http://<address>:<port>/smoke/
+//                                             (address 127.0.0.1 by default)
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -28,11 +29,11 @@ export function nexusCsp(port) {
 }
 
 /**
- * Starts the server on 127.0.0.1:`port` (0 picks one); resolves to it once
+ * Starts the server on `host`:`port` (0 picks a port); resolves to it once
  * listening. `handle(req, res)` sees each request first and returns true when
  * it answered it.
  */
-export function serve(port = 0, { handle } = {}) {
+export function serve(port = 0, { handle, host = '127.0.0.1' } = {}) {
   const server = http.createServer(async (req, res) => {
     if (handle && await handle(req, res)) return;
     const { port: own } = server.address();
@@ -54,10 +55,11 @@ export function serve(port = 0, { handle } = {}) {
     });
     res.end(fs.readFileSync(file));
   });
-  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)));
+  return new Promise((resolve) => server.listen(port, host, () => resolve(server)));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const server = await serve(Number(process.argv[2] ?? process.env.PORT ?? 8765));
-  console.log(`serving ${ROOT} at http://127.0.0.1:${server.address().port}/smoke/`);
+  const host = process.argv[3] ?? '127.0.0.1';
+  const server = await serve(Number(process.argv[2] ?? process.env.PORT ?? 8765), { host });
+  console.log(`serving ${ROOT} at http://${host}:${server.address().port}/smoke/`);
 }
