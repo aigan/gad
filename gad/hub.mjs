@@ -449,6 +449,8 @@ class Connection {
     this.held = new Map(); // doc id → the {ver_base, ver_g} this connection was sent it at, kept after an unsub
     this.released = new Set(); // doc ids the tab unsubscribed and has not asked for again: never pushed
     this.asked = new Set(); // doc ids the tab sent `sub` for and has not unsubscribed since, served or not
+    this.without_members = new Set(); // explicit subscriptions whose members the hub should leave to the reader
+    this.missing_pushes = new Map(); // doc id → upstream owner asked for a push that has not arrived
     this.jobs = new Set(); // ids received and not yet answered
     this.working = new Map(); // job id → the timer that says `working` for it until its answer (wire rule 18)
     this.turns = new Map(); // order class + doc id → the last message of that class still being served
@@ -625,6 +627,9 @@ export class Hub {
    */
   receive(conn, msg) {
     if (conn.closed) return;
+    if (msg.type === 'sub' && 'push_members' in msg && typeof msg.push_members !== 'boolean') {
+      return this.close(conn, { code: 1008, why: 'push_members is a boolean' });
+    }
     if (conn.reader && !READS.has(msg.type)) return this.close(conn, { code: 1008, why: `a source sends no ${msg.type}` });
     if (REQUESTS.has(msg.type)) {
       if (conn.jobs.has(msg.id)) return this.close(conn, { code: 1008, why: `id ${msg.id} is already open` });
@@ -715,7 +720,10 @@ export class Hub {
   // never rejects, only when the request takes time.
   #serve(conn, msg, late) {
     if (conn.closed) return undefined;
+    const list = msg.type === 'sub' && msg.push_members === false ? id_of(msg.kind, msg.key) : null;
+    const new_mode = list !== null && !conn.without_members.has(list);
     const failed = (e) => {
+      if (new_mode) conn.without_members.delete(list);
       // A failed presence message has nothing to answer.
       if (msg.id !== undefined && conn.jobs.has(msg.id)) this.#refuse(conn, msg, error_of(e));
       else console.error('gad hub:', e);
@@ -725,7 +733,9 @@ export class Hub {
         this.#refuse(conn, msg, { class: 'transient', why: 'offline' });
         return undefined;
       }
-      const run = this.#handle(conn, msg);
+      // A concurrent push can deliver this very list while its source is loading it.
+      if (new_mode) conn.without_members.add(list);
+      const run = this.#handle(conn, msg, new_mode && conn.subs.has(list));
       return run instanceof Promise ? run.catch(failed) : undefined;
     } catch (e) {
       failed(e);
@@ -828,7 +838,7 @@ export class Hub {
 
   // Runs one message. Returns a promise only for a request that takes time: an action, and a `sub`
   // its source loads first.
-  #handle(conn, msg) {
+  #handle(conn, msg, downgrade) {
     const { kind, key } = msg;
     const id = id_of(kind, key);
     if (msg.type === 'viewed' || msg.type === 'leaving') {
@@ -845,10 +855,10 @@ export class Hub {
       if (own) return this.#answer(conn, { type: 'nosub', id: msg.id, error: own });
       // `client` lets a source in another process count this connection among the doc's readers.
       const loading = source?.load?.({ kind, key, actor: conn.actor, version: msg.version ?? null, client: conn });
-      if (typeof loading?.then !== 'function') return this.#sub(conn, msg);
+      if (typeof loading?.then !== 'function') return this.#sub(conn, msg, downgrade);
       // Nothing is kept of the request while it loads: the doc is answered as it is when the load ends.
       return Promise.resolve(loading).then(
-        () => { if (!conn.closed) return this.#sub(conn, msg, true); },
+        () => { if (!conn.closed) return this.#sub(conn, msg, downgrade, true); },
         // A refused load keeps nothing in `asked`, so the connection no longer reads the doc.
         (e) => { if (!conn.asked.has(id) && !conn.subs.has(id)) source.unwant?.(kind, key, conn); throw e; },
       );
@@ -856,8 +866,10 @@ export class Hub {
     if (msg.type === 'unsub') {
       conn.subs.delete(id);
       conn.asked.delete(id);
+      conn.without_members.delete(id);
       conn.released.add(id);
       conn.streams.delete(id);
+      conn.missing_pushes.delete(id);
       source?.unwant?.(kind, key, conn);
       return this.#answer(conn, { type: 'ready', id: msg.id });
     }
@@ -897,9 +909,10 @@ export class Hub {
     throw new Error(`the hub receives no ${msg.type}`);
   }
 
-  #sub(conn, msg, waited = false) {
+  #sub(conn, msg, downgrade, waited = false) {
     const { kind, key, version } = msg;
     const id = id_of(kind, key);
+    const upgrade = msg.push_members !== false && conn.without_members.delete(id);
     conn.released.delete(id);
     // The tab's own request stands until its `unsub`, also when it is refused `not_found` here or
     // the doc goes `gone` later: `relay` pushes the doc when its owner makes it.
@@ -907,6 +920,12 @@ export class Hub {
     const source = this.#source_of(kind, key);
     if (!source) return this.#answer(conn, { type: 'nosub', id: msg.id, error: { class: 'not_found', why: `no ${kind} ${key}` } });
     const d = source.docs.get(id);
+    if (downgrade && conn.missing_pushes.size) {
+      const before = conn.held.get(id);
+      this.#drop_unneeded_pushes(conn);
+      // A kept membership tx may now have answered this sub with its whole list.
+      waited ||= conn.held.get(id) !== before;
+    }
     if (!d) {
       const r = source.reserved.get(id);
       // The connection a tentative doc is reserved for is answered with it again.
@@ -933,31 +952,39 @@ export class Hub {
     if (d.stream && offset && offset.stream === d.stream.id && stream_holds(d.stream, offset.end)) {
       conn.streams.set(id, { stream: offset.stream, end: offset.end });
     } else conn.streams.delete(id);
-    if (version && this.#unchanged(conn, source, d, version)) {
-      this.#tell(conn, source);
-      conn.subs.add(id);
-      conn.held.set(id, { ver_base: version.ver_base, ver_g: version.ver_g });
-      return this.#answer(conn, { type: 'ready', id: msg.id, version: { ver_base: version.ver_base, ver_g: version.ver_g }, unchanged: true });
-    }
+    const unchanged = version && this.#unchanged(conn, source, d, version);
     // A sub that waited for its source, of a doc the connection was pushed whole meanwhile at the
     // version its source holds now, is answered without the doc again: that push is a `tx` on its
     // connection that carried the doc whole since the sub (rule 5).
     const h = conn.held.get(id);
-    if (waited && conn.subs.has(id) && !d.stream && h && h.ver_base === source.ver_base && h.ver_g === d.ver_g) {
-      return this.#answer(conn, { type: 'ready', id: msg.id, version: { ver_base: h.ver_base, ver_g: h.ver_g } });
-    }
+    const pushed = waited && conn.subs.has(id) && !d.stream && h && h.ver_base === source.ver_base && h.ver_g === d.ver_g;
     conn.subs.add(id);
     const groups = new Map([[source, []]]);
     // Rule 6: the list goes out now, and its `ready` after every member a source in another process
     // still owes was answered, so each push it can give arrives first and the tab need not ask.
     const waits = [];
-    this.#gather(conn, id, groups, 'sub', new Set(), waits);
+    let at;
+    if (unchanged || pushed) {
+      at = unchanged ? { ver_base: version.ver_base, ver_g: version.ver_g } : h;
+      if (unchanged) {
+        this.#tell(conn, source);
+        conn.held.set(id, at);
+      }
+      // An upgrade also asks for members when the list is unchanged. A push that answered
+      // this sub with the list can still be waiting for its named docs on another open sub.
+      if ((upgrade || (pushed && !unchanged)) && !conn.reader) {
+        const seen = new Set([id]);
+        const names = pushed && !unchanged ? this.#names(conn, id, d) : this.#members(d);
+        for (const named of names) this.#gather_pushed(conn, named, groups, seen, waits);
+      }
+    } else this.#gather(conn, id, groups, 'sub', new Set(), waits);
     this.#send_groups(conn, groups);
+    at ??= { ver_base: source.ver_base, ver_g: source.ver_g };
     // Rule 20: the answer follows the last part of the doc's stream, so the sub stays a job meanwhile.
     const parts = conn.parts.get(id);
     if (parts) waits.push(parts);
     // It names the version this answer sent the doc whole at.
-    const ready = { type: 'ready', id: msg.id, version: { ver_base: source.ver_base, ver_g: source.ver_g } };
+    const ready = { type: 'ready', id: msg.id, version: at, ...(unchanged ? { unchanged: true } : {}) };
     if (!waits.length) return this.#answer(conn, ready);
     return Promise.allSettled(waits).then(() => { if (!conn.closed) this.#answer(conn, ready); });
   }
@@ -1011,11 +1038,10 @@ export class Hub {
   // at most: `#send_groups` starts the transfer of what `more` says is left.
   #with_stream(conn, c, d) {
     const id = id_of(d.kind, d.key);
-    if (!d.stream) { conn.streams.delete(id); return c; }
+    if (!d.stream) return c;
     const sent = conn.streams.get(id);
     const from = sent && sent.stream === d.stream.id && stream_holds(d.stream, sent.end) ? sent.end : d.stream.at;
     c.append = stream_part(d.stream, from, this);
-    conn.streams.set(id, { stream: d.stream.id, end: c.append.end });
     return c;
   }
 
@@ -1035,7 +1061,6 @@ export class Hub {
         const sent = conn.streams.get(id);
         if (!d?.stream || !sent || sent.stream !== d.stream.id || sent.end === stream_end(d.stream)) return;
         const append = stream_part(d.stream, sent.end, this);
-        sent.end = append.end;
         const tx = { type: 'tx', owner: source.owner, ver_base: source.ver_base, ver_g: source.ver_g, changes: [{ kind, key, append }] };
         this.#sent(conn, tx);
         conn.deliver(tx);
@@ -1061,6 +1086,7 @@ export class Hub {
     // in another process is told here that this connection is owed the doc, held or not.
     if (how === 'pushed') {
       // A doc held meanwhile, while its source is asked for it again, is pushed as held.
+      if (!d && source?.want) conn.missing_pushes.set(id, source);
       const asked = source?.want?.(kind, key, conn);
       if (waits && !d && typeof asked?.then === 'function') waits.push(asked);
     }
@@ -1069,11 +1095,11 @@ export class Hub {
     if (d.members) c.members = d.members;
     this.#with_fields(c, d);
     this.#with_stream(conn, c, d);
-    if (how === 'pushed') { c.pushed = true; conn.subs.add(id); }
+    if (how === 'pushed') c.pushed = true;
     if (!groups.has(source)) groups.set(source, []);
     groups.get(source).push(c);
     // Source rule 23: nothing a doc names is pushed to a source that reads it.
-    if (!conn.reader) for (const named of this.#names(d)) this.#gather_pushed(conn, named, groups, seen, waits);
+    if (!conn.reader) for (const named of this.#names(conn, id, d)) this.#gather_pushed(conn, named, groups, seen, waits);
   }
 
   // A member or a pushed referent: gathered only when the connection neither
@@ -1093,9 +1119,13 @@ export class Hub {
   }
 
   // The ids a doc names: its members, then the referents of its pushed relations.
-  *#names(d) {
-    for (const m of d.members ?? []) yield id_of(m.kind, m.key);
+  *#names(conn, id, d) {
+    if (!conn.without_members.has(id)) yield* this.#members(d);
     yield* this.#referents(d);
+  }
+
+  *#members(d) {
+    for (const m of d.members ?? []) yield id_of(m.kind, m.key);
   }
 
   // The ids named by the docs this connection subscribes, as its sources have them now.
@@ -1104,9 +1134,23 @@ export class Hub {
     for (const sub of conn.subs) {
       const [kind, key] = split(sub);
       const d = this.#source_of(kind, key)?.docs.get(sub);
-      if (d) for (const id of this.#names(d)) ids.add(id);
+      if (d) for (const id of this.#names(conn, sub, d)) ids.add(id);
     }
     return ids;
+  }
+
+  // On a downgrade, a missing member can still be owed by another list, a pushed relation or
+  // the tab's own sub (including one whose load is still open). Only release the others.
+  #drop_unneeded_pushes(conn) {
+    const named = this.#named(conn);
+    for (const [id, source] of conn.missing_pushes) {
+      if (named.has(id) || conn.asked.has(id) || conn.turns.has(`sub ${id}`)) continue;
+      conn.missing_pushes.delete(id);
+      const [kind, key] = split(id);
+      source.unwant?.(kind, key, conn);
+    }
+    // An explicit read can still want the row, independently of this list's delivery.
+    for (const source of this.sources) source.reconsider?.(conn);
   }
 
   // One tx per owner, in reverse discovery order: a pushed doc goes before the
@@ -1126,6 +1170,12 @@ export class Hub {
   #sent(conn, tx) {
     for (const c of tx.changes) {
       const id = id_of(c.kind, c.key);
+      if ('data' in c) {
+        conn.missing_pushes.delete(id);
+        if (!c.append) conn.streams.delete(id);
+      }
+      if (c.append) conn.streams.set(id, { stream: c.append.stream, end: c.append.end });
+      if (c.pushed) conn.subs.add(id);
       if (c.gone) { conn.held.delete(id); conn.subs.delete(id); conn.streams.delete(id); } else conn.held.set(id, { ver_base: tx.ver_base, ver_g: tx.ver_g });
     }
   }
@@ -1146,14 +1196,14 @@ export class Hub {
    * A change's `append` is cut to one part for the connection, and the rest
    * follows in parts (wire rule 20).
    */
-  relay(source, tx) {
+  relay(source, tx, connections = [...this.conns]) {
     const by = new Map(tx.changes.filter((ch) => 'by' in ch).map((ch) => [id_of(ch.kind, ch.key), ch.by]));
-    // Rule 6: a member a source in another process still owes is pushed in the tx that names it,
-    // so each connection's part is worked out first, and such a source may keep the tx until then.
-    const waits = [];
     const out = [];
-    for (const conn of [...this.conns]) {
+    for (const conn of connections) {
       if (conn.closed || conn.quiet) continue;
+      // A connection waiting for an earlier tx receives later changes in that same delivery.
+      if (source.defer?.(conn, tx)) continue;
+      const waits = [];
       const changes = [];
       const seen = new Set();
       for (const ch of tx.changes) {
@@ -1173,7 +1223,7 @@ export class Hub {
         if (c.append && !('data' in c) && conn.parts.has(id)) delete c.append;
         else if (c.append && !('data' in c) && !(sent && sent.stream === c.append.stream && sent.end === c.append.at)) { c.data = d.data; this.#with_fields(c, d); }
         if ('data' in c) { delete c.append; this.#with_stream(conn, c, d); }
-        else if (c.append) { c.append = stream_part(d.stream, sent.end, this); sent.end = c.append.end; }
+        else if (c.append) c.append = stream_part(d.stream, sent.end, this);
         seen.add(id);
         // Nothing is left of a change that was only an append its parts will bring.
         if (Object.keys(c).some((f) => f !== 'kind' && f !== 'key' && f !== 'by')) changes.push(c);
@@ -1188,15 +1238,18 @@ export class Hub {
       }
       for (const c of changes.slice(0, direct)) {
         if (c.gone || conn.reader) continue;
-        for (const m of c.members ?? []) this.#gather_pushed(conn, id_of(m.kind, m.key), groups, seen, waits);
-        const d = source.docs.get(id_of(c.kind, c.key));
+        const parent = id_of(c.kind, c.key);
+        if (!conn.without_members.has(parent)) {
+          for (const member of this.#members(c)) this.#gather_pushed(conn, member, groups, seen, waits);
+        }
+        const d = source.docs.get(parent);
         if (d) for (const id of this.#referents(d)) this.#gather_pushed(conn, id, groups, seen, waits);
       }
       // A doc this tx made or changed and a change here names keeps the tx's `by`.
       for (const c of changes.slice(direct)) if (by.has(id_of(c.kind, c.key))) c.by = by.get(id_of(c.kind, c.key));
+      if (waits.length && source.defer?.(conn, tx, waits)) continue;
       out.push([conn, groups]);
     }
-    if (waits.length && source.defer?.(tx, waits)) return;
     for (const [conn, groups] of out) if (!conn.closed) this.#send_groups(conn, groups);
   }
 }

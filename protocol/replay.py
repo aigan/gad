@@ -132,9 +132,11 @@ def check_message(sender, msg, hop='page'):
 
     if sender == 'client':
         if t == 'sub':
-            fields(msg, ('id', 'kind', 'key'), ('version', 'offset') if hop == 'page' else ('version',))
+            fields(msg, ('id', 'kind', 'key'), ('version', 'offset', 'push_members') if hop == 'page' else ('version',))
             need_id()
             need_doc()
+            if 'push_members' in msg and not isinstance(msg['push_members'], bool):
+                fail('shape', 'push_members is a boolean')
             if 'version' in msg:
                 check_version(msg['version'], 'sub version')
             if 'offset' in msg:

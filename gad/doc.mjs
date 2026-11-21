@@ -625,6 +625,23 @@ export class Store {
     this.check_release(doc);
   }
 
+  /** A collection view keeps its ranges live until disposed, even between draws. */
+  watch_collection(doc, { push_members = true } = {}) {
+    const book = books.get(doc);
+    if (book.local || doc.constructor.derived || by_request(doc)) return () => {};
+    const options = { push_members };
+    this.source?.sub(doc, options);
+    book.views = (book.views ?? 0) + 1;
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      book.views--;
+      this.source?.unsub(doc, options);
+      if (!book.views && !book.held) this.#released(doc);
+    };
+  }
+
   // The release check: cascade's hook fires while a sole reader reruns too, so
   // the check waits for the next macrotask, after the shared draw flush.
   check_release(doc) {
@@ -657,6 +674,10 @@ export class Store {
     if (!book.held) return;
     book.held = false;
     this.source?.unsub(doc);
+    if (!book.views) this.#released(doc);
+  }
+
+  #released(doc) {
     transaction(() => {
       doc.subscribed = false;
       doc.live = false;
@@ -771,6 +792,7 @@ export class Store {
       else if (change.stream === null && doc.stream !== null) doc.stream = null;
       if (surprise && !first) this.surprise(doc, key);
       if (change.version) doc.version = Object.freeze({ ver_base: change.version.ver_base, ver_g: change.version.ver_g });
+      if (typeof doc.apply_members === 'function') doc.update_range_metadata?.();
       // A job whose answer has arrived is checked with each version applied.
       const answered = books.get(doc)?.answered;
       if (answered?.size) for (const settle of [...answered.values()]) settle();

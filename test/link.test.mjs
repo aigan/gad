@@ -11,7 +11,7 @@ import { compare, load_fixtures } from '../protocol/replay.mjs';
 import { Doc, Store } from '../gad/doc.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { world } from '../gad/engine.mjs';
-import { Link, backoff, on_wake } from '../gad/link.mjs';
+import { Link, RETRIES, backoff, on_wake } from '../gad/link.mjs';
 import { scripted, until } from './support/link.mjs';
 
 const canon = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x)
@@ -58,7 +58,7 @@ async function drive(fixture) {
   const ask = (msg) => {
     const doc = store.peek(msg.kind, msg.key);
     if (msg.id !== undefined) asked.add(msg.id);
-    if (msg.type === 'sub') link.sub(doc);
+    if (msg.type === 'sub') link.sub(doc, { push_members: msg.push_members });
     else if (msg.type === 'unsub') link.unsub(doc);
     else if (msg.type === 'method') link.method(doc, msg.name, msg.params, { version: msg.version }).catch(() => {});
     else if (msg.type === 'flux') link.flux(doc, msg.field, msg.value).catch(() => {});
@@ -265,6 +265,40 @@ describe('the link subscribes once per doc', () => {
     assert.deepEqual([b.data, b.live, b.cached, b.subscribed], [{ n: 1 }, false, true, false],
       'its data stays, unconfirmed, as the store leaves a doc it releases');
   });
+});
+
+describe('changes of member demand before the page is subscribed', () => {
+  it('sets collection-only delivery for a child that a parent sub still owes', () => {
+    const { store, link, conn, tx } = setup();
+    const parent = store.peek('boards', 'parent');
+    const child = store.peek('boards', 'child');
+    link.sub(parent);
+    tx(1, [{ kind: 'boards', key: 'parent', data: {}, members: [{ kind: 'boards', key: 'child' }] }]);
+    link.sub(child);
+    assert.equal(conn().sent.length, 1);
+    link.sub(child, { push_members: false });
+    link.unsub(child);
+    assert.deepEqual(conn().sent[1], { type: 'sub', id: 2, kind: 'boards', key: 'child', push_members: false });
+  });
+
+  for (const [cls, attempts] of [['denied', 1], ['transient', 1 + RETRIES]]) {
+    it(`ends a ${cls} request at its retry limit even when reader demand changed`, () => {
+      const { link, conn, store } = setup({ wait: on_wake });
+      const page = store.peek('boards', 'page');
+      link.sub(page);
+      link.sub(page, { push_members: false });
+      link.unsub(page);
+      for (let id = 1; id <= attempts; id++) {
+        conn().deliver({ type: 'nosub', id, error: { class: cls, why: 'unavailable' } });
+        link.wake();
+      }
+      assert.equal(conn().sent.length, attempts);
+      assert.equal(link.open.size, 0);
+      assert.equal(link.waiting.size, 0);
+      assert.equal(page.error.class, cls);
+      if (attempts > 1) assert.equal(conn().sent.at(-1).push_members, false);
+    });
+  }
 });
 
 describe('a tx is one transaction', () => {
