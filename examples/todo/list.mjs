@@ -6,6 +6,8 @@
 // (`list.add`) makes it a member under the same key: its row shows at once, tagged `new`, and is
 // the same doc when the hub's membership lists it. The page holds a spare, so the next entry row
 // is there the moment one is added, and it asks again when its doc is gone, as after a reconnect.
+// Both list actions queue: the hub checks the list's version for each, so the request for the next
+// spare waits for the add and carries the version it produced.
 import { track } from '../../gad/track.mjs';
 import { Doc } from '../../gad/doc.mjs';
 import { h } from '../lib/h.mjs';
@@ -70,7 +72,7 @@ class El extends HTMLElement {
     doc.stage({ name });
     const staged = doc.doc_new;
     // The staged text shows in the `new` row; once the add has settled the doc's own data holds it.
-    this.list.add(doc, 'todo_add', { todo: doc.key, name }).then(
+    this.list.add(doc, 'todo_add', { todo: doc.key, name }, { queue: true }).then(
       () => { if (doc.doc_new === staged) doc.unstage(); },
       (error) => console.warn(`${this.list.id} todo_add:`, error));
     this.inputs.delete(doc.key);
@@ -95,7 +97,7 @@ class El extends HTMLElement {
     this.set_slots({ entry, spare });
     if (spare || this.asking || !this.isConnected) return;
     this.asking = true;
-    this.list.action('todo_new').then(
+    this.list.action('todo_new', {}, { queue: true }).then(
       (ref) => { this.asking = false; this.set_slots({ ...this.slots.data, spare: ref.key }); this.fill(); },
       (error) => { this.asking = false; console.warn(`${this.list.id} todo_new:`, error); });
   }
