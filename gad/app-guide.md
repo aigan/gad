@@ -245,8 +245,9 @@ addEventListener('pageshow', () => link.start());
 
 Call `store.doc` inside each draw to acquire or reacquire the doc; reading its `data` in `track`
 keeps that subscription and redraws on a change. `need` returns an array and waits without
-treating missing initial data as an error. Gad writes `data-state` and `aria-busy` on
-the host; your app may style them. Removing the element disconnects its handle and releases
+treating missing initial data as an error. Gad writes `data-gad-state` and `aria-busy` on
+the host; your app may style them. Gad leaves the host's `data-state` alone, so a view outlet
+or your own code can mark the element with it. Removing the element disconnects its handle and releases
 its reads; inserting it again reconnects. Keep draw functions free of state writes. The Link
 uses its default retry policy; a host with event-only retries can use the
 [retry policy in the README](README.md#when-the-link-tries-again).

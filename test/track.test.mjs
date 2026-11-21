@@ -1,6 +1,6 @@
 // track(host, draw): the shared draw flush, recovery per host, disconnect and
 // reconnect, WAIT, row(), pace, the development write guard, the reason
-// buffer, settled() and data-state, on a DOM-free stand-in host. The browser
+// buffer, settled() and data-gad-state, on a DOM-free stand-in host. The browser
 // half is smoke/track-page.mjs (node scripts/smoke.mjs track).
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -221,36 +221,36 @@ describe('WAIT', () => {
     await settled();
   });
 
-  it('shows loading only after the one delay, as data-state and aria-busy', async (ctx) => {
+  it('shows loading only after the one delay, as data-gad-state and aria-busy', async (ctx) => {
     ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     const { s } = store();
     const doc = s.doc('item', 'w3');
     s.set_facts(doc, { subscribed: true });
     const t = track(stand_in(), (h) => { h.out = need(s.doc('item', 'w3').data)[0].v; });
     assert.equal(t.waiting, true);
-    assert.equal(t.host.getAttribute('data-state'), null, 'not before the delay');
+    assert.equal(t.host.getAttribute('data-gad-state'), null, 'not before the delay');
     ctx.mock.timers.tick(UPDATING_AFTER_MS);
     await flush();
-    assert.equal(t.host.getAttribute('data-state'), 'loading');
+    assert.equal(t.host.getAttribute('data-gad-state'), 'loading');
     assert.equal(t.host.getAttribute('aria-busy'), 'true');
     assert.equal(t.draws, 1, 'the state changed without a redraw');
     answer(s, doc, { v: 7 });
     await flush();
     assert.equal(t.host.out, 7);
-    assert.equal(t.host.getAttribute('data-state'), null);
+    assert.equal(t.host.getAttribute('data-gad-state'), null);
     assert.equal(t.host.getAttribute('aria-busy'), null);
     t.disconnect();
     ctx.mock.timers.tick(10);
   });
 });
 
-describe('data-state', () => {
+describe('data-gad-state', () => {
   it('follows the ladder error > loading > updating > flux > locked over the docs drawn', async () => {
     const { s } = store();
     const a = answer(s, s.doc('item', 's1'), { v: 1 });
     const b = answer(s, s.doc('item', 's2'), { v: 2 });
     const t = track(stand_in(), (h) => { h.out = a.data.v + b.data.v; });
-    const shown = () => [t.host.getAttribute('data-state'), t.host.getAttribute('aria-busy')];
+    const shown = () => [t.host.getAttribute('data-gad-state'), t.host.getAttribute('aria-busy')];
     assert.deepEqual(shown(), [null, null]);
     s.set_facts(a, { lock: { why: 'closing' } });
     await flush();
@@ -274,7 +274,7 @@ describe('data-state', () => {
     const { s } = store();
     const a = answer(s, s.doc('item', 'st1'), { v: 1 });
     const t = track(stand_in(), (h) => { h.out = a.data.v; });
-    const shown = () => [t.host.getAttribute('data-state'), t.host.getAttribute('aria-busy')];
+    const shown = () => [t.host.getAttribute('data-gad-state'), t.host.getAttribute('aria-busy')];
     assert.deepEqual(shown(), [null, null]);
     s.set_facts(a, { not_live: { why: 'watch refused' } });
     await flush();
@@ -288,6 +288,25 @@ describe('data-state', () => {
     s.set_facts(a, { not_live: null, flux: {} });
     await flush();
     assert.deepEqual(shown(), [null, null]);
+    t.disconnect();
+    await settled();
+  });
+
+  it('leaves a data-state another writer set, as ui-outlet marks the view it shows', async () => {
+    const { s } = store();
+    const a = answer(s, s.doc('item', 'vs1'), { v: 1 });
+    const host = stand_in();
+    host.setAttribute('data-state', 'staging');
+    const t = track(host, (h) => { h.out = a.data.v; });
+    const shown = () => [host.getAttribute('data-state'), host.getAttribute('data-gad-state')];
+    assert.deepEqual(shown(), ['staging', null], 'through the first draw');
+    s.set_facts(a, { lock: { why: 'closing' } });
+    await flush();
+    assert.deepEqual(shown(), ['staging', 'locked'], 'through a state change');
+    host.setAttribute('data-state', 'active');
+    s.set_facts(a, { lock: null });
+    await flush();
+    assert.deepEqual(shown(), ['active', null], 'through the return to normal');
     t.disconnect();
     await settled();
   });
@@ -317,11 +336,11 @@ describe('data-state', () => {
       const drawn = t.draws;
       ctx.mock.timers.tick(UPDATING_AFTER_MS - waiting - 2);
       await flush();
-      assert.equal(t.host.getAttribute('data-state'), null, 'not before the delay');
+      assert.equal(t.host.getAttribute('data-gad-state'), null, 'not before the delay');
       reads = 0;
       for (let i = 0; i < waiting + 2; i++) { ctx.mock.timers.tick(1); await flush(); }
       cost[`${observed}x${waiting}`] = reads;
-      assert.equal(t.host.getAttribute('data-state'), 'loading');
+      assert.equal(t.host.getAttribute('data-gad-state'), 'loading');
       assert.equal(t.draws, drawn, 'the delay passing draws no content');
       t.disconnect();
     }
@@ -357,7 +376,7 @@ describe('data-state', () => {
 
   it('shows error for a draw that threw', () => {
     const t = track(stand_in(), () => { throw new Error('no'); });
-    assert.equal(t.host.getAttribute('data-state'), 'error');
+    assert.equal(t.host.getAttribute('data-gad-state'), 'error');
     assert.equal(t.state, 'error');
     t.disconnect();
   });

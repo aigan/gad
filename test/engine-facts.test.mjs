@@ -218,7 +218,7 @@ describe('the internals Gad reads (has_sinks, reads_of)', () => {
     assert.deepEqual(failed.reads.map((r) => r.key), ['a']);
   });
 
-  it('observed_by gives each observable an invalidator read, once, in order (track\'s data-state)', async () => {
+  it('observed_by gives each observable an invalidator read, once, in order (track\'s data-gad-state)', async () => {
     const { world: W, observed_by } = await import('../gad/engine.mjs');
     const o = W.observable({ a: 1, b: 2 });
     const p = W.observable({ c: 3 });

@@ -15,7 +15,7 @@ export const WAIT = Object.freeze({ toString: () => 'WAIT' });
 /** How many reasons a host keeps, newest last. */
 export const REASONS_KEPT = 16;
 
-// The `data-state` ladder: a host shows the highest rung any doc it drew holds.
+// The `data-gad-state` ladder: a host shows the highest rung any doc it drew holds.
 // an earlier app's state vocabulary (locked < flux < updating < error) with
 // `loading`, the doc state a WAIT shows after the one delay, below error, and
 // `stale`, held data its source does not keep current (`doc.shown_stale`), below updating.
@@ -28,7 +28,7 @@ const RUNG_OF_STATE = Object.freeze({
 const options = { development: false, report: (error) => console.error(error) };
 
 const queued = new Set();          // handles to redraw in the next flush
-const restate = new Set();         // handles whose data-state to recompute
+const restate = new Set();         // handles whose data-gad-state to recompute
 let scheduled = false;
 let paced = 0;                     // pace timers running
 const drawing = new WeakSet();     // the draws' own recorders, for the guard
@@ -57,7 +57,7 @@ function refuse_draw_writes(handler, key) {
  * read changes. `pace` is a number of ms to throttle redraws to, or `'frame'`
  * for once per display refresh. Returns the host's handle:
  * `connect()`, `disconnect()`, `request_update(reason)`, `draws`, `error`,
- * `state` (its `data-state`, or `''`), `waiting` and `reasons`.
+ * `state` (its `data-gad-state`, or `''`), `waiting` and `reasons`.
  */
 export function track(host, draw, { pace = 0, name } = {}) {
   const handle = {
@@ -222,7 +222,7 @@ function redraw(handle) {
   return errors;
 }
 
-// The host's data-state and aria-busy, from the shown state of the docs its
+// The host's data-gad-state and aria-busy, from the shown state of the docs its
 // draw read. Each doc has a watch of its own, a recorder apart from the draw's,
 // so a state change sets attributes and draws nothing, and costs that one doc's
 // watch however many docs the host shows: a list of members passing the one
@@ -293,7 +293,7 @@ function write_state(handle) {
   handle.state = rung;
   const host = handle.host;
   if (typeof host.setAttribute !== 'function') return;
-  if (rung) host.setAttribute('data-state', rung); else host.removeAttribute('data-state');
+  if (rung) host.setAttribute('data-gad-state', rung); else host.removeAttribute('data-gad-state');
   if (rung === 'loading' || rung === 'updating') host.setAttribute('aria-busy', 'true');
   else host.removeAttribute('aria-busy');
 }

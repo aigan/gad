@@ -74,7 +74,7 @@ const scenarios = {
   },
 
   // Loading: on a slow hub the host shows nothing for the one delay, then
-  // data-state=loading with aria-busy, then the data.
+  // data-gad-state=loading with aria-busy, then the data.
   async loading() {
     const world = make_world();
     world.slow(800);
@@ -84,13 +84,13 @@ const scenarios = {
     const t0 = performance.now();
     let last;
     while (!drawn(el) && performance.now() - t0 < 8000) {
-      const now = `${el.getAttribute('data-state') ?? ''}|${el.getAttribute('aria-busy') ?? ''}`;
+      const now = `${el.getAttribute('data-gad-state') ?? ''}|${el.getAttribute('aria-busy') ?? ''}`;
       if (now !== last) seen.push({ at: Math.round(performance.now() - t0), state: now });
       last = now;
       await sleep(20);
     }
     const loading = seen.find((s) => s.state === 'loading|true');
-    const out = { seen, rows: el.querySelectorAll('li').length, state_after: el.getAttribute('data-state') };
+    const out = { seen, rows: el.querySelectorAll('li').length, state_after: el.getAttribute('data-gad-state') };
     done({ world, a: el });
     return { ok: seen[0].state === '|' && !!loading && loading.at >= UPDATING_AFTER_MS && out.rows === 4 && out.state_after === null, ...out };
   },
@@ -129,7 +129,7 @@ const scenarios = {
     const w = await pair();
     const failed = li(w.a, 't4');
     const explain = w.ann.store.doc('todo', 't4').explain('label');
-    const out = { failed: failed?.className, text: failed?.textContent, siblings: names(w.a), host_state: w.a.getAttribute('data-state'),
+    const out = { failed: failed?.className, text: failed?.textContent, siblings: names(w.a), host_state: w.a.getAttribute('data-gad-state'),
       other_tab: names(w.b).length, provenance: explain.provenance, reported: reported.some((r) => r.includes('no label')) };
     done(w);
     return { ok: out.failed === 'failed' && out.siblings.length === 3 && out.host_state === null && out.other_tab === 3

@@ -176,7 +176,7 @@ it working.
     100})` or `{pace: 'frame'}`: answers arriving meanwhile join one draw per interval, and each
     draw shows the rows that have data next to those still loading.
 
-  `pace` throttles content draws only. The host's `data-state` and `aria-busy` follow each doc
+  `pace` throttles content draws only. The host's `data-gad-state` and `aria-busy` follow each doc
   on their own: a doc whose state changes, a member passing the one delay included, costs that
   one doc, however many docs the host draws, and is written in the same flush. Neither needs a
   change to the copy or answers grouped into socket chunks. `scripts/large-collection.mjs` in
