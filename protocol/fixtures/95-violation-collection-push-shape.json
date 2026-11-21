@@ -1,0 +1,10 @@
+{
+  "name": "95-violation-collection-push-shape",
+  "about": "The collection's push_members setting is a JSON boolean.",
+  "steps": [
+    {"event": "connect"},
+    {"from": "server", "msg": {"type": "welcome", "ver_base": "H", "build": "b1", "actor": "ann"}},
+    {"from": "client", "msg": {"type": "sub", "id": 1, "kind": "list", "key": "all", "push_members": 0}}
+  ],
+  "expect": {"violation": {"code": "shape", "step": 2}}
+}

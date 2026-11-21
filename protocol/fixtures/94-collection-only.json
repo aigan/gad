@@ -1,0 +1,43 @@
+{
+  "name": "94-collection-only",
+  "about": "A page receives a list and later membership changes, asks for one row by key, and receives that row's later changes.",
+  "steps": [
+    {"event": "connect"},
+    {"from": "server", "msg": {"type": "welcome", "ver_base": "H", "build": "b1", "actor": "ann"}},
+    {"from": "client", "msg": {"type": "sub", "id": 1, "kind": "list", "key": "all", "push_members": false}},
+    {"from": "server", "msg": {"type": "tx", "owner": "r", "ver_base": "A", "ver_g": 1, "changes": [
+      {"kind": "list", "key": "all", "data": {}, "members": [{"kind": "row", "key": "a"}], "flux": null, "viewers": null, "lock": null, "not_live": null}
+    ]}},
+    {"from": "server", "msg": {"type": "ready", "id": 1, "version": {"ver_base": "A", "ver_g": 1}}},
+    {"from": "server", "msg": {"type": "tx", "owner": "r", "ver_base": "A", "ver_g": 2, "changes": [
+      {"kind": "list", "key": "all", "members": [{"kind": "row", "key": "a"}, {"kind": "row", "key": "b"}]}
+    ]}},
+    {"from": "client", "msg": {"type": "sub", "id": 2, "kind": "row", "key": "b"}},
+    {"from": "server", "msg": {"type": "tx", "owner": "r", "ver_base": "A", "ver_g": 2, "changes": [
+      {"kind": "row", "key": "b", "data": {"n": 2}, "flux": null, "viewers": null, "lock": null, "not_live": null}
+    ]}},
+    {"from": "server", "msg": {"type": "ready", "id": 2, "version": {"ver_base": "A", "ver_g": 2}}},
+    {"from": "server", "msg": {"type": "tx", "owner": "r", "ver_base": "A", "ver_g": 3, "changes": [
+      {"kind": "row", "key": "b", "patch": {"n": 3}, "base": 2}
+    ]}}
+  ],
+  "expect": {"open": [], "docs": {
+    "list/all": {"members": [{"kind": "row", "key": "a"}, {"kind": "row", "key": "b"}]},
+    "row/a": {"data": null, "version": null},
+    "row/b": {"data": {"n": 3}, "version": {"ver_base": "A", "ver_g": 3}}
+  }},
+  "hub": {
+    "ver_base": "H", "build": "b1", "actor": "ann",
+    "sources": [{"owner": "r", "ver_base": "A", "ver_g": 1, "kinds": ["list", "row"], "docs": [
+      {"kind": "list", "key": "all", "data": {}, "members": [{"kind": "row", "key": "a"}]},
+      {"kind": "row", "key": "a", "data": {"n": 1}}
+    ]}],
+    "events": {
+      "5": [{"op": "commit", "owner": "r", "changes": [
+        {"kind": "list", "key": "all", "members": [{"kind": "row", "key": "a"}, {"kind": "row", "key": "b"}]},
+        {"kind": "row", "key": "b", "data": {"n": 2}}
+      ]}],
+      "9": [{"op": "commit", "owner": "r", "changes": [{"kind": "row", "key": "b", "patch": {"n": 3}}]}]
+    }
+  }
+}

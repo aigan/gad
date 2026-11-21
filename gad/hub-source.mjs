@@ -110,10 +110,8 @@ export function lines(on_line) {
  * it: the last one to leave sends one `unsub` and drops the doc.
  */
 export class RemoteSource {
-  // Wire rule 6: while a member a relayed tx names is owed (`defer`), that tx and every later one
-  // are kept here, and the answers to actions wait behind them.
-  #kept = [];
-  #owed = new Set();
+  // Wire rule 6: each connection waits only for member bodies it asked the hub to push.
+  #kept = new Map(); // connection → {txs, owed}: this owner's txs held for its missing members
   #after = [];
 
   constructor({ kinds = [], serves, actor = null, proto = actor === null ? 1 : PROTO, build = 'dev',
@@ -183,7 +181,9 @@ export class RemoteSource {
 
   /** Everything a closed connection read. */
   release(client) {
+    this.#kept.delete(client);
     for (const [id, readers] of [...this.wants]) if (readers.delete(client) && !readers.size) this.#drop(id);
+    this.#release();
   }
 
   /**
@@ -194,9 +194,9 @@ export class RemoteSource {
    * once (wire rule 16). One without a `req` could run twice, so it is refused
    * `transient` instead.
    */
-  run(name, kind, key, params = {}, { actor, version = null, req } = {}) {
+  run(name, kind, key, params = {}, { actor, version = null, req, client } = {}) {
     return this.#request('method', { type: 'method', ...(req === undefined ? {} : { req }), name, kind, key, params,
-      version: version ?? null, actor });
+      version: version ?? null, actor }, client);
   }
 
   /** Forwards a `flux`, or with `value` undefined an `unflux`, with its actor. Settles with the owner's answer. */
@@ -220,12 +220,26 @@ export class RemoteSource {
    * `waits` holds the promises `want` gave. Keeps the tx, and every tx after it, until each of
    * those is answered, then relays them as one tx (wire rule 6). Returns whether it kept the tx.
    */
-  defer(tx, waits) {
-    const owed = [...this.reqs.values()].filter((r) => r.state === 'asking' && waits.includes(r.promise));
-    if (!owed.length) return false;
-    for (const r of owed) this.#owed.add(r);
-    this.#kept.push(tx);
+  defer(client, tx, waits) {
+    let kept = this.#kept.get(client);
+    if (!kept) {
+      if (!waits?.length) return false;
+      const owed = [...this.reqs.values()].filter((r) => r.state === 'asking' && waits.includes(r.promise));
+      if (!owed.length) return false;
+      kept = { txs: [], owed };
+      this.#kept.set(client, kept);
+    }
+    kept.txs.push(tx);
     return true;
+  }
+
+  // A list changed member-delivery mode. Relay its held changes under the new policy; a
+  // member another list still needs can make this connection wait again.
+  reconsider(client) {
+    const kept = this.#kept.get(client);
+    if (!kept) return;
+    kept.owed = [];
+    this.#release();
   }
 
   // The owner commits; a hub has nothing of its own to commit for it.
@@ -305,10 +319,22 @@ export class RemoteSource {
   // meanwhile, which a kept patch could not build on. The relay may keep it again for what the new
   // docs name. The answers that waited behind it follow.
   #release() {
-    if (!this.#kept.length) return;
-    for (const r of this.#owed) if (r.state === 'asking' && this.reqs.get(id_of(r.kind, r.key)) === r) return;
-    this.#owed.clear();
-    const kept = this.#kept.splice(0);
+    for (const [client, kept] of [...this.#kept]) {
+      if (this.#kept.get(client) !== kept) continue; // a delivery can close or release another client
+      if (kept.owed.some((r) => r.state === 'asking' && this.reqs.get(id_of(r.kind, r.key)) === r)) continue;
+      this.#kept.delete(client);
+      this.#relay_kept(client, kept.txs);
+    }
+    const waiting = this.#after.splice(0);
+    for (const entry of waiting) this.#after_tx(entry);
+  }
+
+  #after_tx(entry) {
+    if (entry.client ? this.#kept.has(entry.client) : this.#kept.size) this.#after.push(entry);
+    else entry.answer();
+  }
+
+  #relay_kept(client, kept) {
     const changes = new Map();
     for (const tx of kept) {
       for (const ch of tx.changes) {
@@ -323,9 +349,7 @@ export class RemoteSource {
       }
     }
     const tx = { type: 'tx', owner: this.owner, ver_base: this.ver_base, ver_g: this.ver_g, changes: [...changes.values()] };
-    for (const hub of this.hubs) hub.relay(this, tx);
-    if (this.#kept.length) return;
-    for (const f of this.#after.splice(0)) f();
+    if (this.hubs.has(client.hub)) client.hub.relay(this, tx, [client]);
   }
 
   // The `sub` of a doc: a resume with the version held when the hub holds it (wire rule 7).
@@ -369,9 +393,9 @@ export class RemoteSource {
     r.resolve?.();
   }
 
-  #request(type, body) {
+  #request(type, body, client) {
     return new Promise((resolve, reject) => {
-      this.requests.push({ type, body, id: null, conn: null, resolve, reject });
+      this.requests.push({ type, body, client, id: null, conn: null, resolve, reject });
       this.#flush();
     });
   }
@@ -525,6 +549,7 @@ export class RemoteSource {
     if (c.offline) throw new Violation('send_on_offline', `a source's own ${msg.type} after its offline`);
     if (!Number.isInteger(msg.id) || typeof msg.kind !== 'string' || typeof msg.key !== 'string') throw new Violation('shape', `a ${msg.type} without id, kind or key`);
     if ('actor' in msg || 'offset' in msg) throw new Violation('shape', `a source's own ${msg.type} carries no actor and no offset`);
+    if ('push_members' in msg) throw new Violation('shape', 'a source requests its members individually');
     if (c.reader.jobs.has(msg.id)) throw new Violation('duplicate_id', `id ${msg.id} is already open`);
     c.reader.receive(msg);
   }
@@ -546,7 +571,7 @@ export class RemoteSource {
       if (msg.error) e.reject(new Refusal(msg.error.class, msg.error.why));
       else e.resolve({ result: msg.result, versions: msg.versions ?? [] });
     };
-    if (this.#kept.length) this.#after.push(answer); else answer();
+    this.#after_tx({ client: e.client, answer });
   }
 
   #sub_answered(e, msg) {
@@ -606,7 +631,6 @@ export class RemoteSource {
     if (tx.ver_g > this.ver_g) this.ver_g = tx.ver_g;
     if (!changes.length) return;
     const relayed = { type: 'tx', owner: tx.owner, ver_base: tx.ver_base, ver_g: tx.ver_g, changes };
-    if (this.#kept.length) { this.#kept.push(relayed); return; }
     for (const hub of this.hubs) hub.relay(this, relayed);
   }
 

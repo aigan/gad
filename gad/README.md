@@ -195,6 +195,34 @@ Two facts that are easy to get wrong:
 - A `lock` on a doc stops every action on it (`can_act`), not just the one the lock is about: a
   card drawn as locked by a claim refuses its other writes too.
 
+### Read a live range
+
+The source defines the range keys for its collection kind. For example, a source
+might take a query, a zero-based start, and a length encoded in a JSON array.
+Create a view once for the requested ranges, read it inside the existing draw,
+and dispose it when the reader leaves:
+
+```js
+import { collection_view } from './collection.mjs';
+
+const key = JSON.stringify([query, 0, 8]);
+const matches = collection_view(store, 'file-matches', [key], { push_members: false });
+// Inside the draw:
+const rows = matches.combined()?.rows; // undefined until membership arrives
+const more = matches.has_more;        // supplied by the last requested range
+// A row has kind, key, id, tag and held. In the selected file's detail draw:
+// const diff = store.doc(selected.kind, selected.key).data;
+// On pointer entry or keyboard selection call matches.hold(), then
+// matches.release() when leaving. On teardown call matches.dispose().
+```
+
+By default the hub also pushes member documents. With `push_members: false`,
+reading references requests only the range itself. Multiple ordered keys give
+one view of the loaded chunks and a single pointer or keyboard hold. Applications
+may use a small initial range for type-ahead, or replace the view with the ranges
+around the current scroll position. The wire defines `data.has_more` and the
+source's row-visit bound under *Live collection ranges*.
+
 ## Changing it
 
 Never edit the copy; the next replacement loses the change.

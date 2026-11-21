@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { compare, load_fixtures, replay } from '../protocol/replay.mjs';
 import { Hub, Refusal, Source, WORKING_MS } from '../gad/hub.mjs';
+import { RemoteSource } from '../gad/hub-source.mjs';
 
 const fixtures = load_fixtures();
 
@@ -341,6 +342,123 @@ describe('collections and pushed relations', () => {
     { kind: 'user', key: 'ann', data: { n: 'Ann' } }, { kind: 'user', key: 'bo', data: { n: 'Bo' } },
     { kind: 'tag', key: 't', data: {} },
   ];
+
+  it('changes member delivery on a versioned sub and keeps the members subscribed or explicitly released', async () => {
+    const { router, nexus } = two_owners([ref('job', 'one'), ref('job', 'two'), ref('job', 'later')], [
+      job('one', {}), job('two', {}),
+    ]);
+    const t = talk([router, nexus]);
+    const list = { type: 'sub', kind: 'boards', key: 'all' };
+    const version = { ver_base: 'A', ver_g: 7 };
+    await t.ask({ type: 'sub', kind: 'job', key: 'one' });
+    const only = await t.ask({ ...list, push_members: false });
+    assert.deepEqual(only.flatMap((m) => m.changes ?? []).map((c) => c.key), ['all']);
+    nexus.commit([job('later', {})]);
+    assert.deepEqual(t.heard(), [], 'a newly available member is still only a pointer');
+    await t.ask({ type: 'unsub', kind: 'job', key: 'two' });
+    assert.deepEqual((await t.ask({ ...list, version })).map((m) => m.changes?.map((c) => [c.key, c.pushed]) ?? m.unchanged),
+      [[['later', true]], true], 'upgrade pushes just the missing eligible member before ready');
+    await t.ask({ ...list, push_members: false, version });
+    nexus.commit([{ kind: 'job', key: 'later', patch: { n: 2 } }, { kind: 'job', key: 'one', patch: { n: 1 } }]);
+    assert.deepEqual(t.heard()[0].changes.map((c) => c.key), ['later', 'one']);
+    assert.equal(t.replayed().violation, null);
+  });
+
+  it('honors a collection-only sub while another collection pushes it during its load, including its pushed relation', async () => {
+    const loading = Promise.withResolvers();
+    const source = new Source({ owner: 'r', ver_base: 'A', ver_g: 1, load: ({ key }) => key === 'child' ? loading.promise : undefined,
+      docs: [
+        { ...ref('list', 'parent'), data: {}, members: [ref('list', 'child')] },
+        { ...ref('list', 'child'), data: { owner: 'ann' }, members: [ref('job', 'row')] },
+        job('row', {}), { ...ref('user', 'ann'), data: {} },
+      ] });
+    const t = talk([source], { relations: { list: { owner: { kind: 'user' } } } });
+    t.send({ type: 'sub', ...ref('list', 'child'), push_members: false });
+    t.send({ type: 'sub', ...ref('list', 'parent') });
+    const idle = t.hub.flush();
+    assert.deepEqual(t.heard().flatMap((m) => m.changes ?? []).map((c) => c.key), ['parent', 'child', 'ann']);
+    loading.resolve();
+    await idle;
+    assert.deepEqual(t.heard().map((m) => m.type), ['ready']);
+    assert.equal(t.replayed().violation, null);
+  });
+
+  it('answers overlapping eager subs after their shared missing row arrives once', async () => {
+    const child = Promise.withResolvers();
+    const row = Promise.withResolvers();
+    const source = new Source({ owner: 'r', ver_base: 'A', ver_g: 1, kinds: ['job'],
+      load: ({ key }) => key === 'child' ? child.promise : undefined,
+      docs: [{ ...ref('list', 'parent'), data: {}, members: [ref('list', 'child')] },
+        { ...ref('list', 'child'), data: {}, members: [ref('job', 'row')] }] });
+    source.want = (kind) => kind === 'job' ? row.promise : undefined;
+    const t = talk([source]);
+    t.send({ type: 'sub', ...ref('list', 'child') });
+    t.send({ type: 'sub', ...ref('list', 'parent') });
+    const idle = t.hub.flush();
+    assert.deepEqual(t.heard().flatMap((m) => m.changes ?? []).map((c) => c.key), ['parent', 'child']);
+    child.resolve();
+    await tick();
+    assert.deepEqual(t.heard(), [], 'an already-pushed list still awaits its share of the pending push');
+    source.commit([job('row', {})]);
+    row.resolve();
+    await idle;
+    const delivered = t.heard();
+    assert.deepEqual(delivered.flatMap((m) => m.changes ?? []).map((c) => c.key), ['row']);
+    assert.deepEqual(answers(delivered).sort(), ['ready 1', 'ready 2']);
+    assert.equal(t.replayed().violation, null);
+  });
+
+  it('delivers remote membership and the collection-only reader’s action result while an eager reader awaits the new member', async () => {
+    const remote = new RemoteSource({ kinds: ['list', 'job'] });
+    const hub = new Hub({ ver_base: 'H', sources: [remote] });
+    const sent = [];
+    const upstream = remote.connect({ send: (line) => sent.push(JSON.parse(line)) });
+    const say = (msg) => upstream.receive(JSON.stringify(msg));
+    const at = (ver_g) => ({ ver_base: 'A', ver_g });
+    const tx = (ver_g, changes) => say({ type: 'tx', owner: 'r', ...at(ver_g), changes });
+    say({ type: 'welcome', owner: 'r', ver_base: 'A', actor: 'hub', proto: 1, build: 's' });
+    const eager = hub.connect({ actor: 'ann' });
+    const thin = hub.connect({ actor: 'bo' });
+    const list = ref('list', 'all');
+    const row = ref('job', 'new');
+    try {
+      eager.receive({ type: 'sub', id: 1, ...list });
+      thin.receive({ type: 'sub', id: 1, ...list, push_members: false });
+      const initial = hub.flush();
+      const asks = () => sent.filter((m) => m.type === 'sub');
+      assert.equal(asks().length, 1);
+      assert.equal('push_members' in asks()[0], false);
+      tx(1, [{ ...list, data: {}, members: [] }]);
+      say({ type: 'ready', id: asks()[0].id, version: at(1) });
+      await initial;
+      eager.take();
+      thin.take();
+      thin.receive({ type: 'method', id: 2, req: 'bo.add', ...list, name: 'add', params: {}, version: null });
+      const action = hub.flush();
+      tx(2, [{ ...list, members: [row] }]);
+      say({ type: 'result', id: sent.findLast((m) => m.type === 'method').id });
+      await action;
+      assert.deepEqual(thin.take().map((m) => m.changes?.map((c) => c.key) ?? m.type), ['ack', ['all'], 'result']);
+      assert.deepEqual(eager.take(), []);
+      assert.deepEqual([...remote.wants.get('job/new')], [eager], 'only the eager reader wants the member upstream');
+      tx(2, [{ ...row, data: { n: 1 } }]);
+      say({ type: 'ready', id: asks()[1].id, version: at(2) });
+      assert.deepEqual(eager.take().map((m) => m.changes.map((c) => c.key)), [['all', 'new']]);
+      assert.deepEqual(thin.take(), []);
+      // Another list update is held, but this time its reader switches modes before the row exists.
+      tx(3, [{ ...list, members: [row, ref('job', 'later')] }]);
+      assert.deepEqual(eager.take(), []);
+      eager.receive({ type: 'sub', id: 2, ...list, version: at(2), push_members: false });
+      await hub.flush();
+      assert.deepEqual(eager.take().map((m) => m.changes?.map((c) => c.key) ?? m.type), [['all'], 'ready']);
+      assert.deepEqual([...remote.wants.keys()].sort(), ['job/new', 'list/all']);
+      assert.equal(sent.at(-1).type, 'unsub');
+    } finally {
+      eager.close();
+      thin.close();
+      remote.close();
+    }
+  });
 
   it('send a list with the members of its own owner in the same tx, each marked pushed, and their pushed referents', async () => {
     const { conn, ask } = setup({ docs, relations });

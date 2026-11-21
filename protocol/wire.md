@@ -80,6 +80,20 @@ own.
   a clock. What a closed connection left open is sent
   again on the next connection (rule 14), whenever the tab opens it.
 
+### Live collection ranges
+
+A source can name each positional range of a query in a collection doc's key.
+The key is opaque to the hub. Subscribing to that key requests one small list
+of ordered member references. Its ordinary `data.has_more` is a boolean:
+true when another matching row follows this range at the same revision. The
+source publishes changes to membership and continuation together. A removal
+or move changes which documents occupy the subscribed positions.
+
+Serving a range visits at most the requested number of individual result rows,
+including the work to determine continuation. A source can seek through a
+maintained index and use its counts. For example, positions 1,001 through 1,008
+can be served with eight entry reads even when there is a ninth match.
+
 ## Client to hub
 
 Every message except presence carries an `id`, a positive integer unique for the tab's lifetime
@@ -89,7 +103,7 @@ connection's unanswered ids are its **jobs**; the tab and the hub count them the
 
 | Message | Answered by |
 |---|---|
-| `{type: "sub", id, kind, key, version?, offset?}` | `tx` carrying the doc, then `ready {id, version}`; or `ready {id, version, unchanged: true}`; or, for a resume of a doc its source no longer has, a `gone` `tx`, then `ready {id}`; or `nosub {id, error}` |
+| `{type: "sub", id, kind, key, version?, offset?, push_members?}` | `tx` carrying the doc, then `ready {id, version}`; or `ready {id, version, unchanged: true}`; or, for a resume of a doc its source no longer has, a `gone` `tx`, then `ready {id}`; or `nosub {id, error}` |
 | `{type: "unsub", id, kind, key}` | `ready {id}` |
 | `{type: "method", id, req, name, kind, key, params, version}` | `ack {id}` at once, then `result {id, result?, versions}` or `result {id, error}` |
 | `{type: "flux", id, kind, key, field, value}` | `result {id}` |
@@ -187,7 +201,7 @@ replaces its previous value in full:
 - `by` — the actor whose action made this change;
 - `pushed: true` — the hub sent this doc unasked, whole, because a doc the connection
   subscribes, or one being sent to it, names it: as a member of a collection (rule 6), or
-  through a relation that is pushed. Membership is always pushed. For a relation pushing is the
+  through a relation that is pushed. Membership is pushed by default (rule 6). For a relation pushing is the
   default: a declared relation with no `push` setting is pushed, as is one declaring
   `push: true`; only `push: false` opts out, and such a relation is never pushed. A tentative
   doc is pushed too, named by nothing: the hub sends it, marked `tentative` and `pushed`, before
@@ -196,7 +210,8 @@ replaces its previous value in full:
   for it. A doc the tab sent `sub` for and the connection does not subscribe, its `sub` answered
   `not_found` or the doc `gone` since, is pushed the same way when its owner makes it (rule 8).
   The hub pushes a named doc when it sends the doc that names it. After that a tab can
-  rely on this: while a doc the connection subscribes names it, and the connection neither
+  rely on this: while a doc the connection subscribes names it through a pushed relation or
+  through membership with member push enabled, and the connection neither
   subscribes the named doc nor has unsubscribed it, a change that leaves the named doc in its
   source is sent whole and marked `pushed`. That is how a named doc no source had arrives when
   its owner creates it, how one that went `gone` comes back when its owner makes it again, and
@@ -256,7 +271,21 @@ replaces its previous value in full:
 6. A collection's `members` is a list of pointers. The answer for the list
    does not confirm any member's data, version or resume. Each member has its own change and
    its own resume answer.
-   The hub delivers each listed member as a pushed doc (`pushed` above): whole, marked `pushed`,
+   A page can send `push_members: false` on the collection's `sub` to subscribe to its data and
+   ordered member pointers. The hub then makes no request for a member on that collection's
+   account. Its first answer, later membership changes and its resume reach the connection
+   independently of members that other connections await. The page can subscribe to any member
+   by its own kind and key. Existing member subscriptions keep receiving changes, and other
+   collections and pushed relations on this connection retain their own behavior.
+
+   The setting belongs to this doc on this connection, until its `unsub` or another `sub`.
+   A page repeats it on reconnect and can change it on the same connection with a fresh request
+   id. A `sub` with the field omitted or `true` requests eager member delivery. Switching from
+   `false` to eager delivers the current members eligible for push, even if the membership itself
+   is answered `unchanged`. A member the tab explicitly unsubscribed remains released. The
+   source hop uses one ordinary `sub` for each doc a reader needs (source rules 7 and 23).
+
+   With member push enabled the hub delivers each listed member as a pushed doc (`pushed` above): whole, marked `pushed`,
    in its owner's own `tx`, and subscribed for the connection until the tab's `unsub`. The
    member's `tx` is the list's when the list's owner owns the member too; which owner holds a
    member makes no other difference.
@@ -281,10 +310,10 @@ replaces its previous value in full:
      sends the list at once, pushes each member as its answer comes, and answers the list's
      `sub` with `ready` once every member it asked for is answered, pushed or not. The list is
      not held back until its members arrive: its rows load by themselves. A later `members`
-     change is: the hub holds it, and every later change from that process, until the member it
+     change is: for that connection the hub holds it, and every later change from that process, until the member it
      names is answered, and sends them in one `tx` with the member, whole. An answer to an
      action whose change is held follows that `tx`.
-   - A tab that holds no data of a listed member waits for the `ready` of the list's open `sub`
+   - A tab that holds no data of a listed member waits for the `ready` of the list's open eager `sub`
      before it sends its own `sub` for that member, and then asks only for a member the hub
      did not push, which is answered `not_found` or refused. So a list of any length costs one
      `sub`, one `ready` and each member's body once. A tab that reads a row before its member's
@@ -309,7 +338,8 @@ replaces its previous value in full:
 
    `unchanged` answers for the doc alone. A collection's `unchanged` confirms that its membership list has not changed.
    It does not confirm any member: each member has its own resume, since versions of different owners
-   are never compared. An `unchanged` answer brings nothing of what the doc names, member or
+   are never compared. Apart from switching member push to eager on the same connection (rule 6),
+   an `unchanged` answer brings nothing of what the doc names, member or
    pushed referent: a tab sends its own `sub` for a named doc it holds and does not subscribe.
    The hub never answers `unchanged` for a doc it sent on this connection at another version; it
    sends the doc again. Nor for a doc its source is reading again: the tab dropped `deriving`
@@ -634,7 +664,9 @@ The following fixtures cover members and pushed docs:
 - `17` a listed member no source has: the tab's own `sub` is answered `nosub`, then its owner
   creates it and the hub pushes it;
 - `18` a pushed member that goes `gone` while its list still names it;
-- `19` a pushed change at exactly the version held, confirming a cached member.
+- `19` a pushed change at exactly the version held, confirming a cached member;
+- `94` a collection-only subscription with live member pointers and an explicit subscription
+  for one row; `95` rejects a non-boolean member-push setting.
 
 The fault matrix, `20`–`29`: `20`–`21` a dropped `tx`, `22` reordered `tx` of one owner, `23`
 `tx` of two owners in either order, `24` a duplicate `ver_g`, `25` a `ver_base` change,

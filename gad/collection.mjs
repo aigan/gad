@@ -20,10 +20,16 @@ export const ACTION_WINDOW_MS = 1000;
 const id_of = (ref) => `${ref.kind}#${ref.key}`;
 // A reader holds a doc by reading its `doc_db`: the store releases a doc nothing reads it from.
 const hold = (doc) => doc.doc_db;
+const member_tag = (doc) => !doc.acknowledged && doc.doc_old !== undefined && doc.doc_old !== doc.doc_db ? 'changed' : 'current';
 
 // Per collection, the ids of the docs on which it wrote `held`; per viewer, its
 // action-window timer. Plain, so no reader depends on them.
 const held_by = new WeakMap();
+const holding_ranges = new WeakMap();
+// A removal from one range may still be present in another range of the same view.
+const removed_by = new WeakMap();
+const views_of = new WeakMap();
+const projections = new WeakMap();
 const timers = new WeakMap();
 // Per collection, the additions that wait for the source's membership: row id to `{timer}`.
 const adding = new WeakMap();
@@ -68,13 +74,17 @@ export class Collection extends Doc {
     if (listed) pending.delete(id);
     else {
       pending.set(id, entry);
-      transaction(() => { this.new_members = Object.freeze([...this.new_members.filter((m) => id_of(m) !== id), ref]); });
+      transaction(() => {
+        this.new_members = Object.freeze([...this.new_members.filter((m) => id_of(m) !== id), ref]);
+        this.update_range_metadata();
+      });
     }
     const drop = (error) => {
       if (pending.get(id) !== entry) return;
       pending.delete(id);
       transaction(() => {
         this.new_members = Object.freeze(this.new_members.filter((m) => id_of(m) !== id));
+        this.update_range_metadata();
         if (error) this.store.set_facts(this, { error });
       });
     };
@@ -116,6 +126,7 @@ export class Collection extends Doc {
     if (before === undefined) {
       this.members = next;
       if (this.doc_db === undefined) this.acknowledged = true;
+      if (views_of.has(this)) refresh_range_holds(this);
       return;
     }
     if (was_acknowledged) this.old_members = before;
@@ -127,26 +138,28 @@ export class Collection extends Doc {
 
   /** Accept the latest list and members' versions here: removed rows leave, added rows show. */
   acknowledge() {
-    super.acknowledge();
-    this.write_held(new Set());
+    transaction(() => {
+      super.acknowledge();
+      this.write_held(new Set());
+      this.update_range_metadata();
+    });
+  }
+
+  // Called inside the transaction publishing the range or changing an optimistic
+  // row/acknowledgement. Draws observe these facts apart from the Doc, so track's
+  // state watcher cannot turn a membership-only view into an eager reader.
+  update_range_metadata() {
+    const projection = projections.get(this);
+    if (!projection) return;
+    const was_gone = projection.gone;
+    Object.assign(projection, range_facts(this));
+    if (was_gone !== this.gone) refresh_range_holds(this);
   }
 
   // Write `held` on exactly the docs in `ids`, clearing it where this collection wrote it before.
   write_held(ids) {
-    const store = this.store;
-    const was = held_by.get(this) ?? new Set();
-    const why = `it was removed from ${this.id}`;
-    for (const id of was) {
-      if (ids.has(id)) continue;
-      const doc = store.docs.get(id);
-      if (doc && withoutRecording(() => doc.held?.of) === this.id) store.set_facts(doc, { held: null });
-    }
-    for (const id of ids) {
-      if (was.has(id)) continue;
-      const doc = store.docs.get(id);
-      if (doc) store.set_facts(doc, { held: { why, of: this.id } });
-    }
-    held_by.set(this, ids);
+    removed_by.set(this, ids);
+    refresh_range_holds(this);
   }
 
   /** The member docs in order, or `undefined` before the membership arrives. Its reader holds the list. */
@@ -180,12 +193,11 @@ export class Collection extends Doc {
     const docs = new Map();
     for (const m of members) docs.set(id_of(m), store.doc(m.kind, m.key));
     for (const doc of docs.values()) hold(doc);
-    const tag_of = (doc) => (!doc.acknowledged && doc.doc_old !== undefined && doc.doc_old !== doc.doc_db ? 'changed' : 'current');
     const row = (id, doc, tag, held = false) => Object.freeze({ id, doc, tag, held });
     let rows;
     const accepted = this.old_members;
     if (this.acknowledged || accepted === undefined) {
-      rows = members.map((m) => { const doc = docs.get(id_of(m)); return row(id_of(m), doc, tag_of(doc)); });
+      rows = members.map((m) => { const doc = docs.get(id_of(m)); return row(id_of(m), doc, member_tag(doc)); });
     } else {
       const old_ids = new Set(accepted.map(id_of));
       rows = [];
@@ -193,7 +205,7 @@ export class Collection extends Doc {
         const id = id_of(ref);
         if (docs.has(id)) {
           const doc = docs.get(id);
-          rows.push(row(id, doc, old_ids.has(id) ? tag_of(doc) : 'added'));
+          rows.push(row(id, doc, old_ids.has(id) ? member_tag(doc) : 'added'));
         } else rows.push(row(id, store.doc(ref.kind, ref.key), 'removed'));
       }
     }
@@ -204,25 +216,7 @@ export class Collection extends Doc {
       hold(doc);
       rows.push(row(id, doc, 'new'));
     }
-    let held = 0;
-    const adopted = viewer?.adopted;
-    if (adopted) {
-      const by_id = new Map(rows.map((r) => [r.id, r]));
-      const order = rows.map((r) => r.id);
-      const kept = [];
-      for (const ref of adopted) {
-        const r = by_id.get(ref.id);
-        if (r !== undefined) { kept.push(r); by_id.delete(ref.id); continue; }
-        kept.push(row(ref.id, store.doc(ref.kind, ref.key), 'removed', true));
-        held++;
-      }
-      held += by_id.size;
-      const present = kept.filter((r) => !r.held).map((r) => r.id);
-      const base = order.filter((id) => !by_id.has(id));
-      held += present.filter((id, i) => id !== base[i]).length;
-      rows = kept;
-    }
-    return Object.freeze({ rows: Object.freeze(rows), held });
+    return held_rows(rows, viewer?.adopted, (ref) => row(ref.id, store.doc(ref.kind, ref.key), 'removed', true));
   }
 
   /** A pointer hold for one reader of this collection, to pass to `combined`. */
@@ -243,12 +237,13 @@ export class Viewer {
     this.collection = collection;
     this.holding = false;
     this.acting = false;
-    /** The rows adopted, `[{id, kind, key}]`, while holding outside an action window; else `null`. */
+    /** The adopted refs, with `removed: true` when already removed on entry, or null outside a hold. */
     this.adopted = null;
   }
 
   /** The pointer or focus entered the list: keep its rows as they are now. */
   hold() {
+    if (this.holding && this.adopted !== null) return;
     transaction(() => {
       this.holding = true;
       if (!this.acting) this.adopted = snapshot(this.collection);
@@ -284,7 +279,194 @@ export class Viewer {
 function snapshot(collection) {
   const shown = withoutRecording(() => collection.combined());
   if (shown === undefined) return null;
-  return Object.freeze(shown.rows.map((r) => Object.freeze({ id: r.id, kind: r.doc.kind, key: r.doc.key })));
+  return Object.freeze(shown.rows.map((r) => {
+    const { kind, key } = r.kind === undefined ? r.doc : r;
+    const ref = { id: r.id, kind, key };
+    if (r.tag === 'removed') ref.removed = true;
+    return Object.freeze(ref);
+  }));
+}
+
+// Preserve the viewer's adopted positions. Both a missing row and an accepted-only
+// row that left during the hold are held removals. Compare only current rows for moves.
+function held_rows(rows, adopted, removed_row) {
+  if (!adopted) return Object.freeze({ rows: Object.freeze(rows), held: 0 });
+  const by_id = new Map(rows.map((r) => [r.id, r]));
+  let held = 0;
+  const kept = adopted.map((ref) => {
+    const r = by_id.get(ref.id);
+    if (r !== undefined) {
+      by_id.delete(ref.id);
+      if (r.tag !== 'removed' || ref.removed) return r;
+      held++;
+      return Object.freeze({ ...r, held: true });
+    }
+    held++;
+    return removed_row(ref);
+  });
+  held += by_id.size;
+  const present = kept.filter((r) => r.tag !== 'removed');
+  const base = rows.filter((r) => r.tag !== 'removed' && !by_id.has(r.id));
+  held += present.filter((r, i) => r.id !== base[i]?.id).length;
+  return Object.freeze({ rows: Object.freeze(kept), held });
+}
+
+function apply_held(range, ids) {
+  const store = range.store;
+  const was = held_by.get(range) ?? new Set();
+  const reason = (of) => ({ why: `it was removed from ${of}`, of });
+  for (const id of was) {
+    if (ids.has(id)) continue;
+    const doc = store.docs.get(id);
+    const claims = holding_ranges.get(doc);
+    claims?.delete(range.id);
+    if (!doc || withoutRecording(() => doc.held?.of) !== range.id) continue;
+    const next = claims?.values().next().value;
+    store.set_facts(doc, { held: next ? reason(next) : null });
+  }
+  for (const id of ids) {
+    if (was.has(id)) continue;
+    const doc = store.docs.get(id);
+    if (!doc) continue;
+    if (!holding_ranges.has(doc)) holding_ranges.set(doc, new Set());
+    holding_ranges.get(doc).add(range.id);
+    store.set_facts(doc, { held: reason(range.id) });
+  }
+  held_by.set(range, ids);
+}
+
+function refresh_range_holds(changed) {
+  const ranges = new Set([changed]);
+  for (const view of views_of.get(changed) ?? []) for (const range of view) ranges.add(range);
+  for (const range of ranges) reconcile_held(range);
+}
+
+function reconcile_held(range) {
+  const removed = removed_by.get(range);
+  if (!removed) return;
+  const views = views_of.get(range);
+  if (!views?.size || !removed.size) { apply_held(range, removed); return; }
+  const absent = new Set(removed);
+  for (const view of views) {
+    for (const neighbour of view) {
+      if (neighbour !== range && !neighbour.gone) for (const ref of neighbour.members ?? []) absent.delete(id_of(ref));
+    }
+  }
+  apply_held(range, absent);
+}
+
+// Select each identity's first position across the ordered ranges, independently
+// in the current and accepted lists. A member crossing their boundary is one row.
+function range_rows(ranges) {
+  const current = new Map(), accepted = new Map(), added = new Map();
+  let loaded = ranges.length === 0;
+  for (const range of ranges) {
+    const members = range.members;
+    if (members === undefined) continue;
+    loaded = true;
+    for (const ref of members) current.set(id_of(ref), ref);
+    for (const ref of range.acknowledged ? members : range.old_members ?? members) accepted.set(id_of(ref), ref);
+    for (const ref of range.new_members) added.set(id_of(ref), ref);
+  }
+  if (!loaded) return undefined;
+  const rows = merge_in_place([...accepted.values()], [...current.values()]).map((ref) => {
+    const id = id_of(ref);
+    const tag = !current.has(id) ? 'removed' : accepted.has(id) ? 'current' : 'added';
+    return identity_row(ref, tag);
+  });
+  for (const [id, ref] of added) if (!current.has(id) && !accepted.has(id)) rows.push(identity_row(ref, 'new'));
+  return rows;
+}
+
+function identity_row({ kind, key }, tag, held = false) {
+  return Object.freeze({ id: `${kind}#${key}`, kind, key, tag, held });
+}
+
+// Each projection shares the range's frozen membership arrays by reference.
+function range_facts(range) {
+  return {
+    gone: range.gone,
+    members: range.gone ? undefined : range.members,
+    old_members: range.old_members,
+    acknowledged: range.acknowledged,
+    new_members: range.new_members,
+    has_more: range.gone ? undefined : range.data?.has_more,
+  };
+}
+
+function project_range(range) {
+  let projection = projections.get(range);
+  if (!projection) {
+    projection = observable(range_facts(range));
+    projections.set(range, projection);
+  }
+  return projection;
+}
+
+/**
+ * Read the requested range keys of one collection kind, in order. Each range has
+ * its own ordinary subscription, version and cache entry. Available ranges draw
+ * immediately. The final range's data.has_more supplies the continuation signal.
+ * A membership-only view returns identity rows: read store.doc(kind, key).data
+ * to subscribe a particular member. Dispose the view when its reader leaves.
+ */
+export function collection_view(store, kind, rangeKeys, { push_members = true } = {}) {
+  if (!Array.isArray(rangeKeys)) throw new TypeError('a collection view needs an array of range keys');
+  const Kind = store.kind_of(kind);
+  if (!(Kind.prototype instanceof Collection) && Kind !== Collection) throw new TypeError('a collection view needs a collection kind');
+  const ranges = withoutRecording(() => [...new Set(rangeKeys)].map((key) => store.peek(Kind, key)));
+  const releases = [];
+  try {
+    for (const range of ranges) releases.push(withoutRecording(() => store.watch_collection(range, { push_members })));
+  } catch (error) {
+    for (const release of releases) release();
+    throw error;
+  }
+  for (const range of ranges) {
+    if (!views_of.has(range)) views_of.set(range, new Set());
+    views_of.get(range).add(ranges);
+  }
+  withoutRecording(() => transaction(() => { for (const range of ranges) reconcile_held(range); }));
+  const facts = withoutRecording(() => ranges.map(project_range));
+  const viewer = observable(new Viewer({ combined() {
+    const rows = range_rows(facts);
+    return rows === undefined ? undefined : { rows };
+  } }));
+  let disposed = false;
+  return {
+    get has_more() { return facts.at(-1)?.has_more; },
+    combined() {
+      const rows = range_rows(facts);
+      if (rows === undefined) return undefined;
+      const shown = held_rows(rows, viewer.adopted, (ref) => identity_row(ref, 'removed', true));
+      if (!push_members) return shown;
+      const with_docs = shown.rows.map((r) => {
+        const doc = store.doc(r.kind, r.key);
+        hold(doc);
+        return Object.freeze({ ...r, doc, tag: r.tag === 'current' ? member_tag(doc) : r.tag });
+      });
+      return Object.freeze({ rows: Object.freeze(with_docs), held: shown.held });
+    },
+    acknowledge() { transaction(() => { for (const range of ranges) range.acknowledge(); }); },
+    hold() { viewer.hold(); },
+    release() { viewer.release(); },
+    mark_action() { viewer.mark_action(); },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      viewer.dispose();
+      for (const range of ranges) {
+        const views = views_of.get(range);
+        views.delete(ranges);
+        if (!views.size) {
+          views_of.delete(range);
+          projections.delete(range);
+        }
+      }
+      transaction(() => { for (const range of ranges) reconcile_held(range); });
+      for (const release of releases) release();
+    },
+  };
 }
 
 // The refs of `accepted` that `current` no longer lists.

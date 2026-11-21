@@ -92,7 +92,8 @@ export function check_message(from, msg, hop = 'page') {
   const doc = () => { if (!is_str(msg.kind) || !is_str(msg.key)) fail('shape', `${t} lacks kind or key`); };
   if (from === 'client') {
     if (t === 'sub') {
-      fields(msg, ['id', 'kind', 'key'], hop === 'page' ? ['version', 'offset'] : ['version']); id(); doc();
+      fields(msg, ['id', 'kind', 'key'], hop === 'page' ? ['version', 'offset', 'push_members'] : ['version']); id(); doc();
+      if ('push_members' in msg && typeof msg.push_members !== 'boolean') fail('shape', 'push_members is a boolean');
       if ('version' in msg) check_version(msg.version, 'sub version');
       if ('offset' in msg) { if (!('version' in msg)) fail('shape', 'a sub offset comes with the version held'); check_offset(msg.offset); }
     }

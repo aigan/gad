@@ -54,6 +54,44 @@ function world_of({ docs = [{ kind: 'board', key: 'b', data: { n: 0 } }], action
 const live = (doc) => doc.live && !doc.cached && doc.data !== undefined;
 const n_is = (doc, n) => () => doc.data?.n === n && live(doc);
 
+describe('member delivery on a collection request that still stands', () => {
+  for (const state of ['missing', 'gone']) for (const eager of [true, false]) {
+    it(`switches from ${eager ? 'eager to collection-only' : 'collection-only to eager'} while the page is ${state}`, async () => {
+      const gate = Promise.withResolvers();
+      const page = { kind: 'cards', key: 'page' };
+      const row = { kind: 'card', key: 'a' };
+      let loads = 0;
+      const source = new Source({ owner: 'r', ver_base: 'A', ver_g: 1, kinds: ['cards', 'card'],
+        docs: [{ ...row, data: { n: 1 } }, ...(state === 'gone' ? [{ ...page, data: {}, members: [] }] : [])],
+        load: () => { if (++loads === 1 && state === 'missing') return gate.promise; },
+      });
+      const hub = new Hub({ ver_base: 'H', sources: [source], auto: true });
+      const { transport, conns } = in_memory(() => hub);
+      const store = new Store().register(Cards, Card);
+      const link = new Link({ store, transport }).start();
+      links.push(link);
+      const doc = store.peek(Cards, page.key);
+      const first = store.watch_collection(doc, { push_members: eager });
+      if (state === 'gone') {
+        await until(() => doc.live && !link.open.size);
+        source.commit([{ ...page, gone: true }]);
+        await until(() => doc.gone);
+      } else await until(() => loads === 1);
+      const last = store.watch_collection(doc, { push_members: !eager });
+      first();
+      gate.resolve();
+      await until(() => loads === 2 && !link.open.size, 'the standing request taking the new mode');
+      source.commit([{ ...page, data: { current: true }, members: [row] }]);
+      await until(() => doc.data?.current);
+      assert.deepEqual(doc.members, [row]);
+      assert.equal(conns[0].subs.has('card/a'), !eager);
+      assert.equal(store.peek(Card, row.key).data?.n, eager ? undefined : 1);
+      last();
+      await until(() => !conns[0].asked.has('cards/page'), 'the final release');
+    });
+  }
+});
+
 describe('links on the in-memory hub', () => {
   it('two tab stores receive the same source changes, and each other\'s actions', async () => {
     const w = world_of();

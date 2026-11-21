@@ -367,8 +367,8 @@ describe("a viewer's pointer hold", () => {
     const viewer = list.viewer();
     viewer.hold();
     change(s, list, ['b', 'c'], { by: 'ann', ver_g: 2, added: ['c'], removed: ['a'] });
-    assert.deepEqual(tags(list.combined(viewer)), ['a:removed', 'b:current']);
-    assert.equal(list.combined(viewer).held, 1);
+    assert.deepEqual(tags(list.combined(viewer)), ['a:removed*', 'b:current']);
+    assert.equal(list.combined(viewer).held, 2);
     viewer.release();
     assert.deepEqual(tags(list.combined(viewer)), ['a:removed', 'b:current', 'c:added']);
   });
