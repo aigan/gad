@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 import { ROOT, git, sha256, unrewrite } from './vendor-cascade.mjs';
 
 const PATHS = ['gad', 'protocol'];
@@ -74,7 +75,7 @@ print(json.dumps([json.loads(line) for line in conn.take()]))
 `;
   const res = spawnSync('python3', ['-I', '-B', '-c', script, dir], { encoding: 'utf8', timeout: 30_000, cwd: dir });
   if (res.error) return [`protocol/source.py: python3 did not run: ${res.error.message}`];
-  if (res.status !== 0) return [`protocol/source.py: ${res.stderr.trim().split('\n').at(-1)}`];
+  if (res.status !== 0) return [`protocol/source.py: ${stripVTControlCharacters(res.stderr).trim().split('\n').at(-1)}`];
   const sent = JSON.parse(res.stdout);
   const welcome = sent.length === 1 && sent[0].type === 'welcome' && sent[0].owner === 'router:check' && sent[0].ver_base === 'check-a';
   return welcome ? checkTestHub(dir) : [`protocol/source.py: a new connection has ${res.stdout.trim()} to send, not one welcome`];
@@ -85,7 +86,7 @@ function checkTestHub(dir) {
   const res = spawnSync('python3', ['-I', '-B', '-m', 'unittest', 'discover', '-s', path.join(ROOT, 'test'), '-p', 'test_testhub.py'],
     { encoding: 'utf8', timeout: 120_000, cwd: dir, env: { ...process.env, GUX_EXPORT: dir } });
   if (res.error) return [`protocol/testhub.py: python3 did not run: ${res.error.message}`];
-  const last = res.stderr.trim().split('\n').at(-1);
+  const last = stripVTControlCharacters(res.stderr).trim().split('\n').at(-1);
   if (res.status !== 0) return [`protocol/testhub.py: test/test_testhub.py failed against the export: ${last}`];
   if (/skipped/.test(last)) return [`protocol/testhub.py: test/test_testhub.py skipped against the export: ${last}`];
   return [];
