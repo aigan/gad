@@ -172,7 +172,8 @@ const scenarios = {
   // An upgrade with requests in flight: ann's slow action is acked by the old
   // hub, ann and bo each have one in transit as it stops, and ann sends one
   // after. Every action is answered once and ran once, nothing is abandoned,
-  // and neither tab shows a disconnect.
+  // and neither tab shows a disconnect. Ann's two writes to t1 queue, so the
+  // second carries the version the first produced.
   async upgrade_in_flight() {
     const w = await pair();
     const net = { ann: new Set(), bo: new Set() };
@@ -184,10 +185,10 @@ const scenarios = {
     const hold = answer('ann hold t3', doc(w.ann, 't3').action('hold', {}));
     await until(() => w.world.held.has('t3'), 'the hold running in the source');
     w.world.slow(30);
-    const transit = [answer('bo set t2', doc(w.bo, 't2').action('set', { done: false })), answer('ann set t1', doc(w.ann, 't1').action('set', { done: true }))];
+    const transit = [answer('bo set t2', doc(w.bo, 't2').action('set', { done: false })), answer('ann set t1', doc(w.ann, 't1').action('set', { done: true }, { queue: true }))];
     const stopped = w.world.upgrade();
     await sleep(100);
-    const after = answer('ann set t1 name', doc(w.ann, 't1').action('set', { name: 'Buy milk now' }));
+    const after = answer('ann set t1 name', doc(w.ann, 't1').action('set', { name: 'Buy milk now' }, { queue: true }));
     await sleep(100);
     w.world.release();
     await Promise.all([hold, ...transit, after]);
