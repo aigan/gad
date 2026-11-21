@@ -45,7 +45,7 @@ async function siblings() {
   o.n = 2;
   await settled();
   const recovered = els.map((el) => el.textContent);
-  const state = els[0].getAttribute('data-state');
+  const state = els[0].getAttribute('data-gad-state');
   els.forEach((el) => el.remove());
   return {
     ok: JSON.stringify(after_throw) === '["n=0","n=1","n=1"]' && recovered.every((t) => t === 'n=2') && state === null,
@@ -80,16 +80,16 @@ async function wait_and_loading() {
     this.textContent = d.title;
   });
   el.textContent = 'previous';
-  const before_delay = el.getAttribute('data-state');
+  const before_delay = el.getAttribute('data-gad-state');
   await sleep(UPDATING_AFTER_MS + 50);
-  const after_delay = [el.getAttribute('data-state'), el.getAttribute('aria-busy'), el.textContent];
+  const after_delay = [el.getAttribute('data-gad-state'), el.getAttribute('aria-busy'), el.textContent];
   store.set_facts(doc, { live: true });
   store.apply(doc, { data: { title: 'arrived' } });
   await settled();
-  const drawn = [el.textContent, el.getAttribute('data-state'), el.getAttribute('aria-busy')];
+  const drawn = [el.textContent, el.getAttribute('data-gad-state'), el.getAttribute('aria-busy')];
   store.set_facts(doc, { deriving: true });
   await settled();
-  const updating = el.getAttribute('data-state');
+  const updating = el.getAttribute('data-gad-state');
   el.remove();
   await settled();
   return {

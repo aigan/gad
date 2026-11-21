@@ -259,7 +259,7 @@ describe('two facts', () => {
     const host = track(stand_in(), (h) => { h.out = card.data.title; });
     s.set_facts(card, { cached: true });
     await settled();
-    assert.equal(host.host.getAttribute('data-state'), 'updating');
+    assert.equal(host.host.getAttribute('data-gad-state'), 'updating');
     host.disconnect();
   });
 

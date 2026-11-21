@@ -4,10 +4,10 @@ body { font: 15px/1.4 system-ui, sans-serif; margin: 1rem; background: #fff; col
 nav button { margin: 0 .3rem .3rem 0; }
 li { list-style: none; margin: .2rem 0; }
 li [done] { text-decoration: line-through; color: #777; }
-[data-state=updating] { opacity: .6; }
-[data-state=loading]::after { content: ' loading…'; color: #777; }
+[data-state=updating], [data-gad-state=updating] { opacity: .6; }
+[data-state=loading]::after, [data-gad-state=loading]::after { content: ' loading…'; color: #777; }
 [data-state=changed] { background: #fff6d6; }
-[data-state=flux], .flux { color: #a05a00; }
+[data-state=flux], [data-gad-state=flux], .flux { color: #a05a00; }
 .failed { color: #b00020; }
 [data-tag=new] { font-style: italic; }
 [data-tag=new]::after { content: ' adding…'; color: #777; }
