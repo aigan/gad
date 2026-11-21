@@ -720,7 +720,8 @@ export class Store {
    * stream otherwise; the link decides which appends reach here (wire rule
    * 19), and gives `rewind`, a number of items, when the append answers a
    * resume sent from that many. `stream: null` says the doc has no stream. The acknowledgement rules: `doc_old` moves to the replaced version
-   * only while the doc is acknowledged; a surprise clears `acknowledged`; the
+   * only while the doc is acknowledged, and so does a collection's `old_members`, with every change,
+   * one without data or members included; a surprise clears `acknowledged`; the
    * first version arrives acknowledged; a gone doc keeps its content in
    * `doc_old`. A surprise is a change `by` another agent than `store.agent`
    * at a version none of this store's actions was answered with.
@@ -741,6 +742,8 @@ export class Store {
       if (change.data === undefined && change.patch === undefined && !change.gone) {
         // Membership or the version alone: the data stays as it is.
         if (!has_members && !change.version && !has_stream) throw new TypeError(`${doc.id}: a change needs data, patch, gone, members, a stream or a version`);
+        // It still replaces a version: while acknowledged, the accepted one moves to what was shown.
+        if (was_acknowledged && before !== undefined) { doc.doc_old = before; doc.old_version = doc.version; }
       } else if (change.gone) {
         if (before !== undefined) { doc.doc_old = before; doc.old_version = doc.version; }
         doc.doc_db = undefined;
@@ -762,6 +765,8 @@ export class Store {
         if (doc.error && doc.error.from !== 'action') doc.error = null;
       }
       if (has_members) doc.apply_members(change.members, { surprise: surprise && !first, was_acknowledged });
+      // A collection change without members keeps the list: while acknowledged, that list is the accepted one.
+      else if (was_acknowledged && doc.members !== undefined) doc.old_members = doc.members;
       if (change.append !== undefined) doc.stream = stream_after(doc.stream, change.append, change.rewind);
       else if (change.stream === null && doc.stream !== null) doc.stream = null;
       if (surprise && !first) this.surprise(doc, key);

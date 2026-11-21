@@ -208,6 +208,26 @@ describe('acknowledgement of the list', () => {
     assert.deepEqual(tags(list.combined()), ['a:removed', 'c:current']);
   });
 
+  it("moves the accepted list past the reader's own removal when a surprise brings no members", () => {
+    for (const surprise of [{}, { patch: { title: 'X' } }]) {
+      const s = store();
+      const list = board(s, ['a', 'b', 'c']);
+      change(s, list, ['a', 'c'], { by: 'me', ver_g: 2, removed: ['b'] });
+      s.apply(list, { ...surprise, version: v(3), by: 'ann' });
+      assert.equal(list.acknowledged, false);
+      assert.deepEqual(tags(list.combined()), ['a:current', 'c:current']);
+      assert.equal(s.doc('card', 'b').held, null);
+      const viewer = list.viewer();
+      viewer.hold();
+      assert.equal(list.combined(viewer).held, 0);
+      viewer.dispose();
+      // A surprise that does remove a member still shows and holds it.
+      change(s, list, ['c'], { by: 'ann', ver_g: 4 });
+      assert.deepEqual(tags(list.combined()), ['a:removed', 'c:current']);
+      assert.equal(s.doc('card', 'a').held?.of, 'cards#all');
+    }
+  });
+
   it('counts another tab of the same user as the same agent', () => {
     const s = store({ agent: 'user:ann' });
     const list = board(s, ['a']);

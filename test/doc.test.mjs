@@ -113,6 +113,18 @@ describe('three versions and acknowledgement', () => {
     assert.equal(doc.doc_old.title, 'C');
   });
 
+  it("moves doc_old past the reader's own save when a surprise brings the version alone", () => {
+    const s = store({ agent: 'me' });
+    const doc = s.doc('session', 'k');
+    live(s, doc);
+    s.apply(doc, { data: { title: 'A' }, version: v(1) });
+    s.apply(doc, { data: { title: 'B' }, version: v(2), by: 'me' });
+    s.apply(doc, { version: v(3), by: 'other' });
+    assert.equal(doc.acknowledged, false);
+    assert.equal(doc.doc_old.title, 'B');
+    assert.equal(doc.state, 'normal');
+  });
+
   it('builds a patch as new frozen data sharing unchanged subtrees', () => {
     const s = store();
     const doc = s.doc('session', 'k');
