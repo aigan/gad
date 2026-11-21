@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <title>Gad list</title>
-<!-- A collection of 1000 members drawn from combined() with Lit's repeat keyed
+<!-- A collection drawn from combined() with Lit's repeat keyed
      by row id, fed to a Store through its Link in several chunkings: the list
      before its members, members in batches with gaps, the list in pieces, the
      members before the list, and members sent twice. After each draw every
      listed member shows in the list's own order, one without data in its own
      slot, and each row's element is the node of its first draw. The outcome
-     lands in <body data-smoke> and #result (node scripts/smoke.mjs list). -->
+     lands in <body data-smoke> and #result. node scripts/smoke.mjs list checks
+     40 members; npm run measure:list checks the same cases with 1000 members. -->
 <script type="module" src="./list-page.mjs"></script>
 </head>
 <body data-smoke="running">

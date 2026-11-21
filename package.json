@@ -9,7 +9,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test \"test/**/*.test.mjs\"",
+    "test": "node --test --test-concurrency=4 --test-timeout=5000 \"test/**/*.test.mjs\"",
     "test:py": "python3 -m unittest discover -s test -p 'test_*.py'",
     "vendor": "node scripts/vendor-cascade.mjs",
     "check:vendor": "node scripts/check-vendor.mjs",
@@ -23,6 +23,7 @@
     "smoke:demos": "node scripts/smoke.mjs demos",
     "smoke:devtools": "node scripts/smoke.mjs devtools",
     "measure:tabs": "node scripts/tabs.mjs",
+    "measure:list": "node scripts/smoke.mjs list-large",
     "measure:large": "node scripts/large-collection.mjs"
   }
 }

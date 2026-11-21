@@ -77,22 +77,24 @@ const scenarios = {
   // data-gad-state=loading with aria-busy, then the data.
   async loading() {
     const world = make_world();
-    world.slow(800);
+    const loaded = Promise.withResolvers();
+    world.source.load = () => loaded.promise;
     const tab = world.tab('ann');
-    const el = mount(tab);
-    const seen = [];
     const t0 = performance.now();
-    let last;
-    while (!drawn(el) && performance.now() - t0 < 8000) {
-      const now = `${el.getAttribute('data-gad-state') ?? ''}|${el.getAttribute('aria-busy') ?? ''}`;
-      if (now !== last) seen.push({ at: Math.round(performance.now() - t0), state: now });
-      last = now;
-      await sleep(20);
+    const el = mount(tab);
+    const state = () => `${el.getAttribute('data-gad-state') ?? ''}|${el.getAttribute('aria-busy') ?? ''}`;
+    const seen = [{ at: 0, state: state() }];
+    try {
+      await until(() => state() !== seen[0].state, 'loading indicator');
+      seen.push({ at: Math.round(performance.now() - t0), state: state() });
+      loaded.resolve();
+      await until(() => drawn(el), 'loaded rows');
+      const out = { seen, rows: el.querySelectorAll('li').length, state_after: el.getAttribute('data-gad-state') };
+      return { ok: seen[0].state === '|' && seen[1].state === 'loading|true' && seen[1].at >= UPDATING_AFTER_MS && out.rows === 4 && out.state_after === null, ...out };
+    } finally {
+      loaded.resolve();
+      done({ world, a: el });
     }
-    const loading = seen.find((s) => s.state === 'loading|true');
-    const out = { seen, rows: el.querySelectorAll('li').length, state_after: el.getAttribute('data-gad-state') };
-    done({ world, a: el });
-    return { ok: seen[0].state === '|' && !!loading && loading.at >= UPDATING_AFTER_MS && out.rows === 4 && out.state_after === null, ...out };
   },
 
   // Acknowledgement: bo's change is a surprise in ann's tab, shown beside
@@ -224,7 +226,7 @@ const scenarios = {
     const item = (el, key) => el.querySelector(`li[data-key="${key}"]:not(.entry)`);
     // Both pages hold an entry doc and a spare before anybody types.
     const ready = (el) => entry(el) && el.slots.data.spare;
-    await until(() => ready(a) && ready(b), 'an entry row and a spare in both tabs');
+    const todo_add = world.source.actions.todo_list.todo_add;
     const add = async (text) => {
       // One spare covers one add for each round trip to the hub: the next is asked for at the add.
       await until(() => ready(a), 'the entry row and its spare');
@@ -234,26 +236,39 @@ const scenarios = {
       const input = entry(a).querySelector('input');
       input.value = text;
       input.dispatchEvent(new Event('input'));
-      entry(a).querySelector('form').requestSubmit();
-      await settled();
-      const at_once = { tag: item(a, key)?.dataset.tag, name: item(a, key)?.querySelector('.name').textContent, next: entry(a)?.dataset.key };
+      const commit = Promise.withResolvers();
+      world.source.actions.todo_list.todo_add = async function (params, tx) {
+        await commit.promise;
+        return todo_add.call(this, params, tx);
+      };
+      let at_once;
+      try {
+        entry(a).querySelector('form').requestSubmit();
+        await settled();
+        at_once = { tag: item(a, key)?.dataset.tag, name: item(a, key)?.querySelector('.name').textContent,
+          next: entry(a)?.dataset.key, stored: world.source.docs.has(`todo/${key}`), in_bo: !!item(b, key) };
+      } finally {
+        commit.resolve();
+      }
       await until(() => item(a, key)?.dataset.tag === 'current' && item(b, key), `${key} stored and in both tabs`);
       return { key, before, at_once, same: ann.store.doc('todo', key) === doc, tentative_after: doc.tentative,
         name: item(b, key).querySelector('.name').textContent };
     };
-    world.slow(150);
-    const first = await add('Buy oat milk');
-    const second = await add('Call the plumber');
-    world.slow(0);
     const good = (r, text) => r.before.tentative === true && r.before.stored === false && r.before.in_bo === false
       && r.at_once.tag === 'new' && r.at_once.name === text && !!r.at_once.next && r.at_once.next !== r.key
+      && !r.at_once.stored && !r.at_once.in_bo
       && r.same && r.tentative_after === false && r.name === text;
-    const out = { first, second, members: world.source.docs.get('todo_list/main').members.map((m) => m.key), runs: { ...world.runs } };
-    for (const tab of world.tabs) tab.link.stop();
-    a.remove();
-    b.remove();
-    return { ok: good(first, 'Buy oat milk') && good(second, 'Call the plumber') && second.key === first.at_once.next
-      && out.members.join() === `${first.key},${second.key}` && out.runs.todo_add === 2, ...out };
+    try {
+      await until(() => ready(a) && ready(b), 'an entry row and a spare in both tabs');
+      const first = await add('Buy oat milk');
+      const second = await add('Call the plumber');
+      const members = world.source.docs.get('todo_list/main').members.map((m) => m.key);
+      const out = { first, second, members, runs: { ...world.runs } };
+      return { ok: good(first, 'Buy oat milk') && good(second, 'Call the plumber') && second.key === first.at_once.next
+        && members.join() === `${first.key},${second.key}` && out.runs.todo_add === 2, ...out };
+    } finally {
+      done({ world, a, b });
+    }
   },
 
   // The developer's view: stats, why each host drew, and why a value is what it is.

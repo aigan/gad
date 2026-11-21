@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Refusal } from '../gad/hub.mjs';
+import { until, within } from './support/link.mjs';
 import { client, raw, serve_hub } from './support/ws.mjs';
 
 const ms = (n) => new Promise((r) => setTimeout(r, n));
@@ -22,27 +23,27 @@ function holding() {
 }
 
 describe('the drain', () => {
-  it('say offline, finish a request in flight, refuse a late one, then close; an idle tab closes at once', async () => {
+  it('say offline, finish a request in flight, refuse a late one, then close; an idle tab closes at once', async (t) => {
     const h = holding();
-    const s = await serve_hub({ actions: h.actions });
+    const s = await serve_hub(t, { actions: h.actions });
     const a = client(s.url);
     const idle = client(s.url);
     await Promise.all([a.open, idle.open]);
     a.send({ type: 'sub', id: 1, kind: 'board', key: 'b' });
     a.send({ type: 'method', id: 2, name: 'hold', kind: 'board', key: 'b', params: {}, version: null });
-    while (!h.started()) await ms(2);
+    await until(h.started, 'the held action to start');
 
     const stopped = s.link.stop({ timeout: 5000 });
-    await idle.until((g) => g.some((m) => m.type === 'offline'));
+    await idle.until((g) => g.some((m) => m.type === 'offline'), 'offline during the drain');
     assert.equal((await idle.closed).code, 1001, 'no jobs: closed at once');
-    await a.until((g) => g.some((m) => m.type === 'offline'));
-    assert.match((await raw(s.port)).head, /^HTTP\/1.1 503/, 'no new connection while stopping');
+    await a.until((g) => g.some((m) => m.type === 'offline'), 'offline during the drain');
+    assert.match((await raw(t, s.port)).head, /^HTTP\/1.1 503/, 'no new connection while stopping');
 
     a.send({ type: 'method', id: 3, name: 'set', kind: 'board', key: 'b', params: { n: 7 }, version: null });
-    await ms(20);
+    await a.until((g) => g.some((m) => m.type === 'result' && m.id === 3), 'the late request refusal');
     assert.equal(a.ws.readyState, WebSocket.OPEN, 'open while id 2 runs');
     h.held.resolve();
-    const report = await stopped;
+    const report = await within(stopped, 'the bridge to finish draining', 5500);
     const closed = await a.closed;
 
     assert.equal(closed.code, 1001);
@@ -55,23 +56,22 @@ describe('the drain', () => {
     assert.ok(types.indexOf('offline') < types.lastIndexOf('tx'), 'the held action committed after offline');
     assert.equal(s.source.docs.get('board/b').data.n, 0, 'the late request never ran');
     assert.equal(s.source.docs.get('board/b').data.held, true);
-    await s.end();
   });
 
-  it('close at the hub deadline, one second inside the bridge, reporting the ids still open', async () => {
+  it('close at the hub deadline, one second inside the bridge, reporting the ids still open', async (t) => {
     const h = holding();
-    const s = await serve_hub({ actions: h.actions });
+    const s = await serve_hub(t, { actions: h.actions });
     const a = client(s.url);
     await a.open;
     a.send({ type: 'method', id: 1, name: 'hold', kind: 'board', key: 'b', params: {}, version: null });
     a.send({ type: 'sub', id: 2, kind: 'board', key: 'b' });
     a.send({ type: 'method', id: 3, name: 'hold', kind: 'board', key: 'b', params: {}, version: null });
-    while (!h.started()) await ms(2);
-    await a.until((g) => g.some((m) => m.type === 'ack' && m.id === 3) && g.some((m) => m.type === 'ready'));
+    await until(h.started, 'the held action to start');
+    await a.until((g) => g.some((m) => m.type === 'ack' && m.id === 3) && g.some((m) => m.type === 'ready'), 'the third ack and subscription ready');
     const answered = () => a.got.filter((m) => 'id' in m && m.type !== 'ack').map((m) => [m.id, m.type]);
     assert.deepEqual(answered(), [[2, 'ready']], 'the sub behind the held action is answered: only the actions stay open');
     const t0 = Date.now();
-    const report = await s.link.stop({ timeout: 1300 });
+    const report = await within(s.link.stop({ timeout: 1300 }), 'the forced drain report');
     const took = Date.now() - t0;
     assert.equal((await a.closed).code, 1001);
     assert.deepEqual(report.forced, [{ actor: 'anonymous', jobs: [1, 3] }]);
@@ -80,20 +80,18 @@ describe('the drain', () => {
     h.held.resolve();
     await ms(10);
     assert.deepEqual(answered(), [[2, 'ready']], 'nothing answered after the forced close');
-    await s.end();
   });
 
-  it('resolve at once when no connection is open', async () => {
-    const s = await serve_hub();
-    assert.deepEqual(await s.link.stop({ timeout: 5000 }), { forced: [], destroyed: 0 });
-    await s.end();
+  it('resolve at once when no connection is open', async (t) => {
+    const s = await serve_hub(t);
+    assert.deepEqual(await within(s.link.stop({ timeout: 5000 }), 'the idle bridge to stop'), { forced: [], destroyed: 0 });
   });
 });
 
 describe('request accounting', () => {
-  it('answer every id exactly once across successes, refusals, failures and unknown docs; presence is no job', async () => {
+  it('answer every id exactly once across successes, refusals, failures and unknown docs; presence is no job', async (t) => {
     const h = holding();
-    const s = await serve_hub({ actions: h.actions });
+    const s = await serve_hub(t, { actions: h.actions });
     const a = client(s.url);
     await a.open;
     const sent = [
@@ -111,8 +109,7 @@ describe('request accounting', () => {
       { type: 'unsub', id: 10, kind: 'board', key: 'b' },
     ];
     for (const m of sent) a.send(m);
-    await a.until((g) => g.some((m) => m.id === 10));
-    await ms(10);
+    await a.until((g) => g.filter((m) => 'id' in m && m.type !== 'ack').length >= 10, 'all ten request answers');
     const ids = a.got.filter((m) => 'id' in m && m.type !== 'ack').map((m) => m.id);
     assert.deepEqual([...ids].sort((x, y) => x - y), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'each id once');
     const no_method = ids.filter((id) => ![3, 4, 5, 6].includes(id));
@@ -123,24 +120,22 @@ describe('request accounting', () => {
     assert.equal(conn.jobs.size, 0);
     a.ws.close();
     await a.closed;
-    await s.end();
   });
 
-  it('abandon the open ids of a connection the tab closes, and answer none of them later', async () => {
+  it('abandon the open ids of a connection the tab closes, and answer none of them later', async (t) => {
     const h = holding();
-    const s = await serve_hub({ actions: h.actions });
+    const s = await serve_hub(t, { actions: h.actions });
     const a = client(s.url);
     await a.open;
     a.send({ type: 'method', id: 1, name: 'hold', kind: 'board', key: 'b', params: {}, version: null });
-    while (!h.started()) await ms(2);
+    await until(h.started, 'the held action to start');
     const conn = [...s.hub.conns][0];
     a.ws.close();
     await a.closed;
-    await ms(10);
+    await until(() => conn.abandoned.length > 0, 'the closed connection to abandon its action');
     assert.deepEqual(conn.abandoned, [1]);
     h.held.resolve();
     await ms(10);
     assert.equal(conn.jobs.size, 0);
-    await s.end();
   });
 });
