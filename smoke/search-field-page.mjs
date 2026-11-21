@@ -1,0 +1,326 @@
+import '../ui/search-field.mjs';
+import { Collection, collection_view } from '../gad/collection.mjs';
+import { Store } from '../gad/doc.mjs';
+import { detached } from '../gad/engine.mjs';
+
+class Matches extends Collection { static kind = 'matches'; }
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const option = (key) => ({ id: key, label: key, value: key });
+
+function equal(actual, expected, what) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error(`${what}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  }
+}
+
+function fixture(text) {
+  const field = document.querySelector('#fixture').content.firstElementChild.cloneNode(true);
+  const input = field.querySelector('input');
+  const store = new Store().register(Matches);
+  const requests = [];
+  const commits = [];
+  input.value = text;
+  field.addEventListener('search-commit', ({ detail }) => commits.push(detail));
+  document.querySelector('form').append(field);
+  field.source = (query, publish, signal) => {
+    const view = collection_view(store, Matches, [query], { push_members: false });
+    const watch = detached(() => {
+      const shown = view.combined();
+      if (shown) publish(shown.rows.filter((row) => row.tag !== 'removed').map((row) => option(row.key)));
+    });
+    signal.addEventListener('abort', () => {
+      watch.dispose();
+      view.dispose();
+    }, { once: true });
+    requests.push({ query, publish, signal });
+  };
+  function key(name, options) {
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...options }));
+  }
+  function type(value, inputType = 'insertFromPaste') {
+    input.value = value;
+    input.dispatchEvent(new window.InputEvent('input', { inputType, bubbles: true }));
+  }
+  async function answer(query, keys) {
+    store.apply(store.peek(Matches, query), { data: {}, members: keys.map((key) => ({ kind: 'file', key })) });
+    await tick();
+  }
+  const rows = () => [...field.querySelectorAll('[role="option"]')];
+  const open = () => key('ArrowDown', { altKey: true });
+  const close = () => key('Escape');
+  return { field, input, requests, commits, key, type, answer, rows, open, close };
+}
+
+function commit(f, text, id) {
+  equal(f.commits.length, 1, 'number of commits');
+  const detail = f.commits.shift();
+  equal(detail.text, text, 'committed query');
+  equal(detail.option === null ? null : detail.option?.id, id, 'committed option');
+}
+
+async function live_while_closed(f) {
+  const text = 'foo.md';
+  equal(f.field.open, false, 'before first opening');
+  equal(f.requests.map((request) => request.query), [text], 'initial subscription');
+  await f.answer(text, ['foo.md.backup']);
+  equal(f.field.open, false, 'first answer');
+  await f.answer(text, ['foo.md', 'foo.md.backup']);
+  f.key('Enter');
+  commit(f, text, 'foo.md');
+  await f.answer(text, ['foo.md.backup']);
+  f.key('Enter');
+  commit(f, text, null);
+  equal(f.field.open, false, 'live additions and removals before first opening');
+  f.open();
+  equal(f.rows().map((row) => row.textContent), ['foo.md.backup'], 'initial options');
+  f.close();
+
+  await f.answer(text, ['foo.md.backup', 'FOO.md']);
+  equal(f.field.open, false, 'exact match appeared after dismissal');
+  f.key('Enter');
+  commit(f, text, 'FOO.md');
+  f.open();
+  equal(f.rows().map((row) => row.textContent), ['foo.md.backup', 'FOO.md'], 'reopened additions');
+  f.close();
+  await f.answer(text, ['foo.md.backup']);
+  equal(f.field.open, false, 'exact match disappeared after dismissal');
+  f.key('Enter');
+  commit(f, text, null);
+  f.open();
+  equal(f.rows().map((row) => row.textContent), ['foo.md.backup'], 'reopened removals');
+}
+
+async function first_answer_and_stale_reply(f) {
+  const first = f.requests.at(-1);
+  f.key('Enter');
+  equal(f.commits.length, 0, 'Enter before first answer');
+  f.type('next');
+  equal(first.signal.aborted, true, 'old subscription stopped');
+  f.key('Enter');
+  first.publish([option('foo.md')]);
+  equal(f.commits.length, 0, 'late first answer and superseded Enter');
+  await f.answer('next', ['next']);
+  commit(f, 'next', 'next');
+  first.publish([option('stale')]);
+  f.open();
+  equal(f.rows().map((row) => row.textContent), ['next'], 'late update after current answer');
+  f.type('missing');
+  f.key('Enter');
+  await f.answer('missing', []);
+  commit(f, 'missing', null);
+  await f.answer('cached', ['cached']);
+  f.type('cached');
+  f.key('Enter');
+  commit(f, 'cached', 'cached');
+}
+
+async function replace_source_and_reconnect(f) {
+  const first = f.requests[0];
+  f.key('Enter');
+  f.type('other');
+  f.type(first.query);
+  f.key('Enter');
+  first.publish([option(first.query)]);
+  equal(f.commits.length, 0, 'returning to previous text starts a fresh request');
+  const subscribe = f.field.source;
+  const abandoned = f.requests.at(-1);
+  f.field.source = (...args) => subscribe(...args);
+  equal(abandoned.signal.aborted, true, 'replacement source aborts pending query');
+  abandoned.publish([]);
+  equal(f.commits.length, 0, 'replacing the source cancels pending Enter');
+  const beforeRemoval = f.requests.at(-1);
+  const parent = f.field.parentElement;
+  f.field.remove();
+  equal(beforeRemoval.signal.aborted, true, 'detaching aborts the replacement source');
+  parent.append(f.field);
+  f.key('Enter');
+  beforeRemoval.publish([]);
+  equal(f.commits.length, 0, 'detached source cannot answer the reconnected field');
+  await f.answer(first.query, [first.query]);
+  commit(f, first.query, first.query);
+}
+
+async function keyboard_hold(f) {
+  await f.answer('foo.md', ['first', 'second']);
+  f.open();
+  f.key('ArrowDown');
+  const active = () => document.getElementById(f.input.getAttribute('aria-activedescendant'))?.textContent;
+  equal(active(), 'first', 'arrow selection');
+  equal(f.input.value, 'first', 'arrow previews its value');
+  await f.answer('foo.md', ['second', 'third', 'first']);
+  equal(active(), 'first', 'arrow selection after reorder');
+  equal(f.input.value, 'first', 'arrow preview after reorder');
+  equal(f.requests.map((request) => request.query), ['foo.md'], 'source query during preview');
+  f.key('Enter');
+  commit(f, 'foo.md', 'first');
+}
+
+async function removed_keyboard_selection(f) {
+  await f.answer('foo.md', ['first', 'second']);
+  f.open();
+  f.key('ArrowDown');
+  await f.answer('foo.md', ['second']);
+  equal(f.rows()[0].getAttribute('aria-disabled'), 'true', 'removed highlighted row stays disabled');
+  f.key('Enter');
+  equal(f.commits.filter(({ option }) => option !== null).length, 0, 'removed keyboard selection');
+}
+
+async function progressive_escape(f) {
+  f.input.focus();
+  await f.answer('foo.md', ['foo.md.backup']);
+  f.open();
+  f.key('ArrowDown');
+  f.close();
+  equal(f.field.open, false, 'Escape dismisses options');
+  equal(f.input.value, 'foo.md', 'Escape restores the query');
+  f.close();
+  equal([f.input.selectionStart, f.input.selectionEnd], [0, 6], 'second Escape selects the query');
+  f.close();
+  equal(f.input.value, '', 'third Escape clears the query');
+  equal(f.commits.length, 0, 'Escape commits');
+}
+
+async function inline_completion(f) {
+  f.field.setAttribute('inline', '');
+  await f.answer('foo.md', ['foo.md.bak']);
+  equal(f.input.value, 'foo.md', 'closed input without focus');
+  f.input.focus();
+  f.type('foo', 'insertText');
+  f.open();
+  await f.answer('foo', ['foobar', 'football']);
+  equal([f.input.value, f.input.selectionStart, f.input.selectionEnd], ['foobar', 3, 6], 'inline suffix');
+  f.close();
+  equal(f.input.value, 'foo', 'dismissing the selected suffix');
+
+  f.type('bar', 'insertText');
+  f.open();
+  await f.answer('bar', ['barn']);
+  f.key('Enter');
+  commit(f, 'bar', 'barn');
+
+  f.type('del', 'insertText');
+  f.open();
+  await f.answer('del', ['delayed']);
+  equal(f.input.value, 'delayed', 'completion before Backspace');
+  // Scripted key events have no native editor default. Deliver beforeinput
+  // and ask Chrome's editor to delete its current selection as Backspace would.
+  const before = new window.InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true });
+  if (f.input.dispatchEvent(before)) document.execCommand('delete');
+  equal(f.input.value, 'del', 'Backspace removes just the selected suffix');
+  equal(f.requests.at(-1).query, 'del', 'query after deleting the completion');
+}
+
+async function native_input(f) {
+  f.input.required = true;
+  f.type('');
+  equal(f.input.validity.valueMissing, true, 'required empty input');
+  equal(f.input.form.checkValidity(), false, 'native form validation');
+  f.type('pasted');
+  equal(f.input.form.checkValidity(), true, 'native validation after paste');
+  equal(new window.FormData(f.input.form).get('file'), 'pasted', 'form value after paste');
+  equal(f.requests.at(-1).query, 'pasted', 'paste starts a query without a keydown');
+}
+
+async function enter_before_inline_answer(f) {
+  f.field.setAttribute('inline', '');
+  f.input.focus();
+  for (const [query, matches, choice] of [
+    ['cat', ['catalog', 'cat'], 'cat'],
+    ['dog', ['dogwood'], null],
+  ]) {
+    f.type(query, 'insertText');
+    f.open();
+    f.key('Enter');
+    equal(f.commits.length, 0, 'Enter waits with no visible completion');
+    await f.answer(query, matches);
+    commit(f, query, choice);
+  }
+}
+
+async function renamed_inline_option(f) {
+  f.field.setAttribute('inline', '');
+  f.input.focus();
+  f.type('do', 'insertText');
+  f.open();
+  const { publish } = f.requests.at(-1);
+  const rename = (value) => publish([{ id: 'file1', label: value, value }]);
+  rename('door');
+  equal(f.input.value, 'door', 'initial value for the stable ID');
+  rename('dorm');
+  equal(['do', 'dorm'].includes(f.input.value), true, 'new suffix or typed text after a rename');
+  if (f.input.value === 'dorm') {
+    equal([f.input.selectionStart, f.input.selectionEnd], [2, 4], 'replacement suffix selected');
+  }
+  rename('floor');
+  equal(f.input.value, 'do', 'completion that no longer matches is revoked');
+  f.key('Enter');
+  commit(f, 'do', null);
+}
+
+async function composition(f) {
+  f.field.setAttribute('inline', '');
+  f.input.focus();
+  f.open();
+  f.input.value = 'に';
+  f.input.dispatchEvent(new window.InputEvent('input', {
+    inputType: 'insertCompositionText', data: 'に', bubbles: true, isComposing: true,
+  }));
+  f.key('Enter', { isComposing: true });
+  await f.answer('に', ['にほん', 'に']);
+  equal(f.input.value, 'に', 'live results preserve the composition');
+  equal(f.commits.length, 0, 'composition Enter before first answer');
+  f.key('Enter', { isComposing: true });
+  equal(f.commits.length, 0, 'composition Enter with a ready answer');
+  f.key('Enter');
+  commit(f, 'に', 'に');
+}
+
+async function pointer_gesture(f, next) {
+  await f.answer('foo.md', ['first', 'second']);
+  f.open();
+  const target = f.rows()[0];
+  const box = target.getBoundingClientRect();
+  const point = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 };
+  function pointer(node, event, buttons) {
+    node.dispatchEvent(new window.PointerEvent(event, { bubbles: true, cancelable: true, pointerId: 1,
+      pointerType: 'mouse', isPrimary: true, button: 0, buttons, ...point }));
+  }
+  pointer(target, 'pointerover', 0);
+  pointer(target, 'pointerdown', 1);
+  await f.answer('foo.md', next);
+  if (!next.includes('first')) equal(target.getAttribute('aria-disabled'), 'true', 'removed pointer target stays disabled');
+  const under_pointer = document.elementFromPoint(point.clientX, point.clientY);
+  pointer(under_pointer, 'pointerup', 0);
+  pointer(under_pointer, 'click', 0);
+}
+
+async function pointer_hold(f) {
+  await pointer_gesture(f, ['second', 'first']);
+  commit(f, 'foo.md', 'first');
+}
+
+async function removed_pointer_selection(f) {
+  await pointer_gesture(f, ['second']);
+  equal(f.commits.filter(({ option }) => option !== null).length, 0, 'removed pointer selection');
+}
+
+const results = {};
+for (const run of [live_while_closed, first_answer_and_stale_reply, replace_source_and_reconnect, keyboard_hold, removed_keyboard_selection,
+  progressive_escape, inline_completion, native_input, enter_before_inline_answer, renamed_inline_option,
+  composition, pointer_hold, removed_pointer_selection]) {
+  const f = fixture('foo.md');
+  try {
+    await tick();
+    await run(f);
+    f.field.remove();
+    equal(f.requests.every((request) => request.signal.aborted), true, 'disconnect releases all queries');
+    results[run.name] = 'pass';
+  } catch (error) {
+    results[run.name] = String(error.stack ?? error);
+  } finally {
+    f.field.remove();
+  }
+}
+document.querySelector('#result').textContent = JSON.stringify(results, null, 2);
+document.body.dataset.smoke = Object.values(results).every((value) => value === 'pass') ? 'pass' : 'fail';
