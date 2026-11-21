@@ -14,10 +14,13 @@ import { repeat as keyed } from './lit-html/directives/repeat.mjs';
 class Job extends Doc { static kind = 'job'; }
 class Jobs extends Collection { static kind = 'jobs'; }
 
-const N = 1000;
+// Twenty equal groups let both sizes exercise the same partial lists and delivery order.
+const groupSize = new URLSearchParams(location.search).has('measure') ? 50 : 2;
+const N = groupSize * 20;
 const key_of = (i) => `j${i}`;
 const member = (i) => ({ kind: 'job', key: key_of(i) });
 const range = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
+const groups = (from, to) => range(from * groupSize, to * groupSize);
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -77,26 +80,26 @@ async function tab() {
   return { list, jobs, end, ul };
 }
 
-// The list first, all of it, then its members in batches of 100 with gaps between, out of order.
+// The list first, all of it, then ten batches of members with gaps between, out of order.
 async function list_then_batches() {
   const t = await tab();
   t.list(range(0, N));
-  for (const b of [3, 0, 9, 1, 5, 2, 8, 4, 7, 6]) { t.jobs(range(b * 100, b * 100 + 100)); await pause(5); }
+  for (const b of [3, 0, 9, 1, 5, 2, 8, 4, 7, 6]) { t.jobs(groups(b * 2, b * 2 + 2)); await pause(5); }
   return t.end();
 }
 
 // The list in pieces, each naming more of it in its own order, with some members between.
 async function list_in_pieces() {
   const t = await tab();
-  t.list(range(0, 250), 1);
-  t.jobs(range(0, 100), 1);
+  t.list(groups(0, 5), 1);
+  t.jobs(groups(0, 2), 1);
   await pause(5);
-  t.list(range(0, 600), 2);
-  t.jobs(range(400, 600), 2);
+  t.list(groups(0, 12), 2);
+  t.jobs(groups(8, 12), 2);
   await pause(5);
   t.list(range(0, N), 3);
-  t.jobs(range(100, 400), 3);
-  t.jobs(range(600, N), 3);
+  t.jobs(groups(2, 8), 3);
+  t.jobs(groups(12, 20), 3);
   return t.end();
 }
 
@@ -109,13 +112,13 @@ async function members_then_list() {
   return t.end();
 }
 
-// The members one at a time, each sent twice: the second at the same version, as the probe saw.
+// Every group of members is sent twice at the same version, as the probe saw.
 async function members_twice() {
   const t = await tab();
   t.list(range(0, N));
-  for (let i = 0; i < N; i += 50) {
-    t.jobs(range(i, i + 50));
-    t.jobs(range(i, i + 50));
+  for (let i = 0; i < 20; i++) {
+    t.jobs(groups(i, i + 1));
+    t.jobs(groups(i, i + 1));
     await pause(1);
   }
   return t.end();

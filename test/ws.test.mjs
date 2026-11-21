@@ -6,7 +6,9 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { describe, it } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { FrameReader, WsSocket, accept_key, encode } from '../gad/ws.mjs';
+import { until, within } from './support/link.mjs';
 import { client, client_frame, close_frame, raw, serve_hub } from './support/ws.mjs';
 
 // The events of a reader fed `chunks`, with byte payloads as strings.
@@ -93,51 +95,47 @@ describe('frames', () => {
   });
 });
 
-const wait_close = (sock) => new Promise((r) => sock.on('close', r));
-
 describe('the bridge with a real client', () => {
-  it("serves node's WebSocket client: welcome, sub, tx, ready and a method's result", async () => {
-    const s = await serve_hub();
+  it("serves node's WebSocket client: welcome, sub, tx, ready and a method's result", async (t) => {
+    const s = await serve_hub(t);
     const c = client(s.url);
-    await c.until((g) => g.length >= 1);
+    await c.until((g) => g.length >= 1, 'welcome');
     assert.equal(c.got[0].type, 'welcome');
     c.send({ type: 'sub', id: 1, kind: 'board', key: 'b' });
     c.send({ type: 'method', id: 2, name: 'set', kind: 'board', key: 'b', params: { n: 1 }, version: null });
-    await c.until((g) => g.some((m) => m.type === 'result'));
+    await c.until((g) => g.some((m) => m.type === 'result'), 'method result');
     assert.deepEqual(c.got.map((m) => m.type), ['welcome', 'ack', 'tx', 'ready', 'tx', 'result'], 'the method acked on receipt');
     c.ws.close(1000);
     assert.equal((await c.closed).code, 1000);
-    await s.end();
   });
 
-  it('carry a 64-bit length message both ways', async () => {
-    const s = await serve_hub();
+  it('carry a 64-bit length message both ways', async (t) => {
+    const s = await serve_hub(t);
     const c = client(s.url);
     await c.open;
     const big = 'ü'.repeat(50_000);
     c.send({ type: 'method', id: 1, name: 'set', kind: 'board', key: 'b', params: { big }, version: null });
     c.send({ type: 'sub', id: 2, kind: 'board', key: 'b' });
-    await c.until((g) => g.some((m) => m.type === 'ready'));
+    await c.until((g) => g.some((m) => m.type === 'ready'), 'subscription ready');
     assert.equal(c.got.find((m) => m.type === 'tx' && m.changes[0].data).changes[0].data.big, big);
     c.ws.close();
     await c.closed;
-    await s.end();
   });
 
-  it('refuse a bad handshake: 426 for another version, 400 without a key, 403 without an actor', async () => {
-    const s = await serve_hub({ ws: { actor_of: (req) => (req.headers['x-actor'] ?? null) } });
-    assert.match((await raw(s.port, { headers: { 'Sec-WebSocket-Version': '8', 'x-actor': 'a' } })).head, /^HTTP\/1.1 426/);
-    assert.match((await raw(s.port, { headers: { 'Sec-WebSocket-Key': null, 'x-actor': 'a' } })).head, /^HTTP\/1.1 400/);
-    assert.match((await raw(s.port)).head, /^HTTP\/1.1 403/);
-    const ok = await raw(s.port, { headers: { 'x-actor': 'a' } });
+  it('refuse a bad handshake: 426 for another version, 400 without a key, 403 without an actor', async (t) => {
+    const s = await serve_hub(t, { ws: { actor_of: (req) => (req.headers['x-actor'] ?? null) } });
+    assert.match((await raw(t, s.port, { headers: { 'Sec-WebSocket-Version': '8', 'x-actor': 'a' } })).head, /^HTTP\/1.1 426/);
+    assert.match((await raw(t, s.port, { headers: { 'Sec-WebSocket-Key': null, 'x-actor': 'a' } })).head, /^HTTP\/1.1 400/);
+    assert.match((await raw(t, s.port)).head, /^HTTP\/1.1 403/);
+    const ok = await raw(t, s.port, { headers: { 'x-actor': 'a' } });
     assert.match(ok.head, /^HTTP\/1.1 101[\s\S]*Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK\+xOo=/);
     ok.sock.destroy();
-    await s.end();
   });
 
-  it('welcome each connection with the build its own upgrade names, when a later upgrade connects first', async () => {
+  it('welcome each connection with the build its own upgrade names, when a later upgrade connects first', async (t) => {
     let release;
     const gate = new Promise((r) => { release = r; });
+    t.after(release);
     const asked = [];
     // The first upgrade's build is still being looked up while the second is welcomed.
     const build_of = async (req) => {
@@ -146,87 +144,68 @@ describe('the bridge with a real client', () => {
       if (build === 'b1') await gate;
       return build;
     };
-    const s = await serve_hub({ ws: { build_of }, hub: { build: 'b0' } });
-    const clients = [];
-    try {
-      const first = client(`${s.url}?build=b1`);
-      clients.push(first);
-      while (!asked.includes('b1')) await new Promise((r) => setTimeout(r, 1));
-      const second = client(`${s.url}?build=b2`);
-      clients.push(second);
-      await second.until((g) => g.length >= 1);
-      assert.deepEqual([second.got[0].build, first.got.length], ['b2', 0]);
-      release();
-      await first.until((g) => g.length >= 1);
-      assert.deepEqual([first.got[0].build, s.hub.build], ['b1', 'b0']);
-    } finally {
-      release();
-      await Promise.all(clients.map((c) => c.open.then(() => { c.ws.close(); return c.closed; })));
-      await s.end();
-    }
+    const s = await serve_hub(t, { ws: { build_of }, hub: { build: 'b0' } });
+    const first = client(`${s.url}?build=b1`);
+    await until(() => asked.includes('b1'), 'the first upgrade to request build b1');
+    const second = client(`${s.url}?build=b2`);
+    await second.until((g) => g.length >= 1, 'the second welcome');
+    assert.deepEqual([second.got[0].build, first.got.length], ['b2', 0]);
+    release();
+    await first.until((g) => g.length >= 1, 'the first welcome');
+    assert.deepEqual([first.got[0].build, s.hub.build], ['b1', 'b0']);
   });
 
-  it('take a build_of that answers at once, and welcome with the hub\'s build when it names none or is left out', async () => {
+  it('take a build_of that answers at once, and welcome with the hub\'s build when it names none or is left out', async (t) => {
     const build_of = (req) => new URL(req.url, 'http://x').searchParams.get('build');
     for (const [ws, query, build] of [[{ build_of }, '?build=b2', 'b2'], [{ build_of }, '', 'b0'], [{}, '?build=b2', 'b0']]) {
-      const s = await serve_hub({ ws, hub: { build: 'b0' } });
+      const s = await serve_hub(t, { ws, hub: { build: 'b0' } });
       const c = client(s.url + query);
-      try {
-        await c.until((g) => g.length >= 1);
-        assert.deepEqual([c.got[0].type, c.got[0].build, s.hub.build], ['welcome', build, 'b0']);
-      } finally {
-        c.ws.close();
-        await c.closed;
-        await s.end();
-      }
+      await c.until((g) => g.length >= 1, 'welcome');
+      assert.deepEqual([c.got[0].type, c.got[0].build, s.hub.build], ['welcome', build, 'b0']);
     }
   });
 
-  it('close 1002 on an unmasked frame and 1007 on a frame that is not a JSON message', async () => {
-    const s = await serve_hub();
+  it('close 1002 on an unmasked frame and 1007 on a frame that is not a JSON message', async (t) => {
+    const s = await serve_hub(t, { ws: { close_ms: 100 } });
     for (const [frame, code] of [[client_frame(0x1, '{}', { mask: false }), 1002], [client_frame(0x1, '[1]'), 1007], [client_frame(0x1, 'nope'), 1007]]) {
-      const r = await raw(s.port);
-      const gone = wait_close(r.sock);
+      const r = await raw(t, s.port);
       r.sock.write(frame);
-      await new Promise((ok) => setTimeout(ok, 30));
-      const rest = r.rest();
-      const close = rest.subarray(rest.lastIndexOf(0x88));
+      const close = await until(() => {
+        const rest = r.rest();
+        const at = rest.lastIndexOf(0x88);
+        return at >= 0 && rest.length >= at + 4 && rest.subarray(at);
+      }, 'the server close frame and status code');
       assert.equal(close.readUInt16BE(2), code);
       r.sock.write(close_frame(code));
-      await gone;
+      await r.closed;
     }
-    await s.end();
   });
 
-  it('close a connection that sends an id it already has open, answering neither twice', async () => {
+  it('close a connection that sends an id it already has open, answering neither twice', async (t) => {
     const held = Promise.withResolvers();
-    const s = await serve_hub({ actions: { board: { async hold() { await held.promise; } } } });
+    const s = await serve_hub(t, { actions: { board: { async hold() { await held.promise; } } } });
     const c = client(s.url);
     await c.open;
     c.send({ type: 'method', id: 1, name: 'hold', kind: 'board', key: 'b', params: {}, version: null });
     c.send({ type: 'method', id: 1, name: 'set', kind: 'board', key: 'b', params: { n: 9 }, version: null });
-    const still_open = new Promise((r) => setTimeout(() => r({ code: 'still open after 1 s' }), 1000));
-    assert.equal((await Promise.race([c.closed, still_open])).code, 1008);
+    assert.equal((await c.closed).code, 1008);
     held.resolve();
     await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(c.got.map((m) => m.type), ['welcome', 'ack'], 'the first acked on receipt, no answer for either');
     assert.equal(s.source.docs.get('board/b').data.n, 0, 'the duplicate never ran');
-    await s.end();
   });
 
-  it('keep a quiet connection that answers pings, and close one silent past silence_ms', async () => {
-    const s = await serve_hub({ ws: { ping_ms: 20, silence_ms: 120 } });
+  it('keep a quiet connection that answers pings, and close one silent past silence_ms', async (t) => {
+    const s = await serve_hub(t, { ws: { ping_ms: 20, silence_ms: 120 } });
     const c = client(s.url);
     await c.open;
-    const r = await raw(s.port);
-    const gone = wait_close(r.sock);
-    await gone;
+    const r = await raw(t, s.port);
+    await r.closed;
     await new Promise((ok) => setTimeout(ok, 200));
     assert.equal(c.ws.readyState, WebSocket.OPEN, 'pongs keep it');
     assert.ok(r.rest().includes(Buffer.from([0x89, 0])), 'the raw client was pinged');
     c.ws.close();
     await c.closed;
-    await s.end();
   });
 });
 
@@ -238,16 +217,16 @@ describe('a stream over a real socket', () => {
   const items = Array.from({ length: 300 }, (_, i) => `line ${i} ${'x'.repeat(60)}`);
   const docs = [{ ...LOG, data: { name: 'build' }, stream: { id: 's1', items } }];
   const LIMIT = 4096;
-  const serve = () => serve_hub({ docs, ws: { max_message: LIMIT }, hub: { part_bytes: LIMIT / 2 } });
+  const serve = (t) => serve_hub(t, { docs, ws: { max_message: LIMIT }, hub: { part_bytes: LIMIT / 2 } });
 
-  it('carries a body several times the message limit as messages each within it', async () => {
-    const s = await serve();
+  it('carries a body several times the message limit as messages each within it', async (t) => {
+    const s = await serve(t);
     const c = client(s.url);
     const sizes = [];
     c.ws.addEventListener('message', (e) => sizes.push(Buffer.byteLength(e.data)));
     await c.open;
     c.send({ type: 'sub', id: 1, ...LOG });
-    await c.until((g) => g.some((m) => m.type === 'ready'));
+    await c.until((g) => g.some((m) => m.type === 'ready'), 'subscription ready');
     const parts = c.got.filter((m) => m.type === 'tx').map((m) => m.changes[0].append);
     assert.ok(Buffer.byteLength(JSON.stringify(items)) > 4 * LIMIT, 'the body would not fit one message');
     assert.ok(parts.length > 8 && Math.max(...sizes) <= LIMIT, `${parts.length} parts, the largest message ${Math.max(...sizes)} bytes`);
@@ -255,12 +234,11 @@ describe('a stream over a real socket', () => {
     assert.equal(c.got.at(-1).type, 'ready', 'answered after the last part');
     c.ws.close();
     await c.closed;
-    await s.end();
   });
 
-  it('reads a request that came in WebSocket fragments as one message, and answers it in parts all the same', async () => {
-    const s = await serve();
-    const { sock, rest } = await raw(s.port);
+  it('reads a request that came in WebSocket fragments as one message, and answers it in parts all the same', async (t) => {
+    const s = await serve(t);
+    const { sock, rest } = await raw(t, s.port);
     const sub = JSON.stringify({ type: 'sub', id: 1, ...LOG });
     sock.write(Buffer.concat([client_frame(0x1, sub.slice(0, 7), { fin: false }), client_frame(0x0, sub.slice(7, 20), { fin: false }), client_frame(0x0, sub.slice(20))]));
     // The server's frames are unmasked and whole messages: its lengths are read as they come.
@@ -278,12 +256,11 @@ describe('a stream over a real socket', () => {
       }
       return out;
     };
-    while (!messages().some((m) => m.type === 'ready')) await new Promise((r) => setTimeout(r, 2));
+    await until(() => messages().some((m) => m.type === 'ready'), 'the fragmented subscription to become ready');
     const got = messages();
     assert.deepEqual([got[0].type, got.at(-1)], ['welcome', { type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } }]);
     assert.deepEqual(got.filter((m) => m.type === 'tx').flatMap((m) => m.changes[0].append.items), items);
     sock.destroy();
-    await s.end();
   });
 });
 
@@ -299,28 +276,27 @@ describe('backpressure', () => {
     assert.equal(done, false);
     sock.writableLength = 0;
     sock.emit('drain');
-    await d;
+    await within(d, 'the socket drain');
     assert.equal(done, true);
     sock.emit('close');
   });
 });
 
 describe('a slow reader on a real socket', () => {
-  it('is closed once its socket holds more than max_buffered unsent, while another client is sent the latest change', async () => {
+  it('is closed once its socket holds more than max_buffered unsent, while another client is sent the latest change', async (t) => {
     const MAX = 64 * 1024;
-    const s = await serve_hub({ hub: { max_buffered: MAX }, ws: { close_ms: 50 } });
+    const s = await serve_hub(t, { hub: { max_buffered: MAX }, ws: { close_ms: 50 } });
     const SUB = { type: 'sub', id: 1, kind: 'board', key: 'b' };
-    const slow = await raw(s.port);
+    const slow = await raw(t, s.port);
     slow.sock.write(client_frame(0x1, JSON.stringify(SUB)));
-    const wait = async (pred, what) => { for (let i = 0; !pred(); i++) { assert.ok(i < 2000, what); await new Promise((r) => setTimeout(r, 1)); } };
-    await wait(() => [...s.hub.conns][0]?.subs.has('board/b'), 'the slow client subscribed');
+    await until(() => [...s.hub.conns][0]?.subs.has('board/b'), 'the slow client subscribed');
     const conn = [...s.hub.conns][0];
     const ws = [...s.link.sockets][0];
     slow.sock.pause(); // it reads nothing from here on
     const c = client(s.url);
     await c.open;
     c.send(SUB);
-    await c.until((g) => g.some((m) => m.type === 'ready'));
+    await c.until((g) => g.some((m) => m.type === 'ready'), 'subscription ready');
 
     const pad = 'x'.repeat(256 * 1024);
     let n = 0;
@@ -328,18 +304,17 @@ describe('a slow reader on a real socket', () => {
     while (!conn.closed && n < 400) {
       s.source.commit([{ kind: 'board', key: 'b', patch: { n: ++n, pad } }]);
       most = Math.max(most, ws.buffered);
-      await new Promise((r) => setImmediate(r));
+      await setImmediate();
     }
     assert.ok(conn.closed, `still open after ${n} changes of 256 KiB`);
     assert.equal(s.hub.conns.has(conn), false);
     assert.ok(most > MAX && most <= MAX + 2 * pad.length, `at most the bound and the message that passed it were unsent: ${most} bytes`);
-    await c.until((g) => g.some((m) => m.type === 'tx' && m.changes[0].patch?.n === n));
+    await c.until((g) => g.some((m) => m.type === 'tx' && m.changes[0].patch?.n === n), 'the latest patch at the reading client');
     assert.equal(s.hub.conns.size, 1, 'the client that reads stays connected');
     slow.sock.resume();
-    await new Promise((r) => { slow.sock.once('close', r); });
-    await wait(() => s.link.sockets.size === 1, 'the slow socket is ended');
+    await slow.closed;
+    await until(() => s.link.sockets.size === 1, 'the slow socket is ended');
     c.ws.close();
     await c.closed;
-    await s.end();
   });
 });

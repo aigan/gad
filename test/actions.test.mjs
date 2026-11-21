@@ -185,7 +185,8 @@ describe('queued actions on one doc wait in order', () => {
     assert.equal(jobs(doc).length, 0);
   });
 
-  it('sends a second save after the first settles, with the version the first produced', async () => {
+  it('sends a second save after the first settles, with the version the first produced', { timeout: 450 }, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     const { s, src } = setup();
     const doc = live(s, 'session', 'saves', { title: 'a' }, 4);
     doc.stage({ title: 'b' });
@@ -196,10 +197,14 @@ describe('queued actions on one doc wait in order', () => {
     assert.equal(src.calls.length, 1, 'the second save waits');
     assert.deepEqual(src.calls[0].version, { ver_base: 1, ver_g: 4 });
     src.calls[0].resolve({ versions: [{ owner: 'r', ver_base: 1, ver_g: 5 }] });
+    await drain();
+    assert.deepEqual(src.reads, [doc.id], 'the store requested the version after the answer');
+    assert.equal(src.calls.length, 1, 'the second save still waits for that version');
     s.apply(doc, { data: { title: 'b' }, version: { ver_base: 1, ver_g: 5 }, by: 'me' });
     await first;
     await drain();
     assert.equal(src.calls.length, 2);
+    assert.equal(read(() => doc.error), null);
     assert.equal(src.calls[1].params.title, 'c');
     assert.deepEqual(src.calls[1].version, { ver_base: 1, ver_g: 5 }, 'it carries the first save\'s version');
     src.calls[1].resolve({ versions: [] });

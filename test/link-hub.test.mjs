@@ -8,6 +8,7 @@
 // its source still loads it ends subscribed, a request slower than the silence
 // limit keeps its connection while the hub says `working`, and the
 // conversation each tab had is replayed through the reference replayer.
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { afterEach, describe, it } from 'node:test';
@@ -19,7 +20,8 @@ import { RemoteSource, decode, encode } from '../gad/hub-source.mjs';
 import { attach } from '../gad/hub-ws.mjs';
 import { Link, websocket_transport } from '../gad/link.mjs';
 import { replay } from '../protocol/replay.mjs';
-import { in_memory, until } from './support/link.mjs';
+import { listen } from './support/ws.mjs';
+import { in_memory, until, within } from './support/link.mjs';
 
 class Board extends Doc { static kind = 'board'; }
 class Card extends Doc { static kind = 'card'; static relations = { job: { kind: 'job' } }; }
@@ -911,14 +913,18 @@ describe('a request slower than the silence limit, through Store, Link and Hub',
     return { w, loaded, held, count };
   }
 
-  it('keeps its connection and sends nothing again while the hub says working: a sub its source loads and an action that waits are each answered once', async () => {
+  it('keeps its connection and sends nothing again while the hub says working: a sub its source loads and an action that waits are each answered once', async (ctx) => {
     const { w, loaded, held, count } = slow_world({ working_ms: 20 });
     const t = list_tab(w, { silence_ms: 200 });
     const other = job_reader(t, 'k');
     await until(() => other.last() === '1', 'the doc the action is on');
+    ctx.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
     const page = job_reader(t, 'j');
     const acted = other.doc.action('slow', {});
-    await sleep(700);
+    for (let elapsed = 0; elapsed < 700; elapsed += 20) {
+      await nextTurn();
+      ctx.mock.timers.tick(20);
+    }
     const working = t.steps.filter((x) => x.from === 'server' && x.msg.type === 'working').map((x) => x.msg.id);
     assert.deepEqual([t.conns.length, t.conns[0].closed, t.link.resent, t.link.open.size, count], [1, false, [], 2, { loads: 1, runs: 1 }],
       'more than three silence limits on: one connection, both requests still open, nothing sent again');
@@ -926,8 +932,12 @@ describe('a request slower than the silence limit, through Store, Link and Hub',
     assert.deepEqual([page.last(), other.doc.live], ['loading', true], 'no working was taken for an answer');
     loaded.resolve();
     held.resolve();
+    await nextTurn();
+    ctx.mock.timers.tick(1);
+    await nextTurn();
+    assert.equal(page.last(), '1', 'the held subscription was answered');
+    assert.equal(other.last(), '5', 'the action change was delivered');
     assert.equal(await acted, 'done');
-    await until(() => page.last() === '1' && other.last() === '5', 'both answers');
     assert.deepEqual([t.sent('sub'), t.sent('method'), count, t.conns.length, t.link.resent, t.store.net.link],
       [['job/k', 'job/j'], ['job/k'], { loads: 1, runs: 1 }, 1, [], 'up'], 'each sent once, loaded once and run once');
     assert.equal(t.replayed().violation, null);
@@ -1127,17 +1137,18 @@ describe('a doc sent whole shows its source\'s fields through Store, Link and Hu
 });
 
 describe('links over WebSocket', () => {
-  it('two stores and an upgrade with an action in flight, over Node\'s WebSocket client', async () => {
-    let release;
-    const gate = new Promise((r) => { release = r; });
+  it('two stores and an upgrade with an action in flight, over Node\'s WebSocket client', async (t) => {
+    const started = Promise.withResolvers();
+    const gate = Promise.withResolvers();
+    t.after(() => gate.resolve());
     const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'], docs: [{ kind: 'board', key: 'b', data: { n: 0 } }], authorize: { board: open },
-      actions: { board: { async hold(_, tx) { await gate; tx.set(this, { held: true }); return 'done'; } } } });
+      actions: { board: { async hold(_, tx) { started.resolve(); await gate.promise; tx.set(this, { held: true }); return 'done'; } } } });
     const server = http.createServer((req, res) => res.end());
     const old_hub = new Hub({ ver_base: 'H1', sources: [source], auto: true });
     const next_hub = new Hub({ ver_base: 'H2', sources: [source], auto: true });
     const old_ws = attach(server, old_hub, { path: '/gad', actor_of: () => 'user:ann' });
     attach(server, next_hub, { path: '/gad-next', actor_of: () => 'user:ann' });
-    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    await listen(t, server);
     let path = '/gad';
     const transport = (h) => websocket_transport(`ws://127.0.0.1:${server.address().port}${path}`)(h);
     try {
@@ -1147,7 +1158,7 @@ describe('links over WebSocket', () => {
       await ann.b.action('set', { n: 1 });
       await until(n_is(bo.b, 1), 'ann\'s action in bo\'s tab', 5000);
       const held = ann.b.action('hold', {});
-      await new Promise((r) => setTimeout(r, 20));
+      await within(started.promise, 'the held action to start');
       path = '/gad-next';
       const stopped = old_ws.stop({ timeout: 3000 });
       await until(() => ann.link.conns.length === 2 && ann.link.current.welcomed, 'ann on two connections', 5000);
@@ -1156,25 +1167,23 @@ describe('links over WebSocket', () => {
       await until(() => live(bo.b), 'bo resumed on the new hub', 5000);
       await bo.b.action('set', { n: 2 });
       await until(n_is(ann.b, 2), 'bo\'s action, from the new hub, in ann\'s tab', 5000);
-      release();
+      gate.resolve();
       assert.equal(await held, 'done');
       assert.equal(ann.b.data.held, true);
       assert.deepEqual(await stopped, { forced: [], destroyed: 0 });
       assert.deepEqual([ann.link.resent, bo.link.resent], [[], []]);
     } finally {
       for (const l of links.splice(0)) l.stop();
-      server.closeAllConnections?.();
-      await new Promise((r) => server.close(r));
     }
   });
 
-  it('a page of build b1 served b2 on its upgrade is told to reload once and keeps working; a page of b2 is not', async () => {
+  it('a page of build b1 served b2 on its upgrade is told to reload once and keeps working; a page of b2 is not', async (t) => {
     const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'], docs: [{ kind: 'board', key: 'b', data: { n: 0 } }], authorize: { board: open } });
     const server = http.createServer((req, res) => res.end());
     const hub = new Hub({ ver_base: 'H1', build: 'b0', sources: [source], auto: true });
     // The serving build comes with the upgrade, as a proxy in front of the hub would name it.
     attach(server, hub, { actor_of: () => 'user:ann', build_of: async (req) => new URL(req.url, 'http://x').searchParams.get('served') });
-    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    await listen(t, server);
     const page = (build) => {
       const reloads = [];
       const store = new Store().register(Board);
@@ -1194,8 +1203,6 @@ describe('links over WebSocket', () => {
       assert.deepEqual([old.reloads, old.link.reload, fresh.reloads, fresh.link.reload, hub.build], [['b2'], true, [], false, 'b0']);
     } finally {
       for (const l of links.splice(0)) l.stop();
-      server.closeAllConnections?.();
-      await new Promise((r) => server.close(r));
     }
   });
 });
@@ -1407,8 +1414,10 @@ describe('a tentative doc through Store, Link and Hub', () => {
   });
 });
 
-describe('a collection of 1000 members relayed through a RemoteSource, read by combined()', () => {
-  const N = 1000;
+describe('a collection relayed through a RemoteSource, read by combined()', () => {
+  const measured = process.env.GUX_MEASURE_LARGE === '1';
+  const N = measured ? 1000 : 16;
+  const wait_ms = measured ? 20_000 : 450;
   // A job about the size of the nexus board's: a title, a state and a few fields.
   const job = (i, n = 1) => ({ title: `job ${i} of the board, with a title of a usual length`, state: 'ended', n,
     started: '2026-11-17T12:00:00Z', ended: '2026-11-17T12:05:00Z', repo: 'example/app', branch: `feature-${i % 37}` });
@@ -1467,7 +1476,7 @@ describe('a collection of 1000 members relayed through a RemoteSource, read by c
   it('sends one sub, receives one ready and each member\'s body once, and measures the list sent whole', async () => {
     const t0 = Date.now();
     const w = relayed();
-    await until(all_in(w), 'every row with its data', 20_000);
+    await until(all_in(w), 'every row with its data', wait_ms);
     const ms = Date.now() - t0;
     await until(() => w.seen.ready === 1, 'the list\'s ready');
     assert.deepEqual([w.seen.sub, w.seen.ready, w.twice()], [1, 1, 0]);
@@ -1481,14 +1490,14 @@ describe('a collection of 1000 members relayed through a RemoteSource, read by c
 
   it('pushes no member the connection already subscribes when the list later changes', async () => {
     const w = relayed();
-    await until(all_in(w), 'every row with its data', 20_000);
+    await until(all_in(w), 'every row with its data', wait_ms);
     w.seen.bodies.clear();
     w.seen.txs.length = 0;
     // The owner moves the board: reversed, one member left out and one new one added, in one tx.
     w.owner.ver_g = 2;
     w.owner.members = [...keys(N - 1, 1).reverse(), { kind: 'job', key: `j${N}` }];
     w.say({ type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 2, changes: [{ kind: 'jobs', key: 'board', data: {}, members: w.owner.members }] });
-    await until(() => w.drawn.rows?.[0]?.id === `job#j${N - 1}` && w.drawn.rows.at(-1).doc.data !== undefined, 'the moved board with the new member\'s data', 5000);
+    await until(() => w.drawn.rows?.[0]?.id === `job#j${N - 1}` && w.drawn.rows.at(-1).doc.data !== undefined, 'the moved board with the new member\'s data', wait_ms);
     assert.deepEqual(w.drawn.rows.map((r) => r.id), w.owner.members.map((m) => `job#${m.key}`));
     // The hub held the list's change until its source answered the new member (wire rule 6).
     assert.deepEqual(w.seen.txs, [[`job/j${N}`, 'jobs/board']], 'the list and its new member, in one tx');
@@ -1498,7 +1507,7 @@ describe('a collection of 1000 members relayed through a RemoteSource, read by c
 
   it('asks for a member its source does not have after the list\'s ready, and shows it missing in its slot', async () => {
     const w = relayed({ missing: ['j7'] });
-    await until(() => w.drawn.rows?.[7]?.doc.error, 'the missing member\'s answer', 20_000);
+    await until(() => w.drawn.rows?.[7]?.doc.error, 'the missing member\'s answer', wait_ms);
     assert.equal(w.drawn.rows[7].id, 'job#j7');
     assert.equal(w.drawn.rows[7].doc.state, 'missing');
     assert.equal(w.seen.sub, 2, 'the list, then the member the hub could not push');

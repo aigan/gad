@@ -35,7 +35,7 @@ function listFiles(dir, rel = '') {
 }
 
 /** Problems loading the exported modules in a fresh node, as a consumer's gate does. */
-function checkImports(dir) {
+export function checkImports(dir) {
   const modules = [
     ...fs.readdirSync(path.join(dir, 'gad')).filter((f) => f.endsWith('.mjs')).sort().map((f) => `gad/${f}`),
     'protocol/replay.mjs',
@@ -56,15 +56,16 @@ try {
 process.stdout.write(JSON.stringify(problems));
 `;
   const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000, cwd: dir });
+  if (res.error) return [`node did not load the export: ${res.error.message}`];
   if (res.status !== 0) return [`node exited ${res.status} loading the export: ${res.stderr.trim().split('\n')[0]}`];
   return JSON.parse(res.stdout);
 }
 
 /**
  * Problems loading protocol/source.py from the export alone, in a python3 that
- * reads no environment and no user site: only the export is on its path.
+ * reads no environment and no user site. Once the library welcomes, exercise its exported test hub.
  */
-function checkPython(dir) {
+export function checkPython(dir) {
   const script = `import json, sys
 sys.path.insert(0, sys.argv[1])
 from protocol import source
@@ -76,7 +77,7 @@ print(json.dumps([json.loads(line) for line in conn.take()]))
   if (res.status !== 0) return [`protocol/source.py: ${res.stderr.trim().split('\n').at(-1)}`];
   const sent = JSON.parse(res.stdout);
   const welcome = sent.length === 1 && sent[0].type === 'welcome' && sent[0].owner === 'router:check' && sent[0].ver_base === 'check-a';
-  return welcome ? [] : [`protocol/source.py: a new connection has ${res.stdout.trim()} to send, not one welcome`];
+  return welcome ? checkTestHub(dir) : [`protocol/source.py: a new connection has ${res.stdout.trim()} to send, not one welcome`];
 }
 
 /** Problems running test/test_testhub.py against the export: the test hub as a Python test uses it. */
@@ -112,7 +113,7 @@ function checkPointers(dir, known = []) {
 }
 
 /** Problems with gad/cascade/ against the provenance.json exported beside it. */
-function checkProvenance(dir) {
+export function checkProvenance(dir) {
   const cascade = path.join(dir, 'gad/cascade');
   const file = path.join(cascade, 'provenance.json');
   if (!fs.existsSync(file)) return { problems: [], provenance: null };
@@ -138,6 +139,12 @@ function checkProvenance(dir) {
   return { problems, provenance };
 }
 
+/** Required files and references a consumer must find in the copied directories. */
+export function checkFiles(dir) {
+  const missing = TRAVELS.filter((rel) => !fs.existsSync(path.join(dir, rel)));
+  return { missing: missing.map((rel) => `${rel}: missing`), pointers: checkPointers(dir, missing) };
+}
+
 /**
  * Exports `gad/` and `protocol/` of the checkout `repo` as they are at `commit`
  * and checks the export alone; returns `{commit, provenance, problems}`.
@@ -148,12 +155,9 @@ export function checkExport(repo, commit = 'HEAD') {
   try {
     const tar = execFileSync('git', ['-c', `safe.directory=${repo}`, '-C', repo, 'archive', '--format=tar', full, ...PATHS], { maxBuffer: 256 * 1024 * 1024 });
     execFileSync('tar', ['-x', '-C', dir], { input: tar });
-    const missing = TRAVELS.filter((rel) => !fs.existsSync(path.join(dir, rel)));
-    const problems = missing.map((rel) => `${rel}: missing`);
+    const { missing, pointers } = checkFiles(dir);
     const { problems: vendored, provenance } = checkProvenance(dir);
-    // A library that does not load fails the test hub's test too: one cause, one report.
-    const python = checkPython(dir);
-    problems.push(...vendored, ...checkImports(dir), ...python, ...(python.length ? [] : checkTestHub(dir)), ...checkPointers(dir, missing));
+    const problems = [...missing, ...vendored, ...checkImports(dir), ...checkPython(dir), ...pointers];
     return { commit: full, provenance, problems };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

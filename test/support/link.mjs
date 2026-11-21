@@ -47,8 +47,20 @@ export function in_memory(hub, { actor = 'user:ann', device, buffered } = {}) {
 /** Waits for `pred()` on macrotasks, or fails after `ms`. */
 export async function until(pred, what = 'a condition', ms = 2000) {
   const t0 = Date.now();
-  while (!pred()) {
+  for (;;) {
+    const value = pred();
+    if (value) return value;
     if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 1));
   }
+}
+
+/** Bounds an event or operation that already has a promise. */
+export async function within(promise, what, ms = 2000) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), ms);
+  });
+  try { return await Promise.race([promise, deadline]); }
+  finally { clearTimeout(timer); }
 }

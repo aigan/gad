@@ -2,6 +2,7 @@
 // hub, and a page that draws the collection and every member's data, as the Nexus job board does.
 // After tt-skills' kept case `docs/findings/2026-11-17-large-job-board-delivery-gap/wait-timers-case.mjs`.
 //
+//   npm run measure:large -- --verify   # assert every full-size drawing and relay case
 //   node scripts/large-collection.mjs [members=1691] [early=1100] [late_ms=1500] [answers=batched] [draw=flat]
 //
 // `answers`: `batched` answers the list and the first `early` member subs in one macrotask and
@@ -16,6 +17,9 @@
 // and when every member was drawn with data, when rows were first drawn with only some members'
 // data, the content draws of the list host and of all hosts, and how many times a member's
 // shown state was read. This is Node evidence; a browser's event loop is not measured here.
+import { performance } from 'node:perf_hooks';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { Store, Doc } from '../gad/doc.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { Link } from '../gad/link.mjs';
@@ -26,10 +30,16 @@ const VB = 'case-ver-base';
 /** Run the case once and resolve with its measurements. */
 export async function run({ members = 1691, early = 1100, late_ms = 1500, answers = 'batched', draw = 'flat', limit_ms = 30_000 } = {}) {
   let state_reads = 0;
+  const shown_loading = new Set();
   class JobBoard extends Collection { static kind = 'job-board'; }
   class Job extends Doc {
     static kind = 'job';
-    get shown_state() { state_reads++; return super.shown_state; }
+    get shown_state() {
+      state_reads++;
+      const state = super.shown_state;
+      if (state === 'loading') shown_loading.add(this.key);
+      return state;
+    }
   }
   const store = new Store();
   store.register(JobBoard, Job);
@@ -147,7 +157,7 @@ export async function run({ members = 1691, early = 1100, late_ms = 1500, answer
     partial_rows_drawn_ms: partial,
     list_draws: list.draws,
     all_draws: hosts.reduce((n, h) => n + h.draws, 0),
-    state_reads,
+    state_reads, members_shown_loading: shown_loading.size,
   };
   for (const h of hosts) h.disconnect();
   link.stop();
@@ -155,7 +165,16 @@ export async function run({ members = 1691, early = 1100, late_ms = 1500, answer
   return result;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === '--verify') {
+  const files = ['../test/large-collection.test.mjs', '../test/link-hub.test.mjs']
+    .map((file) => fileURLToPath(new URL(file, import.meta.url)));
+  const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1',
+    '--test-name-pattern=a large collection loading|a collection relayed through a RemoteSource', ...files], {
+    env: { ...process.env, GUX_MEASURE_LARGE: '1' }, stdio: 'inherit', timeout: 120_000,
+  });
+  if (result.error) throw result.error;
+  process.exitCode = result.status ?? 1;
+} else if (import.meta.url === `file://${process.argv[1]}`) {
   const [members, early, late_ms] = process.argv.slice(2, 5).map(Number);
   const [answers, draw] = process.argv.slice(5, 7);
   const result = await run({
@@ -163,5 +182,4 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     late_ms: late_ms || undefined, answers, draw,
   });
   console.log(JSON.stringify(result));
-  process.exit(0);
 }

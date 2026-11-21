@@ -115,21 +115,21 @@ describe('the session docs of a hub that tells devices apart', () => {
     assert.deepEqual(Object.keys(welcome).sort(), ['actor', 'build', 'session', 'tab', 'type', 'ver_base']);
     const run = (msg) => replay({ steps: [{ event: 'connect' }, { from: 'server', msg }], start: { build: 'dev' } });
     assert.equal(run(welcome).violation, null);
-    const { tab: _, ...half } = welcome;
+    const half = { ...welcome };
+    delete half.tab;
     assert.equal(run(half).violation?.code, 'shape');
   });
 
-  it('the bridge asks device_of for each upgrade\'s device', async () => {
+  it('the bridge asks device_of for each upgrade\'s device', async (t) => {
     const sessions = new SessionSource({ ver_base: 'S' });
-    const s = await serve_hub({ ws: { device_of: (req) => new URL(req.url, 'http://x').searchParams.get('d') }, hub: { sources: [sessions] } });
+    const s = await serve_hub(t, { ws: { device_of: (req) => new URL(req.url, 'http://x').searchParams.get('d') }, hub: { sources: [sessions] } });
     const one = client(`${s.url}?d=cookie-1`);
     const two = client(`${s.url}?d=cookie-1`);
     const none = client(s.url);
-    const [[w1], [w2], [w0]] = await Promise.all([one, two, none].map((c) => c.until((g) => g.length > 0)));
+    const [[w1], [w2], [w0]] = await Promise.all([one, two, none].map((c) => c.until((g) => g.length > 0, 'the session welcome')));
     assert.equal(w1.session, w2.session);
     assert.notEqual(w1.tab, w2.tab);
     assert.equal('session' in w0, false);
     for (const c of [one, two, none]) { c.ws.close(); await c.closed; }
-    await s.end();
   });
 });

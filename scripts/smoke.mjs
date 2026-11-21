@@ -12,10 +12,12 @@
 // DevTools protocol (formatted below), since Chrome calls no formatter otherwise.
 //
 //   node scripts/smoke.mjs [page]   $CHROME names the browser (default: google-chrome)
-import { execFile } from 'node:child_process';
+//   node scripts/smoke.mjs list-large   measure all four list scenarios with 1,000 rows
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { serve } from './serve.mjs';
 import { attach } from '../gad/hub-ws.mjs';
 import { Hub, Source } from '../gad/hub.mjs';
@@ -129,12 +131,15 @@ function cache_hub(server) {
  * pass, Chrome formatted the logged doc with the formatter's header and body,
  * and no formatter failed.
  */
-async function formatted(url, profile) {
+async function formatted(url, profile, signal) {
   const port_file = path.join(profile, 'DevToolsActivePort');
-  for (let i = 0; i < 200 && !fs.existsSync(port_file); i++) await new Promise((r) => setTimeout(r, 50));
+  while (!fs.existsSync(port_file)) {
+    await delay(50, undefined, { signal });
+  }
   const port = fs.readFileSync(port_file, 'utf8').split('\n')[0];
-  const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal })).json();
   const ws = new WebSocket(pages.find((p) => p.type === 'page').webSocketDebuggerUrl);
+  signal.addEventListener('abort', () => ws.close(), { once: true });
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error('no DevTools connection')); });
   let ids = 0;
   const waiting = new Map();
@@ -154,7 +159,7 @@ async function formatted(url, profile) {
   await send('Runtime.enable');
   await send('Runtime.setCustomObjectFormatterEnabled', { enabled: true });
   await send('Page.navigate', { url });
-  const page = JSON.parse(await Promise.race([done.promise, new Promise((r) => setTimeout(() => r('{"ok":false,"error":"no result in 30 s"}'), 30_000))]));
+  const page = JSON.parse(await done.promise);
   const preview = logged.flatMap((l) => l.args).find((a) => a.customPreview)?.customPreview;
   const out = { page, header: preview ? JSON.parse(preview.header) : null, body: null, failed: [] };
   if (preview?.bodyGetterId) {
@@ -186,46 +191,58 @@ if (['ws', 'cache', 'demos'].includes(process.argv[2])) {
     return true;
   };
 }
-const page = { '': 'smoke/', demos: 'examples/todo/check.html' }[process.argv[2] ?? ''] ?? `smoke/${process.argv[2]}.html`;
+const page = { '': 'smoke/', demos: 'examples/todo/check.html', 'list-large': 'smoke/list.html?measure' }[process.argv[2] ?? ''] ?? `smoke/${process.argv[2]}.html`;
 const url = `http://127.0.0.1:${server.address().port}/${page}`;
 // Chrome puts a Unix socket in $TMPDIR, and a socket path over 107 bytes is
 // fatal, so a long $TMPDIR (a sandbox's) is replaced by /tmp for it.
 const tmp = os.tmpdir().length > 60 && fs.existsSync('/tmp') ? '/tmp' : os.tmpdir();
 const profile = fs.mkdtempSync(path.join(tmp, 'gux-smoke-'));
-const flags = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--user-data-dir=${profile}`];
+// A shell-based Chrome launcher must inherit the short TMPDIR unchanged.
+const env = { ...process.env, TMPDIR: tmp };
+delete env.BASH_ENV;
+// A throwaway headless profile has no credentials to fetch from the desktop keyring.
+const flags = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--password-store=basic', `--user-data-dir=${profile}`];
 let dom = '';
 try {
-  if (process.argv[2] === 'devtools') {
-    const exited = Promise.withResolvers();
-    const child = execFile(chrome, [...flags, '--remote-debugging-port=0', 'about:blank'], { env: { ...process.env, TMPDIR: tmp } }, () => exited.resolve());
-    try { dom = await formatted(url, profile); } finally {
-      child.kill();
-      await exited.promise;
-    }
-  } else if (posted) {
+  if (process.argv[2] === 'devtools' || posted) {
     // Virtual time does not wait for WebSocket traffic, so the ws and cache
     // pages, and the demos, which time display frames, run in real time and
     // post their outcome, and the browser is ended after it.
+    const args = posted ? [url] : ['--remote-debugging-port=0', 'about:blank'];
     const exited = Promise.withResolvers();
-    const child = execFile(chrome, [...flags, url], { env: { ...process.env, TMPDIR: tmp } }, () => exited.resolve());
-    const timer = setTimeout(() => posted.resolve('<body data-smoke="timeout"><pre id="result">no result in 60 s</pre>'), 60_000);
-    dom = await posted.promise;
-    clearTimeout(timer);
-    child.kill();
-    // The profile is removed once Chrome has exited, not while it still writes there.
-    await exited.promise;
+    const child = spawn(chrome, [...flags, ...args], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (s) => { stderr = (stderr + s).slice(-4096); });
+    child.once('error', exited.resolve);
+    child.once('exit', (code, signal) => exited.resolve(new Error(`${chrome} exited before the smoke result (${signal ?? code})\n${stderr}`)));
+    const controller = new AbortController();
+    const seconds = posted ? 60 : 30;
+    const deadline = Promise.withResolvers();
+    const timer = setTimeout(() => deadline.resolve(`<body data-smoke="timeout"><pre id="result">no result in ${seconds} s</pre>`), seconds * 1000);
+    try {
+      const result = posted?.promise ?? formatted(url, profile, controller.signal);
+      dom = await Promise.race([result, deadline.promise, exited.promise.then((err) => { throw err; })]);
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+      child.kill();
+      // The profile is removed once Chrome has exited, not while it still writes there.
+      const force = setTimeout(() => child.kill('SIGKILL'), 1000);
+      try { await exited.promise; } finally { clearTimeout(force); child.stderr.destroy(); }
+    }
   } else {
     // Asynchronous: a blocking call would stall this process's server too.
     dom = await new Promise((resolve, reject) => {
       execFile(chrome, [...flags, '--virtual-time-budget=10000', '--dump-dom', url],
-        { encoding: 'utf8', timeout: 60_000, env: { ...process.env, TMPDIR: tmp } }, (err, stdout, stderr) => (err ? reject(new Error(`${chrome}: ${err.message}\n${stderr}`)) : resolve(stdout)));
+        { encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL', env }, (err, stdout, stderr) => (err ? reject(new Error(`${chrome}: ${err.message}\n${stderr}`)) : resolve(stdout)));
     });
   }
 } finally {
   server.closeAllConnections();
   server.close();
-  // Chrome may still be writing its profile as it exits: retry the removal.
-  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  // Chrome's helpers can finish a write after its main process exits.
+  // Async rm re-reads the directory on retry and removes the late file too.
+  await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
 const state = /<body[^>]*\bdata-smoke="([^"]*)"/.exec(dom)?.[1] ?? 'missing';

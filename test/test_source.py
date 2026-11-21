@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -463,6 +464,7 @@ class Heartbeat(unittest.TestCase):
                 while not hub.ended:
                     at = src.deadline()
                     self.assertGreater(at, clock.now)
+                    self.assertLessEqual(at, start + 60, 'the silent hub remained open past its deadline')
                     clock.now = at
                     src.tick()
                 self.assertEqual((clock.now, src.deadline()), (start + 60, None))
@@ -2962,10 +2964,68 @@ class ReadingEdges(unittest.TestCase):
         self.assertEqual((hub.take(), hub.ended, hub.code()), ([], True, None))
 
 
+class SocketReplies:
+    """Read each expected wire message (or EOF) by one deadline, including across partial reads."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.buffer = b''
+
+    def receive(self, expected, timeout=2):
+        end = time.monotonic() + timeout
+        while b'\n' not in self.buffer:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(f'timed out waiting for {expected}')
+            self.sock.settimeout(remaining)
+            try:
+                chunk = self.sock.recv(65536)
+            except TimeoutError as error:
+                raise AssertionError(f'timed out waiting for {expected}') from error
+            if not chunk:
+                if expected == 'EOF' and not self.buffer:
+                    return None
+                raise AssertionError(f'EOF while waiting for {expected}; remaining bytes: {self.buffer!r}')
+            self.buffer += chunk
+        line, self.buffer = self.buffer.split(b'\n', 1)
+        message = json.loads(line)
+        if expected == 'EOF' or message.get('type') != expected:
+            raise AssertionError(f'expected {expected}, received {message!r}')
+        return message
+
+
+class SocketThread(threading.Thread):
+    """Surface a socket thread's error or missed shutdown in the thread running the test."""
+
+    error = None
+
+    def run(self):
+        try:
+            super().run()
+        except Exception as error:
+            self.error = error
+
+    def finish(self, timeout=2):
+        self.join(timeout)
+        if self.is_alive():
+            raise AssertionError(f'timed out waiting for {self.name} to exit')
+        if self.error is not None:
+            raise self.error
+
+
+def close_pair(host, ours, theirs):
+    theirs.close()  # unblock the host reader and any blocked send
+    try:
+        host.finish()
+    finally:
+        ours.close()
+
+
 def serve(src, sock, sendall=None):
     """What a host does with one connection: protocol/README.md, A source in Python, has the same two loops.
     `sendall` stands in for the socket's, for a test that holds a write up."""
     ready = threading.Event()
+    reader_done = threading.Event()
 
     def shut():
         try:
@@ -2981,7 +3041,7 @@ def serve(src, sock, sendall=None):
     conn = src.connect(wake)
 
     def write():  # the one thread that writes to this hub
-        while not conn.drained:
+        while not reader_done.is_set() and not conn.drained:
             ready.wait()
             ready.clear()
             try:
@@ -2991,7 +3051,7 @@ def serve(src, sock, sendall=None):
                 conn.end()
         shut()
 
-    writer = threading.Thread(target=write)
+    writer = SocketThread(target=write, name='source socket writer')
     writer.start()
     try:
         with sock.makefile('rb') as lines:
@@ -3000,52 +3060,65 @@ def serve(src, sock, sendall=None):
     except OSError:
         pass  # the transport went under the reader
     finally:
+        reader_done.set()
+        ready.set()
+        shut()
         conn.end()
-        writer.join()
+        writer.finish()
 
 
 class OverASocket(unittest.TestCase):
+    def test_the_reader_names_a_missing_ready_or_eof_and_the_socket_threads_end(self):
+        for expected in ('ready', 'EOF'):
+            with self.subTest(expected=expected):
+                src = source.Source('router:r1', build='s')
+                ours, theirs = socket.socketpair()
+                host = SocketThread(target=serve, args=(src, ours))
+                host.start()
+                try:
+                    replies = SocketReplies(theirs)
+                    replies.receive('welcome')
+                    with self.assertRaisesRegex(AssertionError, f'timed out waiting for {expected}'):
+                        replies.receive(expected, timeout=0.01)
+                finally:
+                    close_pair(host, ours, theirs)
+                self.assertEqual(src.conns, [])
+
+    def test_the_reader_names_the_missing_line_when_the_peer_closes_early(self):
+        ours, theirs = socket.socketpair()
+        with ours, theirs:
+            ours.shutdown(socket.SHUT_WR)
+            with self.assertRaisesRegex(AssertionError, 'EOF while waiting for ready'):
+                SocketReplies(theirs).receive('ready')
+
     def test_serves_a_doc_and_a_change_made_on_another_thread_as_lines_and_closes_when_it_has_handed_over(self):
         src = source.Source('router:r1', build='s', ver_base='r1-a', ver_g=4, docs=[{**B1, 'data': {'name': 'Måndag\nöppet'}}])
         ours, theirs = socket.socketpair()
-        host = threading.Thread(target=serve, args=(src, ours))
+        host = SocketThread(target=serve, args=(src, ours))
         host.start()
-        hub = theirs.makefile('rwb')
         try:
-            def said():
-                return json.loads(hub.readline())
-
-            def say(msg):
-                hub.write(replay.to_line(msg).encode())
-                hub.flush()
-
-            self.assertEqual(said()['type'], 'welcome')
-            say(HELLO)
-            say(sub(1))
-            self.assertEqual(said()['changes'][0]['data'], {'name': 'Måndag\nöppet'})
-            self.assertEqual(said(), {'type': 'ready', 'id': 1, 'version': r1(4)})
+            replies = SocketReplies(theirs)
+            replies.receive('welcome')
+            for msg in (HELLO, sub(1)):
+                theirs.sendall(replay.to_line(msg).encode())
+            self.assertEqual(replies.receive('tx')['changes'][0]['data'], {'name': 'Måndag\nöppet'})
+            self.assertEqual(replies.receive('ready'), {'type': 'ready', 'id': 1, 'version': r1(4)})
             src.commit([{**B1, 'patch': {'cols': 2}}])
-            self.assertEqual(said()['changes'], [{**B1, 'patch': {'cols': 2}, 'base': 4}])
+            self.assertEqual(replies.receive('tx')['changes'], [{**B1, 'patch': {'cols': 2}, 'base': 4}])
             src.stop()
-            self.assertEqual(said(), {'type': 'offline'})
-            self.assertEqual(hub.readline(), b'', 'the host closed the transport once the library had ended the connection')
+            self.assertEqual(replies.receive('offline'), {'type': 'offline'})
+            replies.receive('EOF')
         finally:
-            hub.close()
-            theirs.close()
-            host.join(5)
-            ours.close()
-        self.assertFalse(host.is_alive())
+            close_pair(host, ours, theirs)
         self.assertEqual(src.conns, [])
 
     def test_a_host_whose_hub_went_away_ends_the_connection(self):
         src = source.Source('router:r1', build='s', docs=[{**B1, 'data': {}}])
         ours, theirs = socket.socketpair()
-        host = threading.Thread(target=serve, args=(src, ours))
+        host = SocketThread(target=serve, args=(src, ours))
         host.start()
-        theirs.close()
-        host.join(5)
-        ours.close()
-        self.assertEqual((host.is_alive(), src.conns), (False, []))
+        close_pair(host, ours, theirs)
+        self.assertEqual(src.conns, [])
 
     def test_the_last_lines_are_written_before_the_host_closes_however_the_writer_is_timed(self):
         # The writer is held inside one write while the library queues its last lines and ends the connection.
@@ -3060,30 +3133,27 @@ class OverASocket(unittest.TestCase):
                     go.wait(5)
                 ours.sendall(data)
 
-            host = threading.Thread(target=serve, args=(src, ours, slow))
+            host = SocketThread(target=serve, args=(src, ours, slow))
             host.start()
-            hub = theirs.makefile('rwb')
             try:
                 for msg in (HELLO, sub(1)):
-                    hub.write(replay.to_line(msg).encode())
-                hub.flush()
-                self.assertTrue(held.wait(5))
+                    theirs.sendall(replay.to_line(msg).encode())
+                self.assertTrue(held.wait(2), 'timed out waiting for the writer to hold ready')
                 src.stop()  # nothing is open: `offline` is queued and the connection ended while the writer is busy
                 go.set()
-                got = [json.loads(line)['type'] for line in hub]
+                replies = SocketReplies(theirs)
+                for expected in ('welcome', 'tx', 'ready', 'offline', 'EOF'):
+                    replies.receive(expected)
             finally:
-                hub.close()
-                theirs.close()
-                host.join(5)
-                ours.close()
-            self.assertEqual((got, host.is_alive()), (['welcome', 'tx', 'ready', 'offline'], False))
+                go.set()
+                close_pair(host, ours, theirs)
 
     def test_a_hub_that_stops_reading_is_given_up_on_and_its_threads_end(self):
         clock = Clock()
         src = source.Source('router:r1', build='s', ver_base='r1-a', ver_g=4, clock=clock, docs=[{**B1, 'data': {'pad': 'x' * 4096}}])
         ours, theirs = socket.socketpair()
         ours.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-        host = threading.Thread(target=serve, args=(src, ours))
+        host = SocketThread(target=serve, args=(src, ours))
         host.start()
         try:
             for msg in (HELLO, sub(1)):
@@ -3100,12 +3170,10 @@ class OverASocket(unittest.TestCase):
             self.assertEqual(src.commit([{**B1, 'patch': {'n': -1}}])['ver_g'], 405, 'and no commit waits for it')
             clock.now = 60
             src.tick()
-            host.join(5)
-            self.assertEqual((host.is_alive(), conn.drained, src.conns), (False, True, []))
+            host.finish()
+            self.assertEqual((conn.drained, src.conns), (True, []))
         finally:
-            theirs.close()
-            host.join(5)
-            ours.close()
+            close_pair(host, ours, theirs)
 
 
 class Importing(unittest.TestCase):
