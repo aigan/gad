@@ -50,10 +50,16 @@ describe('checkExport', () => {
 
   it('names the Python source library when it cannot load from the export', () => {
     fs.rmSync(path.join(repo, 'protocol/replay.py'));
+    // Emit a colored traceback summary even on Python versions that leave piped output plain.
+    fs.writeFileSync(path.join(repo, 'protocol/__init__.py'), String.raw`import sys
+sys.excepthook = lambda kind, error, traceback: print(
+    f'\x1b[1;35m{kind.__name__}\x1b[0m: \x1b[35m{error}\x1b[0m', file=sys.stderr)
+`);
     assert.deepEqual(checkFiles(repo).missing, ['protocol/replay.py: missing']);
     const problems = checkPython(repo);
     assert.equal(problems.length, 1);
     assert.match(problems[0], /^protocol\/source\.py: \w*Error: .*replay/);
+    assert.equal(problems[0].includes('\x1b'), false);
   });
 
   it('names a Python source library that loads and does not welcome', () => {
