@@ -621,7 +621,9 @@ export class Store {
     const book = books.get(doc);
     if (book.local || book.held || doc.constructor.derived || by_request(doc)) return;
     book.held = true;
-    this.source?.sub(doc);
+    // Apart from the reader's recording: what the source reads to subscribe (the link reads the
+    // doc's data, gone and version for a resume) would rerun the reader at the doc's first change.
+    world.withoutRecording(() => this.source?.sub(doc));
     this.check_release(doc);
   }
 
