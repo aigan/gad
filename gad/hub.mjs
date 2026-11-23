@@ -238,44 +238,63 @@ export class Source {
    * attached hub. A change's `append: [item, …]` adds items to the doc's
    * stream, and `stream: {id, at?, items}` starts its stream over under a new
    * id, as a truncated or rotated log does; neither goes with a `patch`. Returns its `{owner, ver_base, ver_g}`, or null when there was
-   * nothing to commit.
+   * nothing to commit. A batch with a change that cannot apply throws and commits nothing: the docs,
+   * `ver_g` and the pending presence and flux stay as they were, and no hub is sent a `tx`.
    */
   commit(changes = [], { ver_g } = {}) {
     changes = this.#with_pending(changes);
-    if (!changes.length) return null;
+    if (!changes.length) { this.pending.clear(); return null; }
     const g = ver_g ?? this.ver_g + 1;
     if (!(g > this.ver_g)) throw new RangeError(`${this.owner} commits ver_g ${g} after ${this.ver_g}`);
+    // Each doc the batch touches is changed in a copy, and `undo` keeps the record it replaced and
+    // its stream's length, so a change that throws puts every doc back as it was.
+    const undo = new Map();
+    const created = [];
+    let out;
+    try {
+      out = changes.map((ch) => this.#apply(ch, g, undo, created));
+    } catch (e) {
+      for (const [id, { rec, len }] of undo) {
+        if (rec) this.docs.set(id, rec); else this.docs.delete(id);
+        if (rec?.stream) rec.stream.items.length = rec.stream.ends.length = len;
+      }
+      throw e;
+    }
     this.ver_g = g;
-    const out = changes.map((ch) => this.#apply(ch, g));
+    this.pending.clear();
+    for (const { kind, id } of created) {
+      this.kinds.add(kind);
+      // A tentative doc that is created is stored: its reservation ends, under the same key.
+      this.reserved.delete(id);
+    }
     const tx = { type: 'tx', owner: this.owner, ver_base: this.ver_base, ver_g: g, changes: out };
     for (const hub of this.hubs) hub.relay(this, tx);
     return { owner: this.owner, ver_base: this.ver_base, ver_g: g };
   }
 
-  #apply(ch, g) {
+  #apply(ch, g, undo, created) {
     const id = id_of(ch.kind, ch.key);
     let d = this.docs.get(id);
+    if (!undo.has(id)) undo.set(id, { rec: d, len: d?.stream?.items.length });
     const c = { kind: ch.kind, key: ch.key };
     if (ch.gone) {
       if (!d) throw new Error(`${this.owner} removes ${id}, which it does not have`);
       this.docs.delete(id);
       c.gone = true;
     } else {
+      if (('append' in ch || 'stream' in ch) && 'patch' in ch) throw new Error(`${this.owner} appends to ${id} beside a patch`);
       if (!d) {
         if (!('data' in ch)) throw new Error(`${this.owner} changes ${id}, which it does not have, without data`);
         d = { kind: ch.kind, key: ch.key, data: undefined, members: null, fields: {}, ver_g: g, stream: null };
-        this.docs.set(id, d);
-        this.kinds.add(ch.kind);
-        // A tentative doc that is created is stored: its reservation ends, under the same key.
-        this.reserved.delete(id);
-      }
+        created.push({ kind: ch.kind, id });
+      } else if (d === undo.get(id).rec) d = { ...d, fields: { ...d.fields } };
+      this.docs.set(id, d);
       if ('data' in ch) c.data = d.data = freeze(ch.data);
       else if ('patch' in ch) {
         c.patch = freeze(ch.patch);
         c.base = d.ver_g;
         d.data = merge_patch(d.data, ch.patch);
       }
-      if (('append' in ch || 'stream' in ch) && 'patch' in ch) throw new Error(`${this.owner} appends to ${id} beside a patch`);
       if ('stream' in ch) {
         // The stream starts over: the doc goes out whole, since no tab's offset holds in the new one.
         d.stream = new_stream(ch.stream, this.measure);
@@ -312,7 +331,7 @@ export class Source {
       const c = out.find((x) => id_of(x.kind, x.key) === id);
       if (c) { for (const [f, v] of Object.entries(fields)) if (!(f in c)) c[f] = v; } else out.push({ kind: d.kind, key: d.key, ...fields, ...(d.deriving ? { deriving: true } : {}) });
     }
-    this.pending.clear();
+    // `commit` clears the pending set once the batch is applied: a rejected one keeps it.
     return out;
   }
 

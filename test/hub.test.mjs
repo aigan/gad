@@ -238,6 +238,24 @@ describe('actions run in the source', () => {
     assert.deepEqual(source.docs.get('todo/todo-1').data, { name: 'milk', done: false });
   });
 
+  it('reject a whole batch whose later change cannot apply, and send the next valid batch as one tx', async () => {
+    const { source, conn, ask } = setup({ docs: [board('b', { n: 1 }), board('c', { n: 1 })] });
+    await ask({ type: 'sub', kind: 'board', key: 'b' });
+    await ask({ type: 'sub', kind: 'board', key: 'c' });
+    source.presence('board', 'b', 'bo', true);
+    const before = [source.ver_g, source.docs.get('board/b'), source.docs.get('board/c'), source.pending.size];
+    assert.throws(() => source.commit([{ kind: 'board', key: 'b', gone: true }, { kind: 'board', key: 'x', gone: true }]), /does not have/);
+    assert.throws(() => source.commit([{ kind: 'board', key: 'c', patch: { n: 2 } }, { kind: 'board', key: 'c', patch: { n: 3 }, append: ['x'] }]), /beside a patch/);
+    assert.throws(() => source.commit([{ kind: 'board', key: 'c', data: { n: 4 } }], { ver_g: 1 }), RangeError);
+    assert.deepEqual([source.ver_g, source.docs.get('board/b'), source.docs.get('board/c'), source.pending.size], before);
+    assert.deepEqual(conn.take(), [], 'a rejected batch is relayed to nobody');
+    assert.deepEqual(source.commit([{ kind: 'board', key: 'c', patch: { n: 5 } }]), { owner: 'r1', ver_base: 'A', ver_g: 2 });
+    const [tx, ...rest] = conn.take();
+    assert.deepEqual([tx.ver_g, rest], [2, []]);
+    assert.deepEqual(tx.changes.map((c) => [c.key, c.data ?? c.patch, c.viewers]), [['c', { n: 5 }, undefined], ['b', undefined, ['bo']]]);
+    assert.deepEqual(source.docs.get('board/b').data, { n: 1 });
+  });
+
   it('give every kind a built-in set that merges params, and answer no change with empty versions', async () => {
     const { ask } = setup({ docs: [board('b', { name: 'Main', cols: { n: 3, w: 1 } })] });
     await ask({ type: 'sub', kind: 'board', key: 'b' });
@@ -1399,6 +1417,16 @@ describe('the hub sends a stream by offset and in parts', () => {
     assert.deepEqual([over.changes[0].append, over.changes[0].data], [{ stream: 's2', at: 0, end: 6, items: ['fresh'] }, { name: 'build' }]);
     assert.throws(() => source.commit([{ kind: 'board', key: 'b', append: ['x'] }]), /has no stream/);
     assert.throws(() => source.commit([{ ...LOG, patch: { name: 'x' }, append: ['x'] }]), /beside a patch/);
+  });
+
+  it('takes back the items a rejected batch appended before its failing change', () => {
+    const { source, conn } = logs({ n: 3 });
+    const st = source.docs.get('log/l').stream;
+    const end = st.ends.at(-1);
+    assert.throws(() => source.commit([{ ...LOG, append: ['a'] }, { kind: 'board', key: 'b', append: ['x'] }]), /has no stream/);
+    assert.deepEqual([st.items.length, st.ends.at(-1), source.docs.get('log/l').stream, source.ver_g, conn.take()], [3, end, st, 1, []]);
+    source.commit([{ ...LOG, append: ['a'] }]);
+    assert.deepEqual([st.items.length, st.ends.at(-1)], [4, end + 2]);
   });
 });
 
