@@ -13,3 +13,8 @@ CLAUDE.md
 /node_modules/
 __pycache__/
 
+/INBOX/*
+!/INBOX/_template.md
+docs/views
+docs/scratch
+docs/branches
