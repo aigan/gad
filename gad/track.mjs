@@ -57,7 +57,9 @@ function refuse_draw_writes(handler, key) {
  * read changes. `pace` is a number of ms to throttle redraws to, or `'frame'`
  * for once per display refresh. Returns the host's handle:
  * `connect()`, `disconnect()`, `request_update(reason)`, `draws`, `error`,
- * `state` (its `data-gad-state`, or `''`), `waiting` and `reasons`.
+ * `state` (its `data-gad-state`, or `''`), `waiting` and `reasons`. While a
+ * draw runs, `error` is null and `waiting` false: they describe that attempt,
+ * and after it how it finished. A WAIT keeps the error of what stays drawn.
  */
 export function track(host, draw, { pace = 0, name } = {}) {
   const handle = {
@@ -204,14 +206,16 @@ function redraw(handle) {
   try {
     handle.recorder = world.invalidateOnChange(`draw ${handle.name}`, (recorder) => {
       drawing.add(recorder);
+      // While the draw runs, the handle describes this attempt: no error, not waiting. A WAIT
+      // keeps what was drawn, so it keeps the error of the draw that left it.
+      const previous = handle.error;
+      handle.error = null;
+      handle.waiting = false;
       try {
         handle.draw.call(handle.host, handle.host);
-        handle.error = null;
-        handle.waiting = false;
       } catch (error) {
-        if (error === WAIT) { handle.waiting = true; return; }
+        if (error === WAIT) { handle.error = previous; handle.waiting = true; return; }
         handle.error = error;
-        handle.waiting = false;
         errors.push([error, handle]);
       }
     }, () => changed(handle));

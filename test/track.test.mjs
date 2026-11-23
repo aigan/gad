@@ -64,6 +64,28 @@ describe('the shared flush', () => {
     hosts.forEach((t) => t.disconnect());
   });
 
+  it('shows a retry the attempt in progress, not the failure before it', async () => {
+    const o = world.observable({ n: 0 });
+    let t = null;
+    const seen = [];
+    t = track(stand_in(), (h) => {
+      seen.push([t?.error ?? null, t?.waiting ?? false]);
+      h.out = t?.error ? 'failed' : o.n;
+      if (o.n === 1) throw new Error('draw exploded');
+    });
+    o.n = 1;
+    await flush();
+    assert.equal(t.error.message, 'draw exploded');
+    assert.equal(t.state, 'error');
+    o.n = 2;
+    await flush();
+    assert.deepEqual(seen, [[null, false], [null, false], [null, false]], 'no draw sees the failure before it');
+    assert.equal(t.host.out, 2, 'the retry draws its own state');
+    assert.equal(t.error, null);
+    assert.equal(t.state, '');
+    t.disconnect();
+  });
+
   it('isolates a throw outside the draw (the state step) per host as well', async () => {
     const o = world.observable({ n: 0 });
     const bad = stand_in('bad');
@@ -219,6 +241,26 @@ describe('WAIT', () => {
     assert.equal(t.host.out, '12', 'a WAIT keeps the previous output');
     t.disconnect();
     await settled();
+  });
+
+  it('keeps the failure of what stays drawn when a retry waits', async () => {
+    const o = world.observable({ n: 0 });
+    const t = track(stand_in(), (h) => {
+      if (o.n === 2) throw WAIT;
+      h.out = o.n;
+      if (o.n === 1) throw new Error('draw exploded');
+    });
+    o.n = 1;
+    await flush();
+    o.n = 2;
+    await flush();
+    assert.equal(t.error.message, 'draw exploded', 'the error of the draw that left the output');
+    assert.equal(t.waiting, true);
+    assert.equal(t.state, 'error');
+    assert.equal(t.host.getAttribute('data-gad-state'), 'error');
+    assert.equal(t.host.out, 1, 'what was drawn stays');
+    assert.deepEqual(reported.map(([e]) => e.message), ['draw exploded'], 'the WAIT reports nothing');
+    t.disconnect();
   });
 
   it('shows loading only after the one delay, as data-gad-state and aria-busy', async (ctx) => {
