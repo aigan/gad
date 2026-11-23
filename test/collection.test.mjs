@@ -519,3 +519,69 @@ describe("the reader's own addition", () => {
     viewer.dispose();
   });
 });
+
+describe('membership rows', () => {
+  const keys = (shown) => shown.rows.map((r) => `${r.key}:${r.tag}${r.held ? '*' : ''}`);
+
+  it("gives combined's rows without docs: added, removed, the reader's own new and held rows", async () => {
+    let refuse;
+    const source = { sub() {}, unsub() {}, read() {}, method: () => new Promise((resolve, reject) => { refuse = reject; }) };
+    const s = store({ agent: 'me', source });
+    const list = board(s, ['a', 'b', 'c']);
+    live(s, list);
+    assert.equal(s.doc('cards', 'none').membership(), undefined, 'undefined before the membership arrives');
+    change(s, list, ['a', 'c', 'd'], { by: 'ann', ver_g: 2, added: ['d'], removed: ['b'] });
+    s.apply(s.doc('card', 'c'), { patch: { title: 'C2' }, version: v(3), by: 'ann' });
+    const done = list.add(ref('e'), 'add', { key: 'e' });
+    assert.deepEqual(tags(list.combined()), ['a:current', 'b:removed', 'c:changed', 'd:added', 'e:new']);
+    assert.deepEqual(keys(list.membership()), ['a:current', 'b:removed', 'c:current', 'd:added', 'e:new'], 'a member\'s own change is not membership');
+    assert.deepEqual(list.membership().rows[0], { id: 'card#a', kind: 'card', key: 'a', tag: 'current', held: false });
+    list.acknowledge();
+    const viewer = list.viewer();
+    viewer.hold();
+    change(s, list, ['c', 'd'], { by: 'ann', ver_g: 4, removed: ['a'] });
+    assert.deepEqual(keys(list.membership(viewer)), ['a:removed*', 'c:current', 'd:current', 'e:new']);
+    assert.equal(list.membership(viewer).held, list.combined(viewer).held);
+    viewer.release();
+    assert.deepEqual(keys(list.membership(viewer)), ['a:removed', 'c:current', 'd:current', 'e:new']);
+    await Promise.resolve();
+    refuse({ class: 'denied', why: 'test' });
+    await done.catch(() => {});
+  });
+
+  it("runs a reader again for the membership and the viewer's hold, never for a member's change", () => {
+    const s = store();
+    const list = board(s, ['a', 'b']);
+    const viewer = list.viewer();
+    let runs = 0, docs = 0;
+    const reader = repeat(() => { runs++; list.membership(viewer); });
+    const doc_reader = repeat(() => { docs++; list.combined(viewer); });
+    s.apply(s.doc('card', 'a'), { patch: { title: 'A2' }, version: v(2), by: 'ann' });
+    s.apply(s.doc('card', 'b'), { patch: { title: 'B2' }, version: v(2), by: 'me' });
+    assert.deepEqual([runs, docs], [1, 3], 'combined runs for each member change, membership for none');
+    change(s, list, ['a', 'b', 'c'], { by: 'me', ver_g: 3, added: ['c'] });
+    assert.equal(runs, 2, 'a membership change');
+    viewer.hold();
+    assert.equal(runs, 3, 'the hold');
+    viewer.release();
+    assert.equal(runs, 4, 'the release');
+    reader.dispose();
+    doc_reader.dispose();
+  });
+
+  it('holds the list alone: no member is subscribed for its reader', async () => {
+    const log = [];
+    const source = { sub: (doc) => log.push(`sub ${doc.id}`), unsub: (doc) => log.push(`unsub ${doc.id}`) };
+    const s = new Store({ agent: 'me', source }).register(Card, Cards);
+    const flushed = () => new Promise((r) => setTimeout(r, 5));
+    let ids;
+    const reader = drawing(() => { ids = s.doc('cards', 'all').membership()?.rows.map((r) => r.id); });
+    s.apply(s.peek('cards', 'all'), { data: {}, members: [ref('a'), ref('b')], version: v(1) });
+    await flushed();
+    assert.deepEqual(ids, ['card#a', 'card#b']);
+    assert.deepEqual(log, ['sub cards#all']);
+    reader.dispose();
+    await flushed();
+    assert.deepEqual(log, ['sub cards#all', 'unsub cards#all']);
+  });
+});
