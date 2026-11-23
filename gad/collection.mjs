@@ -3,7 +3,9 @@
 // every member, tagged added, changed, removed or current from the list the tab
 // accepted and the members' own versions; a member whose data has not arrived
 // is a row whose doc says it is loading. The reader's own addition is a row of
-// the new list, tagged new, until the source's membership lists it. A viewer's
+// the new list, tagged new, until the source's membership lists it.
+// `membership(viewer)` gives the same rows without the docs, for a reader a
+// member's change should not run again. A viewer's
 // pointer hold keeps rows where they were while the reader is in the list. Design: gux-test's finding
 // *A simplified Gad good enough for the nexus* § 3.5, as the landed wire
 // carries it (protocol/wire.md, `members`); concept docs/concepts/collection.md.
@@ -172,13 +174,31 @@ export class Collection extends Doc {
   }
 
   /**
+   * Which members there are, `{rows, held}`, or `undefined` before the
+   * membership arrives: the rows of `combined(viewer)` without their docs.
+   * Each row is `{id, kind, key, tag, held}`, tag `added`, `removed`, `current`
+   * or `new`; it is never `changed`, which takes the member's own versions. Its
+   * reader holds the list alone and reads no member, so a member's change does
+   * not run it again; a change of the membership, of the list's
+   * acknowledgement or of `viewer`'s hold does. A reader that draws a member's
+   * data reads `store.doc(row.kind, row.key)` itself, which holds that member.
+   */
+  membership(viewer) {
+    hold(this);
+    if (this.members === undefined) return undefined;
+    return held_rows(member_rows(this), viewer?.adopted, (ref) => identity_row(ref, 'removed', true));
+  }
+
+  /**
    * The rows to draw, `{rows, held}`, or `undefined` before the membership
    * arrives. There is a row for every member, `{id, doc, tag, held}`, tag
    * `added`, `changed`, `removed` or `current`, and after them a row tagged
    * `new` for each of the reader's own additions the source's membership does
    * not list yet; a member without data is a row
    * too, and `row.doc.state` says whether it is loading or missing. Its reader
-   * holds the list and every member. While the collection is unacknowledged,
+   * holds the list and every member, so any member's change runs it again;
+   * `membership(viewer)` gives the same rows without the docs. While the
+   * collection is unacknowledged,
    * the list it accepted and the current one merge: a member only in the
    * current one is `added`, one only in the accepted one `removed`, kept after
    * the member that preceded it. While `viewer` holds, the rows it adopted keep
@@ -186,37 +206,16 @@ export class Collection extends Doc {
    * `held` true; `held` counts both, and reordered rows, for the reserved slot.
    */
   combined(viewer) {
-    hold(this);
-    const members = this.members;
-    if (members === undefined) return undefined;
+    const shown = this.membership(viewer);
+    if (shown === undefined) return undefined;
     const store = this.store;
-    const docs = new Map();
-    for (const m of members) docs.set(id_of(m), store.doc(m.kind, m.key));
-    for (const doc of docs.values()) hold(doc);
-    const row = (id, doc, tag, held = false) => Object.freeze({ id, doc, tag, held });
-    let rows;
-    const accepted = this.old_members;
-    if (this.acknowledged || accepted === undefined) {
-      rows = members.map((m) => { const doc = docs.get(id_of(m)); return row(id_of(m), doc, member_tag(doc)); });
-    } else {
-      const old_ids = new Set(accepted.map(id_of));
-      rows = [];
-      for (const ref of merge_in_place(accepted, members)) {
-        const id = id_of(ref);
-        if (docs.has(id)) {
-          const doc = docs.get(id);
-          rows.push(row(id, doc, old_ids.has(id) ? member_tag(doc) : 'added'));
-        } else rows.push(row(id, store.doc(ref.kind, ref.key), 'removed'));
-      }
-    }
-    for (const ref of this.new_members) {
-      const id = id_of(ref);
-      if (docs.has(id)) continue;
-      const doc = store.doc(ref.kind, ref.key);
-      hold(doc);
-      rows.push(row(id, doc, 'new'));
-    }
-    return held_rows(rows, viewer?.adopted, (ref) => row(ref.id, store.doc(ref.kind, ref.key), 'removed', true));
+    for (const m of this.members) hold(store.doc(m.kind, m.key));
+    for (const m of this.new_members) hold(store.doc(m.kind, m.key));
+    const rows = shown.rows.map((r) => {
+      const doc = store.doc(r.kind, r.key);
+      return Object.freeze({ id: r.id, doc, tag: r.tag === 'current' ? member_tag(doc) : r.tag, held: r.held });
+    });
+    return Object.freeze({ rows: Object.freeze(rows), held: shown.held });
   }
 
   /** A pointer hold for one reader of this collection, to pass to `combined`. */
@@ -277,14 +276,31 @@ export class Viewer {
 
 // The rows shown now, as refs, read without recording: what a hold adopts.
 function snapshot(collection) {
-  const shown = withoutRecording(() => collection.combined());
+  const shown = withoutRecording(() => collection.membership());
   if (shown === undefined) return null;
-  return Object.freeze(shown.rows.map((r) => {
-    const { kind, key } = r.kind === undefined ? r.doc : r;
-    const ref = { id: r.id, kind, key };
-    if (r.tag === 'removed') ref.removed = true;
+  return Object.freeze(shown.rows.map(({ id, kind, key, tag }) => {
+    const ref = { id, kind, key };
+    if (tag === 'removed') ref.removed = true;
     return Object.freeze(ref);
   }));
+}
+
+// A collection's rows before a viewer's hold, as identity rows: the accepted
+// and current lists merged while unacknowledged, then the reader's own additions.
+function member_rows(collection) {
+  const { members, old_members: accepted } = collection;
+  const current = new Set(members.map(id_of));
+  let rows;
+  if (collection.acknowledged || accepted === undefined) rows = members.map((ref) => identity_row(ref, 'current'));
+  else {
+    const old_ids = new Set(accepted.map(id_of));
+    rows = merge_in_place(accepted, members).map((ref) => {
+      const id = id_of(ref);
+      return identity_row(ref, !current.has(id) ? 'removed' : old_ids.has(id) ? 'current' : 'added');
+    });
+  }
+  for (const ref of collection.new_members) if (!current.has(id_of(ref))) rows.push(identity_row(ref, 'new'));
+  return rows;
 }
 
 // Preserve the viewer's adopted positions. Both a missing row and an accepted-only
@@ -428,7 +444,7 @@ export function collection_view(store, kind, rangeKeys, { push_members = true } 
   }
   withoutRecording(() => transaction(() => { for (const range of ranges) reconcile_held(range); }));
   const facts = withoutRecording(() => ranges.map(project_range));
-  const viewer = observable(new Viewer({ combined() {
+  const viewer = observable(new Viewer({ membership() {
     const rows = range_rows(facts);
     return rows === undefined ? undefined : { rows };
   } }));

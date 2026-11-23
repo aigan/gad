@@ -155,10 +155,15 @@ it working.
   collection in a prepared value: `this.store.doc('tasks', this.key).member_docs?.map(…)`. It
   changes in the transaction the membership and the members' data change in, so no host draws
   the tie without its far end.
-- **`combined()` or `member_docs`.** `combined()` reads every member's data to tag its rows,
-  so its host redraws on any member's change. A host that draws only which members there are,
-  such as a list whose rows are elements of their own, reads `member_docs` and redraws only
-  when the membership changes. Use it for a list under a steady writer.
+- **`combined()`, `membership()` or `member_docs`.** `combined(viewer)` reads every member's
+  data to tag its rows, so its host redraws on any member's change. A host that draws only
+  which members there are, such as a list whose rows are elements of their own, reads
+  `membership(viewer)`: the same rows as `{id, kind, key, tag, held}`, tagged `added`,
+  `removed`, `current` or `new` and kept by the viewer's hold, never `changed`. It holds only
+  the list, and redraws when the membership, its acknowledgement or the hold changes. A row
+  that draws a member's data reads `store.doc(row.kind, row.key)` in its own host.
+  `member_docs` gives the current members' docs alone, with no tags or hold. Use either for a
+  list under a steady writer.
 - **A host that draws hosts.** A column whose cards are hosts of their own keeps each card's
   handle by key. Its draw calls `track()` for a card that arrived and `disconnect()` on the
   handle of one that left; a card that is an element does both from `connectedCallback` and
