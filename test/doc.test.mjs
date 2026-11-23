@@ -771,6 +771,28 @@ for (const [via, reader, settle] of [
         await settle();
       });
 
+      it('leave a reader idle at an equal update though its first read subscribed the doc', async () => {
+        // A source that reads, while it subscribes, what the link's resume reads (`#dispatch`).
+        const source = { sub(doc) { if (doc.data !== undefined && !doc.gone) doc.version; }, unsub() {} };
+        const s = new Store({ source }).register(Job);
+        s.net.link = 'up';
+        // The doc holds data, and no reader has subscribed it yet.
+        answer(s, s.peek('job', 'p6'), { running: true });
+        const r = reader(() => s.doc('job', 'p6').status);
+        assert.equal(r.value, 'running');
+        for (let i = 1; i <= 2; i++) {
+          s.apply(s.doc('job', 'p6'), { patch: { note: i }, version: { ver_base: 'b', ver_g: i } });
+          await flush();
+          assert.equal(r.draws, 1, `equal update ${i} reruns no reader, the first one included`);
+        }
+        s.apply(s.doc('job', 'p6'), { patch: { running: false } });
+        await flush();
+        assert.equal(r.value, 'idle', 'a changed value still reaches the reader');
+        assert.equal(r.draws, 2);
+        r.dispose();
+        await settle();
+      });
+
       it('keep a failure to the value, with provenance, and rethrow it unchanged on each read', async () => {
         const { s } = lifetime_store();
         const job = answer(s, s.doc('job', 'p3'), { running: true, bad: true });
