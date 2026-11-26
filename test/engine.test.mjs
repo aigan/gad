@@ -160,6 +160,7 @@ describe('until', () => {
     const pending = until(() => { checks++; if (doc.n === 1) throw new Error('bad'); return false; });
     doc.n = 1;
     await assert.rejects(pending, /bad/);
+    assert.equal(world.hasObservers(doc, 'n'), false, 'the check that threw observes nothing either');
     doc.n = 2;
     assert.equal(checks, 2);
   });

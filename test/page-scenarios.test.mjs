@@ -1,10 +1,7 @@
 // Scenarios a page meets that gad/README.md § Patterns for a page names no
-// pattern for. Each one is written as a consumer writes a page and runs
-// through Store, Link and Hub: kinds, a Source behind a Hub, a Store with its
-// Link, and `track` hosts. They cover values named `causality` and
-// `timelines`, a sole reader that keeps its subscription while it runs again,
-// and `explain()` and `data-gad-state` for a host that reads only computed values.
-// A change to Gad, or to the engine it runs on, that breaks one fails here.
+// pattern for. Each one is written as a consumer writes a page: kinds, a
+// Source behind a Hub, a Store with its Link, and `track` hosts. A change to
+// Gad, or to the engine it runs on, that breaks one fails here.
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { world, detached } from '../gad/engine.mjs';
@@ -13,18 +10,7 @@ import { Hub, Source } from '../gad/hub.mjs';
 import { Link } from '../gad/link.mjs';
 import { track, settled, configure } from '../gad/track.mjs';
 import { in_memory, until } from './support/link.mjs';
-
-// A host as track sees an element: attributes and nothing else.
-function stand_in(name = 'h') {
-  const attributes = new Map();
-  return {
-    localName: name,
-    attributes,
-    setAttribute(k, v) { attributes.set(k, String(v)); },
-    removeAttribute(k) { attributes.delete(k); },
-    getAttribute(k) { return attributes.get(k) ?? null; },
-  };
-}
+import { stand_in } from './support/host.mjs';
 
 /**
  * A page on a hub of its own: a source that holds `docs`, and a store of
@@ -41,7 +27,7 @@ function page(kinds, docs) {
   const messages = [];
   const recorded = (handlers) => {
     const t = transport(handlers);
-    return { send: (msg) => { messages.push(msg); t.send(msg); }, close: () => t.close() };
+    return { ...t, send: (msg) => { messages.push(msg); t.send(msg); } };
   };
   const link = new Link({ store, transport: recorded, retry_ms: 1 });
   link.start();
@@ -69,9 +55,7 @@ afterEach(async () => {
 
 describe('values named causality and timelines', () => {
   // Before cascade.reactive 4.0 an observable answered these two names with its own bookkeeping,
-  // so a getter of either name never ran. Here one kind uses them for a computed value and a
-  // relation, the kind it relates to uses one for a prepared value, and the data of both kinds
-  // has fields of those names.
+  // so a getter of either name never ran.
   class Note extends Doc {
     static kind = 'note';
     static relations = { timelines: { kind: 'plan' } };
@@ -82,15 +66,14 @@ describe('values named causality and timelines', () => {
     static prepared = { timelines() { return this.data?.steps.length; } };
   }
 
-  it('through Store, Link and Hub: a host draws a computed value, a relation, a prepared value and data fields of those names, and draws each again when a source commit changes it', async () => {
+  it('a host draws a computed value, a relation, a prepared value and data fields of those names, and draws each again when a source commit changes it', async () => {
     const p = page([Note, Plan], [
       { kind: 'note', key: 'n1', data: { causality: 'rain', timelines: 'p1' } },
       { kind: 'plan', key: 'p1', data: { causality: 'budget', steps: ['a', 'b'] } },
       { kind: 'plan', key: 'p2', data: { causality: 'scope', steps: ['a'] } },
     ]);
-    const s = p.store;
     const t = track(stand_in('note'), (h) => {
-      const note = s.doc('note', 'n1');
+      const note = p.store.doc('note', 'n1');
       h.fields = note.data && `${note.data.causality} ${note.data.timelines}`;
       h.computed = String(note.causality);
       const plan = note.timelines;
@@ -152,11 +135,10 @@ describe('a sole reader and its subscription', () => {
   };
 
   for (const [via, read] of Object.entries(readers)) {
-    it(`through Store, Link and Hub: a sole ${via} that reads only a computed value runs six times more for a local observable while the link sends no further sub or unsub, and its doc is unsubscribed when it leaves`, async () => {
+    it(`a sole ${via} that reads only a computed value keeps its one sub through six more runs, and its doc is unsubscribed when it leaves`, async () => {
       const p = page([Card], cards());
-      const s = p.store;
       const local = world.observable({ n: 0 });
-      const reader = read(() => `${local.n}: ${s.doc('card', 'a').label}`);
+      const reader = read(() => `${local.n}: ${p.store.doc('card', 'a').label}`);
       const on_the_wire = () => [p.sent('sub'), p.sent('unsub'), p.hub_subs(), p.wanted()];
       try {
         await until(() => reader.out() === '0: A', 'the card read with its data');
@@ -191,7 +173,7 @@ describe('a sole reader and its subscription', () => {
   // The reader of doc.id is a detached repeater. A `track` host that drew only doc.id would keep
   // the doc subscribed: to set `data-gad-state` it reads the state of every doc its draw touched,
   // and that read observes the doc's data.
-  it('through Store, Link and Hub: a detached repeater that reads only doc.id does not keep the doc subscribed, beside a host whose computed value does', async () => {
+  it('a detached repeater that reads only doc.id does not keep the doc subscribed, beside a host whose computed value does', async () => {
     const p = page([Card], cards());
     const s = p.store;
     const named = [];
@@ -243,7 +225,7 @@ describe('explain and data-gad-state through the link', () => {
   ];
   const INPUTS = ['session#s1.doc_db', 'tree#t1.doc_db'];
 
-  it('through Store, Link and Hub: explain() names the two docs\' data as the inputs of a computed value that reads another computed value and, through a relation, a computed value of a second doc, and leaves nothing subscribed', async () => {
+  it('explain() names the two docs\' data as the inputs of a computed value that reads another computed value and a relation, and leaves nothing subscribed', async () => {
     const p = page([Session, Tree], docs());
     const s = p.store;
     const t = track(stand_in('heading'), (h) => { h.out = s.doc('session', 's1').heading; });
@@ -276,7 +258,7 @@ describe('explain and data-gad-state through the link', () => {
     }
   });
 
-  it('through Store, Link and Hub: a host that reads only a computed value shows updating while the doc its relation names is not yet live, and no state once it is', async () => {
+  it('a host that reads only a computed value shows updating while the doc its relation names is not yet live, and no state once it is', async () => {
     const p = page([Session, Tree], docs());
     const s = p.store;
     const loaded = Promise.withResolvers();

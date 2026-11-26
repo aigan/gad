@@ -391,8 +391,9 @@ export class Doc {
   /**
    * cascade's hook, found through the proxy: the last observer of `key` has
    * gone. `key` is null when it was the last reader of the doc's inherited
-   * getters, which needs no check. The hook also fires while a sole reader
-   * reruns, so this only queues a check that runs after the draw flush.
+   * getters and methods, which needs no check. The hook also fires while a
+   * sole reader reruns, so this only queues a check that runs after the draw
+   * flush.
    */
   onRemovedLastObserver(desc, key) {
     const book = books.get(this);
@@ -549,10 +550,10 @@ export class Store {
       const known = this.kinds.get(Kind.kind);
       if (known && known !== Kind) throw new Error(`kind ${Kind.kind} is already registered`);
       check_names(Kind);
-      this.kinds.set(Kind.kind, Kind);
       if (Object.hasOwn(Kind, 'computed')) install_computed(Kind);
       if (Object.hasOwn(Kind, 'prepared')) install_prepared(Kind);
       if (Object.hasOwn(Kind, 'relations')) install_relations(Kind);
+      this.kinds.set(Kind.kind, Kind);
     }
     return this;
   }

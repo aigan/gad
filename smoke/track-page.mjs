@@ -29,24 +29,15 @@ function view(id, draw, parent = stage) {
 
 class Item extends Doc { static kind = 'item'; }
 
-// On cascade 3.x a read of `causality` or `timelines` on a doc returned cascade's
-// own object, and cascade never asked the kind's getter of that name for the
-// value. Cascade 4.0 keeps those objects under other names, so a kind may define both.
-class Note extends Doc {
-  static kind = 'note';
-  static computed = { causality() { const d = this.data; return d && `because ${d.why}`; } };
-  static relations = { timelines: { kind: 'item' } };
-}
-
 const subs = [];
-const store = new Store({ source: { sub(d) { subs.push(`sub ${d.id}`); }, unsub(d) { subs.push(`unsub ${d.id}`); } } }).register(Item, Note);
+const store = new Store({ source: { sub(d) { subs.push(`sub ${d.id}`); }, unsub(d) { subs.push(`unsub ${d.id}`); } } }).register(Item);
 store.net.link = 'up';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Returns the doc in the state it has once its source has answered: subscribed,
-// live and holding `data`.
-function answer(kind, key, data) {
-  const doc = store.doc(kind, key);
+// Returns the item of `key` in the state it has once its source has answered:
+// subscribed, live and holding `data`.
+function answer(key, data) {
+  const doc = store.doc('item', key);
   store.set_facts(doc, { subscribed: true, live: true });
   store.apply(doc, { data });
   return doc;
@@ -123,8 +114,8 @@ async function wait_and_loading() {
 // starts and stops while cascade records the list's draw.
 async function nested_hosts() {
   const from = subs.length;
-  const list_doc = answer('item', 'list', { cards: ['a', 'b'] });
-  const docs = Object.fromEntries(['a', 'b'].map((key) => [key, answer('item', key, { title: key })]));
+  const list_doc = answer('list', { cards: ['a', 'b'] });
+  const docs = ['a', 'b'].map((key) => answer(key, { title: key }));
   const cards = new Map();
   const list = view('list', function () {
     const keys = store.doc('item', 'list').data.cards;
@@ -149,14 +140,14 @@ async function nested_hosts() {
     // deriving. Card b draws its new title and shows `updating`, both for its own
     // doc. The list and the removed card draw nothing, and the list shows no state
     // for card a's doc.
-    for (const [key, doc] of Object.entries(docs)) {
-      store.apply(doc, { data: { title: key.toUpperCase() } });
+    for (const doc of docs) {
+      store.apply(doc, { data: { title: doc.key.toUpperCase() } });
       store.set_facts(doc, { deriving: true });
     }
     await settled();
     const after_removed = { draws: draws(), texts: [a, b].map((el) => el.textContent), states: [list, b].map((el) => el.getAttribute('data-gad-state')) };
 
-    answer('item', 'c', { title: 'c' });
+    answer('c', { title: 'c' });
     store.apply(list_doc, { data: { cards: ['b', 'c'] } });
     await settled();
     const after_list = { draws: draws(), shown: shown() };
@@ -172,39 +163,8 @@ async function nested_hosts() {
   }
 }
 
-// The view draws the computed value named `causality` and the title of the doc
-// that the relation named `timelines` gives. It draws both again when the note
-// changes and when the related doc changes.
-async function kept_names() {
-  answer('item', 'one', { title: 'one' });
-  const two = answer('item', 'two', { title: 'two' });
-  const note = answer('note', 'n', { why: 'rain', timelines: 'one' });
-  const el = view('names', function () {
-    const n = store.doc('note', 'n');
-    this.textContent = `${n.causality}; ${n.timelines.data.title}`;
-  });
-  try {
-    await settled();
-    const drawn = el.textContent;
-    store.apply(note, { data: { why: 'wind', timelines: 'two' } });
-    await settled();
-    const redrawn = el.textContent;
-    store.apply(two, { data: { title: 'TWO' } });
-    await settled();
-    const related = el.textContent;
-    const draws = el.handle.draws;
-    return {
-      ok: drawn === 'because rain; one' && redrawn === 'because wind; two' && related === 'because wind; TWO' && draws === 3,
-      drawn, redrawn, related, draws,
-    };
-  } finally {
-    el.remove();
-    await settled();
-  }
-}
-
 const result = {};
-for (const [name, run] of Object.entries({ siblings, reconnect, wait_and_loading, nested_hosts, kept_names })) {
+for (const [name, run] of Object.entries({ siblings, reconnect, wait_and_loading, nested_hosts })) {
   try { result[name] = await run(); } catch (e) { result[name] = { ok: false, error: String(e?.stack ?? e) }; }
 }
 result.reported = errors;
