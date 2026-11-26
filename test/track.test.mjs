@@ -4,7 +4,7 @@
 // half is smoke/track-page.mjs (node scripts/smoke.mjs track).
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { world, has_sinks, observed_by } from '../gad/engine.mjs';
+import { world, observed_by } from '../gad/engine.mjs';
 import { Doc, Store, UPDATING_AFTER_MS } from '../gad/doc.mjs';
 import { track, WAIT, need, row, settled, configure, REASONS_KEPT } from '../gad/track.mjs';
 
@@ -139,7 +139,7 @@ describe('disconnect and reconnect', () => {
     await settled();
     assert.equal(t.draws, 1, 'a disconnected host is not drawn');
     assert.deepEqual(log, ['sub item#d1', 'unsub item#d1'], 'released after the flush');
-    assert.equal(has_sinks(doc, 'doc_db'), false);
+    assert.equal(world.hasObservers(doc, 'doc_db'), false);
     t.connect();
     assert.equal(t.host.out, 'B');
     assert.deepEqual(t.reasons.slice(-1), ['connect']);
@@ -202,7 +202,7 @@ describe('nested hosts', () => {
     assert.equal(a.connected, false);
     assert.deepEqual(docs_of(list), ['item#list'], 'stopping a card records nothing in the list');
     assert.deepEqual(log.sort(), ['unsub item#a', 'unsub item#a-own'], 'the docs only the removed card read are released');
-    assert.equal(has_sinks(s.doc('item', 'shared'), 'doc_db'), true, 'a doc the remaining card reads stays');
+    assert.equal(world.hasObservers(s.doc('item', 'shared'), 'doc_db'), true, 'a doc the remaining card reads stays');
 
     s.apply(s.doc('item', 'shared'), { data: { title: 'S' } });
     await settled();

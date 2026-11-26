@@ -19,8 +19,13 @@ const defaultConfiguration = {
 
   timeLevels: 4,
 
-  objectMetaProperty: "causality",
-  objectTimelinesProperty: "timelines",
+  // The two properties an observable answers itself instead of passing on
+  // to its target: its metadata object (innerMeta(object) - see "Metadata")
+  // and its timelines. Long names that no application data is likely to
+  // use (until 4.0.0, "causality" and "timelines"); reach the metadata
+  // object with innerMeta(object), whatever it is called.
+  objectMetaProperty: "cascadeMetadataObject",
+  objectTimelinesProperty: "cascadeTimelinesObject",
 
   useNonObservablesAsValues: false, 
   valueComparisonDepthLimit: 5, 
@@ -104,6 +109,11 @@ function createWorld(configuration) {
     // pipeline's own internal wavefront) - checked once, right after every
     // processRepeater() call, never mid-refresh - see checkWaveRetreat().
     waveRetreated: false,
+
+    // Transaction ends - see "Transaction ends" below.
+    runningRepeaters: 0,
+    changedInTransaction: false,
+    endingTransaction: false,
   };
 
   // Reserved key for each object handler's enumeration timeline (tracks
@@ -136,6 +146,12 @@ function createWorld(configuration) {
     isObservable,
     isTemporal,
     invalidateOnChange,
+    // ensure(): repeat(), by what it's for rather than how it works - the
+    // name to use. "Ensure that the content is 200 narrower than the
+    // layout": it's so now, stays so whatever changes, and is taken back
+    // when the repeater is retracted. The same function - what it makes
+    // is, as ever, a repeater.
+    ensure: repeat,
     repeat,
     linkRepeater,
     finalize,
@@ -152,10 +168,20 @@ function createWorld(configuration) {
     retractRepeater,
     refreshIfNeeded,
 
+    // Metadata
+    meta,
+    untrackedMeta,
+    innerMeta,
+
+    // Introspection
+    hasObservers,
+    sourcesOf,
+
     // Transaction
     transaction : postponeInvalidationsAndDo,
     postponeInvalidations,
     continueInvalidations,
+    onTransactionEnd,
 
     // Debugging and testing
     
@@ -168,7 +194,7 @@ function createWorld(configuration) {
     logUngroup,
     logToString,
     
-    // Advanced (only if you know what you are doing, typically used by plugins to causality)
+    // Advanced (only if you know what you are doing, typically used by plugins to cascade)
     state,
     enterContext,
     leaveContext,
@@ -204,6 +230,10 @@ function createWorld(configuration) {
   const recordDependencyOnArray = dependencyInterface.recordDependencyOnArray;
   const recordDependencyOnEnumeration = dependencyInterface.recordDependencyOnEnumeration;
   const recordDependencyOnProperty = dependencyInterface.recordDependencyOnProperty;
+  // A custom interface without these records reads of prototype members
+  // as any other (see "Prototype members").
+  const recordDependencyOnPrototype = dependencyInterface.recordDependencyOnPrototype || null;
+  const invalidatePrototypeObservers = dependencyInterface.invalidatePrototypeObservers || (() => {});
   const invalidateEnumerateObservers = dependencyInterface.invalidateEnumerateObservers;
   const invalidatePropertyObservers = dependencyInterface.invalidatePropertyObservers;
   const invalidateWritingObservers = dependencyInterface.invalidateWritingObservers;
@@ -247,7 +277,9 @@ function createWorld(configuration) {
     cannotReadPropertyValue
   } = configuration;  
 
-  const emitEvents = !!onEventGlobal || sendEventsToObjects; 
+  // Let: a transaction end listener needs the events too (see
+  // onTransactionEnd()), and turns them on.
+  let emitEvents = !!onEventGlobal || sendEventsToObjects;
 
   /**********************************
    *
@@ -279,6 +311,7 @@ function createWorld(configuration) {
       // Even when the callback throws: what it did write before throwing
       // is written, and what depends on it must not stay stale.
       proceedWithPostponedInvalidations();
+      settleTransaction();
     }
   }
 
@@ -289,6 +322,271 @@ function createWorld(configuration) {
   function continueInvalidations() {
     state.postponeInvalidation--;
     proceedWithPostponedInvalidations();
+    settleTransaction();
+  }
+
+
+  /**********************************
+   *
+   *   Transaction ends
+   *
+   *   onTransactionEnd(listener) calls listener() each time a transaction
+   *   that changed something has ended, and returns a function that
+   *   removes it. For whoever gathers changes and acts on them as a whole
+   *   - a store sending one message per transaction to a server, say -
+   *   with the events (onEventGlobal, onChange) telling it what changed.
+   *
+   *   A transaction is one outermost transaction() (or postponeInvalidations()
+   *   ... continueInvalidations()), together with everything it sets off:
+   *   the repeaters it invalidates have run again when it ends. A write
+   *   made outside any transaction and outside any repeater is a
+   *   transaction of its own, and so is the first run of a repeater made
+   *   outside any. A write a listener makes starts a new one, ended
+   *   right after the listeners return.
+   *
+   **********************************/
+
+  const transactionEndListeners = [];
+
+  function onTransactionEnd(listener) {
+    if (typeof(listener) !== "function") throw new Error("onTransactionEnd() expects a function.");
+    transactionEndListeners.push(listener);
+    emitEvents = true; // What marks a transaction as having changed something - see emitEvent().
+    return () => {
+      const index = transactionEndListeners.indexOf(listener);
+      if (index !== -1) transactionEndListeners.splice(index, 1);
+    };
+  }
+
+  // Nothing is going on that a transaction could end in the middle of.
+  function atRest() {
+    return state.postponeInvalidation === 0
+      && state.postponeRefreshRepeaters === 0
+      && !state.refreshingAllDirtyRepeaters
+      && state.runningRepeaters === 0
+      && state.context === null
+      && !state.endingTransaction;
+  }
+
+  function settleTransaction() {
+    if (!state.changedInTransaction || !atRest()) return;
+    if (transactionEndListeners.length === 0) {
+      state.changedInTransaction = false;
+      return;
+    }
+    state.endingTransaction = true;
+    try {
+      let rounds = 0;
+      while (state.changedInTransaction) {
+        if (++rounds > 100) {
+          state.changedInTransaction = false;
+          throw new Error("onTransactionEnd(): the listeners changed something at the end of 100 transactions in a row - a listener that always writes?");
+        }
+        state.changedInTransaction = false;
+        for (const listener of transactionEndListeners.slice()) listener();
+      }
+    } finally {
+      state.endingTransaction = false;
+    }
+  }
+
+  // A write handler made a transaction of its own when it is called at
+  // rest - only while someone listens for transaction ends. (A write
+  // without observers would otherwise never come by any place where a
+  // transaction ends.)
+  function inOwnTransaction(write) {
+    return function() {
+      if (transactionEndListeners.length === 0 || !atRest()) return write.apply(this, arguments);
+      return postponeInvalidationsAndDo(() => write.apply(this, arguments));
+    };
+  }
+
+
+  /**********************************
+   *
+   *   Metadata
+   *
+   *   What is known about an object, or about one of its properties,
+   *   beyond its value - kept beside the object, so that the object keeps
+   *   the shape it would have without it. Two kinds of record, each for
+   *   the object as a whole or for one property, made the first time it is
+   *   asked for and the same ever after:
+   *
+   *   meta(object, [property]) is an observable record: for what the user
+   *   interface reads - the value last saved, whether it is being saved, an
+   *   error, whether it is loaded.
+   *
+   *   untrackedMeta(object, [property]) is an untracked record: a plain
+   *   object, never observed (not meta() read without tracking, but a
+   *   record of its own). For bookkeeping that must not be observed - a
+   *   component's untracked fields (this.untracked), the handle to
+   *   disconnect an observer with.
+   *
+   *   Cascade decides no field of either. Put values, plain objects or
+   *   observables in them; a layer that wants a corner of its own keeps one
+   *   object under a name of its own.
+   *
+   *   innerMeta(object) is cascade's own bookkeeping about the object: its
+   *   id, target, handler, proxy ... For reading (an id for a key, say);
+   *   only cascade writes it.
+   *
+   **********************************/
+
+  function innerMeta(object) {
+    if (!isObservable(object)) throw new Error("innerMeta() expects an observable object.");
+    return object[objectMetaProperty];
+  }
+
+  // Each record lives on the inner metadata object: the one for the object
+  // under objectName, the ones for its properties in a map under mapName.
+  function metaRecord(caller, object, property, hasProperty, objectName, mapName, create) {
+    if (!isObservable(object)) throw new Error(caller + "() expects an observable object.");
+    const objectMeta = object[objectMetaProperty];
+    if (!hasProperty) {
+      if (typeof(objectMeta[objectName]) === "undefined") objectMeta[objectName] = create();
+      return objectMeta[objectName];
+    }
+    if (!objectMeta[mapName]) objectMeta[mapName] = new Map();
+    let record = objectMeta[mapName].get(property);
+    if (typeof(record) === "undefined") {
+      record = create();
+      objectMeta[mapName].set(property, record);
+    }
+    return record;
+  }
+
+  // Made at the baseline, whoever asks first: a record made from inside a
+  // repeater must not be that repeater's, gone (or taken for a rebuilt
+  // one) when it reruns.
+  const createObservableRecord = () => accessInitialValues(() => observable({}));
+  const createUntrackedRecord = () => ({});
+
+  function meta(object, property) {
+    return metaRecord("meta", object, property, arguments.length >= 2, "objectMetadata", "propertyMetadata", createObservableRecord);
+  }
+
+  function untrackedMeta(object, property) {
+    return metaRecord("untrackedMeta", object, property, arguments.length >= 2, "untrackedObjectMetadata", "untrackedPropertyMetadata", createUntrackedRecord);
+  }
+
+
+  /**********************************
+   *
+   *   Introspection
+   *
+   *   hasObservers(object, [key]) tells whether anything observes `key` of
+   *   the object right now - any repeater or invalidator, at any time
+   *   position - or, without a key, anything of it at all: its
+   *   properties, its keys, its elements, its prototype members. Not
+   *   observed a moment ago is not final: a sole reader rerunning lets go
+   *   of what it read and reads it again (onRemovedLastObserver fires in
+   *   between), so ask once the reruns are done - after a flush, at the
+   *   end of a transaction.
+   *
+   *   Where the observers are kept answers for more than the key:
+   *   - a key found on the prototype (a method, a getter) is observed if
+   *     any prototype member of the object is read - they are observed
+   *     together (see "Prototype members");
+   *   - an array's length and indices are observed if any of its elements
+   *     are read - they are observed together, by what was read of the
+   *     whole (see "Temporal arrays").
+   *
+   *   sourcesOf(observer) lists what a repeater (its own reads, not its
+   *   children's) or an invalidator read in its last run, as
+   *   { object, key, kind }, one entry each. kind is "property" (key is
+   *   the property's name), "keys" (it enumerated the object), "elements"
+   *   (it read an array's elements or length) or "prototype" (it read a
+   *   method or getter on the prototype - key null: which one is not
+   *   kept).
+   *
+   **********************************/
+
+  // How a dependency interface names what an observer set is for - see
+  // lib/defaultDependencyInterface.js.
+  const sourceKinds = {
+    propertyDependees: "property",
+    enumerationDependees: "keys",
+    arrayDependees: "elements",
+    prototypeDependees: "prototype",
+  };
+
+  function requireIntrospection(caller) {
+    if (typeof(dependencyInterface.isObserved) !== "function" || typeof(dependencyInterface.describeSource) !== "function") {
+      throw new Error(caller + "() isn't supported by this world's customDependencyInterfaceCreator - it has no isObserved()/describeSource().");
+    }
+  }
+
+  function timelineIsObserved(timeline) {
+    if (typeof(timeline) === "undefined" || timeline === null) return false;
+    for (let writing = timeline.first; writing !== null; writing = writing.next) {
+      if (dependencyInterface.isObserved(writing.observers)) return true;
+    }
+    return false;
+  }
+
+  function hasObservers(object, key) {
+    requireIntrospection("hasObservers");
+    if (!isObservable(object)) throw new Error("hasObservers() expects an observable object.");
+    const handler = object[objectMetaProperty].handler;
+    const target = handler.target;
+    const isObserved = dependencyInterface.isObserved;
+    // A property's name, as the proxy is given it: list[3] reads "3".
+    if (typeof(key) === "number") key = String(key);
+    if (arguments.length < 2) {
+      if (isObserved(handler.prototypeObservers)) return true;
+      if (handler.elements && timelineIsObserved(handler.elements)) return true;
+      const timelines = handler.timelines;
+      if (timelineIsObserved(timelines[enumerationTimelineKey])) return true;
+      for (const name in timelines) {
+        if (timelineIsObserved(timelines[name])) return true;
+      }
+      return false;
+    }
+    if (handler.elements && (key === "length" || isArrayIndex(key))) {
+      return timelineIsObserved(handler.elements);
+    }
+    if (timelineIsObserved(handler.timelines[key])) return true;
+    return isPrototypeMember(handler, target, key) && isObserved(handler.prototypeObservers);
+  }
+
+  // A repeater's own partials, this run's and - between an invalidation
+  // and the end of its rerun - the previous run's still awaiting it.
+  function* partialsOf(repeater) {
+    for (const list of [repeater.children, repeater.pendingChildren]) {
+      if (!list) continue;
+      for (let node = list.first; node !== null; node = node.nextSibling) {
+        if (node.type === "partial") yield node;
+      }
+    }
+  }
+
+  function sourcesOf(observer) {
+    requireIntrospection("sourcesOf");
+    if (observer === null || typeof(observer) !== "object") {
+      throw new Error("sourcesOf() expects a repeater or an invalidator.");
+    }
+    const observers = Array.isArray(observer.sources) ? [observer] : [...partialsOf(observer)];
+    if (observers.length === 0 && !observer.children) {
+      throw new Error("sourcesOf() expects a repeater or an invalidator.");
+    }
+    const found = new Map();
+    const result = [];
+    for (const each of observers) {
+      for (const observerSet of each.sources) {
+        const { handler, description, key, current } = dependencyInterface.describeSource(observerSet, each);
+        if (!current) continue;
+        const kind = sourceKinds[description] || description;
+        const object = handler.proxy;
+        const entryKey = kind === "property" ? key : null;
+        let byKind = found.get(object);
+        if (!byKind) found.set(object, byKind = new Set());
+        const seen = kind + ":" + (typeof(entryKey) === "symbol" ? entryKey.toString() : String(entryKey));
+        if (byKind.has(seen)) continue;
+        byKind.add(seen);
+        result.push({ object, key: entryKey, kind });
+      }
+    }
+    return result;
   }
 
   function withoutReactionsDo(callback) {
@@ -1145,6 +1443,11 @@ function createWorld(configuration) {
       };
     });
 
+    // Each a transaction of its own when called at rest - see inOwnTransaction().
+    ['push', 'unshift', 'pop', 'shift', 'splice', 'reverse', 'sort', 'fill', 'copyWithin'].forEach((functionName) => {
+      result[functionName] = inOwnTransaction(result[functionName]);
+    });
+
     // Reads of the whole: run on the snapshot, recorded once. A callback
     // is handed the array itself (the proxy) as its third argument, as
     // natively - never the snapshot.
@@ -1722,13 +2025,29 @@ function createWorld(configuration) {
     if (predecessor === null) {
       orderNumber = 0; // first partial ever in this chain
     } else if (successor === null) {
-      orderNumber = predecessor.orderNumber + chainSpacerFor(chainHead); // appending at the tail
-    } else {
+      // Appending at the tail. At the very top of the number space (a
+      // chain that has grown there over a long life), what's before it is
+      // first drawn back - see releaseChainPressure().
       const spacer = chainSpacerFor(chainHead);
-      const candidate = predecessor.orderNumber + spacer;
-      orderNumber = candidate < successor.orderNumber
-        ? candidate
-        : Math.floor((predecessor.orderNumber + successor.orderNumber) / 2);
+      if (predecessor.orderNumber + spacer > chainOrderMaxInt) {
+        releaseChainPressure(chainHead, predecessor, true);
+        if (predecessor.orderNumber >= chainOrderMaxInt) {
+          throw new Error("Partial chain exhausted its order-number space");
+        }
+      }
+      orderNumber = predecessor.orderNumber + Math.min(spacer, Math.ceil((chainOrderMaxInt - predecessor.orderNumber) / 2));
+    } else {
+      // No number left between the two: make room first (see
+      // releaseChainPressure()), then insert into it.
+      if (successor.orderNumber - predecessor.orderNumber < 2) releaseChainPressure(chainHead, predecessor);
+      // A small step from the predecessor, not the midpoint: inserts come
+      // in runs (a list body rebuilt with new children, say), each right
+      // after the one before, all before the same successor - so whatever
+      // is left of the gap ahead is where the rest of the run goes. The
+      // midpoint would use up half of what's left with every insert; this
+      // uses a 64th.
+      const gap = successor.orderNumber - predecessor.orderNumber;
+      orderNumber = predecessor.orderNumber + Math.max(1, Math.min(chainSpacerFor(chainHead), Math.floor(gap / 64)));
     }
 
     partial.orderNumber = orderNumber;
@@ -1738,25 +2057,41 @@ function createWorld(configuration) {
     if (successor !== null) successor.orderPrevious = partial; else chainHead.last = partial;
     chainHead.count++;
     chainHead.executionCursor = partial;
-
-    // Only inserting *between* two existing neighbors can leave no room to
-    // insert anything else there later - an append always still has the
-    // entire rest of the number space open ahead of it.
-    if (successor !== null &&
-        ((orderNumber - predecessor.orderNumber) <= 1 || (successor.orderNumber - orderNumber) <= 1)) {
-      releaseChainPressure(chainHead, partial);
-    }
   }
 
-  // Widen the gaps around `center` (just inserted, with no room left on at
-  // least one side) by collecting a window of its order-chain neighbors and
-  // spreading them evenly across the interval they currently span. Expands
-  // whichever side currently has the smaller delta, so the window grows
-  // roughly symmetrically, and keeps going until the window is at most
-  // half-full (density <= 1/2 - the standard order-maintenance threshold).
-  // Only then does respreading actually create room: with density <= 1/2
-  // the step between neighbors comes out > 2, so every number in the
-  // window is distinct afterwards. There is deliberately no cap on how many
+  // How many nodes a release window spanning `span` order numbers may
+  // hold, at most, before it's spread out (see releaseChainPressure()):
+  // span^log2(2/T), for T = 1.5 - the thresholds of Bender, Cole, Demaine,
+  // Farach-Colton and Zito, "Two Simplified Algorithms for Maintaining
+  // Order in a List" (ESA 2002), where a window of 2^i numbers may hold
+  // (2/T)^i nodes. So the larger a window, the sparser it must be - which
+  // is what keeps releases cheap: a fixed density (an earlier version
+  // stopped at 1/2) leaves a large window, once spread, with gaps of only
+  // about 2, and a run of inserts at one spot then needs another release,
+  // over the whole run so far, almost every time - quadratic in the run's
+  // length (seconds, for a list of a few hundred new children). With these
+  // thresholds a big window comes out sparse, every smaller window in it
+  // sparser than its own threshold, and the releases that follow stay
+  // small: O(log n) renumbered per insert, amortized. Never more than half
+  // full either, so that every gap comes out at least 2.
+  const chainReleaseExponent = Math.log2(2 / 1.5);
+  function chainWindowCapacity(span) {
+    return Math.min(span / 2, Math.pow(span, chainReleaseExponent));
+  }
+  const chainTailSlack = 1024;
+  // The other way around: the smallest span that may hold `count` nodes.
+  function chainWindowSpanFor(count) {
+    return Math.ceil(Math.max(count * 2, Math.pow(count, 1 / chainReleaseExponent)));
+  }
+
+  // Widen the gaps around `center` (with no room left right after it) by
+  // collecting a window of its order-chain neighbors and spreading them
+  // evenly across the interval they currently span. Expands whichever side
+  // currently has the smaller delta, so the window grows roughly
+  // symmetrically, and keeps going until the window holds no more than
+  // its span allows (see chainWindowCapacity()) - at most half full, so
+  // the step between neighbors comes out at least 2, and every number in
+  // the window is distinct afterwards. There is deliberately no cap on how many
   // nodes the search may visit - an earlier version stopped after a fixed
   // count and respread whatever it had, which is a no-op when those nodes
   // were already too dense for their span. That was fine for the flat
@@ -1772,14 +2107,19 @@ function createWorld(configuration) {
   //
   // If the forward side ever runs off the real end of the chain, its
   // "successor" becomes the open space all the way up to MAXINT - which
-  // satisfies the density condition immediately, spreading that whole
-  // window generously into previously untouched territory. Concretely: the
-  // chain grows conservatively left-to-right at first (small, fixed steps),
-  // and the first blast whose search happens to reach the tail vents a
-  // whole neighborhood of pressure out into that huge unused range at once
-  // - permanently, if edits stay roughly local the way they do in a
-  // document (this falls out of the rule above for free, no special case).
-  function releaseChainPressure(chainHead, center) {
+  // satisfies the density condition immediately, and the window is spread
+  // into previously untouched territory: a good deal more of it than the
+  // window needs to be as sparse as it must (see chainWindowSpanFor()). So a
+  // dense region near the tail vents into the unused range past it, with
+  // no special case - but only so far: an earlier version spread such a
+  // window all the way to MAXINT, which put the tail at the top of the
+  // number space the first time a release reached it.
+  //
+  // `drawBack`: for a tail that has reached the top of the number space
+  // (see insertPartialIntoChain()) - the window, found the same way, is
+  // drawn back into the least span it may have, leaving what's past it
+  // open again.
+  function releaseChainPressure(chainHead, center, drawBack) {
     const x = center.orderNumber;
 
     let backwardEdge = center;
@@ -1815,7 +2155,7 @@ function createWorld(configuration) {
 
     while (
       !(forwardExhausted && backwardExhausted) &&
-      visited / (deltaForward + deltaBackward) > 0.5
+      visited > chainWindowCapacity(deltaForward + deltaBackward)
     ) {
       if (backwardExhausted) stepForward();
       else if (forwardExhausted) stepBackward();
@@ -1824,7 +2164,17 @@ function createWorld(configuration) {
     }
 
     const rangeStart = backwardEdge.orderNumber;
-    const rangeEnd = forwardExhausted ? chainOrderMaxInt : forwardEdge.orderNumber;
+    // Run off the end, into the open space past the last node: only as far
+    // as the window needs to be as sparse as it must - not all the way to
+    // MAXINT, which would put the chain's tail at the very top of the
+    // number space the first time a release reached it, with little room
+    // left to append after it. A good deal more than the least it may
+    // have, though (chainTailSlack): open space is what there's most of,
+    // and a window left exactly as dense as it may be is released again
+    // soon (measured: half as much time again on a list replaced whole).
+    const rangeEnd = forwardExhausted
+      ? Math.min(chainOrderMaxInt, Math.max(drawBack ? 0 : forwardEdge.orderNumber, rangeStart + chainWindowSpanFor(visited) * chainTailSlack))
+      : forwardEdge.orderNumber;
 
     const collected = [];
     for (let node = backwardEdge; ; node = node.orderNext) {
@@ -1832,7 +2182,7 @@ function createWorld(configuration) {
       if (node === forwardEdge) break;
     }
     const gapCount = collected.length - 1;
-    if (gapCount <= 0) return; // nothing to spread out (shouldn't happen - center always has a real successor when this is called)
+    if (gapCount <= 0) return; // nothing to spread out: a chain of one
     const step = (rangeEnd - rangeStart) / gapCount;
     for (let i = 0; i < collected.length; i++) {
       collected[i].orderNumber = Math.round(rangeStart + i * step);
@@ -2658,6 +3008,62 @@ function createWorld(configuration) {
    ***************************************************************/
 
 
+  /***************************************************************
+   *
+   *  Prototype members
+   *
+   *  A read that finds a member of an object's prototypes - a method, a
+   *  getter - with nothing of the object's own by that name, and no
+   *  timeline for it, depends on nothing that changes: what's on a
+   *  prototype is the class's, not state. Recorded as a property, every
+   *  method a repeater called (this.render(), this.setProperties(), a
+   *  getter's own name) got a timeline and an observer set of its own, on
+   *  every object - well over half of all dependencies in a tree of
+   *  components (measured: 374,000 recorded reads building 300 list cells,
+   *  60% of them methods and getters), each one made and then taken down
+   *  again.
+   *
+   *  Such reads are recorded once per reader per object instead, in one
+   *  set (see recordDependencyOnPrototype). All the object can do to them
+   *  is shadow a prototype member with a value of its own - written, or
+   *  defined - and that tells every reader in the set (see
+   *  shadowPrototypeMember()): more than need to know, but that's rare. A
+   *  getter's own reads are recorded as they're made, as before.
+   *
+   ***************************************************************/
+
+  function isPrototypeMember(handler, target, key) {
+    return typeof(handler.timelines[key]) === 'undefined'
+      && !Object.prototype.hasOwnProperty.call(target, key)
+      && key in target;
+  }
+
+  // `write()` gives the object `descriptor` of its own by `key`: if that
+  // hides a prototype member, whoever read the member is told - once it's
+  // written, since being told may run them at once. Not for the very value
+  // the member has: what they read is what they'd read now. (A rebuild
+  // merges what it built into the established object by every enumerable
+  // key, inherited ones included - see mergeInto() - and so writes a
+  // view()'s methods onto it, unchanged.)
+  function shadowPrototypeMember(handler, key, descriptor, write) {
+    let shadows = handler.prototypeObservers !== null && isPrototypeMember(handler, handler.target, key);
+    if (shadows && "value" in descriptor) {
+      const inherited = inheritedDescriptor(handler.target, key);
+      if (inherited && "value" in inherited && inherited.value === descriptor.value) shadows = false;
+    }
+    const result = write();
+    if (shadows) invalidatePrototypeObservers(handler, key);
+    return result;
+  }
+
+  function inheritedDescriptor(target, key) {
+    for (let scan = Object.getPrototypeOf(target); scan !== null; scan = Object.getPrototypeOf(scan)) {
+      const descriptor = Object.getOwnPropertyDescriptor(scan, key);
+      if (typeof(descriptor) !== 'undefined') return descriptor;
+    }
+    return undefined;
+  }
+
   function getHandlerObject(target, key) {
     if (key === objectMetaProperty) {
       return this.meta;
@@ -2675,16 +3081,29 @@ function createWorld(configuration) {
 
     const time = readTimeOf(this);
     const writer = writerOf(this);
-    if (state.inActiveRecording) recordDependencyOnProperty(state.context, this, key, time, writer);
-
-    let scan = target;
-    while ( scan !== null && typeof(scan) !== 'undefined' ) {
-      let descriptor = Object.getOwnPropertyDescriptor(scan, key);
-      if (typeof(descriptor) !== 'undefined' &&
-          typeof(descriptor.get) !== 'undefined') {
-        return descriptor.get.bind(this.meta.proxy)();
+    if (state.inActiveRecording) {
+      if (recordDependencyOnPrototype !== null && isPrototypeMember(this, target, key)) {
+        recordDependencyOnPrototype(state.context, this);
+      } else {
+        recordDependencyOnProperty(state.context, this, key, time, writer);
       }
-      scan = Object.getPrototypeOf( scan );
+    }
+
+    // A getter, on the object or its prototypes, is called. Not looked for
+    // above a data property of the object's own - that hides whatever its
+    // prototypes have by the name - which saves a look at every prototype
+    // on nearly every read (a component has four or five).
+    const own = Object.getOwnPropertyDescriptor(target, key);
+    if (typeof(own) === 'undefined' || !("value" in own)) {
+      let scan = target;
+      while ( scan !== null && typeof(scan) !== 'undefined' ) {
+        let descriptor = Object.getOwnPropertyDescriptor(scan, key);
+        if (typeof(descriptor) !== 'undefined' &&
+            typeof(descriptor.get) !== 'undefined') {
+          return descriptor.get.call(this.meta.proxy);
+        }
+        scan = Object.getPrototypeOf( scan );
+      }
     }
 
     // Still on the target - see "Lazy timelines".
@@ -2745,6 +3164,7 @@ function createWorld(configuration) {
       scan = Object.getPrototypeOf( scan );
     }
 
+    if (this.prototypeObservers !== null) return shadowPrototypeMember(this, key, { value }, () => writeProperty(this, key, value, true));
     return writeProperty(this, key, value, true);
   }
 
@@ -3035,10 +3455,11 @@ function createWorld(configuration) {
     // A function value, like a method in an object literal (see "Lazy
     // timelines"), and a getter or setter, are defined on the target.
     if ("value" in descriptor && typeof(descriptor.value) !== "function") {
+      if (this.prototypeObservers !== null) return shadowPrototypeMember(this, key, descriptor, () => writeProperty(this, key, descriptor.value, true));
       return writeProperty(this, key, descriptor.value, true);
     }
     invalidateEnumerateObservers(this, key, writeTimeOf(this), writerOf(this));
-    return Reflect.defineProperty(target, key, descriptor);
+    return shadowPrototypeMember(this, key, descriptor, () => Reflect.defineProperty(target, key, descriptor));
   }
 
   function getOwnPropertyDescriptorHandlerObject(target, key) {
@@ -3075,6 +3496,15 @@ function createWorld(configuration) {
    *  Create
    *
    ***************************************************************/
+
+  // The write handlers, each write a transaction of its own when made at
+  // rest - see inOwnTransaction().
+  const setHandlerObjectInOwnTransaction = inOwnTransaction(setHandlerObject);
+  const deletePropertyHandlerObjectInOwnTransaction = inOwnTransaction(deletePropertyHandlerObject);
+  const definePropertyHandlerObjectInOwnTransaction = inOwnTransaction(definePropertyHandlerObject);
+  const setHandlerArrayInOwnTransaction = inOwnTransaction(setHandlerArray);
+  const deletePropertyHandlerArrayInOwnTransaction = inOwnTransaction(deletePropertyHandlerArray);
+  const definePropertyHandlerArrayInOwnTransaction = inOwnTransaction(definePropertyHandlerArray);
 
   function isObservable(entity) {
     return entity !== null && typeof(entity) === "object" && typeof(entity[objectMetaProperty]) === "object" && entity[objectMetaProperty].world === world; 
@@ -3147,11 +3577,11 @@ function createWorld(configuration) {
         // apply: function () {},
         // construct: function () {},
         get: getHandlerArray,
-        set: setHandlerArray,
-        deleteProperty: deletePropertyHandlerArray,
+        set: setHandlerArrayInOwnTransaction,
+        deleteProperty: deletePropertyHandlerArrayInOwnTransaction,
         ownKeys: ownKeysHandlerArray,
         has: hasHandlerArray,
-        defineProperty: definePropertyHandlerArray,
+        defineProperty: definePropertyHandlerArrayInOwnTransaction,
         getOwnPropertyDescriptor: getOwnPropertyDescriptorHandlerArray
       };
     } else {
@@ -3178,11 +3608,11 @@ function createWorld(configuration) {
         // apply: function () {},
         // construct: function () {},
         get: getHandlerObject,
-        set: setHandlerObject,
-        deleteProperty: deletePropertyHandlerObject,
+        set: setHandlerObjectInOwnTransaction,
+        deleteProperty: deletePropertyHandlerObjectInOwnTransaction,
         ownKeys: ownKeysHandlerObject,
         has: hasHandlerObject,
-        defineProperty: definePropertyHandlerObject,
+        defineProperty: definePropertyHandlerObjectInOwnTransaction,
         getOwnPropertyDescriptor: getOwnPropertyDescriptorHandlerObject
       };
     }
@@ -3192,6 +3622,8 @@ function createWorld(configuration) {
     handler.target = target;
     handler.proxy = proxy;
     handler.timeless = timeless;
+    // Who read a member of its prototypes - see "Prototype members".
+    handler.prototypeObservers = null;
 
     handler.meta = {
       world: world,
@@ -3371,6 +3803,10 @@ function createWorld(configuration) {
     if (!emitReBuildEvents && handler.meta.isRebuildTwin) {
       return;
     }
+
+    // See "Transaction ends". A change of data: making an object is none -
+    // it is a change once something refers to it.
+    if (event.type === "set" || event.type === "delete" || event.type === "splice") state.changedInTransaction = true;
 
     if (onEventGlobal) {
       onEventGlobal(event);
@@ -3584,6 +4020,7 @@ function createWorld(configuration) {
       // list) - see createChildList()/attachToCurrentParent() below.
       nextSibling: null,
       previousSibling: null,
+      pendingNumber: 0, // see numberPendingChildren()
       // This partial's position in its root repeater's partial chain (see
       // "Time as tree position" above) - orderNumber compares in O(1);
       // orderNext/orderPrevious are this chain's own linked-list pointers,
@@ -3695,20 +4132,11 @@ function createWorld(configuration) {
   }
 
   // Every writing produced anywhere in `node`'s own subtree, as it stood
-  // last run - `node` is a "moved-away predecessor" (see
-  // attachToCurrentParent()): something still sitting, unclaimed, in
-  // pendingChildren in front of wherever a sibling is being reconciled
-  // right now. Purely a read - nothing here is retracted, disposed, or
-  // unlinked; a moved-away predecessor may still be reused later this same
-  // run (a shared child used by both branches of a conditional, say - see
-  // this file's own git history for a real regression from retracting one
-  // of those instead of leaving it alone) or swept up normally, once truly
-  // unclaimed, by finalizeChildren() at the end of this parent's own run,
-  // same as always. `node` is either one of parentRepeater's own partials
-  // (its own writings live directly on it) or a genuinely nested child
-  // repeater (recurse into its own `.children`, exactly the same mixed
-  // partial/repeater list attachToCurrentParent()/createNextPartial()
-  // build everywhere else).
+  // last run - for a child reattached somewhere else than it was (see
+  // retouchSubtreeWritings()). Purely a read. `node` is either a partial
+  // (its own writings live directly on it) or a repeater (recurse into its
+  // own `.children`, the same mixed partial/repeater list
+  // attachToCurrentParent()/createNextPartial() build everywhere else).
   //
   // `includePending`: also what a repeater's previous run left in
   // pendingChildren - for a repeater invalidated (disposed, awaiting its
@@ -3730,19 +4158,6 @@ function createWorld(configuration) {
     }
   }
 
-  // Whether `repeater` is `subtreeRoot` itself or genuinely nested inside
-  // it, walked via parentRepeater - the same upward walk
-  // structuralWriterPath() uses, just stopping the moment it finds what
-  // it's looking for rather than building the whole path.
-  function repeaterIsWithinSubtree(repeater, subtreeRoot) {
-    let r = repeater;
-    while (r !== null) {
-      if (r === subtreeRoot) return true;
-      r = r.parentRepeater;
-    }
-    return false;
-  }
-
   // A sibling (`child`) just found reconciling to a different position
   // than last time (see attachToCurrentParent()) may have its own real
   // dependency on something a *moved-away predecessor* - still sitting in
@@ -3756,15 +4171,14 @@ function createWorld(configuration) {
   // when a reader's own position does) would silently leave `child`
   // depending on a stale answer.
   //
-  // For each `predecessor` skipped over: collect every writing its own
-  // subtree produced last run, and for each one, check whichever of its
-  // own observers falls anywhere inside `child`'s own subtree - `child`
-  // itself, or one of its own nested descendants. A build()-composed
-  // subtree that never reads anything position-sensitive (most of one,
-  // ordinarily) has no matching entries at all here and is left completely
-  // untouched - only the specific partials that actually depended on the
-  // predecessor's own output are ever considered, not `child`'s whole
-  // subtree wholesale.
+  // What's looked for: every writing a skipped `predecessor`'s own
+  // subtree produced last run that something inside `child`'s own subtree
+  // - `child` itself, or one of its own nested descendants - observes. A
+  // build()-composed subtree that never reads anything position-sensitive
+  // (most of one, ordinarily) has no such dependency at all and is left
+  // completely untouched - only the specific partials that actually
+  // depended on the predecessor's own output are ever invalidated, not
+  // `child`'s whole subtree wholesale.
   //
   // Deliberately *not* routed through flagRepeaterEntry()/resolveFlaggedRepeater()'s
   // own deferred, re-seek-and-compare-values treatment (what an ordinarily
@@ -3795,19 +4209,85 @@ function createWorld(configuration) {
   // falls back to stale order-numbers that still reflect *last* run's
   // order (confirmed by direct instrumentation - the whole mechanism
   // silently does nothing if called too early).
-  function flagOverlapWithMovedPredecessor(predecessor, child) {
-    const writings = [];
-    collectSubtreeWritings(predecessor, writings);
-    for (const writing of writings) {
-      const entries = collectOvertakenPropertyObservers(writing, () => true);
-      for (const entry of entries) {
-        if (entry.flagged) continue;
-        if (!repeaterIsWithinSubtree(entry.observer.repeater, child)) continue;
-        if (compareWriterOrder(writing.writer, entry.writer) < 0) continue; // still genuinely before this reader - no problem
-        entry.flagged = true;
-        invalidateRepeater(entry.observer.repeater);
+  //
+  // Found from `child`'s side: what its own subtree depends on (each of
+  // its partials' sources) is walked once, and each dependency asked
+  // whether its writing was made in a moved-away predecessor (see
+  // writtenInMovedPredecessor()). An earlier version went the other way -
+  // for each predecessor skipped, every writing in its whole subtree, and
+  // each one's observers - which walks every skipped subtree again for
+  // every child that skips it: reversing a list of N children walked
+  // N * N / 2 of them (half a second for 300 children of 60 partials each,
+  // and four times that for 600), nearly always to find nothing.
+  function flagOverlapWithMovedPredecessors(parentRepeater, child, skippedBefore) {
+    for (const { entry, writing } of dependenciesOnMovedPredecessors(parentRepeater, child, skippedBefore)) {
+      // Flagged, or gone, by now: invalidating one repeater may rerun
+      // others on the spot.
+      if (entry.flagged || entry.removed) continue;
+      if (compareWriterOrder(writing.writer, entry.writer) < 0) continue; // still genuinely before this reader - no problem
+      entry.flagged = true;
+      invalidateRepeater(entry.observer.repeater);
+    }
+  }
+
+  // Every dependency (its `entry`, and the `writing` it's on) anything in
+  // `child`'s own subtree has on a writing made in a moved-away
+  // predecessor of `child`. The subtree as its lists have it, a pending
+  // sequence included: an invalidated repeater's old partials keep their
+  // sources until its rerun reaches them, and its child repeaters are
+  // untouched.
+  function dependenciesOnMovedPredecessors(parentRepeater, child, skippedBefore) {
+    const found = [];
+    function visit(node) {
+      if (node.type === "partial") {
+        for (const observerSet of node.sources) {
+          // No longer in it: moved to a closer writing (see
+          // relocatePropertyObserverEntry), the set still among its sources.
+          const entry = observerSet.contents[node.id];
+          if (typeof(entry) === 'undefined' || entry.flagged) continue;
+          const writing = (observerSet.isRoot ? observerSet : observerSet.parent).writing;
+          // A read of a prototype member: no one wrote it.
+          if (writing === null) continue;
+          if (writtenInMovedPredecessor(writing, parentRepeater, skippedBefore)) found.push({ entry, writing });
+        }
+      } else {
+        for (let inner = node.children.first; inner !== null; inner = inner.nextSibling) visit(inner);
+        for (let inner = node.pendingChildren.first; inner !== null; inner = inner.nextSibling) visit(inner);
       }
     }
+    visit(child);
+    return found;
+  }
+
+  // Whether `writing` was made, last run, in a moved-away predecessor of
+  // the child that had number `skippedBefore` among `parentRepeater`'s
+  // pending children: by a partial that's in one's subtree as it stood
+  // (confirmed all the way up to it), or that is one itself - one of
+  // parentRepeater's own old partials. O(depth).
+  function writtenInMovedPredecessor(writing, parentRepeater, skippedBefore) {
+    const writer = writing.writer;
+    if (writer === null || writer.type !== "partial" || writer.writings.get(writing.timeline) !== writing) return false;
+    let node = writer;
+    let parent = writer.repeater;
+    while (parent !== parentRepeater) {
+      if (node.listMembership !== "confirmed") return false;
+      node = parent;
+      parent = node.parentRepeater;
+      if (!parent) return false;
+    }
+    return node.listMembership === "pending" && node.pendingNumber < skippedBefore;
+  }
+
+  // Number what's pending in `repeater`, in order - so that which of two
+  // pending children came first is a comparison (see
+  // writtenInMovedPredecessor()). Once per run at most, the first time a
+  // child is found out of place: the list only loses members after that,
+  // in any order, and the numbers of what's left stay in order. What
+  // dispose() adds to it has it numbered again.
+  function numberPendingChildren(repeater) {
+    let number = 0;
+    for (let node = repeater.pendingChildren.first; node !== null; node = node.nextSibling) node.pendingNumber = number++;
+    repeater.pendingNumbered = true;
   }
 
   // The other half of the moved-predecessor problem: `child` just moved
@@ -3841,8 +4321,8 @@ function createWorld(configuration) {
   // stops wherever the touching does. This is still bounded, just not as
   // tightly as touching only the last one: it costs one relink+migrate
   // per writing `child`'s subtree actually produced on each property, the
-  // same O(subtree writings) collectSubtreeWritings already walks for
-  // flagOverlapWithMovedPredecessor above - not a new order of cost, just
+  // same order of cost as the walk of `child`'s subtree
+  // flagOverlapWithMovedPredecessors above makes - not a new one, just
   // matching output-side work to the input-side walk already being paid
   // for.
   //
@@ -3897,7 +4377,7 @@ function createWorld(configuration) {
       return;
     }
     const parentRepeater = parentContext.repeater;
-    let skippedPredecessors = null;
+    let skippedBefore = null;
     let reconciliationBroke = false;
 
     if (parentRepeater.reconciling && parentRepeater.pendingChildren.first === child) {
@@ -3934,7 +4414,7 @@ function createWorld(configuration) {
         // reconsiders a dependency when its *value* changes, never when a
         // reader's own position does) would silently leave `child` - or
         // one of its own nested descendants - watching a stale answer.
-        // flagOverlapWithMovedPredecessor() finds exactly those readers -
+        // flagOverlapWithMovedPredecessors() finds exactly those readers -
         // but needs `child` itself already fully, structurally reattached
         // and repositioned first (below), not just found here: it asks
         // "is the predecessor's own writer still structurally before this
@@ -3944,11 +4424,14 @@ function createWorld(configuration) {
         // reflect *last* run's order, the opposite of what's needed. So
         // this list of predecessors is only *collected* here; the actual
         // check happens after `child`'s own reattachment, further below.
-        skippedPredecessors = [];
-        let node = parentRepeater.pendingChildren.first;
-        while (node !== child) {
-          skippedPredecessors.push(node);
-          node = node.nextSibling;
+        //
+        // Which they are isn't listed, either: what's pending is numbered
+        // in order, once (see numberPendingChildren()), and a moved-away
+        // predecessor of `child` is whatever is still pending with a lower
+        // number than `child` had - `skippedBefore`.
+        if (parentRepeater.pendingChildren.first !== child) {
+          if (!parentRepeater.pendingNumbered) numberPendingChildren(parentRepeater);
+          skippedBefore = child.pendingNumber;
         }
         unlinkFromChildList(parentRepeater.pendingChildren, child);
       }
@@ -3987,7 +4470,7 @@ function createWorld(configuration) {
     appendToChildList(parentRepeater.children, child);
     // Only now - `child` is fully, structurally confirmed and repositioned
     // above, so comparing a moved-away predecessor's own writer against it
-    // (compareWriterOrder, inside flagOverlapWithMovedPredecessor) reflects
+    // (compareWriterOrder, inside flagOverlapWithMovedPredecessors) reflects
     // *this* run's real order, not a stale or undecidable one.
     // The reverse direction - see retouchSubtreeWritings's own comment.
     // Scoped to "reconciliation broke for this child at all" (same
@@ -3995,7 +4478,7 @@ function createWorld(configuration) {
     // anything was actually skipped to reach *it* - a child with no
     // skipped predecessors of its own can still be the *cause* of a later
     // sibling needing this (see reorder-fuzz.js's own tests). Must run
-    // *before* flagOverlapWithMovedPredecessor below - that call may
+    // *before* flagOverlapWithMovedPredecessors below - that call may
     // invalidate `child` itself (a direct dependency on a skipped
     // predecessor), and invalidating disposes it, which resets its own
     // `.children` into `.pendingChildren` for its *own* upcoming
@@ -4004,10 +4487,8 @@ function createWorld(configuration) {
     if (reconciliationBroke) {
       retouchSubtreeWritings(child);
     }
-    if (skippedPredecessors !== null) {
-      for (const predecessor of skippedPredecessors) {
-        flagOverlapWithMovedPredecessor(predecessor, child);
-      }
+    if (skippedBefore !== null) {
+      flagOverlapWithMovedPredecessors(parentRepeater, child, skippedBefore);
     }
 
     // Whatever comes next in the parent's own sequence belongs immediately
@@ -4189,10 +4670,16 @@ function createWorld(configuration) {
       // finalizeChildren() above.
       children: createChildList(),
       pendingChildren: createChildList(),
+      // Whether what's in pendingChildren has its pendingNumber - see
+      // numberPendingChildren().
+      pendingNumbered: false,
       // Sibling pointers within a *parent's* children/pendingChildren list
       // (unused while this repeater is top-level).
       nextSibling: null,
       previousSibling: null,
+      // Where it was among its parent's pending children, when they were
+      // last numbered - see numberPendingChildren().
+      pendingNumber: 0,
       parentRepeater: null,
       listMembership: null, // "confirmed" | "pending" | null (top-level)
       // Retracted: this repeater's writings are gone and it's sitting
@@ -4278,7 +4765,7 @@ function createWorld(configuration) {
         // });
 
         const contextString = (context ? context.description : "outside repeater/invalidator") 
-        // const causeString = objectClassName + ":" + (object.causality.buildId ? object.causality.buildId : object.causality.id) + "." + key + " (modified)";
+        // const causeString = objectClassName + ":" + (innerMeta(object).buildId ? innerMeta(object).buildId : innerMeta(object).id) + "." + key + " (modified)";
         const causeString = "  " + object.toString() + "." + key + "";
         const effectString = "" + this.description + "";
 
@@ -4361,6 +4848,7 @@ function createWorld(configuration) {
           // order every run (structural, creation order), so appending
           // here and consuming FIFO in setHandlerObject lines up the Nth
           // write this run with the Nth write last run.
+          this.pendingNumbered = false; // see numberPendingChildren()
           let node = this.children.first;
           while (node !== null) {
             node.listMembership = "pending";
@@ -4420,9 +4908,12 @@ function createWorld(configuration) {
         repeater.isRecording = true;
         const contextBeforeThisRun = state.context;
         enterContext(partial);
+        state.runningRepeaters++; // See "Transaction ends".
         try {
           repeater.returnValue = repeater.repeaterAction(repeater);
+          state.runningRepeaters--;
         } catch (error) {
+          state.runningRepeaters--;
           // Contain the damage: state.context is a single, module-level
           // pointer, not scoped to this repeater or this call - left
           // pointing into this run's own (now-abandoned) context tree,
@@ -4824,7 +5315,7 @@ function createWorld(configuration) {
           temporaryObject[objectMetaProperty].establishedOriginal = null;
           temporaryObject[objectMetaProperty].isRebuildTwin = false;
           object[objectMetaProperty].rebuildTwin = null;
-          mergeInto(object, temporaryObject);
+          mergeInto(object, temporaryObject, innerMeta(object));
 
           // Send recreate event (for a match by shape - one by build id
           // sent its own when it was constructed)
@@ -4869,7 +5360,7 @@ function createWorld(configuration) {
           created[objectMetaProperty].rebuildTwin = null;
           // created[objectMetaProperty].isRebuildTwin = false; // Consider? Should this be done on 
           temporaryObject[objectMetaProperty].isRebuildTwin = false; 
-          mergeInto(created, temporaryObject);
+          mergeInto(created, temporaryObject, innerMeta(created));
         } else {
           establish(created);
         }
@@ -4940,7 +5431,7 @@ function createWorld(configuration) {
       // A re-build, push changes to established object.
       object[objectMetaProperty].rebuildTwin = null;
       temporaryObject[objectMetaProperty].isRebuildTwin = false; 
-      mergeInto(object, temporaryObject);
+      mergeInto(object, temporaryObject, innerMeta(object));
 
       
 
@@ -5030,6 +5521,7 @@ function createWorld(configuration) {
     // comes next. See attachToCurrentParent().
     if (!independent) attachToCurrentParent(repeater);
     if (state.context === null) flushArrayMirrors();
+    settleTransaction();
     return result;
   }
 
@@ -5797,6 +6289,7 @@ function createWorld(configuration) {
         // At rest only - not from inside a repeater still running (an
         // invalidation settled at one of its partial boundaries, say).
         if (!state.refreshingAllDirtyRepeaters && state.context === null) flushArrayMirrors();
+        settleTransaction();
       }
     }
   }

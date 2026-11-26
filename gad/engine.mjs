@@ -47,20 +47,9 @@ export function detached(...args) {
     dispose() {
       if (stopped) return;
       stopped = true;
-      world.withoutRecording(() => world.retractRepeater(repeater));
+      world.retractRepeater(repeater);
     },
   };
-}
-
-/**
- * Dispose `recorder`, an invalidator, or nothing when it is `null`, apart from
- * the caller's recording. cascade calls a source's `onRemovedLastObserver`
- * with a recorded read, so a recorder disposed inside a draw would leave that
- * draw observing every doc the disposed one read
- * (test/engine-facts.test.mjs pins it).
- */
-export function dispose(recorder) {
-  if (recorder) world.withoutRecording(() => recorder.dispose());
 }
 
 /**
@@ -74,19 +63,19 @@ export function until(pred) {
     let done = false;
     const check = () => {
       if (done) return;
-      dispose(invalidator);
+      invalidator?.dispose();
       let value;
       try {
         invalidator = world.invalidateOnChange(() => { value = pred(); }, check);
       } catch (error) {
         done = true;
-        dispose(invalidator);
+        invalidator?.dispose();
         reject(error);
         return;
       }
       if (value) {
         done = true;
-        dispose(invalidator);
+        invalidator.dispose();
         resolve(value);
       }
     };
@@ -94,62 +83,38 @@ export function until(pred) {
   });
 }
 
-// The two seams below read cascade's internals, not its API, so
-// test/engine-facts.test.mjs pins them to the vendored version.
-
-/**
- * Whether anything observes `key` of the observable `object`: TC39's
- * `hasSinks`, asked of one key. Counts the observers on every writing of the
- * key's timeline, without recording the read.
- */
-export function has_sinks(object, key) {
-  return world.withoutRecording(() => {
-    const timeline = object[META].handler.timelines[key];
-    if (timeline === undefined) return false;
-    for (let writing = timeline.first; writing; writing = writing.next) {
-      const set = writing.observers;
-      if (set === null || set === undefined) continue;
-      if (set.contentsCounter > 0) return true;
-      for (let chunk = set.first; chunk; chunk = chunk.next) if (chunk.contentsCounter > 0) return true;
-    }
-    return false;
-  });
-}
+// What a recorder read comes from cascade's `sourcesOf`, and whether a key is
+// observed from its `hasObservers`, which Gad's modules call on `world`
+// themselves. test/engine-facts.test.mjs pins what both answer.
 
 /**
  * Run `fn` once and say what it read: `{value, error, reads}`, where `reads`
- * lists each `{object, key, stored}` (the observable's proxy) once; `stored`
- * is false for a getter's own name, which cascade records beside what the
- * getter read. Leaves nothing observing and records nothing in the caller.
+ * lists each `{object, key, kind, stored}` once, `object` being the
+ * observable. `kind` and `key` are cascade's: `'property'` with the name read;
+ * `'prototype'` with a null key for every getter and method `fn` reached on
+ * the object's prototype, one entry for them all; `'keys'` and `'elements'`
+ * with a null key. `stored` is true for a property the object holds itself,
+ * so what a getter read is stored and the getter is not. Leaves nothing
+ * observing and records nothing in the caller.
  */
 export function reads_of(fn) {
   let value, error;
   const invalidator = world.invalidateOnChange(() => {
     try { value = fn(); } catch (e) { error = e; }
   }, () => {});
-  const reads = sources_of(invalidator).map(({ handler, key }) => (
-    { object: handler.proxy, key, stored: Object.hasOwn(handler.target, key) }));
-  dispose(invalidator);
+  const reads = world.sourcesOf(invalidator).map(({ object, key, kind }) => (
+    { object, key, kind, stored: kind === 'property' && Object.hasOwn(world.innerMeta(object).target, key) }));
+  invalidator.dispose();
   return { value, error, reads };
 }
 
 /**
- * The observables (proxies) a recorder, an invalidator or repeater, has read
- * so far, each once, in the order first read. Records nothing.
+ * The observables a recorder, an invalidator or repeater, has read so far,
+ * each once, in the order first read. Records nothing.
  */
 export function observed_by(recorder) {
-  return [...new Set(sources_of(recorder).map(({ handler }) => handler.proxy))];
+  return [...new Set(world.sourcesOf(recorder).map(({ object }) => object))];
 }
-
-// Each observer set a recorder is in, as the handler and key it belongs to.
-function sources_of(recorder) {
-  return recorder.sources.map((set) => {
-    const root = set.isRoot ? set : set.parent;
-    return { handler: root.handler, key: root.key };
-  });
-}
-
-const META = 'causality';
 
 /**
  * Internal to Gad's modules. Freeze plain objects and arrays all the way

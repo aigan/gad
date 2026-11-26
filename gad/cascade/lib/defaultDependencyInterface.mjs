@@ -6,13 +6,18 @@ export function defaultDependencyInterfaceCreator(causality) {
   const state = causality.state;
   const invalidateObserver = causality.invalidateObserver;
 
-  function createObserverSet(description, optionalKey, handler) {
-    // Called with (description, handler) when there is no key.
-    if (arguments.length < 3) {
+  // `writing`: the writing whose observers these are - for finding, from
+  // an observer's own sources, what it depends on (see cascade.js's
+  // flagOverlapWithMovedPredecessors()). A set stays with its writing for
+  // good.
+  function createObserverSet(writing, description, optionalKey, handler) {
+    // Called with (writing, description, handler) when there is no key.
+    if (arguments.length < 4) {
       handler = optionalKey;
       optionalKey = null;
     }
     return {
+      writing: writing,
       description : description,
       key: optionalKey,
       handler: handler,
@@ -205,21 +210,62 @@ export function defaultDependencyInterfaceCreator(causality) {
       // Asked without recording: the read would otherwise be a dependency
       // of whoever happens to be running - and give every object a
       // timeline for this name.
-      if (noMoreObservers && typeof(causality.withoutRecording(() => root.handler.proxy.onRemovedLastObserver)) === "function") {
-        root.handler.proxy.onRemovedLastObserver(root.description, root.key)
+      // Looked for first where it could be at all - a timeline of that
+      // name, or on the target or its prototypes - without the proxy: a
+      // read through it costs, and when many objects lose their last
+      // observer at once (a large subtree taken down), nearly none of them
+      // has one. A rebuild twin answers for another object: asked through
+      // the proxy, as before.
+      // Looked up and called without recording: an observer taken down
+      // while another one records (a parent's build disposing a child's
+      // repeater, say) must not make that one observe the object - neither
+      // through the lookup nor through whatever the hook itself reads.
+      const handler = root.handler;
+      if (noMoreObservers &&
+          (handler.meta.rebuildTwin !== null ||
+           typeof(handler.timelines.onRemovedLastObserver) !== 'undefined' ||
+           "onRemovedLastObserver" in handler.target)) {
+        causality.withoutRecording(() => {
+          const proxy = root.handler.proxy;
+          const onRemovedLastObserver = proxy.onRemovedLastObserver;
+          if (typeof(onRemovedLastObserver) === "function") {
+            onRemovedLastObserver.call(proxy, root.description, root.key);
+          }
+        });
       }
     }
   }
 
   return {
-    
+
+    // Whether anyone is in an observer set - in its root, or in a chunk
+    // after it (an emptied chunk is unlinked, so any chunk left has
+    // someone in it). For hasObservers() in cascade.js.
+    isObserved: (observerSet) =>
+      observerSet !== null && (observerSet.contentsCounter > 0 || observerSet.first !== null),
+
+    // What one of an observer's sources is about, and whether the observer
+    // is still in it: an observer moved to a closer writing keeps the set
+    // it left among its sources (see relocatePropertyObserverEntry). A
+    // source may be a chunk: only its root has the handler, description
+    // and key. For sourcesOf() in cascade.js.
+    describeSource: (observerSet, observer) => {
+      const root = observerSet.isRoot ? observerSet : observerSet.parent;
+      return {
+        handler: root.handler,
+        description: root.description,
+        key: root.key,
+        current: typeof(observerSet.contents[observer.id]) !== 'undefined',
+      };
+    },
+
     // A read of an array's elements, on the writing of its elements
     // timeline it resolved to (or, for a partial reading its own writing,
     // the one before it - see cascade.js's observeArray). Returns the
     // entry: cascade.js notes on it what was read, and what was seen.
     recordDependencyOnArray: (observer, handler, writing, time, writer) => {
       if (writing.observers === null) {
-        writing.observers = createObserverSet("arrayDependees", handler);
+        writing.observers = createObserverSet(writing, "arrayDependees", handler);
       }
       return recordDependency(observer, writing.observers, undefined, time, writer);
     },
@@ -227,7 +273,7 @@ export function defaultDependencyInterfaceCreator(causality) {
     recordDependencyOnEnumeration: (observer, handler, time, writer) => {
       const writing = causality.getOrCreateEnumerationTimelineWriting(handler, time, writer);
       if (writing.observers === null) {
-        writing.observers = createObserverSet("enumerationDependees", handler);
+        writing.observers = createObserverSet(writing, "enumerationDependees", handler);
       }
       recordDependency(observer, writing.observers, undefined, time, writer);
     },
@@ -235,9 +281,28 @@ export function defaultDependencyInterfaceCreator(causality) {
     recordDependencyOnProperty: (observer, handler, key, time, writer) => {
       const writing = causality.getOrCreateTimelineWriting(handler, key, time, writer);
       if (writing.observers === null) {
-        writing.observers = createObserverSet("propertyDependees", key, handler);
+        writing.observers = createObserverSet(writing, "propertyDependees", key, handler);
       }
       recordDependency(observer, writing.observers, key, time, writer);
+    },
+
+    // A read that found a member of the object's prototypes (a method, a
+    // getter) - nothing of the object's own by that name, no timeline for
+    // it. One set per object, for all such reads of it, with no writing
+    // and no timeline: what's on a prototype doesn't change (see
+    // cascade.js's "Prototype members"). Only what shadows one, written on
+    // the object itself, tells these readers - all of them.
+    recordDependencyOnPrototype: (observer, handler) => {
+      if (handler.prototypeObservers === null) {
+        handler.prototypeObservers = createObserverSet(null, "prototypeDependees", handler);
+      }
+      recordDependency(observer, handler.prototypeObservers);
+    },
+
+    invalidatePrototypeObservers: (handler, key) => {
+      if (handler.prototypeObservers !== null) {
+        invalidateObservers(handler.prototypeObservers, handler.proxy, key);
+      }
     },
 
     invalidatePropertyObservers: (handler, key, time, writer) => {
@@ -307,6 +372,7 @@ export function defaultDependencyInterfaceCreator(causality) {
       removeFromObserverSet(found.id, found.owner);
       if (freshWriting.observers === null) {
         freshWriting.observers = createObserverSet(
+          freshWriting,
           previousWriting.observers.description,
           previousWriting.observers.key,
           previousWriting.observers.handler

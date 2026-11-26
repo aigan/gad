@@ -19,19 +19,38 @@ class GadView extends HTMLElement {
 customElements.define('gad-view', GadView);
 
 const stage = document.getElementById('stage');
-function view(id, draw) {
+function view(id, draw, parent = stage) {
   const el = document.createElement('gad-view');
   el.id = id;
   el.draw = draw;
-  stage.append(el);
+  parent.append(el);
   return el;
 }
 
 class Item extends Doc { static kind = 'item'; }
+
+// On cascade 3.x a read of `causality` or `timelines` on a doc returned cascade's
+// own object, and cascade never asked the kind's getter of that name for the
+// value. Cascade 4.0 keeps those objects under other names, so a kind may define both.
+class Note extends Doc {
+  static kind = 'note';
+  static computed = { causality() { const d = this.data; return d && `because ${d.why}`; } };
+  static relations = { timelines: { kind: 'item' } };
+}
+
 const subs = [];
-const store = new Store({ source: { sub(d) { subs.push(`sub ${d.id}`); }, unsub(d) { subs.push(`unsub ${d.id}`); } } }).register(Item);
+const store = new Store({ source: { sub(d) { subs.push(`sub ${d.id}`); }, unsub(d) { subs.push(`unsub ${d.id}`); } } }).register(Item, Note);
 store.net.link = 'up';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Returns the doc in the state it has once its source has answered: subscribed,
+// live and holding `data`.
+function answer(kind, key, data) {
+  const doc = store.doc(kind, key);
+  store.set_facts(doc, { subscribed: true, live: true });
+  store.apply(doc, { data });
+  return doc;
+}
 
 async function siblings() {
   const o = world.observable({ n: 0 });
@@ -99,8 +118,93 @@ async function wait_and_loading() {
   };
 }
 
+// A list whose cards are views of their own. The list's draw appends the card
+// of a key that arrived and removes the card of a key that left, so a card
+// starts and stops while cascade records the list's draw.
+async function nested_hosts() {
+  const from = subs.length;
+  const list_doc = answer('item', 'list', { cards: ['a', 'b'] });
+  const docs = Object.fromEntries(['a', 'b'].map((key) => [key, answer('item', key, { title: key })]));
+  const cards = new Map();
+  const list = view('list', function () {
+    const keys = store.doc('item', 'list').data.cards;
+    for (const [key, el] of cards) if (!keys.includes(key)) { el.remove(); cards.delete(key); }
+    for (const key of keys) {
+      if (!cards.has(key)) cards.set(key, view(`card-${key}`, function () { this.textContent = store.doc('item', key).data.title; }, this));
+    }
+  });
+  try {
+    const a = cards.get('a');
+    const b = cards.get('b');
+    const draws = () => [list, a, b].map((el) => el.handle.draws);
+    const shown = () => [...list.children].map((el) => el.textContent);
+    await settled();
+    const started = shown();
+
+    store.apply(list_doc, { data: { cards: ['b'] } });
+    await settled();
+    const unsubs = subs.slice(from).filter((line) => line.startsWith('unsub'));
+
+    // Card a has left the list. Both cards' docs now get new data and are marked as
+    // deriving. Card b draws its new title and shows `updating`, both for its own
+    // doc. The list and the removed card draw nothing, and the list shows no state
+    // for card a's doc.
+    for (const [key, doc] of Object.entries(docs)) {
+      store.apply(doc, { data: { title: key.toUpperCase() } });
+      store.set_facts(doc, { deriving: true });
+    }
+    await settled();
+    const after_removed = { draws: draws(), texts: [a, b].map((el) => el.textContent), states: [list, b].map((el) => el.getAttribute('data-gad-state')) };
+
+    answer('item', 'c', { title: 'c' });
+    store.apply(list_doc, { data: { cards: ['b', 'c'] } });
+    await settled();
+    const after_list = { draws: draws(), shown: shown() };
+    return {
+      ok: JSON.stringify(started) === '["a","b"]' && JSON.stringify(unsubs) === '["unsub item#a"]'
+        && JSON.stringify(after_removed) === '{"draws":[2,1,2],"texts":["a","B"],"states":[null,"updating"]}'
+        && JSON.stringify(after_list) === '{"draws":[3,1,2],"shown":["B","c"]}',
+      started, unsubs, after_removed, after_list,
+    };
+  } finally {
+    list.remove();
+    await settled();
+  }
+}
+
+// The view draws the computed value named `causality` and the title of the doc
+// that the relation named `timelines` gives. It draws both again when the note
+// changes and when the related doc changes.
+async function kept_names() {
+  answer('item', 'one', { title: 'one' });
+  const two = answer('item', 'two', { title: 'two' });
+  const note = answer('note', 'n', { why: 'rain', timelines: 'one' });
+  const el = view('names', function () {
+    const n = store.doc('note', 'n');
+    this.textContent = `${n.causality}; ${n.timelines.data.title}`;
+  });
+  try {
+    await settled();
+    const drawn = el.textContent;
+    store.apply(note, { data: { why: 'wind', timelines: 'two' } });
+    await settled();
+    const redrawn = el.textContent;
+    store.apply(two, { data: { title: 'TWO' } });
+    await settled();
+    const related = el.textContent;
+    const draws = el.handle.draws;
+    return {
+      ok: drawn === 'because rain; one' && redrawn === 'because wind; two' && related === 'because wind; TWO' && draws === 3,
+      drawn, redrawn, related, draws,
+    };
+  } finally {
+    el.remove();
+    await settled();
+  }
+}
+
 const result = {};
-for (const [name, run] of Object.entries({ siblings, reconnect, wait_and_loading })) {
+for (const [name, run] of Object.entries({ siblings, reconnect, wait_and_loading, nested_hosts, kept_names })) {
   try { result[name] = await run(); } catch (e) { result[name] = { ok: false, error: String(e?.stack ?? e) }; }
 }
 result.reported = errors;
