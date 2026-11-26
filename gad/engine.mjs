@@ -59,32 +59,25 @@ export function detached(...args) {
  */
 export function until(pred) {
   return new Promise((resolve, reject) => {
-    let invalidator = null;
-    let done = false;
+    // cascade runs `check` once when what `pred` read changes, and that
+    // invalidator then observes nothing: each check makes its own.
     const check = () => {
-      if (done) return;
-      invalidator?.dispose();
-      let value;
-      try {
-        invalidator = world.invalidateOnChange(() => { value = pred(); }, check);
-      } catch (error) {
-        done = true;
-        invalidator?.dispose();
-        reject(error);
-        return;
-      }
-      if (value) {
-        done = true;
-        invalidator.dispose();
-        resolve(value);
-      }
+      let value, error;
+      let threw = false;
+      const invalidator = world.invalidateOnChange(() => {
+        try { value = pred(); } catch (e) { error = e; threw = true; }
+      }, check);
+      if (!threw && !value) return;
+      invalidator.dispose();
+      if (threw) reject(error);
+      else resolve(value);
     };
     check();
   });
 }
 
-// What a recorder read comes from cascade's `sourcesOf`, and whether a key is
-// observed from its `hasObservers`, which Gad's modules call on `world`
+// cascade's `sourcesOf` lists what a recorder read, and its `hasObservers`
+// tells whether a key is observed; Gad's modules call that on `world`
 // themselves. test/engine-facts.test.mjs pins what both answer.
 
 /**

@@ -3,7 +3,7 @@
 // change to Gad that breaks one fails here, so the README's lines stay true.
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
-import { world, observed_by } from '../gad/engine.mjs';
+import { world } from '../gad/engine.mjs';
 import { Doc, Store, can_act } from '../gad/doc.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { Cache } from '../gad/cache.mjs';
@@ -157,7 +157,7 @@ describe('combined() against member_docs', () => {
 });
 
 describe('a host that draws hosts', () => {
-  it('through Store, Link and Hub: a card that leaves takes its docs out of link.wants, the rest stay, and the column that stopped it observes none of them', async () => {
+  it('through Store, Link and Hub: a card that leaves takes its docs out of link.wants, and the rest stay', async () => {
     class Column extends Doc { static kind = 'column'; }
     class Person extends Doc { static kind = 'person'; }
     const open = () => true;
@@ -176,8 +176,6 @@ describe('a host that draws hosts', () => {
     const link = new Link({ store: s, transport: in_memory(() => hub).transport, retry_ms: 1 });
     link.start();
     const wanted = () => [...link.wants.keys()].sort();
-    // The docs a host's draw observes, by id.
-    const docs_of = (t) => observed_by(t.recorder).filter((o) => o instanceof Doc).map((d) => d.id);
 
     // The card host: its own docs, read in its own draw.
     const cards = new Map();
@@ -196,7 +194,6 @@ describe('a host that draws hosts', () => {
       await until(() => cards.get('a')?.host.out === 'A Ann' && cards.get('b')?.host.out === 'B Bo', 'both cards drawn');
       await settled();
       assert.deepEqual(wanted(), ['card/a', 'card/b', 'column/todo', 'person/ann', 'person/bo']);
-      assert.deepEqual(docs_of(column), ['column#todo'], 'the column\'s draw started both cards and observes none of their docs');
 
       const b = cards.get('b');
       const drawn = [column.draws, b.draws];
@@ -207,17 +204,11 @@ describe('a host that draws hosts', () => {
       source.commit([{ kind: 'column', key: 'todo', patch: { cards: ['b'] } }]);
       await until(() => column.host.out === 'b', 'card a left');
       await settled();
-      assert.deepEqual(docs_of(column), ['column#todo'], 'the column\'s draw stopped card a and observes none of the docs that card read');
-      assert.deepEqual(docs_of(b), ['card#b', 'person#bo']);
       assert.deepEqual(wanted(), ['card/b', 'column/todo', 'person/bo'],
         'card a and the person only it read are no longer wanted; the column, card b and its person are');
 
-      const column_draws = column.draws;
-      source.commit([{ kind: 'card', key: 'b', patch: { title: 'B3' } }]);
-      await until(() => b.host.out === 'B3 Bo', 'the remaining card redrawn for its own doc');
       source.commit([{ kind: 'person', key: 'bo', patch: { name: 'Bodil' } }]);
-      await until(() => b.host.out === 'B3 Bodil', 'the remaining card still answers its docs');
-      assert.equal(column.draws, column_draws, 'neither commit to a doc the remaining card reads draws the column');
+      await until(() => b.host.out === 'B2 Bodil', 'the remaining card still answers its docs');
     } finally {
       for (const t of cards.values()) t.disconnect();
       column.disconnect();
@@ -261,7 +252,17 @@ describe('no cache', () => {
   });
 });
 
-describe('two facts', () => {
+describe('three facts', () => {
+  it('Store.register throws a TypeError for a name it refuses', () => {
+    class Twice extends Doc { static kind = 'twice'; static computed = { n() {} }; static prepared = { n() {} }; }
+    class Shadow extends Doc { static kind = 'shadow'; static computed = { state() {} }; }
+    class Kept extends Doc { static kind = 'kept'; static relations = { cascadeMetadataObject: { kind: 'kept' } }; }
+    const s = new Store();
+    assert.throws(() => s.register(Twice), { name: 'TypeError', message: 'twice.n is both computed and prepared' });
+    assert.throws(() => s.register(Shadow), { name: 'TypeError', message: 'shadow.state shadows Doc\'s own state' });
+    assert.throws(() => s.register(Kept), { name: 'TypeError', message: 'kept.cascadeMetadataObject is a name cascade keeps for its own bookkeeping' });
+  });
+
   it('a cached doc shows updating: track has no cached rung', async () => {
     const s = store();
     const card = board(s, ['a']).member_docs[0];

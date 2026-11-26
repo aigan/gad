@@ -6,9 +6,8 @@
 <!-- track(host, draw) on real custom elements under the nexus CSP: a throwing
      host's siblings still draw, disconnect releases and reconnect redraws, a
      WAIT keeps the DOM and shows loading after the one delay, data-gad-state
-     follows the docs, a view that adds and removes views in its draw keeps
-     only its own docs, and a view draws values named causality and timelines.
-     The outcome lands in <body data-smoke> and #result
+     follows the docs, and a view that adds and removes views in its draw
+     keeps only its own docs. The outcome lands in <body data-smoke> and #result
      (node scripts/smoke.mjs track). -->
 <script type="module" src="./track-page.mjs"></script>
 </head>

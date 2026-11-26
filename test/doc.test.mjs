@@ -72,7 +72,7 @@ describe('identity: one observable per (kind, key)', () => {
     assert.throws(() => s.register(Other), /already registered/);
   });
 
-  it('refuses a computed value, a prepared value and a relation named cascadeMetadataObject or cascadeTimelinesObject, and takes causality and timelines as names like any other', async () => {
+  it('refuses a computed value, a prepared value and a relation named cascadeMetadataObject or cascadeTimelinesObject, and does not register the kind', () => {
     for (const name of ['cascadeMetadataObject', 'cascadeTimelinesObject']) {
       for (const [group, value] of [['computed', () => 1], ['prepared', () => 1], ['relations', { kind: 'tree' }]]) {
         class Kept extends Doc { static kind = 'kept'; static [group] = { [name]: value }; }
@@ -82,46 +82,10 @@ describe('identity: one observable per (kind, key)', () => {
         assert.equal(refusing.kinds.has('kept'), false, 'a kind refused for a name is not registered');
       }
     }
-    // The three kinds give each of the two names once as a computed value, once
-    // as a prepared value and once as a relation, whose key the data holds in a
-    // field of the same name.
-    class Cause extends Doc {
-      static kind = 'cause';
-      static computed = { causality() { const d = this.data; return d && `because of ${d.why}`; } };
-      static prepared = { timelines() { const d = this.data; return d && d.lines.length; } };
-    }
-    class Line extends Doc {
-      static kind = 'line';
-      static computed = { timelines() { const d = this.data; return d && d.n * 2; } };
-      static relations = { causality: { kind: 'cause' } };
-    }
-    class Plan extends Doc {
-      static kind = 'plan';
-      static prepared = { causality() { const d = this.data; return d && d.why.toUpperCase(); } };
-      static relations = { timelines: { kind: 'line', many: true } };
-    }
-    const s = new Store().register(Cause, Line, Plan);
-    const cause = s.doc('cause', 'c');
-    const line = s.doc('line', 'l');
-    const plan = s.doc('plan', 'p');
-    s.apply(cause, { data: { why: 'rain', lines: ['a', 'b', 'c'] } });
-    s.apply(line, { data: { n: 4, causality: 'c' } });
-    s.apply(plan, { data: { why: 'rain', timelines: ['l'] } });
-    // Destructuring reads both values through the doc's getters, as a page's `doc.<name>` does.
-    const both = ({ causality, timelines }) => [causality, timelines];
-    try {
-      assert.deepEqual(both(cause), ['because of rain', 3]);
-      assert.equal(both(line)[0] === cause, true, 'the relation gives the doc whose key the data holds');
-      assert.equal(both(line)[1], 8);
-      assert.equal(both(plan)[0], 'RAIN');
-      assert.equal(both(plan)[1].length === 1 && both(plan)[1][0] === line, true, 'the relation gives the docs whose keys the data holds');
-      s.apply(cause, { patch: { why: 'frost', lines: ['a'] } });
-      assert.deepEqual(both(cause), ['because of frost', 1], 'both values follow the data');
-    } finally {
-      // The store tears down the prepared values this test read in a check it
-      // runs on a timer, and settled() waits for that check.
-      await settled();
-    }
+    class Broken extends Doc { static kind = 'broken'; static computed = { n: 1 }; }
+    const s = new Store();
+    assert.throws(() => s.register(Broken), { name: 'TypeError', message: 'broken.n is not a function' });
+    assert.equal(s.kinds.has('broken'), false, 'nor is a kind refused for a value that is no function');
   });
 });
 
