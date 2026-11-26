@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { it, mock } from 'node:test';
 import { Collection, collection_view, ACTION_WINDOW_MS } from '../gad/collection.mjs';
 import { Store, Doc, can_act } from '../gad/doc.mjs';
-import { world, has_sinks } from '../gad/engine.mjs';
+import { world } from '../gad/engine.mjs';
 import { track, settled } from '../gad/track.mjs';
 
 class Cards extends Collection { static kind = 'cards'; }
@@ -40,13 +40,13 @@ it('draws the arriving ranges in requested order and reports continuation from t
   assert.deepEqual(seen.at(-1), [['a:current', 'b:current', 'c:current'], false]);
   assert.deepEqual(calls, [['sub', 'cards#0:2', false], ['sub', 'cards#1:3', false]]);
   assert.equal(store.docs.size, 2);
-  assert.equal(has_sinks(store.peek(Cards, '0:2'), 'doc_db'), false);
+  assert.equal(world.hasObservers(store.peek(Cards, '0:2'), 'doc_db'), false);
   assert.equal(host.watches.size, 0);
   host.disconnect();
   view.dispose();
   view.dispose();
   await settled();
-  assert.equal(has_sinks(store.peek(Cards, '0:2'), 'members'), false);
+  assert.equal(world.hasObservers(store.peek(Cards, '0:2'), 'members'), false);
   assert.deepEqual(calls.slice(2), [['unsub', 'cards#0:2', false], ['unsub', 'cards#1:3', false]]);
 });
 

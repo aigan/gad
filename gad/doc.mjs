@@ -7,7 +7,7 @@
 // docs/concepts/gad-doc.md.
 //
 // @tt-about gad-doc
-import { world, deep_freeze, reads_of, has_sinks, detached } from './engine.mjs';
+import { world, deep_freeze, reads_of, detached } from './engine.mjs';
 
 const { observable, transaction } = world;
 
@@ -48,7 +48,7 @@ const EMPTY = Object.freeze({});
 // What Gad keeps per doc that no reader may depend on: its store, whether it is
 // local, its delay timer, whether the source holds it (`held`), whether a
 // release check is queued, and its prepared values. A property on the doc,
-// Symbol-keyed or not, would be reactive on cascade 3.0, so it lives here.
+// Symbol-keyed or not, would be reactive, so it lives here.
 const books = new WeakMap();
 // `queue` chains the doc's queued actions (`save()`, `{queue: true}`), each sent once the
 // queued one before it settled; an action without `queue` is sent at once;
@@ -390,8 +390,9 @@ export class Doc {
 
   /**
    * cascade's hook, found through the proxy: the last observer of `key` has
-   * gone. It also fires while a sole reader reruns, so this only queues a
-   * check that runs after the draw flush.
+   * gone. `key` is null when it was the last reader of the doc's inherited
+   * getters, which needs no check. The hook also fires while a sole reader
+   * reruns, so this only queues a check that runs after the draw flush.
    */
   onRemovedLastObserver(desc, key) {
     const book = books.get(this);
@@ -547,8 +548,8 @@ export class Store {
       if (!Object.hasOwn(Kind, 'kind')) throw new TypeError(`${Kind.name} has no static kind`);
       const known = this.kinds.get(Kind.kind);
       if (known && known !== Kind) throw new Error(`kind ${Kind.kind} is already registered`);
-      this.kinds.set(Kind.kind, Kind);
       check_names(Kind);
+      this.kinds.set(Kind.kind, Kind);
       if (Object.hasOwn(Kind, 'computed')) install_computed(Kind);
       if (Object.hasOwn(Kind, 'prepared')) install_prepared(Kind);
       if (Object.hasOwn(Kind, 'relations')) install_relations(Kind);
@@ -669,7 +670,7 @@ export class Store {
   release(doc) {
     const book = books.get(doc);
     if (book.local || doc.constructor.derived || by_request(doc)) return;
-    if (has_sinks(doc, 'doc_db')) {
+    if (world.hasObservers(doc, 'doc_db')) {
       if (!book.held) { book.held = true; this.source?.sub(doc); }
       return;
     }
@@ -700,7 +701,7 @@ export class Store {
       entry.checking = false;
       this.pending_checks--;
       all_checks--;
-      if (entry.latched || has_sinks(doc, '$' + name)) return;
+      if (entry.latched || world.hasObservers(doc, '$' + name)) return;
       stop(entry);
       books.get(doc).prepared.delete(name);
       if (prepared_counts.has(`${doc.kind}.${name.split(':')[0]}`)) prepared_counts_of(doc.kind, name).teardowns++;
@@ -1021,7 +1022,7 @@ export class Store {
       entry.docs++;
       entry.states[state] = (entry.states[state] ?? 0) + 1;
       if (stale) entry.stale++;
-      if (has_sinks(doc, 'doc_db')) { entry.observed++; observed++; }
+      if (world.hasObservers(doc, 'doc_db')) { entry.observed++; observed++; }
     }
     const hits = Object.fromEntries([...this.hits].sort((a, b) => b[1] - a[1]));
     const computed = {};
@@ -1143,14 +1144,20 @@ export function relations_of(Kind) {
   return Object.freeze(out);
 }
 
+// The two properties a cascade observable answers itself, whatever its class
+// defines: a read of the doc never gives what a getter of either name computes
+// (test/engine-facts.test.mjs).
+const CASCADE_NAMES = new Set(['cascadeMetadataObject', 'cascadeTimelinesObject']);
+
 // One name is one value: computed, prepared and relation names may not meet,
-// nor shadow what Doc itself defines.
+// nor shadow what Doc itself defines or take a name cascade keeps.
 function check_names(Kind) {
   const seen = new Map();
   for (const group of ['computed', 'prepared', 'relations']) {
     if (!Object.hasOwn(Kind, group)) continue;
     for (const name of Object.keys(Kind[group])) {
       if (seen.has(name)) throw new TypeError(`${Kind.kind}.${name} is both ${seen.get(name)} and ${group}`);
+      if (CASCADE_NAMES.has(name)) throw new TypeError(`${Kind.kind}.${name} is a name cascade keeps for its own bookkeeping`);
       if (name !== 'data' && name in Doc.prototype) throw new TypeError(`${Kind.kind}.${name} shadows Doc's own ${name}`);
       for (const base of base_prototypes) {
         if (base.isPrototypeOf(Kind.prototype) && Object.hasOwn(base, name)) {

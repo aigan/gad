@@ -5,7 +5,7 @@
 // latch (stage 3). Actions are test/actions.test.mjs's.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { world, has_sinks } from '../gad/engine.mjs';
+import { world } from '../gad/engine.mjs';
 import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING, can_act } from '../gad/doc.mjs';
 import { track, settled } from '../gad/track.mjs';
 
@@ -54,13 +54,13 @@ describe('identity: one observable per (kind, key)', () => {
 
   it('keeps the stored fields as own snake_case properties and the bookkeeping off the object', () => {
     const doc = store().doc('session', 'k');
-    const fields = Object.keys(world.withoutRecording(() => doc.causality.target));
+    const fields = Object.keys(world.innerMeta(doc).target);
     assert.deepEqual(fields.filter((f) => /[A-Z]/.test(f)), []);
     for (const f of ['doc_db', 'doc_old', 'old_version', 'doc_new', 'acknowledged', 'version', 'live', 'cached', 'reading', 'error', 'jobs', 'flux', 'viewers', 'lock', 'gone']) {
       assert.ok(fields.includes(f), f);
     }
     assert.ok(!fields.includes('store'));
-    assert.equal(Object.getOwnPropertySymbols(world.withoutRecording(() => doc.causality.target)).length, 0);
+    assert.equal(Object.getOwnPropertySymbols(world.innerMeta(doc).target).length, 0);
   });
 
   it('refuses an unregistered kind, a kind without static kind and a second class for one kind', () => {
@@ -70,6 +70,58 @@ describe('identity: one observable per (kind, key)', () => {
     assert.throws(() => s.register(Nameless), /no static kind/);
     class Other extends Doc { static kind = 'tree'; }
     assert.throws(() => s.register(Other), /already registered/);
+  });
+
+  it('refuses a computed value, a prepared value and a relation named cascadeMetadataObject or cascadeTimelinesObject, and takes causality and timelines as names like any other', async () => {
+    for (const name of ['cascadeMetadataObject', 'cascadeTimelinesObject']) {
+      for (const [group, value] of [['computed', () => 1], ['prepared', () => 1], ['relations', { kind: 'tree' }]]) {
+        class Kept extends Doc { static kind = 'kept'; static [group] = { [name]: value }; }
+        const refusing = new Store();
+        assert.throws(() => refusing.register(Kept),
+          { name: 'TypeError', message: `kept.${name} is a name cascade keeps for its own bookkeeping` }, `${group} ${name}`);
+        assert.equal(refusing.kinds.has('kept'), false, 'a kind refused for a name is not registered');
+      }
+    }
+    // The three kinds give each of the two names once as a computed value, once
+    // as a prepared value and once as a relation, whose key the data holds in a
+    // field of the same name.
+    class Cause extends Doc {
+      static kind = 'cause';
+      static computed = { causality() { const d = this.data; return d && `because of ${d.why}`; } };
+      static prepared = { timelines() { const d = this.data; return d && d.lines.length; } };
+    }
+    class Line extends Doc {
+      static kind = 'line';
+      static computed = { timelines() { const d = this.data; return d && d.n * 2; } };
+      static relations = { causality: { kind: 'cause' } };
+    }
+    class Plan extends Doc {
+      static kind = 'plan';
+      static prepared = { causality() { const d = this.data; return d && d.why.toUpperCase(); } };
+      static relations = { timelines: { kind: 'line', many: true } };
+    }
+    const s = new Store().register(Cause, Line, Plan);
+    const cause = s.doc('cause', 'c');
+    const line = s.doc('line', 'l');
+    const plan = s.doc('plan', 'p');
+    s.apply(cause, { data: { why: 'rain', lines: ['a', 'b', 'c'] } });
+    s.apply(line, { data: { n: 4, causality: 'c' } });
+    s.apply(plan, { data: { why: 'rain', timelines: ['l'] } });
+    // Destructuring reads both values through the doc's getters, as a page's `doc.<name>` does.
+    const both = ({ causality, timelines }) => [causality, timelines];
+    try {
+      assert.deepEqual(both(cause), ['because of rain', 3]);
+      assert.equal(both(line)[0] === cause, true, 'the relation gives the doc whose key the data holds');
+      assert.equal(both(line)[1], 8);
+      assert.equal(both(plan)[0], 'RAIN');
+      assert.equal(both(plan)[1].length === 1 && both(plan)[1][0] === line, true, 'the relation gives the docs whose keys the data holds');
+      s.apply(cause, { patch: { why: 'frost', lines: ['a'] } });
+      assert.deepEqual(both(cause), ['because of frost', 1], 'both values follow the data');
+    } finally {
+      // The store tears down the prepared values this test read in a check it
+      // runs on a timer, and settled() waits for that check.
+      await settled();
+    }
   });
 });
 
@@ -746,7 +798,7 @@ for (const [via, reader, settle] of [
         const r = reader(() => job.status);
         assert.equal(r.value, 'running');
         assert.equal(has_own(job, '$status'), true);
-        assert.ok(has_sinks(job, '$status'), 'the reader observes $status');
+        assert.ok(world.hasObservers(job, '$status'), 'the reader observes $status');
         assert.equal(s.stats().prepared['job.status'].starts >= 1, true);
         r.dispose();
         await settle();

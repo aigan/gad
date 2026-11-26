@@ -6,7 +6,7 @@
 // §§ 3.6 and 3.8; concept docs/concepts/track.md.
 //
 // @tt-about track
-import { world, observed_by, guard_writes, dispose } from './engine.mjs';
+import { world, observed_by, guard_writes } from './engine.mjs';
 import { Doc, checks_pending } from './doc.mjs';
 
 /** Thrown by a draw that lacks data: what was drawn stays, and nothing is reported. */
@@ -81,8 +81,7 @@ export function track(host, draw, { pace = 0, name } = {}) {
       queued.delete(handle);
       restate.delete(handle);
       if (handle.timer !== null) { clear_pace(handle); }
-      // Without recording: a host stopped from another host's draw leaves that draw's reads alone.
-      dispose(handle.recorder);
+      handle.recorder?.dispose();
       handle.recorder = null;
       unwatch_all(handle);
     },
@@ -198,7 +197,7 @@ function redraw_now(handle) {
 function redraw(handle) {
   if (!handle.connected) return [];
   const errors = [];
-  dispose(handle.recorder);
+  handle.recorder?.dispose();
   handle.draws++;
   handle.last_draw = Date.now();
   const outer = current;
@@ -276,12 +275,12 @@ function unwatch(handle, doc) {
   const w = handle.watches.get(doc);
   if (w === undefined) return;
   handle.watches.delete(doc);
-  dispose(w.recorder);
+  w.recorder.dispose();
   for (const r of w.rungs) handle.counts[r]--;
 }
 
 function unwatch_all(handle) {
-  for (const { recorder } of handle.watches.values()) dispose(recorder);
+  for (const { recorder } of handle.watches.values()) recorder.dispose();
   handle.watches.clear();
   handle.dirty.clear();
   handle.counts = {};

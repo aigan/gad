@@ -164,7 +164,7 @@ describe('a formatter only reads', () => {
     const { store } = make();
     const doc = store.doc('session', 's1');
     store.apply(doc, { data: { title: 'One' }, version: v(1) });
-    const target = world.withoutRecording(() => doc.causality.target);
+    const target = world.innerMeta(doc).target;
     const before = JSON.stringify(target);
     formatter_doc.body(doc);
     assert.equal(JSON.stringify(target), before);

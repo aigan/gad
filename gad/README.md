@@ -192,13 +192,18 @@ it working.
 - **No cache.** `Cache.open` rejects when IndexedDB is absent or blocked. Catch it and run the
   page without a cache: the link needs none, the page only paints later on a return.
 
-Two facts that are easy to get wrong:
+Three facts that are easy to get wrong:
 
 - `track` has no `cached` rung. Its ladder is `locked`, `flux`, `stale`, `updating`, `loading`,
   `error`; a doc read from the cache and not yet confirmed shows `updating`. `stale` is held
   data whose source cannot keep it live.
 - A `lock` on a doc stops every action on it (`can_act`), not just the one the lock is about: a
   card drawn as locked by a claim refuses its other writes too.
+- A kind chooses the names of its computed values, prepared values and relations, and
+  `Store.register` throws a `TypeError` for a name it refuses. It refuses a name the kind gives
+  to two of them, a name that `Doc` already has other than `data` (or that `Collection` has,
+  for a collection kind), and `cascadeMetadataObject` and `cascadeTimelinesObject`, the two
+  property names under which cascade keeps its own records on every observable.
 
 ### Read a live range
 
