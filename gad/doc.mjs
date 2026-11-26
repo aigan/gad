@@ -9,7 +9,7 @@
 // @tt-about gad-doc
 import { world, deep_freeze, reads_of, detached } from './engine.mjs';
 
-const { observable, transaction } = world;
+const { observable, transaction, untrackedMeta } = world;
 
 /** How long a read or a load runs before it shows: the one delay (nexus-reading.mjs). */
 export const UPDATING_AFTER_MS = 1000;
@@ -45,11 +45,18 @@ export const retryable = (error) => error?.class === 'transient';
 
 const EMPTY = Object.freeze({});
 
-// What Gad keeps per doc that no reader may depend on: its store, whether it is
-// local, its delay timer, whether the source holds it (`held`), whether a
-// release check is queued, and its prepared values. A property on the doc,
-// Symbol-keyed or not, would be reactive, so it lives here.
-const books = new WeakMap();
+// What Gad keeps per observable that no reader may depend on lives in cascade's
+// untracked record, under the one name `gad`: a property on the observable,
+// Symbol-keyed or not, would rerun its readers, and the record sits beside it.
+// It throws for an object that is not observable.
+export const gad_of = (object) => (untrackedMeta(object).gad ??= {});
+// A doc's book, the store's part of that record: its store, whether it is local,
+// its delay timer, whether the source holds it (`held`), whether a release check
+// is queued, and its prepared values. Undefined for a doc no store made.
+const book_of = (doc) => {
+  const record = untrackedMeta(doc).gad;
+  return record?.store === undefined ? undefined : record;
+};
 // `queue` chains the doc's queued actions (`save()`, `{queue: true}`), each sent once the
 // queued one before it settled; an action without `queue` is sent at once;
 // `answered` holds, per job, what settles it on the next applied version.
@@ -191,7 +198,7 @@ export class Doc {
   }
 
   get kind() { return this.constructor.kind; }
-  get store() { return books.get(this)?.store; }
+  get store() { return book_of(this)?.store; }
   /** `kind#key`, as provenance and repeater names write it. */
   get id() { return `${this.kind}#${this.key}`; }
 
@@ -250,7 +257,7 @@ export class Doc {
 
   /** Accept the latest version: `changed` ends, and later versions move `doc_old` again. */
   acknowledge() {
-    const book = books.get(this);
+    const book = book_of(this);
     if (book) for (const key of book.surprises) book.store.surprised.get(key)?.delete(this);
     book?.surprises.clear();
     transaction(() => { this.acknowledged = true; });
@@ -315,7 +322,7 @@ export class Doc {
    * Put an argument in the name (`label:arg`): each is a value of its own.
    */
   prepared(name, fn) {
-    const book = books.get(this);
+    const book = book_of(this);
     if (book === undefined) return fn.call(this);
     let entry = book.prepared.get(name);
     if (entry === undefined) {
@@ -350,7 +357,7 @@ export class Doc {
    * the reader's recording; it stops once it has latched.
    */
   latch(name, fn) {
-    const book = books.get(this);
+    const book = book_of(this);
     if (book === undefined) return undefined;
     let entry = book.prepared.get(name);
     if (entry === undefined) {
@@ -380,7 +387,7 @@ export class Doc {
 
   /** Replace latched value `name`, as the reader's choice does, from an event handler. */
   latch_set(name, value) {
-    const book = books.get(this);
+    const book = book_of(this);
     let entry = book.prepared.get(name);
     if (entry === undefined) book.prepared.set(name, entry = { handle: null, checking: false, latched: true });
     entry.latched = true;
@@ -396,7 +403,7 @@ export class Doc {
    * flush.
    */
   onRemovedLastObserver(desc, key) {
-    const book = books.get(this);
+    const book = book_of(this);
     if (book === undefined) return;
     if (key === 'doc_db') book.store.check_release(this);
     else if (typeof key === 'string' && key.charCodeAt(0) === 36) book.store.check_prepared(this, key.slice(1));
@@ -470,7 +477,7 @@ export function inspect(fn) {
 }
 
 function has_no_source(doc) {
-  return books.get(doc)?.local === true || doc.constructor.derived;
+  return book_of(doc)?.local === true || doc.constructor.derived;
 }
 
 // § 4. `delay` hides a read-sense `updating`, the `updating` of an announced handover and a
@@ -600,7 +607,7 @@ export class Store {
     let doc = this.docs.get(id);
     if (doc === undefined) {
       doc = observable(new Kind(key));
-      books.set(doc, new_book(this, false));
+      Object.assign(gad_of(doc), new_book(this, false));
       this.docs.set(id, doc);
       this.check_ceiling();
     }
@@ -620,7 +627,7 @@ export class Store {
 
   /** First access: subscribe a doc the source does not hold yet, then check it after the flush. */
   watched(doc) {
-    const book = books.get(doc);
+    const book = book_of(doc);
     if (book.local || book.held || doc.constructor.derived || by_request(doc)) return;
     book.held = true;
     // Apart from the reader's recording: what the source reads to subscribe (the link reads the
@@ -631,7 +638,7 @@ export class Store {
 
   /** A collection view keeps its ranges live until disposed, even between draws. */
   watch_collection(doc, { push_members = true } = {}) {
-    const book = books.get(doc);
+    const book = book_of(doc);
     if (book.local || doc.constructor.derived || by_request(doc)) return () => {};
     const options = { push_members };
     this.source?.sub(doc, options);
@@ -649,7 +656,7 @@ export class Store {
   // The release check: cascade's hook fires while a sole reader reruns too, so
   // the check waits for the next macrotask, after the shared draw flush.
   check_release(doc) {
-    const book = books.get(doc);
+    const book = book_of(doc);
     if (book.checking || book.local) return;
     book.checking = true;
     this.pending_checks++;
@@ -669,7 +676,7 @@ export class Store {
    * subscribed again.
    */
   release(doc) {
-    const book = books.get(doc);
+    const book = book_of(doc);
     if (book.local || doc.constructor.derived || by_request(doc)) return;
     if (world.hasObservers(doc, 'doc_db')) {
       if (!book.held) { book.held = true; this.source?.sub(doc); }
@@ -693,7 +700,7 @@ export class Store {
 
   // The teardown check of a prepared value, after the flush as the release check.
   check_prepared(doc, name) {
-    const entry = books.get(doc).prepared.get(name);
+    const entry = book_of(doc).prepared.get(name);
     if (entry === undefined || entry.checking || entry.latched) return;
     entry.checking = true;
     this.pending_checks++;
@@ -704,7 +711,7 @@ export class Store {
       all_checks--;
       if (entry.latched || world.hasObservers(doc, '$' + name)) return;
       stop(entry);
-      books.get(doc).prepared.delete(name);
+      book_of(doc).prepared.delete(name);
       if (prepared_counts.has(`${doc.kind}.${name.split(':')[0]}`)) prepared_counts_of(doc.kind, name).teardowns++;
       transaction(() => { delete doc['$' + name]; });
     }, 0);
@@ -718,7 +725,7 @@ export class Store {
   local(kind, key, data) {
     const Kind = this.kind_of(kind);
     const doc = observable(new Kind(key));
-    books.set(doc, new_book(this, true));
+    Object.assign(gad_of(doc), new_book(this, true));
     this.locals++;
     transaction(() => {
       doc.live = true;
@@ -798,7 +805,7 @@ export class Store {
       if (change.version) doc.version = Object.freeze({ ver_base: change.version.ver_base, ver_g: change.version.ver_g });
       if (typeof doc.apply_members === 'function') doc.update_range_metadata?.();
       // A job whose answer has arrived is checked with each version applied.
-      const answered = books.get(doc)?.answered;
+      const answered = book_of(doc)?.answered;
       if (answered?.size) for (const settle of [...answered.values()]) settle();
     });
     this.time_wait(doc);
@@ -806,7 +813,7 @@ export class Store {
 
   /** Check again the answered jobs of `doc`: the link calls it when a resume confirms a doc without a `tx`. */
   recheck(doc) {
-    const answered = books.get(doc)?.answered;
+    const answered = book_of(doc)?.answered;
     if (answered?.size) transaction(() => { for (const settle of [...answered.values()]) settle(); });
   }
 
@@ -815,7 +822,7 @@ export class Store {
   surprise(doc, key) {
     doc.acknowledged = false;
     if (key === null) return;
-    books.get(doc).surprises.add(key);
+    book_of(doc).surprises.add(key);
     let docs = this.surprised.get(key);
     if (docs === undefined) this.surprised.set(key, docs = new Set());
     docs.add(doc);
@@ -835,7 +842,7 @@ export class Store {
       if (docs === undefined) continue;
       this.surprised.delete(key);
       for (const doc of docs) {
-        const book = books.get(doc);
+        const book = book_of(doc);
         book.surprises.delete(key);
         if (book.surprises.size === 0) doc.acknowledge();
       }
@@ -863,7 +870,7 @@ export class Store {
   // from the first moment the doc waits, whatever is written meanwhile: failed connection
   // attempts during a handover do not start it again.
   time_wait(doc) {
-    const book = books.get(doc);
+    const book = book_of(doc);
     // A handover ends with the `cached` it explains, however the doc was confirmed or replaced.
     if (doc.handover && !doc.cached) transaction(() => { doc.handover = false; });
     if (waits(doc)) {
@@ -906,7 +913,7 @@ export class Store {
     }
     params = deep_freeze({ ...params });
     if (params.dry_run === true) return this.dry_run(doc, name, params, deadline, via);
-    const book = books.get(doc);
+    const book = book_of(doc);
     const id = String(++this.job_ids);
     const job = { kind: kind ?? (name === 'delete' ? 'delete' : 'update'), label, deadline: null };
     write_job(doc, id, job);
@@ -924,7 +931,7 @@ export class Store {
 
   // Send one queued job and settle it: `finish(error, ok, result)` once.
   send(doc, id, job, name, params, { deadline, staged, via }, finish) {
-    const book = books.get(doc);
+    const book = book_of(doc);
     const seconds = Math.round(deadline / 1000);
     let answered = false;
     let settled = false;

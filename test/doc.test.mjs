@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { world } from '../gad/engine.mjs';
-import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING, can_act } from '../gad/doc.mjs';
+import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING, can_act, gad_of } from '../gad/doc.mjs';
 import { track, settled } from '../gad/track.mjs';
 
 const { repeat, isObservable } = world;
@@ -61,6 +61,19 @@ describe('identity: one observable per (kind, key)', () => {
     }
     assert.ok(!fields.includes('store'));
     assert.equal(Object.getOwnPropertySymbols(world.innerMeta(doc).target).length, 0);
+  });
+
+  it("keeps the bookkeeping in cascade's untracked record, whose writes rerun no reader", () => {
+    const s = store();
+    const doc = s.doc('session', 'k');
+    assert.equal(gad_of(doc), world.untrackedMeta(doc).gad);
+    assert.equal(gad_of(doc).store, s);
+    let runs = 0;
+    repeat(() => { runs++; doc.data; doc.store; Object.keys(doc); });
+    gad_of(doc).probe = 1;
+    gad_of(doc).checking = !gad_of(doc).checking;
+    assert.equal(runs, 1);
+    assert.throws(() => gad_of({}), /expects an observable object/);
   });
 
   it('refuses an unregistered kind, a kind without static kind and a second class for one kind', () => {

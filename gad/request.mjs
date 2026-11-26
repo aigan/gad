@@ -6,7 +6,7 @@
 // for the nexus* §§ 3.3 and 3.8; concept docs/concepts/request.md.
 //
 // @tt-about request
-import { ERROR_CLASSES, gad_error, fed_by_request } from './doc.mjs';
+import { ERROR_CLASSES, gad_error, fed_by_request, gad_of } from './doc.mjs';
 
 /**
  * How a read asked while one of the same doc is pending goes:
@@ -61,8 +61,8 @@ function pause(entry, ms) {
 }
 
 // One read state per doc, shared by every reader of it, since the doc has one
-// `reading` fact: plain bookkeeping that no reader depends on.
-const entries = new WeakMap();
+// `reading` fact: plain bookkeeping that no reader depends on, kept as `read`
+// in Gad's untracked record of the doc.
 
 const let_go = () => {
   let resolve;
@@ -71,7 +71,8 @@ const let_go = () => {
 };
 
 function entry_of(doc) {
-  let entry = entries.get(doc);
+  const record = gad_of(doc);
+  let entry = record.read;
   if (entry === undefined) {
     entry = {
       req: 0,            // the current attempt's number: an older one writes nothing
@@ -84,7 +85,7 @@ function entry_of(doc) {
       reader: null,      // the request whose load the next attempt runs
       retry: null,       // ends the wait of a retry that waits
     };
-    entries.set(doc, entry);
+    record.read = entry;
   }
   return entry;
 }
@@ -125,13 +126,13 @@ export function request(kind, load, { mode = 'join', deadline = READ_DEADLINE_MS
 
     /** Settles once the pending read of `doc` and its follow-ups have landed; at once when none is pending. */
     landed(doc) {
-      const entry = entries.get(doc);
+      const entry = gad_of(doc).read;
       return entry?.pending ? waits(entry) : Promise.resolve();
     },
 
     /** Drop the pending read of `doc`, keeping its data, and abort its load; whoever waits on it is let go. */
     cancel(doc) {
-      const entry = entries.get(doc);
+      const entry = gad_of(doc).read;
       if (entry === undefined || !entry.pending) return;
       entry.req++;
       entry.abort?.abort();
