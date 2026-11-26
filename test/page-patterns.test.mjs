@@ -11,20 +11,10 @@ import { Hub, Source } from '../gad/hub.mjs';
 import { Link } from '../gad/link.mjs';
 import { track, settled, configure } from '../gad/track.mjs';
 import { in_memory, until } from './support/link.mjs';
+import { stand_in } from './support/host.mjs';
 
 const { transaction } = world;
 
-// A host as track sees an element: attributes and nothing else.
-function stand_in(name = 'h') {
-  const attributes = new Map();
-  return {
-    localName: name,
-    attributes,
-    setAttribute(k, v) { attributes.set(k, String(v)); },
-    removeAttribute(k) { attributes.delete(k); },
-    getAttribute(k) { return attributes.get(k) ?? null; },
-  };
-}
 
 const runs = { open: 0, titles: 0 };
 

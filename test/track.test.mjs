@@ -7,19 +7,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { world, observed_by } from '../gad/engine.mjs';
 import { Doc, Store, UPDATING_AFTER_MS } from '../gad/doc.mjs';
 import { track, WAIT, need, row, settled, configure, REASONS_KEPT } from '../gad/track.mjs';
-
-// A host as track sees an element: attributes and nothing else.
-function stand_in(name = 'h') {
-  const attributes = new Map();
-  return {
-    localName: name,
-    out: undefined,
-    attributes,
-    setAttribute(k, v) { attributes.set(k, String(v)); },
-    removeAttribute(k) { attributes.delete(k); },
-    getAttribute(k) { return attributes.get(k) ?? null; },
-  };
-}
+import { stand_in } from './support/host.mjs';
 
 class Item extends Doc { static kind = 'item'; }
 
