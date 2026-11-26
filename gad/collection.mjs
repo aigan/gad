@@ -12,7 +12,7 @@
 //
 // @tt-about collection
 import { world } from './engine.mjs';
-import { ACTION_DEADLINE_MS, Doc, gad_error, reserve_names } from './doc.mjs';
+import { ACTION_DEADLINE_MS, Doc, gad_error, gad_of, reserve_names } from './doc.mjs';
 
 const { observable, transaction, withoutRecording } = world;
 
@@ -24,17 +24,14 @@ const id_of = (ref) => `${ref.kind}#${ref.key}`;
 const hold = (doc) => doc.doc_db;
 const member_tag = (doc) => !doc.acknowledged && doc.doc_old !== undefined && doc.doc_old !== doc.doc_db ? 'changed' : 'current';
 
-// Per collection, the ids of the docs on which it wrote `held`; per viewer, its
-// action-window timer. Plain, so no reader depends on them.
-const held_by = new WeakMap();
-const holding_ranges = new WeakMap();
-// A removal from one range may still be present in another range of the same view.
-const removed_by = new WeakMap();
-const views_of = new WeakMap();
-const projections = new WeakMap();
-const timers = new WeakMap();
-// Per collection, the additions that wait for the source's membership: row id to `{timer}`.
-const adding = new WeakMap();
+// What a collection keeps that no reader depends on is in Gad's untracked
+// record (`gad_of`): per range, `held_ids`, the ids of the docs on which it
+// wrote `held`, `removed`, the ids it was asked to hold, `view_sets`, the
+// views that read it, since a removal from one range may still be present in
+// another range of the same view, and `projection`, its facts for draws; per
+// member doc, `holding`, the ids of the ranges that hold it; per collection,
+// `adding`, the additions that wait for the source's membership, row id to
+// `{timer}`; per viewer, `action_timer`, its action-window timer.
 const NONE = Object.freeze([]);
 
 /**
@@ -68,8 +65,7 @@ export class Collection extends Doc {
   add(member, name, params = {}, { via = this, ...options } = {}) {
     const ref = Object.freeze({ kind: member.kind, key: member.key });
     const id = id_of(ref);
-    let pending = adding.get(this);
-    if (!pending) adding.set(this, pending = new Map());
+    const pending = (gad_of(this).adding ??= new Map());
     clearTimeout(pending.get(id)?.timer);
     const entry = { timer: null };
     const listed = withoutRecording(() => this.members?.some((m) => id_of(m) === id) ?? false);
@@ -106,7 +102,7 @@ export class Collection extends Doc {
     const ids = new Set(next.map(id_of));
     const left = this.new_members.filter((m) => !ids.has(id_of(m)));
     if (left.length === this.new_members.length) return;
-    const pending = adding.get(this);
+    const pending = gad_of(this).adding;
     for (const m of this.new_members) {
       const id = id_of(m);
       if (!ids.has(id)) continue;
@@ -128,7 +124,7 @@ export class Collection extends Doc {
     if (before === undefined) {
       this.members = next;
       if (this.doc_db === undefined) this.acknowledged = true;
-      if (views_of.has(this)) refresh_range_holds(this);
+      if (gad_of(this).view_sets !== undefined) refresh_range_holds(this);
       return;
     }
     if (was_acknowledged) this.old_members = before;
@@ -151,7 +147,7 @@ export class Collection extends Doc {
   // row/acknowledgement. Draws observe these facts apart from the Doc, so track's
   // state watcher cannot turn a membership-only view into an eager reader.
   update_range_metadata() {
-    const projection = projections.get(this);
+    const projection = gad_of(this).projection;
     if (!projection) return;
     const was_gone = projection.gone;
     Object.assign(projection, range_facts(this));
@@ -160,7 +156,7 @@ export class Collection extends Doc {
 
   // Write `held` on exactly the docs in `ids`, clearing it where this collection wrote it before.
   write_held(ids) {
-    removed_by.set(this, ids);
+    gad_of(this).removed = ids;
     refresh_range_holds(this);
   }
 
@@ -256,21 +252,21 @@ export class Viewer {
 
   /** The reader acted on the list: show changes for `ACTION_WINDOW_MS`, then hold again if still in it. */
   mark_action() {
-    clearTimeout(timers.get(this));
+    clearTimeout(gad_of(this).action_timer);
     transaction(() => { this.acting = true; this.adopted = null; });
-    timers.set(this, setTimeout(() => {
-      timers.delete(this);
+    gad_of(this).action_timer = setTimeout(() => {
+      gad_of(this).action_timer = undefined;
       transaction(() => {
         this.acting = false;
         if (this.holding) this.adopted = snapshot(this.collection);
       });
-    }, ACTION_WINDOW_MS));
+    }, ACTION_WINDOW_MS);
   }
 
   /** Stop the action window's timer. */
   dispose() {
-    clearTimeout(timers.get(this));
-    timers.delete(this);
+    clearTimeout(gad_of(this).action_timer);
+    gad_of(this).action_timer = undefined;
   }
 }
 
@@ -329,12 +325,12 @@ function held_rows(rows, adopted, removed_row) {
 
 function apply_held(range, ids) {
   const store = range.store;
-  const was = held_by.get(range) ?? new Set();
+  const was = gad_of(range).held_ids ?? new Set();
   const reason = (of) => ({ why: `it was removed from ${of}`, of });
   for (const id of was) {
     if (ids.has(id)) continue;
     const doc = store.docs.get(id);
-    const claims = holding_ranges.get(doc);
+    const claims = doc && gad_of(doc).holding;
     claims?.delete(range.id);
     if (!doc || withoutRecording(() => doc.held?.of) !== range.id) continue;
     const next = claims?.values().next().value;
@@ -344,23 +340,22 @@ function apply_held(range, ids) {
     if (was.has(id)) continue;
     const doc = store.docs.get(id);
     if (!doc) continue;
-    if (!holding_ranges.has(doc)) holding_ranges.set(doc, new Set());
-    holding_ranges.get(doc).add(range.id);
+    (gad_of(doc).holding ??= new Set()).add(range.id);
     store.set_facts(doc, { held: reason(range.id) });
   }
-  held_by.set(range, ids);
+  gad_of(range).held_ids = ids;
 }
 
 function refresh_range_holds(changed) {
   const ranges = new Set([changed]);
-  for (const view of views_of.get(changed) ?? []) for (const range of view) ranges.add(range);
+  for (const view of gad_of(changed).view_sets ?? []) for (const range of view) ranges.add(range);
   for (const range of ranges) reconcile_held(range);
 }
 
 function reconcile_held(range) {
-  const removed = removed_by.get(range);
+  const removed = gad_of(range).removed;
   if (!removed) return;
-  const views = views_of.get(range);
+  const views = gad_of(range).view_sets;
   if (!views?.size || !removed.size) { apply_held(range, removed); return; }
   const absent = new Set(removed);
   for (const view of views) {
@@ -411,12 +406,8 @@ function range_facts(range) {
 }
 
 function project_range(range) {
-  let projection = projections.get(range);
-  if (!projection) {
-    projection = observable(range_facts(range));
-    projections.set(range, projection);
-  }
-  return projection;
+  const record = gad_of(range);
+  return (record.projection ??= observable(range_facts(range)));
 }
 
 /**
@@ -439,8 +430,7 @@ export function collection_view(store, kind, rangeKeys, { push_members = true } 
     throw error;
   }
   for (const range of ranges) {
-    if (!views_of.has(range)) views_of.set(range, new Set());
-    views_of.get(range).add(ranges);
+    (gad_of(range).view_sets ??= new Set()).add(ranges);
   }
   withoutRecording(() => transaction(() => { for (const range of ranges) reconcile_held(range); }));
   const facts = withoutRecording(() => ranges.map(project_range));
@@ -472,11 +462,11 @@ export function collection_view(store, kind, rangeKeys, { push_members = true } 
       disposed = true;
       viewer.dispose();
       for (const range of ranges) {
-        const views = views_of.get(range);
-        views.delete(ranges);
-        if (!views.size) {
-          views_of.delete(range);
-          projections.delete(range);
+        const record = gad_of(range);
+        record.view_sets.delete(ranges);
+        if (!record.view_sets.size) {
+          record.view_sets = undefined;
+          record.projection = undefined;
         }
       }
       transaction(() => { for (const range of ranges) reconcile_held(range); });
