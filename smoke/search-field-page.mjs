@@ -59,6 +59,112 @@ function commit(f, text, id) {
   equal(detail.option === null ? null : detail.option?.id, id, 'committed option');
 }
 
+function busy_feedback_delay(f) {
+  const { setTimeout, clearTimeout } = window;
+  const timers = new Map();
+  let now = 0;
+  let nextId = 0;
+  const advance = (ms) => {
+    now += ms;
+    for (const [id, { due, callback }] of timers) {
+      if (due > now) continue;
+      timers.delete(id);
+      callback();
+    }
+  };
+  const busy = (expected, what) => equal(f.input.getAttribute('aria-busy'), String(expected), what);
+  const subscribe = (text, publish, signal) => {
+    f.requests.push({ query: text, publish, signal });
+    if (text === 'cached') publish([]);
+  };
+  const latest = () => f.requests.at(-1);
+  const mutations = new MutationObserver(() => {});
+  f.type('');
+  f.field.source = subscribe;
+  window.setTimeout = (callback, delay) => {
+    timers.set(++nextId, { due: now + delay, callback });
+    return nextId;
+  };
+  window.clearTimeout = (id) => { timers.delete(id); };
+
+  try {
+    f.type('default');
+    advance(299);
+    busy(false, 'before the default delay');
+    advance(1);
+    busy(true, 'after the default delay, with the list still closed');
+    latest().publish([]);
+    busy(false, 'an empty answer ends busy feedback');
+
+    f.field.setAttribute('load-feedback-delay', '80');
+    f.type('old');
+    const old = latest();
+    advance(79);
+    busy(false, 'before the configured delay');
+    f.type('new');
+    equal(old.signal.aborted, true, 'new text aborts the previous query');
+    advance(1);
+    busy(false, 'the superseded deadline has no effect');
+    old.publish([]);
+    advance(79);
+    busy(true, 'the current query reaches its own deadline');
+    f.type('');
+    busy(false, 'clearing text ends visible feedback');
+
+    mutations.observe(f.input, { attributeFilter: ['aria-busy'], attributeOldValue: true });
+    f.type('cached');
+    f.type('fast');
+    advance(79);
+    latest().publish([]);
+    advance(1);
+    busy(false, 'synchronous and fast publications cancel feedback');
+    equal(mutations.takeRecords().some(({ oldValue }) => oldValue === 'true'), false, 'quick answers never set busy');
+
+    f.type('clear');
+    f.type('');
+    advance(80);
+    busy(false, 'clearing text cancels pending feedback');
+    f.open();
+    f.type('close');
+    const dismissed = latest();
+    f.close();
+    advance(80);
+    busy(false, 'closing the suggestions cancels pending feedback');
+    equal(dismissed.signal.aborted, false, 'the dismissed source stays live');
+    f.key('Enter');
+    dismissed.publish([option('close')]);
+    commit(f, 'close', 'close');
+
+    f.field.setAttribute('load-feedback-delay', '0');
+    f.open();
+    f.type('zero-delay');
+    busy(false, 'zero waits for the next timer turn');
+    advance(0);
+    busy(true, 'the zero-delay timer can show feedback');
+    f.close();
+    busy(false, 'closing the suggestions clears visible feedback');
+    f.type('disconnect');
+    const removed = latest();
+    const parent = f.field.parentElement;
+    f.field.remove();
+    advance(0);
+    busy(false, 'disconnect cancels pending feedback');
+    equal(removed.signal.aborted, true, 'disconnect aborts the query');
+    f.field.setAttribute('load-feedback-delay', '-1');
+    parent.append(f.field);
+    removed.publish([]);
+    advance(299);
+    busy(false, 'an invalid delay falls back to the default on reconnect');
+    advance(1);
+    busy(true, 'a disconnected publication has no effect on the new query');
+  } finally {
+    mutations.disconnect();
+    f.field.remove();
+    window.setTimeout = setTimeout;
+    window.clearTimeout = clearTimeout;
+  }
+}
+
 async function live_while_closed(f) {
   const text = 'foo.md';
   equal(f.field.open, false, 'before first opening');
@@ -306,7 +412,7 @@ async function removed_pointer_selection(f) {
 }
 
 const results = {};
-for (const run of [live_while_closed, first_answer_and_stale_reply, replace_source_and_reconnect, keyboard_hold, removed_keyboard_selection,
+for (const run of [busy_feedback_delay, live_while_closed, first_answer_and_stale_reply, replace_source_and_reconnect, keyboard_hold, removed_keyboard_selection,
   progressive_escape, inline_completion, native_input, enter_before_inline_answer, renamed_inline_option,
   composition, pointer_hold, removed_pointer_selection]) {
   const f = fixture('foo.md');
