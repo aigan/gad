@@ -1,4 +1,6 @@
 // @tt-about input-list-box
+const DEFAULT_LOAD_FEEDBACK_DELAY = 300;
+const MAX_TIMER_DELAY = 2_147_483_647;
 let nextId = 0;
 const domId = () => `gux-search-${++nextId}`;
 
@@ -15,6 +17,7 @@ export class GuxSearchField extends HTMLElement {
   #listeners;
   #source;
   #request;
+  #busyTimer;
   #text = '';
   #options = new Map();
   #ready = false;
@@ -34,7 +37,9 @@ export class GuxSearchField extends HTMLElement {
 
   get open() { return Boolean(this.#list && !this.#list.hidden); }
   set open(show) {
-    if (!this.#input || Boolean(show) === this.open) return;
+    if (!this.#input) return;
+    if (!show) this.#clearBusyFeedback();
+    if (Boolean(show) === this.open) return;
     if (show && !this.#editable()) return;
     if (!show) {
       this.#clearPreview();
@@ -131,7 +136,14 @@ export class GuxSearchField extends HTMLElement {
 
   #editable() { return !this.#input.matches(':disabled') && !this.#input.readOnly; }
 
+  #clearBusyFeedback() {
+    clearTimeout(this.#busyTimer);
+    this.#busyTimer = undefined;
+    if (this.#input.getAttribute('aria-busy') !== 'false') this.#input.setAttribute('aria-busy', 'false');
+  }
+
   #start(text) {
+    this.#clearBusyFeedback();
     this.#request?.abort();
     this.#request = null;
     this.#active = this.#inlineId = null;
@@ -141,16 +153,21 @@ export class GuxSearchField extends HTMLElement {
     this.#options.clear();
     this.#ready = !text || !this.#source;
     this.#input.setAttribute('aria-autocomplete', this.hasAttribute('inline') ? 'both' : 'list');
-    this.#input.setAttribute('aria-busy', String(!this.#ready));
     this.#draw();
     if (this.#ready) return;
     const request = new AbortController();
     this.#request = request;
+    const delay = Number(this.getAttribute('load-feedback-delay')?.trim() || DEFAULT_LOAD_FEEDBACK_DELAY);
+    const validDelay = Number.isInteger(delay) && delay >= 0 && delay <= MAX_TIMER_DELAY;
+    this.#busyTimer = setTimeout(() => {
+      this.#busyTimer = undefined;
+      this.#input.setAttribute('aria-busy', 'true');
+    }, validDelay ? delay : DEFAULT_LOAD_FEEDBACK_DELAY);
     this.#source(text, (options) => {
       if (request.signal.aborted) return;
       this.#options = new Map(options.map((option) => [option.id, option]));
       this.#ready = true;
-      this.#input.setAttribute('aria-busy', 'false');
+      this.#clearBusyFeedback();
       this.#draw();
       if (this.#enterPending) this.#submit();
     }, request.signal);
