@@ -190,6 +190,43 @@ function busy_feedback_delay(f) {
   }
 }
 
+function busy_feedback_after_dismissal(f) {
+  const { advance, busy, latest, restore } = feedback_clock(f);
+  const originalSource = f.field.source;
+  const replacements = [
+    { start: () => f.type('new query'), query: 'new query' },
+    { start: () => { f.field.source = (...args) => originalSource(...args); }, query: 'old query' },
+  ];
+  try {
+    f.field.setAttribute('load-feedback-delay', '80');
+    for (const { start, query } of replacements) {
+      f.open();
+      f.type('old query');
+      const dismissed = latest();
+      advance(40);
+      f.close();
+      start();
+      equal(dismissed.signal.aborted, true, 'the replacement aborts the dismissed read');
+      equal(latest().query, query, 'the replacement starts reading the current text');
+      advance(40);
+      busy(false, 'the dismissed read’s deadline has no effect');
+      dismissed.publish([]);
+      advance(39);
+      busy(false, 'the replacement waits for its own delay');
+      advance(1);
+      equal(f.field.open, false, 'the replacement keeps suggestions closed');
+      busy(true, 'the replacement shows feedback at its own deadline while closed');
+      f.open();
+      equal(f.field.open, true, 'opening shows the suggestions');
+      busy(true, 'opening keeps the pending replacement busy');
+      latest().publish([option(query)]);
+      busy(false, 'publication clears the replacement feedback');
+    }
+  } finally {
+    restore();
+  }
+}
+
 function refresh_feedback_delay(f) {
   const { advance, busy, latest, restore } = feedback_clock(f);
   const labels = () => f.rows().map((row) => row.textContent);
@@ -507,7 +544,8 @@ async function removed_pointer_selection(f) {
 }
 
 const results = {};
-for (const run of [busy_feedback_delay, refresh_feedback_delay, live_while_closed, first_answer_and_stale_reply, replace_source_and_reconnect, keyboard_hold, removed_keyboard_selection,
+for (const run of [busy_feedback_delay, busy_feedback_after_dismissal, refresh_feedback_delay,
+  live_while_closed, first_answer_and_stale_reply, replace_source_and_reconnect, keyboard_hold, removed_keyboard_selection,
   progressive_escape, inline_completion, native_input, enter_before_inline_answer, renamed_inline_option,
   composition, pointer_hold, removed_pointer_selection]) {
   const f = fixture('foo.md');
