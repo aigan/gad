@@ -69,7 +69,6 @@ export class GuxSearchField extends HTMLElement {
       if (!input) return;
       this.#children?.disconnect();
       this.#input = input;
-      this.#feedbackDismissed = false;
       this.#list = this.ownerDocument.createElement('ul');
       this.#list.id = domId();
       this.#list.hidden = true;
@@ -165,6 +164,7 @@ export class GuxSearchField extends HTMLElement {
   }
 
   #start(text) {
+    this.#feedbackDismissed = false;
     this.#clearBusyFeedback();
     this.#request?.abort();
     this.#request = null;
