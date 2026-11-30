@@ -5,7 +5,7 @@
 // latch (stage 3). Actions are test/actions.test.mjs's.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { world } from '../gad/engine.mjs';
+import { detached, reads_of, world } from '../gad/engine.mjs';
 import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING, can_act, gad_of } from '../gad/doc.mjs';
 import { track, settled } from '../gad/track.mjs';
 
@@ -757,6 +757,24 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const three_ticks = async () => { await tick(); await tick(); await tick(); };
 // Asked through the proxy: a deleted key that had a timeline leaves a marker in the target.
 const has_own = (doc, key) => world.withoutRecording(() => key in doc);
+
+it('keeps a prepared reader subscribed across an unrecorded document write', (t) => {
+  const s = new Store().register(Job);
+  const job = s.local(Job, 'prepared-write', { items: [{ id: 'initial' }] });
+  const seen = [];
+  const reader = detached(() => { seen.push(job.ids[0]); });
+  t.after(() => reader.dispose());
+  const replace = (id) => s.apply(job, { data: { items: [{ id }] } });
+
+  replace('first');
+  const { error, reads } = reads_of(() =>
+    world.transaction(() => world.withoutRecording(() => replace('paused'))));
+  assert.ifError(error);
+  assert.deepEqual(reads, []);
+  replace('after');
+
+  assert.deepEqual(seen, ['initial', 'first', 'paused', 'after']);
+});
 
 // The lifetime tests run with both readers: the minimal one of stage 3 and
 // track's, whose settled() waits for the flush and the release checks.
