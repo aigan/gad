@@ -414,6 +414,30 @@ describe('connections come and go', () => {
     assert.deepEqual([b.live, b.cached], [true, false]);
   });
 
+  it('shows why held data is stale when its resume is refused', async () => {
+    // @tt-exercises gad/doc.mjs:stale_reason
+    const { link, conns, tx, board, welcome } = setup();
+    const b = board('b');
+    const version = { ver_base: 'A', ver_g: 1 };
+    link.sub(b);
+    tx(1, [{ kind: 'board', key: 'b', data: { n: 1 } }]);
+    conns[0].deliver({ type: 'ready', id: 1, version });
+    assert.equal(b.stale_reason, '');
+
+    conns[0].close();
+    assert.equal(b.stale_reason, 'not live');
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    const resume = conns[1].sent.find((msg) => msg.type === 'sub');
+    assert.deepEqual(resume.version, version);
+    conns[1].deliver({ type: 'nosub', id: resume.id, error: { class: 'internal', why: 'cannot read it: boom' } });
+
+    assert.deepEqual(b.data, { n: 1 });
+    assert.equal(b.live, false);
+    assert.equal(b.stale, true);
+    assert.equal(b.stale_reason, 'cannot read it: boom');
+  });
+
   it('resumes a held member before its list, and confirms each by its own answer', async () => {
     const seen = [];
     const { link, store, conns, tx, board, welcome } = setup({ on_doc: (doc) => seen.push(doc.id) });

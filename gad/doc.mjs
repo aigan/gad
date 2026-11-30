@@ -225,15 +225,15 @@ export class Doc {
    */
   get stale() { return this.stale_reason !== ''; }
 
-  /** Why the held data is stale, or `''`: an owner the hub cannot reach, the source's `not_live`, no live subscription, a source error. */
+  /** Why the held data is stale, or `''`: an unreachable owner, the source's `not_live`, a source error, no live subscription. */
   get stale_reason() {
     if (has_no_source(this)) return '';
     if (this.doc_db === undefined) return '';
     if (this.unreachable) return this.unreachable.why || 'source unreachable';
     if (this.not_live) return this.not_live.why || 'not live';
-    if (!this.live) return 'not live';
     const error = this.error;
     if (error !== null && error.from !== 'action') return error.why || error.class;
+    if (!this.live) return 'not live';
     return '';
   }
 

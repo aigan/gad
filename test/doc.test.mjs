@@ -390,6 +390,8 @@ describe('state: the first row of § 4 that holds wins', () => {
     assert.equal(doc.stale, true);
     s.set_facts(doc, { error: gad_error('transient', 'retry', 'action') });
     assert.equal(doc.stale, false);
+    s.set_facts(doc, { live: false });
+    assert.equal(doc.stale_reason, 'not live');
   });
 
   it('held data its source cannot keep live is stale with the source\'s why, and no state of its own', () => {
@@ -406,6 +408,8 @@ describe('state: the first row of § 4 that holds wins', () => {
     assert.equal(doc.stale_reason, 'not live');
     s.set_facts(doc, { live: true, error: gad_error('internal', 'bug') });
     assert.equal(doc.stale_reason, 'bug');
+    s.set_facts(doc, { live: false, error: gad_error('internal', '') });
+    assert.equal(doc.stale_reason, 'internal');
   });
 
   it('held data whose owner the hub cannot reach is stale with the hub\'s why, ahead of the source\'s own word', () => {
@@ -415,11 +419,13 @@ describe('state: the first row of § 4 that holds wins', () => {
     s.set_facts(doc, { unreachable: { why: 'source unreachable' } });
     assert.deepEqual([doc.live, doc.stale, doc.stale_reason, doc.shown_stale], [true, true, 'source unreachable', true]);
     assert.deepEqual([doc.state, doc.data], ['normal', { title: 'A' }], 'the data stays, and stale is not a state');
-    s.set_facts(doc, { not_live: { why: 'watch refused' } });
+    s.set_facts(doc, { not_live: { why: 'watch refused' }, error: gad_error('internal', 'bug') });
     assert.equal(doc.stale_reason, 'source unreachable');
     s.set_facts(doc, { unreachable: null });
-    assert.equal(doc.stale_reason, 'watch refused', 'live again only as far as its source says');
+    assert.equal(doc.stale_reason, 'watch refused');
     s.set_facts(doc, { not_live: null });
+    assert.equal(doc.stale_reason, 'bug');
+    s.set_facts(doc, { error: null });
     assert.deepEqual([doc.stale, doc.stale_reason], [false, '']);
   });
 
