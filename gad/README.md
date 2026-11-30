@@ -50,6 +50,12 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) link
 - Never use `retry_ms` to switch retries off. `welcome_ms`, `silence_ms` and `ack_min_ms` are
   the protocol's deadlines for an open connection, not retries; no policy changes them.
 
+If a read's load calls `Doc.action()`, observe `can_act(sourceDoc)` in the view and start the
+read once it returns an empty reason. Under wire rule 21, the hub clears the source's
+`unreachable` fact after bringing its held docs up to date. If the action was already refused
+and the read settled, use `reader.read(doc, {mode: 'again'})` when the source doc can act.
+`join` keeps a settled outcome, and the request module's `wake()` only runs pending retries.
+
 ### A hub that restarts in place
 
 A hub that replaces its own process says `offline`, drains, and only then starts again

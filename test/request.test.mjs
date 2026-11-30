@@ -69,6 +69,43 @@ describe('join', () => {
     assert.equal(bad.error.class, 'not_found');
   });
 
+  it('reads again on request after a refused action source becomes reachable', { timeout: 1000 }, async () => {
+    const { s } = store();
+    const source = s.doc('board', 'source');
+    s.apply(source, { data: { ready: true } });
+    s.set_facts(source, { live: true, unreachable: { why: 'router disconnected' } });
+    let reads = 0;
+    let sent = 0;
+    const cpu = request(Cpu, () => {
+      reads++;
+      return source.action('cpu', { dry_run: true }, {
+        via() {
+          sent++;
+          return { result: { pct: 12 } };
+        },
+      });
+    });
+    const doc = s.doc('cpu', 'remote');
+
+    await cpu.read(doc);
+    assert.equal(sent, 0);
+    assert.deepEqual(doc.error, {
+      class: 'internal',
+      why: 'board#source: its source is unreachable: router disconnected',
+    });
+
+    s.set_facts(source, { unreachable: null });
+    wake();
+    await cpu.read(doc);
+    assert.equal(reads, 1);
+    assert.equal(doc.error.class, 'internal');
+
+    await cpu.read(doc, { mode: 'again' });
+    assert.equal(sent, 1);
+    assert.deepEqual(doc.data, { pct: 12 });
+    assert.equal(doc.error, null);
+  });
+
   it('reads a doc again whose read was cancelled before it answered, and lets its waiters go', async () => {
     const { s } = store();
     const { load, calls } = loader();
