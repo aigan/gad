@@ -148,6 +148,23 @@ await doc.save('set', { via: post });
 - Everything else is the same job: `{queue: true}` and `save()`'s queue, `can_act`, the deadline, `job.late`.
 - Pass `via` where the action is called. Which actions are still POSTs is the page's own table.
 
+## Writing a document without recording reads
+
+For a synchronous write whose reads should stay untracked, put `world.transaction` around
+`world.withoutRecording`. The pause ends before cascade reruns existing readers, so they can
+record their dependencies again.
+
+```js
+import { world } from '/gad/engine.mjs';
+
+world.transaction(() => {
+  world.withoutRecording(() => store.apply(doc, { data }));
+});
+```
+
+Wrapping `Store.apply` in `world.withoutRecording` alone can leave a prepared value stale.
+Its repeater can run during the pause and lose the dependencies it needs for the next update.
+
 ## Patterns for a page
 
 Each of these is a plain use of what Gad exports, and `test/page-patterns.test.mjs` in gux keeps
