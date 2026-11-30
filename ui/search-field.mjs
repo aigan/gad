@@ -5,10 +5,11 @@ let nextId = 0;
 const domId = () => `gux-search-${++nextId}`;
 
 /**
- * Wrap a labelled text or search input. Assign source(text, publish, signal)
+ * Wrap a labelled text or search input. Assign source(text, publish, signal, pending)
  * and publish complete snapshots of {id, label, value} strings for that text.
- * Abort releases the source. Listen for search-commit with {text, option};
- * option is null for free text. Setting open shows or dismisses the list.
+ * Call pending() while refreshing a published snapshot. Abort releases the source.
+ * Listen for search-commit with {text, option}; option is null for free text.
+ * Setting open shows or dismisses the list.
  */
 export class GuxSearchField extends HTMLElement {
   #input;
@@ -17,7 +18,8 @@ export class GuxSearchField extends HTMLElement {
   #listeners;
   #source;
   #request;
-  #busyTimer;
+  #loadFeedback;
+  #feedbackDismissed;
   #text = '';
   #options = new Map();
   #ready = false;
@@ -38,9 +40,10 @@ export class GuxSearchField extends HTMLElement {
   get open() { return Boolean(this.#list && !this.#list.hidden); }
   set open(show) {
     if (!this.#input) return;
-    if (!show) this.#clearBusyFeedback();
-    if (Boolean(show) === this.open) return;
     if (show && !this.#editable()) return;
+    this.#feedbackDismissed = !show;
+    this.#updateBusyFeedback();
+    if (Boolean(show) === this.open) return;
     if (!show) {
       this.#clearPreview();
       this.#pointing = false;
@@ -66,6 +69,7 @@ export class GuxSearchField extends HTMLElement {
       if (!input) return;
       this.#children?.disconnect();
       this.#input = input;
+      this.#feedbackDismissed = false;
       this.#list = this.ownerDocument.createElement('ul');
       this.#list.id = domId();
       this.#list.hidden = true;
@@ -127,6 +131,7 @@ export class GuxSearchField extends HTMLElement {
   disconnectedCallback() {
     this.#children?.disconnect();
     this.#listeners?.abort();
+    if (this.#input) this.#clearBusyFeedback();
     this.open = false;
     this.#request?.abort();
     this.#options.clear();
@@ -136,10 +141,27 @@ export class GuxSearchField extends HTMLElement {
 
   #editable() { return !this.#input.matches(':disabled') && !this.#input.readOnly; }
 
+  #updateBusyFeedback() {
+    const busy = String(this.#loadFeedback?.elapsed === true && !this.#feedbackDismissed);
+    if (this.#input.getAttribute('aria-busy') !== busy) this.#input.setAttribute('aria-busy', busy);
+  }
+
   #clearBusyFeedback() {
-    clearTimeout(this.#busyTimer);
-    this.#busyTimer = undefined;
-    if (this.#input.getAttribute('aria-busy') !== 'false') this.#input.setAttribute('aria-busy', 'false');
+    clearTimeout(this.#loadFeedback?.timer);
+    this.#loadFeedback = undefined;
+    this.#updateBusyFeedback();
+  }
+
+  #startBusyFeedback() {
+    if (this.#loadFeedback) return;
+    const delay = Number(this.getAttribute('load-feedback-delay')?.trim() || DEFAULT_LOAD_FEEDBACK_DELAY);
+    const validDelay = Number.isInteger(delay) && delay >= 0 && delay <= MAX_TIMER_DELAY;
+    const feedback = { elapsed: false };
+    feedback.timer = setTimeout(() => {
+      feedback.elapsed = true;
+      this.#updateBusyFeedback();
+    }, validDelay ? delay : DEFAULT_LOAD_FEEDBACK_DELAY);
+    this.#loadFeedback = feedback;
   }
 
   #start(text) {
@@ -157,12 +179,10 @@ export class GuxSearchField extends HTMLElement {
     if (this.#ready) return;
     const request = new AbortController();
     this.#request = request;
-    const delay = Number(this.getAttribute('load-feedback-delay')?.trim() || DEFAULT_LOAD_FEEDBACK_DELAY);
-    const validDelay = Number.isInteger(delay) && delay >= 0 && delay <= MAX_TIMER_DELAY;
-    this.#busyTimer = setTimeout(() => {
-      this.#busyTimer = undefined;
-      this.#input.setAttribute('aria-busy', 'true');
-    }, validDelay ? delay : DEFAULT_LOAD_FEEDBACK_DELAY);
+    const pending = () => {
+      if (!request.signal.aborted) this.#startBusyFeedback();
+    };
+    pending();
     this.#source(text, (options) => {
       if (request.signal.aborted) return;
       this.#options = new Map(options.map((option) => [option.id, option]));
@@ -170,7 +190,7 @@ export class GuxSearchField extends HTMLElement {
       this.#clearBusyFeedback();
       this.#draw();
       if (this.#enterPending) this.#submit();
-    }, request.signal);
+    }, request.signal, pending);
   }
 
   #clearPreview() {

@@ -59,7 +59,7 @@ function commit(f, text, id) {
   equal(detail.option === null ? null : detail.option?.id, id, 'committed option');
 }
 
-function busy_feedback_delay(f) {
+function feedback_clock(f) {
   const { setTimeout, clearTimeout } = window;
   const timers = new Map();
   let now = 0;
@@ -73,12 +73,11 @@ function busy_feedback_delay(f) {
     }
   };
   const busy = (expected, what) => equal(f.input.getAttribute('aria-busy'), String(expected), what);
-  const subscribe = (text, publish, signal) => {
-    f.requests.push({ query: text, publish, signal });
+  const subscribe = (text, publish, signal, pending) => {
+    f.requests.push({ query: text, publish, signal, pending });
     if (text === 'cached') publish([]);
   };
   const latest = () => f.requests.at(-1);
-  const mutations = new MutationObserver(() => {});
   f.type('');
   f.field.source = subscribe;
   window.setTimeout = (callback, delay) => {
@@ -86,7 +85,17 @@ function busy_feedback_delay(f) {
     return nextId;
   };
   window.clearTimeout = (id) => { timers.delete(id); };
+  const restore = () => {
+    f.field.remove();
+    window.setTimeout = setTimeout;
+    window.clearTimeout = clearTimeout;
+  };
+  return { advance, busy, latest, restore };
+}
 
+function busy_feedback_delay(f) {
+  const { advance, busy, latest, restore } = feedback_clock(f);
+  const mutations = new MutationObserver(() => {});
   try {
     f.type('default');
     advance(299);
@@ -127,13 +136,31 @@ function busy_feedback_delay(f) {
     f.open();
     f.type('close');
     const dismissed = latest();
+    advance(30);
     f.close();
-    advance(80);
-    busy(false, 'closing the suggestions cancels pending feedback');
+    advance(30);
+    f.field.open = true;
+    advance(19);
+    busy(false, 'reopening before the deadline waits for the remaining delay');
+    advance(1);
+    busy(true, 'the first read reaches its original deadline after reopening');
+    f.close();
+    busy(false, 'Escape hides visible first-read feedback');
+    f.input.focus();
+    f.input.blur();
+    busy(false, 'blur while the suggestions are closed keeps feedback hidden');
+    f.input.click();
+    busy(true, 'clicking to reopen restores overdue first-read feedback');
+    f.close();
+    f.key('ArrowDown');
+    busy(true, 'ArrowDown restores overdue first-read feedback');
+    f.close();
     equal(dismissed.signal.aborted, false, 'the dismissed source stays live');
     f.key('Enter');
     dismissed.publish([option('close')]);
     commit(f, 'close', 'close');
+    f.open();
+    busy(false, 'reopening after publication has no busy feedback');
 
     f.field.setAttribute('load-feedback-delay', '0');
     f.open();
@@ -159,9 +186,77 @@ function busy_feedback_delay(f) {
     busy(true, 'a disconnected publication has no effect on the new query');
   } finally {
     mutations.disconnect();
+    restore();
+  }
+}
+
+function refresh_feedback_delay(f) {
+  const { advance, busy, latest, restore } = feedback_clock(f);
+  const labels = () => f.rows().map((row) => row.textContent);
+  try {
+    f.field.setAttribute('load-feedback-delay', '80');
+    f.open();
+    f.type('refresh');
+    const source = latest();
+    source.publish([option('original')]);
+    source.pending();
+    advance(79);
+    busy(false, 'a brief refresh stays quiet');
+    equal(labels(), ['original'], 'the last snapshot stays visible during refresh');
+    source.publish([option('fast refresh')]);
+    advance(1);
+    busy(false, 'a fast refresh cancels the feedback');
+    equal(labels(), ['fast refresh'], 'a fast refresh replaces the snapshot');
+
+    source.pending();
+    advance(40);
+    source.pending();
+    f.close();
+    advance(40);
+    busy(false, 'a dismissed refresh stays quiet past its deadline');
+    f.field.open = true;
+    busy(true, 'reopening restores overdue feedback even after another pending signal');
+    equal(labels(), ['fast refresh'], 'reopening shows the last complete snapshot');
+    f.field.open = false;
+    busy(false, 'programmatic dismissal hides visible refresh feedback');
+    f.open();
+    busy(true, 'reopening restores the same refresh feedback');
+    source.publish([option('slow refresh')]);
+    busy(false, 'a complete refresh clears visible feedback');
+    equal(labels(), ['slow refresh'], 'the slow refresh supplies the new snapshot');
+
+    source.pending();
+    advance(79);
+    f.type('replacement');
+    const replacement = latest();
+    equal(source.signal.aborted, true, 'query replacement aborts a pending refresh');
+    advance(1);
+    busy(false, 'the previous refresh deadline has no effect after replacement');
+    replacement.publish([option('replacement')]);
+    source.pending();
+    source.publish([option('aborted')]);
+    advance(80);
+    busy(false, 'an aborted source cannot restart feedback');
+    equal(labels(), ['replacement'], 'an aborted source cannot replace the options');
+
+    replacement.pending();
+    advance(80);
+    busy(true, 'the replacement source can signal a refresh');
+    f.type('');
+    busy(false, 'clearing text clears visible refresh feedback');
+    equal(replacement.signal.aborted, true, 'clearing text aborts the refresh source');
+
+    f.type('disconnect refresh');
+    const removed = latest();
+    removed.publish([]);
+    removed.pending();
     f.field.remove();
-    window.setTimeout = setTimeout;
-    window.clearTimeout = clearTimeout;
+    equal(removed.signal.aborted, true, 'disconnect aborts a pending refresh');
+    removed.pending();
+    advance(80);
+    busy(false, 'disconnect cancels refresh feedback and blocks late pending signals');
+  } finally {
+    restore();
   }
 }
 
@@ -412,7 +507,7 @@ async function removed_pointer_selection(f) {
 }
 
 const results = {};
-for (const run of [busy_feedback_delay, live_while_closed, first_answer_and_stale_reply, replace_source_and_reconnect, keyboard_hold, removed_keyboard_selection,
+for (const run of [busy_feedback_delay, refresh_feedback_delay, live_while_closed, first_answer_and_stale_reply, replace_source_and_reconnect, keyboard_hold, removed_keyboard_selection,
   progressive_escape, inline_completion, native_input, enter_before_inline_answer, renamed_inline_option,
   composition, pointer_hold, removed_pointer_selection]) {
   const f = fixture('foo.md');
