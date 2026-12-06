@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Notifications and collaboration · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Notifications and collaboration</h1>
+<p class="lead">Gad has the data half of collaboration. Every doc knows whether someone else changed it since you
+accepted it, who else has it open and which field someone is about to change, and a write against an older version
+is refused.</p>
+
+<p>All of that is state on the doc, read by a draw like any other value: <code>doc.state</code>,
+<code>doc.acknowledged</code>, <code>doc.doc_old</code>, <code>doc.viewers</code>, <code>doc.flux</code>, and the
+tag on each row of a collection. A page decides what each of them looks like.</p>
+
+<p>The message half is not built. Nothing in Gad turns a state into a toast, a bell, a status bar or a history
+of notices; those are under <a href="#planned">Planned</a>. Each demo below runs its tabs against one hub inside
+this page, each tab with a store and a link of its own.</p>
+
+<h2 id="built">Built</h2>
+
+<section class="feature" id="status-as-doc-state">
+<h3>Status: a doc's state, shown on its host <span class="status partly">built in part</span></h3>
+<p>Every doc has one derived state: <code>missing</code>, <code>deleted</code>, <code>deleting</code>,
+<code>unavailable</code>, <code>initiating</code>, <code>loading</code>, <code>locked</code>, <code>flux</code>,
+<code>updating</code>, <code>changed</code> or <code>normal</code>; the first that holds wins.
+<code>track</code> turns the states of the docs a host drew into one rung and writes it on that host as
+<code>data-gad-state</code>, with <code>aria-busy</code> while the rung is <code>loading</code> or
+<code>updating</code>, so a stylesheet can show the status of what is on screen without a line of code in the
+draw.</p>
+<p>Built so far: the state, and the host attribute. Its rungs, from lowest to highest, are <code>locked</code>,
+<code>flux</code>, <code>stale</code>, <code>updating</code>, <code>loading</code> and <code>error</code>; the
+highest one any of the host's docs holds is written. <code>missing</code> and <code>unavailable</code> give
+<code>error</code>, and so does a draw that throws; <code>deleting</code> gives <code>updating</code>;
+<code>stale</code> marks data the doc still holds and its source no longer keeps current.</p>
+<p>Not yet: anything that turns a state into a message. <code>changed</code>, <code>deleted</code>,
+<code>initiating</code> and <code>normal</code> have no rung, so a page that shows them reads
+<code>doc.state</code> in its draw.</p>
+<p class="api">gad/doc.mjs: doc.state, doc.shown_state, STATES · gad/track.mjs: track (data-gad-state, aria-busy)</p>
+<gad-demo src="../../examples/features/notifications/status-as-doc-state.mjs">
+  <p><b>Try</b> Press each button from left to right; press the first two a second time before going on.</p>
+  <p><b>Expect</b> Ann's <code>doc.state</code> and the host attributes read <code>locked</code> and
+  <code>data-gad-state="locked"</code>, then <code>flux</code> and <code>data-gad-state="flux"</code>, each back to
+  <code>normal</code> and <code>none</code> on the second press. The toggle shows <code>updating</code> with
+  <code>data-gad-state="updating" aria-busy="true"</code> for about 0.8 s, then the todo is ticked. Bo's rename
+  gives <code>changed</code> with the attributes still <code>none</code>, until ann acknowledges. Bo's own state
+  reads <code>changed</code> after ann's toggle: each tab has its own.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="acknowledgement">
+<h3>Acknowledgement: another user's change waits for you <span class="status built">built</span></h3>
+<p>Every doc has an <code>acknowledged</code> flag. A change made by someone else clears it and leaves the version
+you last accepted in <code>doc_old</code>, through any number of further changes, until you call
+<code>acknowledge()</code>. Without it a value that changed while you were reading looks exactly like one that
+never changed.</p>
+<p>The flag belongs to the tab's store and is never sent to the hub. It records that the reader has seen the
+change, nothing more.</p>
+<p class="api">gad/doc.mjs: doc.acknowledged, doc.doc_old, doc.old_version, Doc.acknowledge()</p>
+<gad-demo src="../../examples/features/notifications/acknowledgement.mjs">
+  <p><b>Try</b> Press <em>bo renames it</em> twice, then <em>Acknowledge</em> in ann's tab, then <em>ann renames
+  it</em>.</p>
+  <p><b>Expect</b> After bo's first rename ann shows the new name with <code>acknowledged: false</code> and
+  <code>doc_old.name: Buy milk</code>; after the second the name is <em>Buy soy milk</em> and
+  <code>doc_old.name</code> is still <em>Buy milk</em>. Bo stays at <code>acknowledged: true</code> throughout
+  his own changes. Acknowledge puts ann back to <code>true</code>. Her own rename leaves her at <code>true</code>
+  and turns bo's tab to <code>false</code> with <code>doc_old.name: Buy soy milk</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="expected-vs-unexpected-change">
+<h3>Expected versus unexpected change, decided per agent <span class="status built">built</span></h3>
+<p>A change you caused is expected and shows without a mark; a change by another agent is a surprise and clears
+<code>acknowledged</code>. A store's agent is the actor its link connected as, and every change an action makes
+carries the actor who ran it as <code>by</code>. Two tabs connected as one actor have the same agent, so your own
+other tab never surprises you.</p>
+<p>A change without <code>by</code>, such as one the source commits by itself, surprises nobody. A change whose
+version one of this store's own actions was answered with is also expected, whoever <code>by</code> names.</p>
+<p class="api">gad/doc.mjs: new Store({agent}), store.agent, Store.apply (change.by), Store.answer_versions · gad/link.mjs: Link (sets store.agent from the hub's welcome), Link.model(doc).by</p>
+<gad-demo src="../../examples/features/notifications/expected-vs-unexpected-change.mjs">
+  <p><b>Try</b> Press <em>Toggle done here</em> in ann's second tab. Press <em>Acknowledge</em> in bo's tab, then
+  <em>Toggle done here</em> in bo's tab.</p>
+  <p><b>Expect</b> After the toggle in ann's second tab both of ann's tabs show the tick with <code>last change by:
+  user:ann</code> and <code>state: normal</code>, and bo's tab shows <code>state: changed</code>. After bo's toggle
+  both of ann's tabs show <code>last change by: user:bo</code> and <code>state: changed</code>, and bo's own tab
+  stays <code>normal</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="activity-as-changed-and-row-tags">
+<h3>Activity: the changed state and row tags <span class="status partly">built in part</span></h3>
+<p>What others did while you were looking is data. A doc or a collection another agent changed is in state
+<code>changed</code>, and a collection's <code>combined()</code> tags each row <code>added</code>,
+<code>changed</code>, <code>removed</code> or <code>current</code>. An activity marker on a list is then a draw
+over those tags, with no log to keep.</p>
+<p>Built so far: the state and the tags.</p>
+<p>Not yet: any message made from them. <code>track</code> has no <code>changed</code> rung, so the host gets no
+<code>data-gad-state</code> for it.</p>
+<p class="api">gad/doc.mjs: state 'changed', doc.doc_old · gad/collection.mjs: Collection.combined(viewer), row.tag, Collection.acknowledge()</p>
+<gad-demo src="../../examples/features/notifications/activity-as-changed-and-row-tags.mjs">
+  <p><b>Try</b> Press bo's three buttons, then <em>Ann acknowledges everything</em>.</p>
+  <p><b>Expect</b> Ann's list reads <em>Buy oat milk</em> <code>changed</code>, <em>Call mom</em>
+  <code>removed</code>, <em>Fix the bug</em> <code>current</code>, <em>Water the plants</em> <code>added</code>,
+  with <code>list.state: changed</code> and <code>data-gad-state: none</code>. Bo sees 3 todos, his own result.
+  After the acknowledgement ann has three rows, all <code>current</code>, and <code>list.state: normal</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="change-row-tags">
+<h3>Change indications as data: row tags and the changed state <span class="status built">built</span></h3>
+<p>The indication of a surprise is plain data that a page draws as it likes. Each row of
+<code>combined(viewer)</code> is a frozen <code>{id, doc, tag, held}</code>: the member doc, what happened to the
+row since the reader accepted the list, and whether the reader's hold keeps it in place. The result's own
+<code>held</code> counts the changes that wait behind the hold. A row the reader added and the source does not list
+yet is tagged <code>new</code>. <code>membership(viewer)</code> gives the same rows as
+<code>{id, kind, key, tag, held}</code>, without the docs and so without the <code>changed</code> tag, which is
+read from the member doc.</p>
+<p class="api">gad/collection.mjs: Collection.combined(viewer), Collection.membership(viewer), Collection.viewer(), Viewer.hold(), Viewer.release() · gad/doc.mjs: state 'changed'</p>
+<gad-demo src="../../examples/features/notifications/change-row-tags.mjs">
+  <p><b>Try</b> Tick <em>Ann holds the list still</em>, press <em>Bo adds a todo</em> and <em>Bo removes the
+  first</em>, untick the box, then press <em>Ann acknowledges the list</em>.</p>
+  <p><b>Expect</b> During the hold there are two rows, <em>Buy milk</em> with <code>"tag":"removed","held":true</code>
+  and <em>Call mom</em> <code>current</code>, and 2 changes wait. Unticked: three rows, <em>Buy milk</em>
+  <code>removed</code> with <code>"held":false</code>, <em>Call mom</em> <code>current</code>, <em>Fix the bug</em>
+  <code>added</code>, and 0 wait. Acknowledged: <em>Call mom</em> and <em>Fix the bug</em>, both
+  <code>current</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="acknowledgement-holds-the-screen">
+<h3>Unacknowledged changes leave the list in place <span class="status partly">built in part</span></h3>
+<p>Rows another user added or removed do not move a list under you. The collection keeps the membership you
+accepted in <code>old_members</code> beside the current <code>members</code>, and <code>combined()</code> merges
+the two: a removed row stays where it was, an added row waits at the end. Without this a row would jump away from
+under the pointer at the moment someone else edits the list.</p>
+<p>Built so far: held for a collection's rows. Acknowledging the list accepts its membership; a row tagged
+<code>changed</code> is accepted with that doc's own <code>acknowledge()</code>.</p>
+<p>Not yet: holding back a single doc's data. It shows the latest version at once, with the accepted one beside it
+in <code>doc_old</code>.</p>
+<p class="api">gad/collection.mjs: Collection.combined(viewer), collection.members, collection.old_members, Collection.acknowledge()</p>
+<gad-demo src="../../examples/features/notifications/acknowledgement-holds-the-screen.mjs">
+  <p><b>Try</b> Press <em>Bo removes the second</em>, <em>Bo adds one</em>, <em>Bo renames the first</em>, then
+  <em>Ann acknowledges the list</em>.</p>
+  <p><b>Expect</b> After the removal ann still draws 5 rows with <em>Call mom</em> struck through in second place,
+  while <code>members now</code> is 4 and <code>members ann accepted</code> is 5. The added <em>Pay the rent</em>
+  is a sixth row at the end. The rename shows at once as <em>Buy oat milk (was Buy milk)</em>. After the
+  acknowledgement <em>Call mom</em> is gone, 5 rows are drawn and both counts are 5; the first row still says
+  <em>(was Buy milk)</em>, because that is the todo's own acknowledgement.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="presence-viewers-and-flux">
+<h3>Presence: who is viewing and who is about to edit <span class="status partly">built in part</span></h3>
+<p><code>doc.viewers</code> lists the actors who have a doc open, and <code>doc.flux</code> holds, per field, who
+is about to change it and to what: <code>{field: {by, value}}</code>. A tab announces itself with
+<code>link.viewed(doc)</code> and <code>link.leaving(doc)</code>, and an edit in progress with
+<code>link.flux(doc, field, value)</code> and <code>link.unflux(doc, field)</code>; the hub tells every tab that
+reads the doc. A reader then sees that someone is typing before the save arrives.</p>
+<p>Built so far: both facts, the four calls, and the <code>flux</code> state and rung. The
+<a href="../../examples/todo/index.html">todo example</a> draws flux.</p>
+<p>Not yet: a component that draws viewers, or one that calls <code>viewed</code> for you.</p>
+<p class="api">gad/link.mjs: Link.viewed(doc), Link.leaving(doc), Link.flux(doc, field, value), Link.unflux(doc, field) · gad/doc.mjs: doc.viewers, doc.flux · <a href="../../protocol/wire.md">protocol/wire.md</a>: viewed, leaving, flux, unflux</p>
+<gad-demo src="../../examples/features/notifications/presence-viewers-and-flux.mjs">
+  <p><b>Try</b> Tick <em>Bo has the todo open</em>. Type a name in bo's field, then press <em>Bo stops
+  editing</em>. Untick the box.</p>
+  <p><b>Expect</b> Ann's tab shows <code>open in: user:bo</code>, then <em>user:bo is about to change the name to
+  "…"</em> with what you typed, letter by letter, while the todo's name stays <em>Buy milk</em> and the tab is
+  marked <code>flux</code>. Stopping clears the sentence; unticking brings back <code>open in: nobody</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="expanded-form-data">
+<h3>The data behind an expanded status view <span class="status partly">built in part</span></h3>
+<p>A detailed status view of one doc, with who is on it and what is being edited, needs no extra request: the two
+facts are already on the doc and change like its data.</p>
+<p>Built so far: the facts. <code>doc.viewers</code> is a sorted array of actors, or an empty object when nobody
+views; <code>doc.flux</code> is an object keyed by field, empty when nobody edits.</p>
+<p>Not yet: the view itself. Nothing in Gad draws these.</p>
+<p class="api">gad/doc.mjs: doc.viewers, doc.flux</p>
+<gad-demo src="../../examples/features/notifications/presence-viewers-and-flux.mjs">
+  <p><b>Try</b> The same demo as above; this time watch the two raw lines at the foot of ann's tab. Tick the box,
+  then type <em>Buy oat milk</em> in bo's field.</p>
+  <p><b>Expect</b> <code>doc.viewers</code> goes from <code>{}</code> to <code>["user:bo"]</code>, and
+  <code>doc.flux</code> from <code>{}</code> to <code>{"name":{"by":"user:bo","value":"Buy oat milk"}}</code>.
+  Stopping and unticking return both to <code>{}</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="per-doc-presence-not-global">
+<h3>Presence is per doc, not global <span class="status partly">built in part</span></h3>
+<p>Gad knows who is on a given doc. A connected tab is on no doc until it says <code>viewed</code> for one, and
+it is listed on that doc alone.</p>
+<p>Built so far: per-doc presence.</p>
+<p>Not yet: a list of who is online, or one stream of everybody's activity.</p>
+<p class="api">gad/doc.mjs: doc.viewers · gad/link.mjs: Link.viewed(doc), Link.leaving(doc)</p>
+<gad-demo src="../../examples/features/notifications/per-doc-presence-not-global.mjs">
+  <p><b>Try</b> Tick <em>bo has Buy milk open</em>, then <em>cy has Call mom open</em> and <em>bo has Call mom
+  open</em>, then untick the first.</p>
+  <p><b>Expect</b> <code>links up</code> is 3 from the start while both todos say <em>viewed by nobody</em>. Then
+  <em>Buy milk: viewed by user:bo</em>; then <em>Call mom: viewed by user:bo, user:cy</em>; and after the untick
+  <em>Buy milk</em> is back to <em>nobody</em> while <em>Call mom</em> keeps both.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="stale-write-refusal">
+<h3>A write against a stale version is refused <span class="status partly">built in part</span></h3>
+<p>An action carries the version of the doc it was decided against. When the source already holds a later
+version, it answers <code>denied</code> with the reason <code>stale version</code> and changes nothing, so the
+second of two crossing saves does not silently overwrite the first. A refused <code>save()</code> keeps your
+staged change in <code>doc_new</code>; the other writer's version is on the doc by then, with the one you accepted
+in <code>doc_old</code>, and the same draft can be sent again.</p>
+<p>Built so far: the refusal and the kept draft.</p>
+<p>Not yet: a merge of the two versions, or a place where refused writes collect.</p>
+<p class="api">gad/hub.mjs: Source (version check of an action: Refusal('denied', 'stale version')) · gad/doc.mjs: Doc.stage(), Doc.save(), doc.doc_new, doc.doc_old, doc.version</p>
+<gad-demo src="../../examples/features/notifications/stale-write-refusal.mjs">
+  <p><b>Try</b> Type a different name in each tab and tick <em>Slow hub</em>. Press bo's <em>Save</em>, then
+  ann's <em>Save</em> before bo's name appears in her tab, which takes three seconds. When her tab has answered,
+  press her <em>Save</em> again.</p>
+  <p><b>Expect</b> Bo's tab says <code>save: saved</code>. Ann's says <code>save: denied: stale version</code>:
+  her tab shows bo's name with <em>changed by someone else; was Buy milk</em>, and her own name is still in her
+  field and under <code>staged</code>. Her second Save says <code>saved</code> and both tabs show her name.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="one-action-one-transaction">
+<h3>One action's changes arrive together <span class="status partly">built in part</span></h3>
+<p>Everything one action changes travels to a tab as one <code>tx</code> message, and the link applies it in one
+reactive transaction. A draw therefore never sees half of an action, and it runs once for the whole of it.</p>
+<p>Built so far: the transaction as the unit that travels and is applied.</p>
+<p>Not yet: a notice per transaction. Nothing groups notices by it.</p>
+<p class="api">gad/hub.mjs: Source (one action, one commit) · gad/link.mjs: Link (tx handling) · <a href="../../protocol/wire.md">protocol/wire.md</a>: tx</p>
+<gad-demo src="../../examples/features/notifications/one-action-one-transaction.mjs">
+  <p><b>Try</b> Press <em>Complete all: one action</em>, then <em>Clear all: one action</em>, then <em>Complete
+  each: five actions</em>.</p>
+  <p><b>Expect</b> Complete all adds 1 to <code>tx messages received</code> and 1 to <code>draws</code>; the log
+  says the tx carried <code>5 changes</code> and the draw saw <code>5 of 5 done</code>. Clear all adds 1 to each
+  again, and its draw saw <code>0 of 5 done</code>. Complete each adds 5 to both, and its draws see 1, 2, 3, 4 and 5 of 5 done.</p>
+</gad-demo>
+</section>
+
+<h2 id="planned">Planned</h2>
+<ul class="planned">
+  <li><strong>One notification store.</strong> The planned design is a single store that routes a flash to a
+  toast, a failure to an error report and a standing state to a status-bar item, ranked by severity and then by
+  recency.</li>
+  <li><strong>Notification types.</strong> That store is planned to classify each item as info, warning or
+  error.</li>
+  <li><strong>Notification history and the bell.</strong> A bounded history of notices behind a bell, with a toast
+  for new ones, is planned as part of the same store.</li>
+  <li><strong>Markers and animation for new and removed items.</strong> A ready-made look for surprises (a marker
+  on a new row, an indicated removal, an animation) belongs to the UX components, which are not in Gad yet.</li>
+  <li><strong>Field lock while someone else edits, and revert.</strong> Locking a field that another user is about
+  to change, and a button that reverts to the accepted version, wait for the field binding of the UX components;
+  today flux is shown and stops no action.</li>
+</ul>
+</main>
+</body>
+</html>

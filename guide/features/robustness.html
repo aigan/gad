@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Robustness and correctness · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Robustness and correctness</h1>
+<p class="lead">The ways a reactive page goes wrong without anyone noticing: a change that is never drawn, a draw
+that dies, a request that never ends. This page lists what Gad does about each, with a demo to try it on.</p>
+
+<p>Most of the answers are in four modules. <code>track</code> draws every host from one queue and keeps a host
+alive when its draw throws. <code>request</code> numbers each read and gives it a deadline. The doc carries the
+facts a page would otherwise keep beside it: locks, who is editing, who is viewing. A source answers every action, also one it
+does not have.</p>
+
+<p>Gad has no input components yet. The rules for them belong to the component layer that joins later and are
+listed under <a href="#planned">Planned</a>.</p>
+
+<h2>One way to draw</h2>
+
+<section class="feature" id="engine-and-track-replace-element">
+<h3>A vendored reactive engine and track instead of an element base class <span class="status built">built</span></h3>
+<p>Gad's reactivity is one engine, cascade.reactive, vendored unchanged in <code>gad/cascade/</code>. Drawing is
+<code>track(host, draw)</code>, a function. A custom element extends <code>HTMLElement</code> directly, starts its draw
+in <code>connectedCallback</code> and ends it in <code>disconnectedCallback</code>; there is no base class to inherit
+from and so none whose rules an element can break.</p>
+<p class="api">gad/engine.mjs: world, detached, until, reads_of · gad/cascade/ · gad/track.mjs: track</p>
+<gad-demo src="../../examples/features/robustness/engine-and-track-replace-element.mjs">
+  <p><b>Try</b> Press <em>Rename</em>. Press <em>Remove the element</em>, then <em>Rename</em> again, then <em>Put a
+  new one in</em>.</p>
+  <p><b>Expect</b> The element shows <code>Milk · drawn 1 times</code>, then <code>Oat milk · drawn 2 times</code>.
+  Removed, it shows nothing and the rename draws nothing. The new element shows the name the doc has now, drawn 1
+  times.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="no-lifecycle-hooks">
+<h3>No lifecycle hooks for a subclass to break <span class="status built">built</span></h3>
+<p><code>track</code> takes a host, a draw function and two options, and returns a handle. It has no hook that a
+subclass overrides, so an override that forgets to call its parent cannot happen.</p>
+<p class="api">gad/track.mjs: track(host, draw, {pace, name})</p>
+<p>This is an absence, so there is nothing to run: the exports of <code>gad/track.mjs</code> are the whole drawing
+interface, and <code>node --test test/track.test.mjs</code> runs every behaviour of it on a host that is a plain
+object.</p>
+</section>
+
+<section class="feature" id="one-draw-path">
+<h3>Every change takes one path: queue, shared flush, redraw <span class="status built">built</span></h3>
+<p>A change to anything a draw read puts its host in one queue, and one flush in a microtask draws every queued
+host, each in its own <code>try</code>. Several changes in one task are therefore one draw, and a host that throws
+neither stops the flush nor leaves its siblings undrawn.</p>
+<p class="api">gad/track.mjs: track, settled (the queue and the flush are internal)</p>
+<gad-demo src="../../examples/features/robustness/one-draw-path.mjs">
+  <p><b>Try</b> Press <em>Add 1, three times in one click</em>, then <em>Add 1</em>. Host b throws while the count is
+  odd.</p>
+  <p><b>Expect</b> After the first press hosts a and c show <code>n = 3</code> and every host has 2 draws, not 4.
+  Host b still shows <code>n = 0</code> and is marked <code>error</code>. After the second press all three show
+  <code>n = 4</code> with 3 draws, and b's mark is gone.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="no-change-lost">
+<h3>No change is lost while a host is disconnected <span class="status built">built</span></h3>
+<p>A disconnected host is not drawn, and
+<code>connect()</code> draws it at once from the docs as they are then, so whatever changed in between is on the
+page.</p>
+<p class="api">gad/track.mjs: handle.connect(), handle.disconnect()</p>
+<gad-demo src="../../examples/features/robustness/no-change-lost.mjs">
+  <p><b>Try</b> Press <em>Detach the line</em>, press <em>Bo edits the name</em> twice, then <em>Attach the
+  line</em>.</p>
+  <p><b>Expect</b> While the line is detached the doc's name goes to <code>Milk 3</code> and the draw count stays at
+  1. Attached, the line shows <code>Milk 3</code> with 2 draws: one draw for both edits.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="disconnect-then-reconnect-redraws">
+<h3>Disconnect disposes, reconnect draws again <span class="status built">built</span></h3>
+<p><code>disconnect()</code> disposes what the host recorded, and a doc that only it read is released a task later:
+the tab unsubscribes. <code>connect()</code> draws afresh and subscribes again, so nothing left over from before the
+disconnect can hold back work after it. An element must call <code>disconnect()</code> from its
+<code>disconnectedCallback</code>; a host that never does stays subscribed.</p>
+<p class="api">gad/track.mjs: handle.disconnect(), handle.connect() · gad/doc.mjs: Store.stats()</p>
+<gad-demo src="../../examples/features/robustness/disconnect-then-reconnect-redraws.mjs">
+  <p><b>Try</b> Press <em>Remove the line</em>, then <em>The source renames the todo</em>, then <em>Add it
+  back</em>.</p>
+  <p><b>Expect</b> Removing the line adds <code>ann sends unsub todo/t1</code> to the log and the count of docs with a
+  reader drops to 0. Adding it back adds a second <code>ann sends sub todo/t1</code>, the count is 1 again, and the
+  line shows <code>Sow beans</code>, the name it was given while nothing read it.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="one-recorder-per-host">
+<h3>Setup never runs twice <span class="status built">built</span></h3>
+<p><code>connect()</code> returns at once for a host that is already connected, and every draw disposes the previous
+recording before it makes a new one. A host that is moved or attached again is therefore never subscribed twice, and
+one change draws it once.</p>
+<p class="api">gad/track.mjs: handle.connect() (the redraw is internal)</p>
+<gad-demo src="../../examples/features/robustness/one-recorder-per-host.mjs">
+  <p><b>Try</b> Press <em>Move the line to the other column</em> a few times, then <em>Call connect() again</em>, then
+  <em>Bo edits the name</em>.</p>
+  <p><b>Expect</b> Each move adds one draw, because connecting draws. <em>Call connect() again</em> adds none. The
+  edit adds exactly one draw, however often the line was moved, and the store asked its source to subscribe once and
+  to unsubscribe never.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="no-session-wait">
+<h3>A view draws when connected and waits for no login <span class="status built">built</span></h3>
+<p>A tracked host draws the moment it is tracked. While its data is missing it draws the doc's own state,
+<code>initiating</code> and then <code>loading</code>, and it is drawn again when the data arrives. No draw waits for
+a session, and a read that never answers ends at its deadline, as shown <a href="#settled-and-read-deadline">below</a>.</p>
+<p class="api">gad/track.mjs: track · gad/doc.mjs: STATES · gad/request.mjs: READ_DEADLINE_MS</p>
+<gad-demo src="../../examples/features/robustness/no-session-wait.mjs">
+  <p><b>Try</b> Read the line before pressing anything, then press <em>Start the link</em>.</p>
+  <p><b>Expect</b> Before the link is started the line already shows <code>(initiating)</code> and <code>store.agent</code>
+  is <code>null</code>: the store has no actor yet. After the press the states drawn read <code>initiating → loading → normal</code> and the
+  line shows <code>Sow carrots</code>.</p>
+</gad-demo>
+</section>
+
+<h2>A draw that fails</h2>
+
+<section class="feature" id="draw-error-recovers">
+<h3>A draw that throws recovers on the next change <span class="status built">built</span></h3>
+<p>When a draw throws, what it read before the throw stays subscribed. The host is marked
+<code>data-gad-state="error"</code>, its handle keeps the error, and what was drawn before stays on the page. The
+next change draws the host again, and a draw that succeeds clears the error and the mark.</p>
+<p class="api">gad/track.mjs: handle.error, data-gad-state="error", configure({report})</p>
+<gad-demo src="../../examples/features/robustness/draw-error-recovers.mjs">
+  <p><b>Try</b> Press <em>Rename</em> with <code>xylophone</code> in the field. Then type <code>Sow beans</code> and
+  press it again.</p>
+  <p><b>Expect</b> The first rename leaves <code>Sow carrots</code> on the page, with <code>handle.error</code>
+  <code>cannot draw "xylophone"</code> and the state <code>error</code>. The second shows <code>Sow beans</code>,
+  <code>handle.error</code> is <code>null</code> again and the state is empty. The draw count is 3.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="thrown-value-kept">
+<h3>Any thrown value becomes the host's error <span class="status built">built</span></h3>
+<p>Whatever a draw throws, an <code>Error</code>, a string or <code>undefined</code>, is stored untouched as the
+handle's error, marks the host and is handed to the report callback. A thrown <code>null</code> is reported too, but
+it cannot mark the host: <code>null</code> is how the handle says that there is no error.</p>
+<p class="api">gad/track.mjs: handle.error, configure({report(error, handle)})</p>
+<gad-demo src="../../examples/features/robustness/thrown-value-kept.mjs">
+  <p><b>Try</b> Press the four <em>Throw</em> buttons in turn, then <em>Draw without a throw</em>.</p>
+  <p><b>Expect</b> For the Error, the string and <code>undefined</code>, <code>handle.error</code> and
+  <code>reported</code> show the same value and the state is <code>error</code>. For <code>null</code> both show
+  <code>null</code> and the state is empty. The last button reports nothing.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="failure-reported-once">
+<h3>A failure is reported once <span class="status built">built</span></h3>
+<p>A failed draw is reported once, with its handle, through the one report callback. Nothing reports the same failure
+a second time later. A failed read is not reported at all: it lands on its doc as the doc's error, as shown
+<a href="#request-ordering-and-error-classes">below</a>.</p>
+<p class="api">gad/track.mjs: configure({report(error, handle)}) · gad/doc.mjs: Doc.error</p>
+<gad-demo src="../../examples/features/robustness/failure-reported-once.mjs">
+  <p><b>Try</b> Press <em>Break the draw</em>, then <em>Change a doc the host does not read</em>, and wait a moment.
+  Then press <em>Change the broken doc again</em>.</p>
+  <p><b>Expect</b> The first press gives 1 report, and the second press and the wait add none. The third makes the
+  host draw and fail a second time, which is a second failure: 2 reports, 3 draws, one log line each.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="keyed-rows">
+<h3>Rows keep their identity <span class="status partly">built in part</span></h3>
+<p>What a list row shows belongs to its doc, not to its position. A row that fails, or that shows an unacknowledged
+change, must still be the same todo after the rows above it have gone.</p>
+<p>Built so far: a collection gives one row per member with the member's doc and its tag, a draw puts the doc's key on
+the row, and <code>row()</code> keeps one row's failure to that row.</p>
+<p>Not yet: a list-box input built on these.</p>
+<p class="api">gad/collection.mjs: Collection.combined() · gad/track.mjs: row</p>
+<gad-demo src="../../examples/features/robustness/keyed-rows.mjs">
+  <p><b>Try</b> Press the three buttons from left to right.</p>
+  <p><b>Expect</b> Row <code>t3</code> shows <code>Water the peas (changed; was "Water the beans")</code>. Row
+  <code>t2</code> shows <code>this row failed: a todo needs a name</code> while the other two rows are drawn as
+  before. After the removal two rows are left, <code>t2</code> still failed and <code>t3</code> still changed.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="development-write-guard">
+<h3>Development mode: a draw that writes throws <span class="status built">built</span></h3>
+<p><code>configure({development: true})</code> makes a write to a doc, or to any observable, from inside a draw throw
+with a message that names the doc and the field the write reached first. A draw that writes can make itself or another host run again and hide
+where a change came from; the guard makes the mistake visible at the line that makes it. It changes nothing else and
+can be switched off.</p>
+<p class="api">gad/track.mjs: configure({development, report}) · gad/engine.mjs: guard_writes</p>
+<gad-demo src="../../examples/features/robustness/development-write-guard.mjs">
+  <p><b>Try</b> Press <em>Draw, and write to the tally from the draw</em>. Untick <em>development mode</em> and press it
+  again.</p>
+  <p><b>Expect</b> With development mode on, <code>handle.error</code> is <code>a draw wrote tally#page.doc_old: draws
+  are free of side effects</code>, the host is marked <code>error</code> and the tally stays 0. With it off the tally
+  is 1 and <code>handle.error</code> is <code>null</code>: the write went through unnoticed.</p>
+</gad-demo>
+</section>
+
+<h2>Nothing waits for ever</h2>
+
+<section class="feature" id="settled-and-read-deadline">
+<h3>settled() and a deadline on every read <span class="status built">built</span></h3>
+<p><code>settled()</code> resolves once no host waits to be drawn and every release check has run, which is what a
+test or a script awaits in place of a promise per element. A read made through <code>request</code> has a deadline,
+30 seconds by default: an attempt that has not answered by then fails as <code>transient</code>, is tried again as
+often as <code>retries</code> says, and then the error lands on the doc.</p>
+<p class="api">gad/track.mjs: settled(), handle.draws · gad/request.mjs: READ_DEADLINE_MS, request(kind, load, {deadline, retries, wait})</p>
+<gad-demo src="../../examples/features/robustness/settled-and-read-deadline.mjs">
+  <p><b>Try</b> Press <em>Read the report</em> and wait a little over two seconds; its load never answers and its
+  deadline is one second. Then press <em>Change the title and await settled()</em>.</p>
+  <p><b>Expect</b> Attempts goes to 2. The line then shows <code>transient: no answer in 1 s</code>, the states drawn
+  read <code>initiating → loading → unavailable</code> and the host is marked <code>error</code>. For the title, the
+  page read before <code>settled()</code> is still <code>Monday</code> and after it <code>Tuesday</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="request-ordering-and-error-classes">
+<h3>Reads are numbered, superseded reads write nothing, failures have a class <span class="status built">built</span></h3>
+<p>Each read attempt of a doc has a number, and an attempt writes nothing once a newer one has started, so a slow
+answer cannot overwrite a newer one. A read that fails lands on its doc as an error of one of four classes:
+<code>not_found</code>, <code>denied</code>, <code>transient</code> or <code>internal</code>. Only
+<code>transient</code> is tried again, and a throw without a class is <code>internal</code>.</p>
+<p class="api">gad/request.mjs: request (modes join, again, latest) · gad/doc.mjs: ERROR_CLASSES, gad_error, retryable, Doc.error</p>
+<gad-demo src="../../examples/features/robustness/request-ordering-and-error-classes.mjs">
+  <p><b>Try</b> Press each of the four failures. Then press <em>Two reads; the older one answers last</em> and wait
+  for both lines in the log.</p>
+  <p><b>Expect</b> <code>doc.error</code> shows the class each load threw, and <code>internal: the load has a
+  bug</code> for the plain Error. The load ran once for each, and twice for <code>transient</code>. After the two
+  reads the doc shows <code>newer answer</code>, the error is gone, and <code>older answer</code> was never drawn
+  although its load answered last.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="unknown-action-settles">
+<h3>A call nobody answers still settles <span class="status built">built</span></h3>
+<p>An action that the source does not have is refused at once as <code>not_found</code>, with the text
+<code>no action &lt;kind&gt;.&lt;name&gt;</code>. (The source asks the kind's <code>authorize</code> handler first, so an actor it does
+not allow is refused as <code>denied</code> instead.) The caller's promise rejects and the job leaves the doc, so a page never
+waits on a handler that does not exist.</p>
+<p class="api">gad/hub.mjs: Source.run, Refusal · gad/doc.mjs: Doc.action, ERROR_CLASSES</p>
+<gad-demo src="../../examples/features/robustness/unknown-action-settles.mjs">
+  <p><b>Try</b> Press <em>Run it on the todo</em> with <code>frobnicate</code> in the field. Then type
+  <code>set</code> and press it again.</p>
+  <p><b>Expect</b> The first answer is <code>not_found: no action todo.frobnicate</code>, within milliseconds, with 0
+  jobs left on the doc and the todo unticked. The second answer is <code>done</code> and the todo is ticked.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="unacked-method-closes-connection">
+<h3>A request that is not acknowledged closes the connection <span class="status built">built</span></h3>
+<p>The hub acknowledges each action when it receives it, before it runs it. A tab that gets no acknowledgement
+within <code>ack_min_ms</code>, or twice the measured round trip when that is longer, treats the connection as dead:
+it closes it and sends the action again on the next, with the same <code>req</code>, which the source runs only once.
+A connection that looks open and delivers nothing is otherwise the fault no error ever reports.</p>
+<p class="api">gad/link.mjs: Link({ack_min_ms}), ACK_MIN_MS · gad/hub.mjs: Source.run · <a href="../../protocol/wire.md">protocol/wire.md</a> rules 9, 14 and 16</p>
+<gad-demo src="../../examples/features/robustness/unacked-method-closes-connection.mjs">
+  <p><b>Try</b> Tick <em>Black hole</em>, press <em>Tick the todo</em> and watch the log for a second. Then untick
+  <em>Black hole</em>.</p>
+  <p><b>Expect</b> With the hole on, the log repeats <code>ann sends tick, req ann.1</code>, <code>ann closes
+  connection …</code> on one connection after another, the todo stays unticked and the source ran the action 0
+  times. With the hole off the todo is ticked and the source ran it 1 time, however often it was sent.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="socket-errors-and-silence">
+<h3>A broken or silent socket cannot take the hub down <span class="status built">built</span></h3>
+<p>The WebSocket bridge answers only the upgrades to the hub's own path on the application's server and leaves every
+other to the application. It swallows the errors of each socket, so one broken socket ends one connection and not the
+process. It pings every 20 seconds and ends a socket that has been silent for 60.</p>
+<p class="api">gad/hub-ws.mjs: attach(server, hub, {path}) · gad/ws.mjs: WsSocket({ping_ms, silence_ms, close_ms})</p>
+<p>This needs real sockets and a Node process, so it does not run in this page: <code>node --test
+test/ws.test.mjs</code> runs the bridge against a real client, and <code>npm run smoke:ws</code> runs a page against
+it in a browser.</p>
+</section>
+
+<section class="feature" id="detached-and-ceiling-warning">
+<h3>detached() and a runaway warning <span class="status built">built</span></h3>
+<p><code>detached()</code> starts work that follows its own reads, apart from whoever started it: a host that starts
+it from its draw is not drawn again when that work's inputs change. A store that holds more docs than its ceiling,
+10,000 by default, adds a warning to <code>stats()</code> and warns once on the console, so a loop that keeps making
+docs is noticed.</p>
+<p class="api">gad/engine.mjs: detached · gad/doc.mjs: DOC_CEILING, new Store({ceiling}), Store.stats().warning</p>
+<gad-demo src="../../examples/features/robustness/detached-and-ceiling-warning.mjs">
+  <p><b>Try</b> Press <em>Change what the detached work reads</em> twice, then <em>Change what the host reads</em>.
+  Then press <em>A loop reads 3 new notes</em> three times.</p>
+  <p><b>Expect</b> The detached work runs 3 times in all while the host stays at 1 draw; the host's own change makes
+  it 2 draws and starts no new run. At 3 docs there is no warning. At 6 the warning reads <code>6 docs, past the
+  ceiling of 5: note 6</code> and the console heard 1 warning; at 9 the text follows and the console still heard
+  1.</p>
+</gad-demo>
+</section>
+
+<h2>Facts on the doc</h2>
+
+<section class="feature" id="lock-as-doc-fact">
+<h3>A lock is a fact on the doc, plus a page-level lock <span class="status built">built</span></h3>
+<p>Whether a doc takes an action is derived from facts: a lock the source set on the doc, a lock its kind derives
+from the data, a read that was denied, and the page-level lock of the store. <code>can_act()</code> returns the reason
+as text. A doc locked by its own lock or its kind's has the state <code>locked</code>, and a host that drew it is
+marked so; the page lock stops every action and leaves the docs' states alone.</p>
+<p class="api">gad/doc.mjs: Doc.lock, lock_reason, kind_lock, Store.page_lock(why), can_act(...docs) · gad/hub.mjs: DOC_FIELDS</p>
+<gad-demo src="../../examples/features/robustness/lock-as-doc-fact.mjs">
+  <p><b>Try</b> Press the six buttons of the top row in pairs: lock and unlock, archive and restore, lock the page and
+  unlock it. Then press <em>Rename</em>.</p>
+  <p><b>Expect</b> <code>can_act</code> reads <code>the list is being closed</code>, then <code>archived todos are
+  read-only</code>, each with the state <code>locked</code> and <em>Rename</em> disabled. Under the page lock it reads
+  <code>Maintenance</code> and <em>Rename</em> is disabled while the state stays <code>normal</code>. With every lock
+  off the rename shows <code>Sow beans</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="form-save-is-the-docs-own">
+<h3>A form save is the doc's own action <span class="status built">built</span></h3>
+<p>An edit is staged on the doc as a working copy, which is never shown as the doc's data. <code>save()</code> sends
+that copy as the params of an action, <code>set</code> by default, with the version the doc had, and the source commits
+what the action changes as one transaction. There is no second save path that could disagree with the first.</p>
+<p class="api">gad/doc.mjs: Doc.stage, Doc.unstage, Doc.save(name = 'set') · gad/hub.mjs: Source.run · <a href="../../protocol/wire.md">protocol/wire.md</a> rule 10</p>
+<gad-demo src="../../examples/features/robustness/form-save-is-the-docs-own.mjs">
+  <p><b>Try</b> Type <code>Sow beans</code> in ann's field, look at both tabs, then press <em>Save</em>.</p>
+  <p><b>Expect</b> While typing, ann's tab shows <code>staged: "Sow beans" (not saved)</code>, both tabs still show
+  <code>Sow carrots</code> and the log is empty. After <em>Save</em> the log has one <code>method set</code> line with
+  <code>version A 1</code> and the whole staged copy as params, and one <code>tx demo 2</code> line; both tabs show
+  <code>Sow beans</code> and nothing is staged.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="flux-on-the-doc">
+<h3>Who is editing arrives on the doc <span class="status built">built</span></h3>
+<p>Flux is the notice that another actor is about to change a field. It arrives as a field of the doc itself, so a
+draw reads it like data and needs no second channel. While the field holds anything the doc's state is
+<code>flux</code> and a host that drew the doc is marked <code>data-gad-state="flux"</code>. Flux stops no action. A
+binding that shows it on the input of that field is planned.</p>
+<p class="api">gad/link.mjs: Link.flux(doc, field, value), Link.unflux(doc, field) · gad/doc.mjs: Doc.flux, state 'flux' · gad/track.mjs</p>
+<gad-demo src="../../examples/features/robustness/flux-on-the-doc.mjs">
+  <p><b>Try</b> Press <em>Bo starts editing the name</em>, then <em>Bo stops</em>.</p>
+  <p><b>Expect</b> Ann's tab shows <code>todo.flux: name by user:bo: "Sow b"</code> and the state <code>flux</code>,
+  and her host is marked <code>flux</code>; the name itself stays <code>Sow carrots</code>. After <em>Bo stops</em> the
+  field reads <code>nothing</code> and the state is <code>normal</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="presence-viewers">
+<h3>Presence: who is viewing a doc <span class="status partly">built in part</span></h3>
+<p>A tab says which doc it is viewing and when it leaves. The hub counts that per connection and the source publishes
+the actors as the doc's <code>viewers</code> field with its next commit. A connection that closes is counted out
+without having to say so.</p>
+<p>Built so far: the messages, the hub's count, the field on the doc and the link's two calls.</p>
+<p>Not yet: anything that calls them by itself. A page says <code>viewed</code> and <code>leaving</code> by hand, and
+the todo example does not draw viewers. A closed tab's leaving is published only when the hub next serves a message
+or the source next commits, not at the close.</p>
+<p class="api">gad/link.mjs: Link.viewed(doc), Link.leaving(doc) · gad/hub.mjs: DOC_FIELDS · gad/doc.mjs: Doc.viewers · <a href="../../protocol/wire.md">protocol/wire.md</a></p>
+<gad-demo src="../../examples/features/robustness/presence-viewers.mjs">
+  <p><b>Try</b> Tick <em>Cy is viewing the todo</em>, then <em>Bo is viewing the todo</em>. Untick and tick Cy. Then
+  press <em>Bo closes his tab</em>, and then <em>The source renames the todo</em>.</p>
+  <p><b>Expect</b> Ann's viewers read <code>nobody</code>, <code>user:cy</code>, <code>user:bo, user:cy</code>,
+  <code>user:bo</code>, <code>user:bo, user:cy</code>. Closing bo's tab leaves that as it is; the rename brings
+  <code>Sow beans</code> and <code>user:cy</code> together.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="session-list">
+<h3>A list of sessions and their tabs <span class="status partly">built in part</span></h3>
+<p>A hub that is given a <code>SessionSource</code> publishes a session doc per device, whose members are tab docs,
+one per open connection. These are the docs a list of sessions would draw.</p>
+<p>Built so far: the two kinds and their source. A tab is told the keys of its own session and tab doc and can list
+the tabs of its device.</p>
+<p>Not yet: a page that lists every session, and an action that ends another tab's connection.</p>
+<p class="api">gad/hub-session.mjs: SessionSource · gad/session.mjs: Session, Tab · gad/link.mjs: Link.session_key, Link.tab_key</p>
+<gad-demo src="../../examples/features/robustness/session-list.mjs">
+  <p><b>Try</b> Press <em>Open another tab on this device</em> twice, then <em>Close the newest tab</em>.</p>
+  <p><b>Expect</b> The list starts with one tab doc, <code>tab k1, connected at 2 (this tab)</code>, in session
+  <code>k2</code> of <code>user:ann</code>. Two more appear, <code>k3</code> and <code>k4</code>, and closing the newest
+  takes <code>k4</code> away.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="checkbox-date-inputs">
+<h3>Checkbox, date and date-span inputs <span class="status partly">built in part</span></h3>
+<p>Gad has no input components yet. A page binds the browser's own controls by hand: an event runs an action, and
+the draw sets the control from the doc.</p>
+<p>Built so far: that pattern with a native checkbox, in the todo example (<code>examples/todo/der.mjs</code>) and
+here.</p>
+<p>Not yet: checkbox, date and date-span components, which belong to the input kit that joins later.</p>
+<p class="api">gad/doc.mjs: Doc.action('set', {…}) · gad/track.mjs: track</p>
+<gad-demo src="../../examples/features/robustness/checkbox-date-inputs.mjs">
+  <p><b>Try</b> Tick the box in ann's tab, then untick it in bo's.</p>
+  <p><b>Expect</b> The box is ticked in both tabs after the first click and unticked in both after the second, and
+  the source ran 2 <code>set</code> actions.</p>
+</gad-demo>
+</section>
+
+<h2>The code itself</h2>
+
+<section class="feature" id="code-conventions">
+<h3>Code conventions kept by hand <span class="status partly">built in part</span></h3>
+<p>Gad's own modules follow one set of conventions so that a consumer can copy <code>gad/</code> whole and read
+it.</p>
+<p>Built so far: the conventions are kept by hand, and <a href="../../eslint.config.mjs">eslint.config.mjs</a> names
+the rules that catch plain mistakes, such as an undefined name or an unused variable.</p>
+<p>Not yet: a rule for naming or layout, and a script in <code>package.json</code> that runs the linter.</p>
+<p class="api">gad/*.mjs · eslint.config.mjs</p>
+<p>A convention is not a behaviour, so there is nothing to run here: read <code>eslint.config.mjs</code> for the rules
+that are written down.</p>
+</section>
+
+<h2 id="planned">Planned</h2>
+<ul class="planned">
+  <li><strong>Field binding for bare inputs.</strong> A binding between a field of a doc and an input, with two rules:
+  a bare bound input reports its state without throwing, and an input outside a form still
+  works.</li>
+  <li><strong>Input kit rules.</strong> Three rules for the inputs that join later: a list value that is not set does
+  not count as an edit, accepting a suggestion clears the typed text, and a group of inputs reports that it is
+  ready.</li>
+  <li><strong>An icon element that script can create.</strong> Its constructor sets no attributes, so
+  <code>document.createElement</code> works on it.</li>
+  <li><strong>Readable names.</strong> A row's readable name as a computed value that each kind declares; today a
+  kind may declare computed values, and there is no shared convention for a title.</li>
+  <li><strong>Capability mixins.</strong> A kind composed from mixins, one per capability; today a kind is a plain
+  class that extends <code>Doc</code>.</li>
+</ul>
+</main>
+</body>
+</html>

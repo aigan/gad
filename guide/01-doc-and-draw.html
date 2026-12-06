@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>1. A doc and a tracked draw · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="01-doc-and-draw.html">
+<p class="kicker">Guide · step 1</p>
+<h1>A doc and a tracked draw</h1>
+<p class="lead">State lives in docs. A draw that reads a doc runs again when what it read changes, and only then.</p>
+
+<p>Everything in Gad is a <strong>doc</strong>: an object of some <em>kind</em> with a <em>key</em> and its <code>data</code>.
+A <code>Store</code> holds a page's docs. Here the doc is an <code>item</code> of a shopping list, and it lives only in
+this page, so the store makes it with <code>store.local</code>. Later steps move it to a server and nothing in the
+draw changes.</p>
+
+<p><code>track(host, draw)</code> calls <code>draw</code> at once and remembers every doc it read. When one of those
+docs changes, the draw runs again. No code finds the element and patches it, and nothing subscribes by hand.</p>
+
+<gad-demo src="../examples/guide/01-doc-and-draw.mjs">
+  <p><b>Try</b> Press <em>Rename</em>, then <em>Toggle done</em>, then <em>Rename another item</em>.</p>
+  <p><b>Expect</b> The line follows the first two, and the draw count goes up by one each time. The third changes
+  a second item in the same store, which this draw never read, so the count stays where it is.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>The draw read <code>item.data</code>. Each button called <code>store.apply(doc, {patch})</code>, which changes
+one doc in one transaction. Gad then ran the draws that had read the changed doc: one draw for the rename, one for
+the toggle, none for the other item.</p>
+<p>A draw only reads. It must not change a doc; with development checks on, as on these pages, Gad refuses a write
+made from inside a draw. Changes come from event handlers, as here, or from the server.</p>
+
+<p class="note"><strong>In full:</strong> <a href="features/reactive-state.html">Reactive state</a> lists everything
+<code>track</code> does, with a demo of each.</p>
+</main>
+</body>
+</html>

@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>How the parts fit · Gad overview</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+<style>
+  /* The stack as boxes: a figure per place, rows of boxes inside it, the lowest layer last. */
+  .stack { max-inline-size: 44rem; margin: 1.2rem 0; font-family: var(--sans); font-size: .9rem; }
+  .stack figure { margin: 0; border: 1px solid var(--line); border-radius: 8px; padding: .6rem; }
+  .stack figcaption { font-weight: 600; font-size: .78rem; text-transform: uppercase; letter-spacing: .07em; color: var(--soft); margin-block-end: .5rem; }
+  .stack .layer { display: flex; gap: .4rem; margin-block-start: .4rem; }
+  .stack .box { flex: 1 1 0; min-inline-size: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: .45rem .6rem; }
+  .stack .box.wide { flex-grow: 2; }
+  .stack .box.yours { background: none; border-style: dashed; }
+  .stack .box.base { border-color: var(--accent); }
+  .stack .box b { display: block; font-family: var(--mono); font-size: .86rem; font-weight: 600; }
+  .stack .box span { color: var(--soft); font-size: .82rem; }
+  .stack .hop { margin: 0; padding: .5rem .6rem .5rem 1.6rem; position: relative; color: var(--soft); font-size: .82rem; }
+  .stack .hop::before { content: '↕'; position: absolute; inset-inline-start: .5rem; color: var(--accent); font-size: 1rem; line-height: 1.2; }
+  .stack .hop b { color: var(--ink); font-weight: 600; }
+  .stack .hop code { white-space: nowrap; }
+  @media (max-width: 34rem) { .stack .layer { flex-direction: column; } }
+</style>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Overview · 2 of 3</p>
+<h1>How the parts fit</h1>
+<p class="lead">Gad has a part in the page and a part on the server, with a protocol between them. Each box below
+is a module or a class you can open.</p>
+
+<p>Read the diagram from the top: what you write is at the top of each place, and what it rests on is under it.
+A dashed box is yours; the others are Gad's.</p>
+
+<div class="stack" role="group" aria-label="The Gad stack">
+  <figure>
+    <figcaption>In the page, once per tab</figcaption>
+    <div class="layer">
+      <div class="box yours"><b>your draws</b><span>Functions that read docs and write the DOM, with any renderer or none.</span></div>
+    </div>
+    <div class="layer">
+      <div class="box"><b>track</b><span>Runs a draw, records the docs it read, runs it again when one changes, and writes the docs' state on the host element. <code>gad/track.mjs</code></span></div>
+    </div>
+    <div class="layer">
+      <div class="box wide"><b>Doc and Store</b><span>A store holds the tab's docs, one per kind and key. A kind adds computed values, prepared values and relations; a <code>Collection</code> is a doc with members. <code>gad/doc.mjs</code>, <code>gad/collection.mjs</code></span></div>
+      <div class="box"><b>request</b><span>A read of your own, such as a <code>fetch</code>, whose answer lands on a doc. <code>gad/request.mjs</code></span></div>
+    </div>
+    <div class="layer">
+      <div class="box wide"><b>Link</b><span>The store's connection to a hub: subscribes what the draws read, applies each transaction, sends actions, reconnects and resumes. <code>gad/link.mjs</code></span></div>
+      <div class="box"><b>Cache</b><span>Optional. Keeps confirmed docs in IndexedDB so a returning page draws at once. <code>gad/cache.mjs</code></span></div>
+    </div>
+    <div class="layer">
+      <div class="box base"><b>cascade.reactive</b><span>The engine: observable objects, recorded reads, transactions. Kept in <code>gad/cascade/</code>, changed only in its file names and import paths; <code>gad/engine.mjs</code> holds the one world every module shares.</span></div>
+    </div>
+  </figure>
+
+  <p class="hop"><b>The wire protocol</b>: one WebSocket per tab, one JSON object per message.
+  The tab sends <code>sub</code>, <code>unsub</code>, <code>method</code>, <code>flux</code>, <code>unflux</code>
+  and presence; the hub sends <code>welcome</code>, <code>tx</code>, <code>ready</code>, <code>nosub</code>,
+  <code>ack</code>, <code>working</code>, <code>result</code>, <code>offline</code> and <code>upstream</code>.
+  <a href="../protocol/wire.md">protocol/wire.md</a></p>
+
+  <figure>
+    <figcaption>On the server</figcaption>
+    <div class="layer">
+      <div class="box"><b>WebSocket framing</b><span>Gad's own, for a Node <code>http</code> server: each socket is one hub connection. <code>gad/ws.mjs</code>, <code>gad/hub-ws.mjs</code></span></div>
+    </div>
+    <div class="layer">
+      <div class="box"><b>Hub</b><span>What the tabs talk to. Answers each connection and sends it the sources' transactions, filtered to the docs it subscribes. Owns no doc. <code>gad/hub.mjs</code></span></div>
+    </div>
+    <div class="layer">
+      <div class="box"><b>Source</b><span>A source in the hub's process: owns docs, runs actions, numbers its transactions. The one Gad ships keeps its docs in memory. <code>gad/hub.mjs</code></span></div>
+      <div class="box"><b>RemoteSource</b><span>The hub's end of a source that runs in another process. <code>gad/hub-source.mjs</code></span></div>
+      <div class="box"><b>SessionSource</b><span>Optional. Publishes a session doc per device and a tab doc per connection. <code>gad/hub-session.mjs</code></span></div>
+    </div>
+  </figure>
+
+  <p class="hop"><b>The source hop</b>, under a <code>RemoteSource</code> only: one JSON object per line, over a
+  socket or a pipe you open. <a href="../protocol/source.md">protocol/source.md</a></p>
+
+  <figure>
+    <figcaption>In another process, in any language</figcaption>
+    <div class="layer">
+      <div class="box yours"><b>your source</b><span>Owns its docs and runs its actions, over a database or anything else.</span></div>
+    </div>
+    <div class="layer">
+      <div class="box"><b>protocol/source.py</b><span>The source's end of the hop as a Python library, standard library only. A source in another language implements <code>source.md</code> and replays its fixtures.</span></div>
+    </div>
+  </figure>
+</div>
+
+<p>The page side and the server side meet only in the protocol: a hub written in another language serves a Gad
+page if it replays the fixtures in <code>protocol/</code> correctly. The hub in <code>gad/hub.mjs</code> also runs inside a page, with an
+in-memory transport in place of the WebSocket. That is how the demos on these pages show several tabs in one
+window.</p>
+
+<h2 id="glossary">Glossary</h2>
+<table>
+<thead><tr><th>Term</th><th>What it is</th></tr></thead>
+<tbody>
+<tr><td>doc</td><td>One piece of state: a kind, a key, its <code>data</code>, and the facts its state is derived from.</td></tr>
+<tr><td>kind</td><td>A class that extends <code>Doc</code> and names itself, such as <code>item</code>. Every doc is of one kind.</td></tr>
+<tr><td>key</td><td>The string that names one doc of a kind. Its owner chooses it.</td></tr>
+<tr><td>store</td><td>A tab's docs. <code>store.doc(kind, key)</code> returns the doc, made once, and subscribes it.</td></tr>
+<tr><td>local doc</td><td>A doc that lives only in the page and that no source feeds: page state.</td></tr>
+<tr><td>draw</td><td>A function you write that reads docs and writes the DOM. It changes no doc.</td></tr>
+<tr><td>host</td><td>The element a draw draws into, and that <code>track</code> writes <code>data-gad-state</code> on.</td></tr>
+<tr><td>track</td><td><code>track(host, draw)</code>: runs the draw now and again whenever a doc it read changes.</td></tr>
+<tr><td>state</td><td>The one name for what a doc is doing now, such as <code>loading</code>, <code>normal</code>, <code>updating</code> or <code>changed</code>.</td></tr>
+<tr><td>computed value</td><td>A value a kind derives from its doc's data and other docs, worked out at each read.</td></tr>
+<tr><td>prepared value</td><td>A computed value that is kept, and worked out again only when what it read changes.</td></tr>
+<tr><td>relation</td><td>A field of a doc that holds another doc's key, read as that doc.</td></tr>
+<tr><td>derived doc</td><td>A doc whose data is computed in the page from other docs. It has no source.</td></tr>
+<tr><td>collection</td><td>A doc whose members are an ordered list of pointers to other docs.</td></tr>
+<tr><td>request</td><td>A read of your own whose answer lands on a doc, for data that does not come over the link.</td></tr>
+<tr><td>action</td><td>A named change to a doc, asked for by a tab and run by the doc's owner. On the wire it is a <code>method</code>.</td></tr>
+<tr><td>job</td><td>An action that is sent and not yet settled, recorded on its doc.</td></tr>
+<tr><td>tab</td><td>One page load: one store, one link, one connection to the hub.</td></tr>
+<tr><td>actor</td><td>Who a change is attributed to: a user. Two tabs of one user are the same actor.</td></tr>
+<tr><td>link</td><td>The tab's half of the wire protocol, and the store's way to its docs.</td></tr>
+<tr><td>transport</td><td>What carries the link's messages: a WebSocket, or an in-memory one in a demo or a test.</td></tr>
+<tr><td>cache</td><td>The docs a tab confirmed, kept in the browser's IndexedDB. A cached doc shows <code>updating</code> until the hub confirms it.</td></tr>
+<tr><td>hub</td><td>The server the tabs connect to. It relays between tabs and sources and owns no doc.</td></tr>
+<tr><td>source</td><td>What owns docs: it holds their data, decides who may do what, and runs their actions.</td></tr>
+<tr><td>owner</td><td>A source as named in a transaction. Each doc has exactly one.</td></tr>
+<tr><td>transaction</td><td>One numbered set of changes by one owner, sent as a <code>tx</code> message and applied by a tab as a whole.</td></tr>
+<tr><td>version</td><td><code>{ver_base, ver_g}</code>: which run of the owner, and which of its transactions, last delivered the doc.</td></tr>
+<tr><td>session</td><td>A doc for one device, whose members are a doc for each tab the device has open. Only on a hub given a <code>SessionSource</code>.</td></tr>
+<tr><td>wire protocol</td><td>The messages and rules between a tab and a hub.</td></tr>
+<tr><td>source hop</td><td>The messages and rules between a hub and a source in another process.</td></tr>
+<tr><td>cascade.reactive</td><td>The reactive engine under the page side: it records what a function read and reports when that changes.</td></tr>
+</tbody>
+</table>
+
+<h2 id="one-change">One change, end to end</h2>
+<p>Ann and Bo each have a tab that draws the item <code>milk</code>. Ann clicks its checkbox.</p>
+<ol>
+  <li><strong>The click becomes an action.</strong> Ann's event handler calls
+  <code>doc.action('set', {done: true})</code>. The doc asks <code>can_act</code>; a doc that is locked, or not
+  confirmed by the hub yet, refuses here and nothing is sent.</li>
+  <li><strong>The action is a job.</strong> The store records the job on the doc. The doc's state is
+  <code>updating</code>, and the host that drew it gets <code>data-gad-state="updating"</code> and
+  <code>aria-busy="true"</code>.</li>
+  <li><strong>The link sends it.</strong> One <code>method</code> message carries the action's name, the kind and
+  key, the params, and the version of the doc that Ann's tab holds.</li>
+  <li><strong>The hub passes it to the owner.</strong> The hub answers <code>ack</code> at once and hands the
+  method to the source that owns the doc.</li>
+  <li><strong>The source decides.</strong> It refuses a version older than the doc's last change, so an action
+  decided on old data does not run. Then it asks its <code>authorize</code> handler whether this actor may do this.
+  A refusal goes back as an error and changes nothing.</li>
+  <li><strong>The action runs as one transaction.</strong> Everything it changes, in this doc and any other, gets
+  the owner's next transaction number.</li>
+  <li><strong>The hub sends the transaction to every tab that subscribes a doc in it</strong>, as a <code>tx</code>
+  message that names Ann as the actor. Ann's tab and Bo's tab both get it. The hub sends Ann's tab the
+  <code>result</code> after the <code>tx</code>.</li>
+  <li><strong>Each link applies it.</strong> A tab applies the whole <code>tx</code> in one engine transaction, and
+  only if it is newer than the version the tab holds, so a repeated message changes nothing.</li>
+  <li><strong>The draws run.</strong> In each tab the draws that read the doc are queued and drawn together. Draws
+  that did not read it do not run.</li>
+  <li><strong>The states settle.</strong> In Ann's tab the job is gone and the doc is <code>normal</code>. In Bo's
+  tab the doc is <code>changed</code>, with the earlier data in <code>doc_old</code>, until Bo's page calls
+  <code>acknowledge()</code>.</li>
+</ol>
+<p>If the connection drops between step 3 and step 7, Ann's link reconnects and sends the action again under the
+same request name, and the source runs it once.</p>
+
+<p class="note"><strong>Step by step:</strong> the <a href="index.html">guide</a> builds this up from one doc in
+one page, and <a href="06-actions-and-jobs.html">step 6</a> shows a job's states live.</p>
+
+<nav class="pager" aria-label="Overview pages">
+  <a class="prev" href="overview.html" rel="prev"><small>« Previous</small><br>What Gad is</a>
+  <a class="next" href="layout.html" rel="next"><small>Next »</small><br>What is in the repository</a>
+</nav>
+</main>
+</body>
+</html>

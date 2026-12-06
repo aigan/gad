@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>5. Two tabs on one hub · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="05-two-tabs.html">
+<p class="kicker">Guide · step 5</p>
+<h1>Two tabs on one hub</h1>
+<p class="lead">A second store with a link of its own is a second tab. The hub sends each tab the changes of the docs that tab subscribed.</p>
+
+<p>A <strong>tab</strong> is one <code>Store</code> and one <code>Link</code>. The shopping list now has two of them,
+named ann and bo, connected to the same hub. They stand side by side in this page in place of two browser tabs,
+so a cause and its effect are in one view. The two stores share no object; each holds its own copy of a doc, and
+the hub keeps both copies current.</p>
+
+<p>A tab does not receive every doc the source owns. When a draw reads <code>store.doc('item', 'i1')</code>, that
+tab's link subscribes <code>item#i1</code> at the hub, and the hub sends a change of a doc only to the tabs that
+subscribed it. Without this, every tab would receive and hold every doc the source owns.</p>
+
+<p>Under each tab the demo prints what the hub has recorded as subscribed on that tab's connection. The hub writes
+the doc as <code>item/i1</code>.</p>
+
+<gad-demo src="../examples/guide/05-two-tabs.mjs">
+  <p><b>Try</b> Press <em>The source renames Milk</em>, then <em>The source renames Bread</em>. Press
+  <em>Bo opens a view of Bread</em>, then each rename again. Last, press <em>Bo closes the view of Bread</em>.</p>
+  <p><b>Expect</b> Renaming Milk changes the line in both tabs and adds one to each tab's draw count. The first
+  rename of Bread moves no count: both tabs show <code>subscribed: item/i1</code> and nothing else. Once bo opens
+  the view, bo's tab shows <code>subscribed: item/i1, item/i2</code> and ann's is unchanged; renaming Bread then
+  adds one to the Bread view's count alone, and renaming Milk leaves the Bread view's count where it is. Closing
+  the view hides it and returns bo's tab to <code>subscribed: item/i1</code>.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>Each tab's draw read <code>item#i1</code> from its own store, so each link subscribed it, and the source's
+commit reached both, with one draw in each. No draw read <code>item#i2</code> at first, so
+no tab had subscribed it and the hub sent its change to nobody.</p>
+<p>Bo's second view is one more <code>track</code> on bo's store. Its first read subscribed <code>item#i2</code>
+on bo's link only, and from then on a change of Bread ran that draw and no other. When the view was closed its
+draw was disconnected, nothing in bo's tab read the doc any longer, and bo's store gave the subscription up.
+The code never names a subscription: reading in a draw is what subscribes.</p>
+
+<p class="note"><strong>In full:</strong> <a href="features/live-sync.html">Live sync</a> covers the link, what
+it subscribes and when a doc is released; <a href="features/reactive-state.html">Reactive state</a> covers
+which draws run for a change.</p>
+</main>
+</body>
+</html>

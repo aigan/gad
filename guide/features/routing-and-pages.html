@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Routing and pages · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Routing and pages</h1>
+<p class="lead">Gad has no router yet. What it has are the pieces a page stands on: state of a view kept in the
+tab, a hold on the reads of a hidden panel, a cache that draws a returning page before the hub answers, and a
+doc for each device and each tab.</p>
+
+<p>No module in <code>gad/</code> reads the page's location or writes its history today. A page that wants a
+place in its URL reads and writes it with its own code. The plan is one thing: the URL as the input of the
+foreground view's state, a computed value over the location with write-back. It is listed under
+<a href="#planned">Planned</a>.</p>
+
+<h2 id="built">Built, in whole or in part</h2>
+
+<section class="feature" id="view-state-building-blocks">
+<h3>Building blocks for view state: local docs, latches, computed values <span class="status partly">built in part</span></h3>
+<p>A view keeps its own state in a local doc, which no source feeds and no link sends. A computed value derives
+from it, and a latch takes a first value from live data and then holds the reader's choice against later data.
+A draw reads all three the way it reads any doc, and runs again when one of them changes.</p>
+<p>Built so far: <code>store.local</code>, <code>static computed</code>, <code>latch</code> and
+<code>latch_set</code>, and <code>track</code> to draw them.</p>
+<p>Not yet: nothing connects them to the URL, so this state is gone after a reload.</p>
+<p class="api">gad/doc.mjs: Store.local(kind, key, data), Store.apply(doc, {data}), static computed, Doc.latch(name, fn), Doc.latch_set(name, value) · gad/track.mjs: track</p>
+<gad-demo src="../../examples/features/routing-and-pages/view-state-building-blocks.mjs">
+  <p><b>Try</b> Note the count of messages. In ann's tab tick <em>Open only</em> and untick it, then press
+  <em>Milk</em>. Then press <em>The source suggests Eggs</em>.</p>
+  <p><b>Expect</b> With the box ticked ann shows <em>Milk, Eggs</em> and <q>showing: open only</q>, while bo still
+  shows all three and <q>showing: all</q>. The ▶ moves to Milk in ann's tab alone. The new suggestion reaches both
+  tabs as <q>suggested: Eggs</q> and moves neither ▶. The count of messages is the same as at the start.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="active-holds-hidden-reads">
+<h3>A hidden view's reads wait until it is shown <span class="status partly">built in part</span></h3>
+<p><code>active(shown)</code> gives a host a hold on its reads. A read asked through a hidden hold is owed and
+returns at once; <code>show()</code> then reads each owed doc once, with the strongest mode that was asked.
+Without it, every panel of a page loads its data at the start, whether anyone looks at it or not.</p>
+<p>Built so far: the hold on reads made through <code>request</code>, with <code>hide()</code>,
+<code>show()</code> and the count <code>owed</code>.</p>
+<p>Not yet: a hidden host is still drawn. Gad holds its reads and does not skip its draws.</p>
+<p class="api">gad/request.mjs: active(shown) → {shown, owed, hide(), show(), owe(reader, doc, mode)}, request(kind, load).read(doc, {mode, active})</p>
+<gad-demo src="../../examples/features/routing-and-pages/active-holds-hidden-reads.mjs">
+  <p><b>Try</b> Press <em>Refresh both</em> twice, a second apart, and read both panels. Then press <em>Show panel
+  b</em>.</p>
+  <p><b>Expect</b> Panel a goes from <q>loads: 1</q> to <q>loads: 3</q>. Panel b stays at <q>loads: 0 · owed: 1</q>
+  and <q>nothing read yet</q>: three reads were asked for it and one doc is owed. After <em>Show panel b</em> it
+  reads <q>loads: 1 · owed: 0</q> and <q>report b, load 1</q>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="tab-panels-state-side">
+<h3>Tab panels: hidden panels stay drawn but silent <span class="status partly">built in part</span></h3>
+<p>Gad has no tab element, but the state side of tabs is there. A hidden panel keeps drawing from the docs it
+holds while its reads wait, and <code>show()</code> returns a promise that settles when the owed reads have
+landed. A page can wait for that promise before it swaps the panels, so the reader never sees an empty one.</p>
+<p>Built so far: the held reads and the promise of <code>show()</code>.</p>
+<p>Not yet: a tab bar element, and a reveal that stops waiting after a set time.</p>
+<p class="api">gad/request.mjs: active(shown).hide(), .show() · gad/track.mjs: track</p>
+<gad-demo src="../../examples/features/routing-and-pages/tab-panels-state-side.mjs">
+  <p><b>Try</b> Press <em>Tick the clock</em>, then <em>Archive</em>. When Archive shows, press <em>New mail:
+  refresh both</em>, wait a second, and press <em>Inbox</em>.</p>
+  <p><b>Expect</b> The tick adds a draw to Archive while it is hidden, and its loads stay 0. After
+  <em>Archive</em> the line reads <q>Inbox, until Archive has its data</q> and the Inbox panel stays; then Archive
+  appears already filled, with 1 load. The refresh loads Archive a second time and leaves Inbox at 1 load. Going
+  back to Inbox loads it once more, and it appears as <q>load 2</q>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="fast-first-paint-from-cache">
+<h3>First paint from cached data <span class="status built">built</span></h3>
+<p>A page calls <code>cache.restore(link)</code> before it starts the link. The cache hands the link its valid
+entries: those written by the same build for the same user, of a kind and shape the page still has. The link puts
+them in the store as cached docs, so they are drawn before anything is sent to the hub. A cached doc has the state
+<code>updating</code> and refuses actions until the hub has confirmed it or sent a newer one. Cached data is
+therefore never shown as live.</p>
+<p class="api">gad/cache.mjs: Cache.open({store, build, user}), cache.restore(link), cache.attach(link), plan_restore · gad/doc.mjs: doc.cached, can_act, fresh</p>
+<gad-demo src="../../examples/features/routing-and-pages/fast-first-paint-from-cache.mjs">
+  <p><b>Try</b> Press <em>Reload the page, slow hub</em> and at once <em>Ann ticks it</em>. When the line reads
+  <q>fresh: true</q>, about three seconds later, press <em>Ann ticks it</em> again.</p>
+  <p><b>Expect</b> After the reload the todo is drawn at once with <q>cached: true · fresh: false · state:
+  updating</q>, and the first tick answers <q>refused: it is drawn from memory and not yet confirmed</q>. When
+  the hub has answered, the line reads <q>cached: false · fresh: true · state: normal</q>, and the second tick
+  answers <q>done</q> a few seconds later.</p>
+</gad-demo>
+<p>This demo needs IndexedDB in your browser. Its <em>Reload</em> makes a new store, link and cache on the same
+database; <code>npm run smoke:cache</code> runs the cache through a real reload against a served hub.</p>
+</section>
+
+<section class="feature" id="reload-restores-data">
+<h3>A reload draws last time's data before the hub answers <span class="status partly">built in part</span></h3>
+<p>A returning page restores the docs the hub confirmed last time and draws them before the hub has answered.
+Without the cache the same page stays empty until the answer arrives.</p>
+<p>Built so far: the data comes back from the cache.</p>
+<p>Not yet: the view does not. Which tab was open or which filter was set is local state, and it starts over on
+every load until the URL carries it.</p>
+<p class="api">gad/cache.mjs: Cache.open({store, build, user}), cache.restore(link), cache.attach(link) · gad/doc.mjs: Store.local</p>
+<gad-demo src="../../examples/features/routing-and-pages/reload-restores-data.mjs">
+  <p><b>Try</b> Wait for the list, press <em>Ann ticks Milk</em> and wait for the ☑. Tick <em>Open only</em>.
+  Press <em>Reload the page</em>, then <em>Clear the cache and reload</em>.</p>
+  <p><b>Expect</b> The first load restores <q>nothing</q> and the todos are first drawn <q>after the hub
+  answered</q>. The reload restores <q>todo/t1 todo/t2</q> and draws <em>☑ Milk, ☐ Bread</em> <q>before the hub
+  answered</q>; <em>Open only</em> is unticked again. With the cache cleared the load is like the first: nothing
+  restored, drawn after the hub answered.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="tab-session-docs">
+<h3>The hub knows each device and tab as docs <span class="status partly">built in part</span></h3>
+<p>A hub with a <code>SessionSource</code> publishes one session doc per device and one tab doc per connection of
+that device. The session doc's members are its tab docs, so a page lists the open tabs the way it lists anything
+else, and a logout is an action on the session doc that every tab of the device sees without a reload.</p>
+<p>Built so far: the session and tab docs, kept up to date as connections open and close, and the logout.</p>
+<p>Not yet: a tab doc holds <code>session</code>, <code>actor</code> and <code>connected</code>, and no URL. The
+hub does not know which page a tab shows.</p>
+<p class="api">gad/hub-session.mjs: SessionSource({owner, ver_base, on_logout}) · gad/session.mjs: Session, Tab, session.logout() · gad/hub.mjs: Hub.connect({actor, device}) · gad/link.mjs: link.session_key, link.tab_key</p>
+<gad-demo src="../../examples/features/routing-and-pages/tab-session-docs.mjs">
+  <p><b>Try</b> Press <em>Open a tab on the laptop</em>, then <em>Close this tab</em> in tab 2, then <em>Log
+  out</em> in tab 3.</p>
+  <p><b>Expect</b> Both tabs start with <q>tabs in my session: 2</q>. Opening a tab makes it 3 in all three, and
+  closing tab 2 makes it 2 in the two that remain. The logout turns tab 1 and tab 3 to <q>logged out</q>. Each tab
+  doc lists the fields <q>session, actor, connected</q>.</p>
+</gad-demo>
+<p>The sessions page has more: <a href="sessions-users.html">Sessions and users</a>.</p>
+</section>
+
+<section class="feature" id="one-url-per-module">
+<h3>One URL per module <span class="status built">built</span></h3>
+<p>Every import inside <code>gad/</code> is a relative path that stays inside <code>gad/</code>. A browser
+resolves such a path against the importing module's own URL, so each module has one URL wherever the folder is
+served, and no module is loaded twice under two names. Two copies of one module would mean two reactive worlds,
+and a draw in one would not see a change in the other.</p>
+<p class="api">gad/*.mjs and gad/cascade/: relative imports only</p>
+<gad-demo src="../../examples/features/routing-and-pages/one-url-per-module.mjs">
+  <p><b>Try</b> Read the counts. The demo fetched modules of <code>gad/</code> from this page's server, starting
+  with eight that a page imports, and followed their imports.</p>
+  <p><b>Expect</b> <q>not relative: 0</q> and <q>leaving gad/: 0</q>, with ten or more modules listed, each once,
+  <code>engine.mjs</code> and <code>cascade/cascade.mjs</code> among them.</p>
+</gad-demo>
+<p>The demo follows imports from the modules a page loads. <code>node --test test/consumer-gate.test.mjs</code>
+checks every module in the folder.</p>
+</section>
+
+<h2 id="planned">Planned</h2>
+<ul class="planned">
+  <li><strong>The URL is the state's input.</strong> The place a view shows becomes a computed value over the
+  page's location, read by the one view in the foreground, with no stored copy beside the URL.</li>
+  <li><strong>Write-back to the URL.</strong> A view writes its state back to the URL; a write soon after the
+  previous one replaces the history entry, and a later one adds an entry.</li>
+  <li><strong>A copied URL brings back the same view.</strong> Planned as far as the foreground view's input
+  goes: a link that reopens the place it was copied from.</li>
+  <li><strong>Dialogs.</strong> Dialogs that load their content on first open, stack, and close with their parent
+  belong to the component layer, which is not in this repository yet.</li>
+</ul>
+</main>
+</body>
+</html>

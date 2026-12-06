@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>9. One value fails, the rest draws · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="09-one-value-fails.html">
+<p class="kicker">Guide · step 9</p>
+<h1>One value fails, the rest draws</h1>
+<p class="lead">A computed value that throws costs the one row that read it, and the doc can say why it failed.</p>
+
+<p>A computed value is code, and code can throw. Here the item's <code>label</code> refuses a name that ends in
+<code>!</code>. A draw that reads a failed value gets the error thrown at it, so without a guard the draw of the whole list
+would stop at the first bad item: the list would keep the rows it drew before, with the old name, and be marked
+<code>data-gad-state="error"</code>.</p>
+
+<p><code>row(draw, on_error)</code> is that guard, one per row. It returns what <code>draw</code> returns; when
+<code>draw</code> throws, it returns what <code>on_error(error)</code> returns in its place, and hands the error
+to the page's report hook, <code>configure({report})</code>, so a failure a reader sees is also one a developer
+hears of. One <code>configure</code> call sets the hook for every draw on the page. This demo's hook writes a line under the demo.
+<code>doc.explain(name)</code> answers the next question: it runs the computed value again and lists the stored
+fields it read and, for a failure, the values the error passed through.</p>
+
+<gad-demo src="../examples/guide/09-one-value-fails.mjs">
+  <p><b>Try</b> Press <em>Ann renames Bread to Bread!</em>, then <em>Why?</em> on the failed row, then
+  <em>Ann renames it back</em>.</p>
+  <p><b>Expect</b> In both tabs the row for <code>i2</code> turns into <samp>i2 failed: a name cannot end in !</samp>
+  while Milk and Oat milk stay as they were: rows drawn 2, failed 1. <em>Why?</em> answers
+  <samp>item#i2.label read item#i2.doc_db, item#i2.key; the failure came through item#i2.label</samp>. Under the
+  demo, two lines <samp>reported: a name cannot end in !</samp> appear, one for each tab's failed row. After the
+  rename back, all three rows draw again and no new line appears.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>Ann's action changed the name of <code>item#i2</code> at the source, and both tabs drew again. In each draw the
+row for <code>i2</code> read <code>label</code>, which threw; <code>row</code> caught it and drew the failure
+line, and the draw went on to the next item. The list's host never got <code>data-gad-state="error"</code>, because
+the draw itself did not throw.</p>
+<p>The failure is not stored anywhere. A computed value runs on every read, so once the name was valid again the
+same row read a good label and drew it. In <code>explain</code>'s answer, <code>doc_db</code> is the stored field
+behind <code>data</code>, and <code>key</code> is listed because naming the failure read it.</p>
+<p>While data is still on its way, <code>need</code> does not throw an error: it makes the draw wait, and
+<code>row</code> lets that through to the host, so a loading list is never drawn as a list of failed rows.</p>
+
+<p class="note"><strong>In full:</strong> <a href="features/errors.html">Errors</a> covers the error classes, the
+report hook and failures that travel through several values. <a href="features/developer-tooling.html">Developer
+tooling</a> shows <code>explain</code> beside the other views into a running page.</p>
+</main>
+</body>
+</html>

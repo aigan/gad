@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>8. Relations and derived docs · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="08-relations-and-derived.html">
+<p class="kicker">Guide · step 8</p>
+<h1>Relations and derived docs</h1>
+<p class="lead">A doc can name other docs, and a doc can compute its data from other docs instead of receiving it.</p>
+
+<p>The shopping list becomes a doc of its own, <code>list#main</code>, whose data holds the keys of its items.
+A <strong>relation</strong> turns those keys into docs: with
+<code>static relations = { items: { kind: 'item', many: true } }</code> on the kind, <code>list.items</code> is the
+item docs themselves, and it is <code>undefined</code> until every one of them has arrived, so <code>need</code>
+waits for it like any other value.</p>
+
+<p>A <strong>derived doc</strong> is a kind whose <code>static computed</code> has an entry named <code>data</code>.
+The demo has two, <code>group#main/short</code> and <code>group#main/long</code>; each computes the items of the list
+whose names are short or long, and a second computed value, <code>percent_done</code>, counts what is done in it.
+No source owns a group. Without derived docs each draw would sort and count the items itself, and two draws
+could disagree.</p>
+
+<gad-demo src="../examples/guide/08-relations-and-derived.mjs">
+  <p><b>Try</b> In ann's tab, type <kbd>Eggs</kbd> in <em>New item</em> and press <em>Add</em>. Tick its checkbox.
+  Then change its name to <kbd>Eggs, free range</kbd> and press Enter.</p>
+  <p><b>Expect</b> In both tabs: <code>main/short</code> starts at 50% done, falls to 33% when Eggs joins it and
+  rises to 67% when Eggs is ticked. The longer name moves the item to <code>main/long</code>, which goes from 0% to
+  50% while <code>main/short</code> returns to 50%. Each group says <em>it has no source</em>.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>The draw asked the store for the two groups only, and reached the items through them. Each group read
+<code>list.items</code> and every item's <code>long</code>, and its <code>percent_done</code> read the
+<code>done</code> of each item in the group, so a change to the list or to any item ran the
+draw again with the groups computed anew. The three changes were one custom action, <code>add</code>, and the
+built-in <code>set</code> twice; no action moves an item between groups or updates a percent. Bo's tab followed
+because its store received the same list and items from the hub and computed its own groups from them.</p>
+<p>A derived doc refuses actions, and <code>can_act</code> gives the reason shown beside each group. Change the
+docs it reads instead.</p>
+
+<p class="note"><strong>In full:</strong> <a href="features/data-model.html">Data model</a> covers kinds, relations
+and derived docs, and <a href="features/graph-storage.html">Graph storage</a> covers how the hub sends the docs a
+relation names.</p>
+</main>
+</body>
+</html>

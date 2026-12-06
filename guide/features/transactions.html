@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Transactions, ordering and settling · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Transactions, ordering and settling</h1>
+<p class="lead">One action is one transaction. Its changes are committed together, reach every tab as one message,
+and are applied so that a draw sees all of them or none.</p>
+
+<p>Each source numbers its transactions. A doc's version is the number of the transaction that last changed it,
+and three things follow from that number: a write made on old data is refused, a tab that lost a message notices
+and catches up, and a tab knows the moment a save is on screen.</p>
+
+<p>In the tab, computed values are synchronous, waiting is done by requests, and each doc keeps the version its
+reader accepted beside the latest one, so another person's change can be shown as a change. Gad runs on
+cascade.reactive, kept unchanged in <code>gad/cascade/</code>. The rules between tab and hub are written down in
+<a href="../../protocol/wire.md">protocol/wire.md</a>.</p>
+
+<p>Every demo on this page runs a source, a hub and its tabs inside the page. A button named after another party
+(the source, bo) plays that party.</p>
+
+<h2>Versions and writes</h2>
+
+<section class="feature" id="versions">
+<h3>Versions <span class="status built">built</span></h3>
+<p>A doc's version is a pair: <code>ver_base</code> names the run of its source, and <code>ver_g</code> is the
+number of the transaction that last changed the doc, from a counter that only grows while the source runs. A source
+that starts again takes a new <code>ver_base</code> and counts from 1. A collection has a version like any doc. Two versions are compared only when they come from the same source.</p>
+<p class="api">gad/doc.mjs: doc.version · gad/hub.mjs: Source({owner, ver_base, ver_g}), Source.commit, Source.restart</p>
+<gad-demo src="../../examples/features/transactions/versions.mjs">
+  <p><b>Try</b> Press <em>Rename Milk</em>, then <em>Add Eggs</em>, then <em>The source restarts</em>.</p>
+  <p><b>Expect</b> Every line starts at <code>A·1</code>. The rename moves only Milk, to <code>A·2</code>. The add
+  moves the list and the new item to <code>A·3</code>, in one transaction, and leaves the others. After the restart
+  every line reads <code>B·1</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="atomic-actions">
+<h3>Atomic writes <span class="status partly">built in part</span></h3>
+<p>Everything an action writes is committed once, when the action returns, and reaches every tab as one tx.
+An action that throws after it has written commits no version and sends nothing. Without this a failure half-way
+would leave some docs changed and others not.</p>
+<p>Built so far: the transaction in Gad's own in-memory <code>Source</code> and hub.</p>
+<p>Not yet: storage that outlives the process. Gad has no database; a source that stores its docs does so its own way.</p>
+<p class="api">gad/hub.mjs: the tx an action is given (get, set, create, members, append, remove), Source.run</p>
+<gad-demo src="../../examples/features/transactions/atomic-actions.mjs">
+  <p><b>Try</b> Press <em>ann: mark all three, then fail</em>, then <em>ann: mark all three</em>.</p>
+  <p><b>Expect</b> After the first, no name changes in either tab, the source's transaction number stays where it
+  was and the answer is <code>internal: the last step went wrong</code>. After the second, all three names end in
+  <code>!</code> in both tabs, the number has gone up by one, and bo's draw count has gone up by one.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="one-level-rollback">
+<h3>One level of rollback <span class="status partly">built in part</span></h3>
+<p>An action is all or nothing. Its changes are published only after it has returned, so a failure anywhere inside
+it leaves no trace in the source and none in any tab.</p>
+<p>Built so far: the whole action as the one unit that is kept or dropped.</p>
+<p>Not yet: anything finer. A transaction has no groups inside it, and there is no nested or partial rollback.</p>
+<p class="api">gad/hub.mjs: Source.run, Source.commit</p>
+<gad-demo src="../../examples/features/transactions/atomic-actions.mjs">
+  <p><b>Try</b> Press <em>ann: mark all three, then fail</em>. This is the demo above; look at what the failed
+  action left behind.</p>
+  <p><b>Expect</b> The action wrote three names before it threw, and none of the three shows: the names, the
+  source's transaction number and bo's draw count are what they were.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="validate-before-commit">
+<h3>Checks before an action runs <span class="status partly">built in part</span></h3>
+<p>Before the source runs an action it checks the version the tab sent, then asks the kind's
+<code>authorize</code> handler. Only the answer <code>true</code> lets the action run; a string is the reason of
+the refusal, and a kind with no handler refuses everything.</p>
+<p>Built so far: the version check and <code>authorize</code>, both before the action's first line.</p>
+<p>Not yet: a check of the resulting state. Nothing looks at what the action wrote before it is committed.</p>
+<p class="api">gad/hub.mjs: Source({authorize: {kind: handler}}), Source.run, Refusal</p>
+<gad-demo src="../../examples/features/transactions/validate-before-commit.mjs">
+  <p><b>Try</b> Press <em>bo renames it</em>, then <em>ann renames it</em>.</p>
+  <p><b>Expect</b> Bo is answered <code>denied: only ann may rename items</code>, the name stays Milk and the
+  action has run 0 times. Ann's press renames the item in both tabs and the count reads 1.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="stale-write-refusal">
+<h3>Stale writes are refused <span class="status built">built</span></h3>
+<p>An action carries the version of the doc its tab held. When the doc has changed since, or the source has
+started again since, the source answers <code>denied</code>, <code>stale version</code>, and changes nothing. A
+write therefore never lands on data its author did not see. The tab does not send it again by itself: the person
+decides again, on the new data.</p>
+<p class="api">gad/hub.mjs: Source.run({version}) · gad/doc.mjs: Doc.action · gad/link.mjs: Link.method({version})</p>
+<gad-demo src="../../examples/features/transactions/stale-write-refusal.mjs">
+  <p><b>Try</b> Wait for both tabs to show 0. Press <em>ann adds 1</em> and then, before the numbers change,
+  <em>bo adds 10</em>. When both have answered, press <em>bo adds 10</em> again.</p>
+  <p><b>Expect</b> Bo's first press is answered <code>denied: stale version</code>. Both tabs show 1, not 10 or
+  11, and bo holds version 2. Bo's second press is answered <code>done</code> and both tabs show 11.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="queued-saves">
+<h3>A second save waits for the first <span class="status built">built</span></h3>
+<p>Two actions on one doc that leave the tab together carry the same version, so the source refuses the second
+as stale. An action sent with <code>{queue: true}</code> waits until the doc's earlier queued actions have
+settled, and then carries the version they produced. <code>doc.save()</code> always queues. Other actions are
+sent at once.</p>
+<p class="api">gad/doc.mjs: Doc.action(name, params, {queue: true}), Doc.save, Store.act</p>
+<gad-demo src="../../examples/features/transactions/queued-saves.mjs">
+  <p><b>Try</b> Press <em>Add 1 twice, queued</em>, wait for 2, then press <em>Add 1 twice, not queued</em>.</p>
+  <p><b>Expect</b> Queued: the log shows the second method leaving after the first result, at version 2, and the
+  counter reaches 2. Not queued: both methods leave at version 3, the second result is
+  <code>denied: stale version</code>, and the counter stops at 3.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="result-versions-settle">
+<h3>A job clears when its change is visible <span class="status built">built</span></h3>
+<p>While an action is pending, its doc carries a job. The hub sends the action's tx before its result, and the
+result lists the versions the action produced. The tab keeps the job until the doc shows those versions, so a
+"saving" mark never ends while the old value is still on screen.</p>
+<p class="api">gad/doc.mjs: doc.jobs, Store.act, Store.answer_versions · gad/link.mjs: Link.settled(doc, versions) ·
+<a href="../../protocol/wire.md">protocol/wire.md</a> rule 10</p>
+<gad-demo src="../../examples/features/transactions/result-versions-settle.mjs">
+  <p><b>Try</b> Press the item. The hub is 0.4 s away.</p>
+  <p><b>Expect</b> The log shows each new picture of the row and each message from the hub, in this order: drawn <code>☐ Milk · saving</code>, the hub's <code>ack</code>,
+  the hub's <code>tx 2</code>, drawn <code>☑ Milk · saving</code>, the hub's <code>result, versions [2]</code>,
+  drawn <code>☑ Milk</code>. No line shows <code>☐ Milk</code> without <code>saving</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="staged-draft">
+<h3>A staged working copy <span class="status partly">built in part</span></h3>
+<p><code>doc.stage(patch)</code> keeps the reader's own unsent values in <code>doc_new</code>, apart from the data
+the tab shows. <code>save()</code> sends them as an action and <code>unstage()</code> drops them. A change from
+the source in the meantime does not overwrite what the reader typed.</p>
+<p>Built so far: a draft held in the tab, for as long as the page is open.</p>
+<p>Not yet: a draft the source stores, across steps or sessions, that only its author sees.</p>
+<p class="api">gad/doc.mjs: Doc.stage, Doc.unstage, Doc.save, doc_new</p>
+<gad-demo src="../../examples/features/transactions/staged-draft.mjs">
+  <p><b>Try</b> Type <em>Soy milk</em> in ann's field and press <em>Discard</em>. Type <em>Oat milk</em> and press
+  <em>Save</em>.</p>
+  <p><b>Expect</b> While you type, <code>doc_new</code> follows the field, <code>doc_db</code> stays Milk and bo
+  shows Milk. Discard empties <code>doc_new</code> and puts Milk back in the field. Save changes
+  <code>doc_db</code> and bo to Oat milk, empties <code>doc_new</code>, and <code>doc_old</code> reads Milk.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="failed-action-cleanup">
+<h3>A failed action leaves the doc usable <span class="status partly">built in part</span></h3>
+<p>When an action fails, its job is cleared, its error stays on the doc marked as an action's error, and the
+staged <code>doc_new</code> is kept. The reader can press Save again without typing again, and the error goes
+with the next action that succeeds.</p>
+<p>Built so far: the job, the error and the staged value.</p>
+<p>Not yet: taking back flux. A tab that announced a coming change with <code>flux</code> must send
+<code>unflux</code> itself when its action fails.</p>
+<p class="api">gad/doc.mjs: Store.send, Doc.save, Doc.stage, doc.error ({class, why, from: 'action'}), can_act</p>
+<gad-demo src="../../examples/features/transactions/failed-action-cleanup.mjs">
+  <p><b>Try</b> Type <em>Oat milk</em>, tick <em>The source fails the save</em> and press <em>Save</em>. Untick it
+  and press <em>Save</em> again.</p>
+  <p><b>Expect</b> After the failure the line reads <code>shown: Milk · staged: Oat milk · jobs: 0 · error:
+  transient: the disk is full (from action)</code>, the field still holds Oat milk and Save is enabled. After the
+  second save it reads <code>shown: Oat milk · staged: – · jobs: 0 · error: –</code>.</p>
+</gad-demo>
+</section>
+
+<h2>One message, in order</h2>
+
+<section class="feature" id="one-tx-one-change">
+<h3>One message, one visible change <span class="status built">built</span></h3>
+<p>A tab applies all the changes of a tx inside one reactive transaction. A draw that reads several of the
+changed docs runs once and sees them all changed: membership and data together, never one without the other.</p>
+<p class="api">gad/link.mjs: Link (each tx applied in one transaction) · gad/doc.mjs: Store.apply · gad/engine.mjs: world</p>
+<gad-demo src="../../examples/features/transactions/one-tx-one-change.mjs">
+  <p><b>Try</b> Press <em>The source moves Milk to the other list</em> a few times.</p>
+  <p><b>Expect</b> Each press changes three docs and adds exactly one to the draw count. The line always names
+  one list, the same one twice, and <em>draws that saw half a move</em> stays 0.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="delete-in-one-tx">
+<h3>Delete arrives with its list change <span class="status built">built</span></h3>
+<p>An action that removes a doc and takes it off a collection does both in one transaction. The tab is told that
+the doc is gone in the same tx that carries the collection's new members, so no draw sees a list naming a doc
+that is not there.</p>
+<p class="api">gad/hub.mjs: tx.remove(ref), tx.members(ref, list) · gad/doc.mjs: doc.gone, state <code>deleted</code></p>
+<gad-demo src="../../examples/features/transactions/delete-in-one-tx.mjs">
+  <p><b>Try</b> Press <em>Delete Bread</em>.</p>
+  <p><b>Expect</b> The list shows Milk and Eggs. The log shows one message,
+  <code>tx 2: item/i2 gone, list/main members i1 i3</code>, and the count of draws where the list named a gone
+  item stays 0.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="initial-docs-together">
+<h3>First data arrives together <span class="status built">built</span></h3>
+<p>A tab's <code>sub</code> for a collection is answered with one tx that carries the collection and its members,
+then <code>ready</code>. In the tab, <code>need()</code> takes every value a draw wants before it decides to wait,
+so every doc is asked for in one pass. A list fills in one round trip and is drawn whole, not row by row.</p>
+<p class="api">gad/hub.mjs: Hub (the answer to a sub, pushed docs) · gad/track.mjs: need · gad/doc.mjs: Store.gather ·
+<a href="../../protocol/wire.md">protocol/wire.md</a> rules 5 and 6</p>
+<gad-demo src="../../examples/features/transactions/initial-docs-together.mjs">
+  <p><b>Try</b> Press <em>Open the page</em>.</p>
+  <p><b>Expect</b> The log shows the tab sending one <code>sub</code>, the hub answering with one tx that names
+  the list and its three items, then <code>ready</code>. The three rows appear in one draw: finished draws reads 1
+  and the fewest rows in one reads 3.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="request-ordering">
+<h3>Every request answered once <span class="status built">built</span></h3>
+<p>Every message a tab sends, except presence, carries an id. Messages travel in order on the tab's one
+connection, and the hub answers each id exactly once. Answers may come in any order; the tab pairs each with its
+request by the id alone, so a slow request never holds up the answer to a fast one.</p>
+<p class="api">gad/link.mjs: Link · gad/hub.mjs: Hub.receive ·
+<a href="../../protocol/wire.md">protocol/wire.md</a> rules 1, 9 and 17</p>
+<gad-demo src="../../examples/features/transactions/request-ordering.mjs">
+  <p><b>Try</b> Press <em>Tick all three at once</em> and watch the list of ids. Then press <em>ann looks at
+  Milk</em>.</p>
+  <p><b>Expect</b> Three ids are there from reading the items. The press adds three more and <em>open</em> reads
+  3; each of the three gets <code>ack</code>, then <code>result</code>, <em>open</em> returns to 0 and
+  <em>answered more than once</em> stays 0. Looking at Milk adds no id: the presence count reads 1.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="ordered-delivery">
+<h3>Ordered delivery and recovery <span class="status built">built</span></h3>
+<p>A patch names the transaction number it builds on. A tab drops a change that is no newer than what it holds,
+and when a patch builds on a number the tab does not hold, a tx was lost: the tab asks for that doc again from
+the version it has. A tx under a new <code>ver_base</code> means the source started again, and the docs it sends
+again are taken under the new base.</p>
+<p class="api">gad/hub.mjs: Source.commit, Source.restart · gad/link.mjs: Link ·
+<a href="../../protocol/wire.md">protocol/wire.md</a> rules 1 to 4</p>
+<gad-demo src="../../examples/features/transactions/ordered-delivery.mjs">
+  <p><b>Try</b> Press <em>lose it</em>, then <em>The source adds 1</em> twice. Press <em>send it twice</em>, then
+  add 1. Press <em>send it after the one behind it</em>, then add 1 twice. Last, press <em>The source restarts</em>
+  and add 1.</p>
+  <p><b>Expect</b> After the lost tx the tab stays one behind the source; the next add makes it ask again
+  (the log says so) and the two numbers agree. The tx sent twice costs one draw, not two. After the two sent out
+  of order the numbers agree again. After the restart the tab holds <code>B·1</code> with the same number, and
+  the next add arrives as <code>B·2</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="presence-ordering">
+<h3>Presence cannot arrive out of order <span class="status built">built</span></h3>
+<p>A tab says it is looking at a doc with <code>viewed</code> and stops with <code>leaving</code>. Both go on the
+tab's one ordered connection. The link counts them, sends nothing for a <code>leaving</code> with no
+<code>viewed</code> before it, and sends <code>viewed</code> again on every new connection, so a viewer mark is
+not lost across a reconnect. The hub drops the presence of a connection that closed; the in-memory source
+publishes that drop with its next transaction.</p>
+<p class="api">gad/link.mjs: Link.viewed, Link.leaving · gad/hub.mjs: Hub, Source.presence · gad/doc.mjs: doc.viewers</p>
+<gad-demo src="../../examples/features/transactions/presence-ordering.mjs">
+  <p><b>Try</b> Press <em>ann looks away</em> (there is nothing to take back yet), then <em>ann looks at it</em>,
+  then <em>Cut ann's connection</em>, then <em>Close ann's tab</em>, then <em>The source changes Milk's price</em>.</p>
+  <p><b>Expect</b> The first press logs nothing. The look logs <code>ann sends: viewed</code> and bo sees
+  <code>user:ann</code>. The cut logs a new connection and a second <code>viewed</code> with no press, and bo's
+  list never changes. After <em>Close ann's tab</em> bo still sees <code>user:ann</code>, until you press <em>The
+  source changes Milk's price</em>: that transaction carries the drop, and bo sees <code>nobody</code>.</p>
+</gad-demo>
+</section>
+
+<h2>Other people's changes</h2>
+
+<section class="feature" id="acknowledge-changes">
+<h3>Acknowledge other people's changes <span class="status built">built</span></h3>
+<p>A doc keeps three versions: the one its reader accepted (<code>doc_old</code>), the latest from the source
+(<code>doc_db</code>) and the reader's staged one (<code>doc_new</code>). A change by another actor is a surprise:
+the doc's state is <code>changed</code> and <code>doc_old</code> stays at what the reader accepted, across any
+number of further changes, until <code>acknowledge()</code>. The reader's own change is expected and never shows
+as one. A collection does the same for its rows, as the demo under
+<a href="#held-removed-row">No actions on a row that changed under the pointer</a> shows.</p>
+<p class="api">gad/doc.mjs: doc_old, doc_db, doc_new, doc.acknowledged, Doc.acknowledge, state <code>changed</code> ·
+gad/collection.mjs: Collection.combined, Collection.acknowledge</p>
+<gad-demo src="../../examples/features/transactions/acknowledge-changes.mjs">
+  <p><b>Try</b> Press <em>bo renames it</em> twice, then <em>Got it</em> in ann's tab.</p>
+  <p><b>Expect</b> Bo's tab stays <code>normal</code>. Ann's shows the new name, state <code>changed</code> and
+  <code>was "Milk"</code>, and still <code>was "Milk"</code> after the second rename. <em>Got it</em> returns ann's
+  tab to <code>normal</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="change-attribution">
+<h3>Who made each change <span class="status partly">built in part</span></h3>
+<p>A change made by an action names, on the wire, the actor who ran it, and every tx carries its version. The tab
+uses the actor to tell a surprise from its own change, and keeps the version the reader last accepted beside the
+current one. A change that names no actor is never a surprise.</p>
+<p>Built so far: the actor and the order travel with each action's change, and the tab keeps one accepted version.</p>
+<p>Not yet: a history. Nothing stores earlier versions or who made them.</p>
+<p class="api">gad/hub.mjs: the change field <code>by</code> · gad/link.mjs: Link.model(doc).by · gad/doc.mjs: doc_old, old_version, doc.version</p>
+<gad-demo src="../../examples/features/transactions/acknowledge-changes.mjs">
+  <p><b>Try</b> Press <em>bo renames it</em>, then <em>Got it</em> in ann's tab, then <em>ann renames it</em>.
+  This is the demo above; look at the line under the state.</p>
+  <p><b>Expect</b> Ann's tab reads <code>changed by user:bo, was "Milk"</code>. After ann's own rename it is bo's
+  tab that reads <code>changed by user:ann</code>, with the name bo last accepted.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="held-removed-row">
+<h3>No actions on a row that changed under the pointer <span class="status built">built</span></h3>
+<p>When another actor takes a member off a collection, the row stays in <code>combined()</code>, tagged
+<code>removed</code>, until the reader acknowledges the list. Meanwhile its doc is held:
+<code>can_act(doc)</code> gives the reason and <code>doc.action()</code> is refused, so a click aimed at the row
+cannot act on something that has left the list.</p>
+<p class="api">gad/doc.mjs: can_act(...docs), doc.held · gad/collection.mjs: Collection.combined, Collection.acknowledge</p>
+<gad-demo src="../../examples/features/transactions/held-removed-row.mjs">
+  <p><b>Try</b> Press <em>Bo takes Bread off the list</em>, try the Bread button, tick Milk, then press
+  <em>Got it</em>.</p>
+  <p><b>Expect</b> Bread's row is struck through, its button is off and the reason beside it reads
+  <code>it was removed from list#main</code>. Milk still ticks. <em>Got it</em> takes the Bread row away.</p>
+</gad-demo>
+</section>
+
+<h2>Draws and waiting</h2>
+
+<section class="feature" id="track-and-wait">
+<h3>Draw only with data: track and WAIT <span class="status built">built</span></h3>
+<p><code>track(host, draw)</code> runs a draw again when a doc it read changes. A draw that lacks data throws
+<code>WAIT</code>, which <code>need()</code> does for it: what the host showed stays, and the draw runs again
+when the data arrives. A reader never sees a half-filled view; after one second of waiting the host says
+<code>loading</code>.</p>
+<p class="api">gad/track.mjs: track(host, draw, {pace, name}), WAIT, need, the <code>data-gad-state</code> attribute</p>
+<gad-demo src="../../examples/features/transactions/track-and-wait.mjs">
+  <p><b>Try</b> Wait for Milk (the hub is 0.7 s away). Press <em>Show Bread</em> and watch the line. Then press
+  <em>The source raises the price of Eggs</em>.</p>
+  <p><b>Expect</b> Milk stays on screen while Bread is on its way; after a second the line is marked
+  <code>loading</code>, and then Bread replaces it whole. Finished draws reads 2. The price of Eggs changes in the
+  second host and the count stays 2.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="redraw-pacing">
+<h3>One redraw per burst, and paced redraws <span class="status partly">built in part</span></h3>
+<p>Draws run on one shared flush, so any number of changes made together cost each host one draw. A host can also
+throttle its draws, to one per so many milliseconds or one per display frame, for data that changes faster than
+anyone can read.</p>
+<p>Built so far: the shared flush and the two kinds of pace.</p>
+<p>Not yet: a form that folds the states of its fields into one; see <a href="#planned">Planned</a>.</p>
+<p class="api">gad/track.mjs: track(host, draw, {pace: ms | 'frame'})</p>
+<gad-demo src="../../examples/features/transactions/redraw-pacing.mjs">
+  <p><b>Try</b> Press <em>100 changes in one go</em>, then <em>A change every 10 ms for a second</em>.</p>
+  <p><b>Expect</b> The first adds one draw to each host. During the second the unpaced host draws at least 50
+  times and the host with <code>pace: 500</code> at most four times; the frame host never draws more often than
+  the unpaced one. All three end on 200.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="lazy-and-prepared-computed">
+<h3>Lazy and prepared computed values <span class="status built">built</span></h3>
+<p>A computed value is a getter: nothing runs until it is read, it runs on every read, and its reader is told when
+a doc it read changes. A prepared value is for a value that is costly or has several readers: it runs once per
+change of what it reads, and its readers are redrawn only when its result differs.</p>
+<p class="api">gad/doc.mjs: static computed, static prepared, Doc.prepared(name, fn), Doc.explain(name)</p>
+<gad-demo src="../../examples/features/transactions/lazy-and-prepared-computed.mjs">
+  <p><b>Try</b> Press <em>Toggle done</em>, then <em>Rename</em>.</p>
+  <p><b>Expect</b> At the start the label has run 2 times (one draw reads it twice), the summary once for its two
+  hosts, and the value no draw reads 0 times. The toggle runs the label 2 more times and the summary once more,
+  and the summary host's draw count stays 1 because the result is equal. The rename brings that count to 2.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="request">
+<h3>Requests for values that must wait <span class="status built">built</span></h3>
+<p>Computed values never wait. Anything that must, such as a fetch, is a request: a load whose answer is written
+into a doc the same way a change from the hub is, with a failure written to <code>doc.error</code>, a deadline
+per attempt and retries for a <code>transient</code> failure. Three modes say what a second ask does:
+<code>join</code> shares the pending read, <code>again</code> reads once more, and <code>latest</code> replaces
+the pending read (the next demo).</p>
+<p class="api">gad/request.mjs: request(kind, load, {mode, deadline, retries, wait}), MODES, read, landed, cancel, active, wake</p>
+<gad-demo src="../../examples/features/transactions/request.mjs">
+  <p><b>Try</b> Press <em>Ask 20 times (join)</em>, twice. Press <em>Ask again</em>. Tick <em>Loads fail</em>,
+  press <em>Ask again</em> and wait for the error; then untick it and press <em>Ask again</em> once more.</p>
+  <p><b>Expect</b> Twenty asks start one load, and twenty more start none. <em>Ask again</em> starts load 2. With
+  loads failing, one try and one retry bring the count to 4, the error reads <code>transient: the server is
+  busy</code> and the answer of load 2 stays on screen. The last press shows the answer of load 5 and clears the
+  error.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="stale-result-guard">
+<h3>A slow old answer never overwrites a newer one <span class="status built">built</span></h3>
+<p>Every attempt of a request has a number, and only the newest may write. In mode <code>latest</code> a new read
+starts at once; when the older attempt answers late its answer is dropped, and whoever waited on the older read is
+answered by the newer one. This is what a search field needs: the result on screen belongs to the last thing
+typed.</p>
+<p class="api">gad/request.mjs: request(kind, load, {mode: 'latest'}), read(doc, {mode})</p>
+<gad-demo src="../../examples/features/transactions/stale-result-guard.mjs">
+  <p><b>Try</b> Press <em>Search "a"</em> and, within a second, <em>Search "ab"</em>.</p>
+  <p><b>Expect</b> The result reads <code>"ab": abacus, able</code>. The log shows both callers answered while the
+  doc holds "ab", then the load for "a" answering a second later; the result does not change.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="cancel-signal">
+<h3>Cancel a pending wait <span class="status partly">built in part</span></h3>
+<p>A pending read can be cancelled: <code>request.cancel(doc)</code> aborts the load's signal, lets go of whoever
+waited, keeps the doc's data and leaves the next ask free to read again. A method sent through the link can be
+given an <code>AbortSignal</code> that ends the caller's wait.</p>
+<p>Built so far: ending the wait in the tab.</p>
+<p>Not yet: stopping the work. The wire has no message that takes a method back and a source's action is given no
+signal, so an action already sent still runs.</p>
+<p class="api">gad/request.mjs: cancel(doc) · gad/link.mjs: Link.method(doc, name, params, {version, signal})</p>
+<gad-demo src="../../examples/features/transactions/cancel-signal.mjs">
+  <p><b>Try</b> Press <em>Load the report</em> and at once <em>Cancel</em>. Then press <em>Load the report</em>
+  again and wait.</p>
+  <p><b>Expect</b> Cancel sets <em>reading</em> to no; the log shows load 1's signal aborted and the caller's wait
+  ended with nothing in the doc. The second press starts load 2, and its report is the one shown.</p>
+</gad-demo>
+<gad-demo src="../../examples/features/transactions/cancel-signal-action.mjs">
+  <p><b>Try</b> Press <em>Send "add 1"</em> and at once <em>Abort the wait</em>.</p>
+  <p><b>Expect</b> The caller reads <code>rejected, transient: aborted</code> while the counter still shows 0.
+  Within a second the counter shows 1: the source ran the action.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="settle-detection">
+<h3>Knowing when everything has settled <span class="status built">built</span></h3>
+<p>Every reaction to a change is synchronous and draws run on the next flush, so "done" has an exact moment.
+<code>until(pred)</code> resolves when a predicate over reactive data holds, and checks it only when what it read
+changes. <code>settled()</code> resolves once every queued draw has run, and a request's <code>landed(doc)</code> resolves when its read is in (the request
+demo above logs it). A test or a script waits on the condition and never on a timer.</p>
+<p class="api">gad/engine.mjs: until · gad/track.mjs: settled · gad/request.mjs: landed(doc)</p>
+<gad-demo src="../../examples/features/transactions/settle-detection.mjs">
+  <p><b>Try</b> Press <em>Wait until it is done</em>, wait a moment, then press <em>The source ticks it</em>.
+  Then press <em>Rename it, then await settled()</em>.</p>
+  <p><b>Expect</b> The log says <code>until: waiting</code> and nothing more until the tick, then
+  <code>until: resolved</code> with the time you took. After the rename it says
+  <code>settled: the row reads "☑ Oat milk"</code>: the new name was already drawn when <code>settled()</code>
+  resolved.</p>
+</gad-demo>
+</section>
+
+<h2 id="planned">Planned</h2>
+<ul class="planned">
+  <li><strong>Write checked against the values it was based on.</strong> Sending the staged <code>doc_new</code>
+  together with the version it was made on, so the check is tied to what the person edited; today the check is the
+  doc's version alone.</li>
+  <li><strong>Generator-driven async computed.</strong> A computed value written as a generator that can wait
+  between reads, kept only as a fallback for a case a request cannot express.</li>
+  <li><strong>Form and input-group roll-up.</strong> A form's altered and savable state, and an input group's one
+  state, folded from the states of its fields.</li>
+  <li><strong>Fields that hold the accepted value and lock.</strong> A field that keeps showing the accepted value
+  and is locked while an unacknowledged change is pending.</li>
+</ul>
+</main>
+</body>
+</html>

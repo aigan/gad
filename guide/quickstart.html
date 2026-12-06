@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Quickstart · Gad</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Quickstart</p>
+<h1>Two tabs, one counter</h1>
+<p class="lead">Two tabs show one number that a source owns, and either tab can change it.</p>
+
+<h2>What you need</h2>
+<p>Node 22 or later and a clone of this repository. There is nothing to install and no build: the browser loads
+the modules as they are.</p>
+<pre class="shell">npm run serve</pre>
+<p>Then open <a href="http://127.0.0.1:8765/examples/quickstart/">http://127.0.0.1:8765/examples/quickstart/</a>.
+The server's front page is <a href="http://127.0.0.1:8765/">http://127.0.0.1:8765/</a>.</p>
+
+<h2>The code</h2>
+<p>The app is one module, <code>examples/quickstart/quickstart.mjs</code>, shown in full beside the demo below.
+The page you opened above is two more short files in the same directory:
+<a href="../examples/quickstart/index.html">index.html</a>, which holds an empty <code>&lt;main&gt;</code> and
+loads <a href="../examples/quickstart/page.mjs">page.mjs</a>, which is this:</p>
+<pre><code>import app from './quickstart.mjs';
+
+app(document.querySelector('main'));
+document.body.dataset.ready = 'yes';</code></pre>
+<p>To try a change of your own, copy the three files to a new directory beside this one, so that their relative
+imports still resolve. The last function in the module, <code>check</code>, is this site's test of the demo and
+can go.</p>
+
+<h2>Run it</h2>
+<p>This is the same module, running in this page.</p>
+<gad-demo src="../examples/quickstart/quickstart.mjs">
+  <p><b>Try</b> Press <em>Add one</em> under <em>ann</em>, then under <em>bo</em>, then twice quickly under
+  <em>ann</em>.</p>
+  <p><b>Expect</b> Both tabs start at <code>0</code>. After the first press both show <code>1</code>, after
+  the second both show <code>2</code>, and after the two quick presses both show <code>4</code>.</p>
+</gad-demo>
+
+<h2>What just happened</h2>
+<p>A <strong>doc</strong> is one record: a kind, a key and its data. Here there is one, of kind
+<code>counter</code> with key <code>main</code>.
+The <strong>source</strong> owns it and runs the <code>add</code> action that changes it.
+The <strong>hub</strong> serves the source's docs to every connection and passes each action on to the source.
+Each tab's <strong>link</strong> connects its <strong>store</strong> to the hub and keeps the store's copy of
+the doc current. <strong><code>track</code></strong> runs a draw again when a doc it read changes, so both
+tabs redraw when the source commits.</p>
+
+<p class="note"><strong>The hub here runs in the page.</strong> It stands in for a server: a real page gives
+its link <code>websocket_transport(url)</code> from <code>gad/link.mjs</code> in place of the in-page
+transport, and the rest of the tab's code stays as it is.</p>
+
+<h2>Using Gad in your own project</h2>
+<p>Gad is not published as a package. A project uses it by copying two directories, as
+<code>gad/README.md</code> in this repository describes:</p>
+<ol>
+  <li>Export <code>gad/</code> and <code>protocol/</code> from one commit of this repository, never from a
+  working tree.</li>
+  <li>Copy <code>gad/</code> whole into your web tree and serve it as <code>/gad/</code>. Its imports are
+  relative and stay inside it, so a partial copy does not load. A hub copies <code>protocol/</code> whole too.</li>
+  <li>Record in your project which commit you copied.</li>
+  <li>To update, replace both directories whole from a newer commit and record that commit.</li>
+</ol>
+<p><code>gad/app-guide.md</code> then builds a complete first app on such a copy.</p>
+
+<h2>Where next</h2>
+<ul>
+  <li><a href="01-doc-and-draw.html">Guide, step 1: a doc and a tracked draw</a> starts from one doc and adds
+  one idea per step.</li>
+  <li><a href="features/index.html">The feature index</a> lists what Gad does by area, with a demo of each
+  built feature.</li>
+  <li><code>gad/app-guide.md</code> is the first app on a hub of its own: a Node hub, a Python source in another
+  process, and a page that connects over a WebSocket.</li>
+</ul>
+</main>
+</body>
+</html>

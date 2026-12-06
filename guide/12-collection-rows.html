@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>12. A collection and its rows · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="12-collection-rows.html">
+<p class="kicker">Guide · step 12</p>
+<h1>A collection and its rows</h1>
+<p class="lead">A list is a doc whose members are other docs. Its rows tell a draw which members another person added, removed or changed, and a hold keeps them in place while the reader is in the list.</p>
+
+<p>A <strong>collection</strong> is a kind that extends <code>Collection</code> instead of <code>Doc</code>. From this
+step the shopping list is one: <code>list#main</code>, whose <em>members</em> are the items, in order. The source keeps
+the members as pointers (<code>{kind, key}</code>), and each item remains a doc of its own with its own data.</p>
+
+<p>A draw reads the list with <code>list.combined()</code>, which gives one <em>row</em> per member:
+<code>{id, doc, tag}</code>. The tag is <code>current</code> for a member the reader has accepted,
+<code>added</code> or <code>removed</code> for one another actor put in or took out since, and <code>changed</code>
+for one whose own data another actor changed. A removed row stays in the list until the reader acknowledges, so
+nothing disappears unseen. A list that reorders under the pointer makes the reader click the wrong row, so the
+draw passes a <code>viewer</code> to <code>combined</code>: between <code>viewer.hold()</code> and
+<code>viewer.release()</code>, no row arrives and none leaves. An app calls the two as the pointer or the focus
+enters and leaves the list. The demo calls them from a checkbox, so the hold lasts while you press bo's buttons.</p>
+
+<gad-demo src="../examples/guide/12-collection-rows.mjs">
+  <p><b>Try</b> Type a note beside <em>Bread</em> in ann's list. Press <em>Bo adds an item</em> twice and
+  <em>Bo removes the first item</em> once, then press <em>Acknowledge</em>. Tick <em>Hold the list</em>, press bo's
+  three buttons the same way, then untick it.</p>
+  <p><b>Expect</b> Ann's list marks <em>Oat milk</em> and <em>Eggs</em> as added and keeps <em>Milk</em> in place,
+  struck through. <em>Acknowledge</em> leaves Bread, Oat milk, Eggs, and the note is still beside Bread. With the
+  hold, <em>Bread</em> is struck through, no row arrives and <em>changes waiting</em> reaches 3. Unticking shows
+  <em>Apples</em> and <em>Rice</em> as added, and <em>changes waiting</em> is 0 again.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>Bo's actions changed the members of <code>list#main</code> at the source, and the hub sent the new members to both
+tabs. In bo's tab they were his own changes, so his rows are <code>current</code>. In ann's tab they came from another actor, so <code>combined()</code>
+tagged the rows <code>added</code> and <code>removed</code> against the list ann had accepted, until
+<code>list.acknowledge()</code> accepted the new one.</p>
+<p>Ticking the checkbox called <code>viewer.hold()</code>. A row removed during the hold is struck through at once
+and stays where it is, and added rows wait. <code>held</code> on the result of <code>combined(viewer)</code> counts
+what the hold keeps back: the two added rows and the removed one. <code>viewer.release()</code> shows what is
+current.</p>
+<p>The note stays because the rows are <em>keyed</em>: the draw keeps one element per row <code>id</code>
+(<code>item#i2</code>) and uses it again in every draw, so the list can change around a row without that row
+being built anew.</p>
+
+<h2>A draw that needs only who is listed</h2>
+<p><code>combined()</code> reads the list and every member, so a change to any item runs its draw again. A draw that
+shows only how many are listed, or their order, reads <code>list.membership()</code> instead: the same rows without
+the docs, and so without the tag <code>changed</code>. Such a draw follows the list alone.</p>
+
+<gad-demo src="../examples/guide/12-collection-rows-membership.mjs">
+  <p><b>Try</b> Press <em>Bo checks off Milk</em>, then <em>Bo adds Oat milk</em>.</p>
+  <p><b>Expect</b> Checking off Milk marks ann's Milk row as changed and raises the draw count of the rows; the
+  draw count beside <em>2 listed</em> stays where it is. Adding Oat milk makes it <em>3 listed</em> and raises both
+  counts.</p>
+</gad-demo>
+
+<p class="note"><strong>In full:</strong> <a href="features/list-handling.html">List handling</a> covers collections,
+row tags, the viewer and long lists read in ranges, with a demo of each.
+<a href="features/live-sync.html">Live sync</a> covers what counts as another actor's change and how it is
+acknowledged.</p>
+</main>
+</body>
+</html>

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>The guide, step by step · Gad</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Guide</p>
+<h1>The guide, step by step</h1>
+<p class="lead">One small app, a shared shopping list, grown one idea at a time.</p>
+<p>Each step adds one idea and shows it running beside the source that runs it. Every step has a <strong>Try</strong>
+line saying what to do and an <strong>Expect</strong> line saying what you will see. From step 3 the pages use a hub
+that lives in the page, so the only thing to start is <code>npm run serve</code>; from step 5 two tabs sit side by
+side in one page, so you never need a second window.</p>
+<p>New here? The <a href="quickstart.html">quickstart</a> shows the whole idea in five minutes, and
+<a href="overview.html">What Gad is</a> says why each part exists.</p>
+
+<ol class="steps">
+  <li><a href="01-doc-and-draw.html">A doc and a tracked draw</a><span>Change a doc and watch the one draw that read it run again; change another doc and see it stay still.</span></li>
+  <li><a href="02-computed-values.html">Values a kind computes</a><span>Read a value the kind computes from its data, and compare one computed on every read with one prepared once per change.</span></li>
+  <li><a href="03-source-hub-link.html">A source, a hub and a link</a><span>Move the doc out of the page: its owner commits a change and the page follows.</span></li>
+  <li><a href="04-waiting-for-data.html">Waiting for data</a><span>Slow the hub down and see the draw wait, show a loading state and then the data, with no loading branch in the draw.</span></li>
+  <li><a href="05-two-tabs.html">Two tabs on one hub</a><span>Two tabs side by side follow the same doc, one draw each per change.</span></li>
+  <li><a href="06-actions-and-jobs.html">Actions and their jobs</a><span>Change a doc by an action, and watch its job while a slow hub answers.</span></li>
+  <li><a href="07-refused-action.html">A refused action</a><span>Try an action the owner refuses and see the reason, with nothing changed and nothing left hanging.</span></li>
+  <li><a href="08-relations-and-derived.html">Relations and derived docs</a><span>Read docs through a relation, and groups with a percent done that keep themselves current.</span></li>
+  <li><a href="09-one-value-fails.html">One value fails, the rest draws</a><span>Make one value fail and see only its row show the error, with the reason on request.</span></li>
+  <li><a href="10-acknowledge.html">Another person's change</a><span>Bo renames an item; Ann sees what it was until she acknowledges.</span></li>
+  <li><a href="11-stage-save-flux.html">Editing: stage, save, and who is typing</a><span>Type without saving, see the other tab told who is editing, then save or cancel.</span></li>
+  <li><a href="12-collection-rows.html">A collection and its rows</a><span>A list whose added and removed rows are marked and hold still until acknowledged.</span></li>
+  <li><a href="13-tentative-rows.html">Adding a row before the hub answers</a><span>Add three items quickly on a slow hub and see each appear at once.</span></li>
+  <li><a href="14-reconnect-and-upgrade.html">Losing the connection, and a hub upgrade</a><span>Drop a tab's connection, change things elsewhere, reconnect; then replace the hub under an action in flight.</span></li>
+  <li><a href="15-sessions.html">Sessions: one device, many tabs</a><span>A session doc lists a device's tabs live, and logging out reaches every one of them.</span></li>
+  <li><a href="16-cache.html">Coming back: the cache</a><span>A return visit paints from the cache at once and settles when the hub confirms.</span></li>
+</ol>
+
+<h2>After the guide</h2>
+<p>The steps run on an in-page hub. <a href="../gad/app-guide.md">gad/app-guide.md</a> builds the same kind of app on
+a real one: a Node hub served over WebSocket, a source in another process, and a page. The
+<a href="features/index.html">feature pages</a> then cover each area in full.</p>
+</main>
+</body>
+</html>

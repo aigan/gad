@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>What is in the repository · Gad overview</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+<style>
+  /* A directory walk: the path in monospace, one line saying what it is. */
+  dl.tree { font-family: var(--sans); font-size: .9rem; margin: 1rem 0; display: grid; grid-template-columns: max-content 1fr; gap: 0 1.2rem; }
+  dl.tree dt { font-family: var(--mono); font-size: .84rem; padding: .3rem 0; border-block-end: 1px solid var(--line); white-space: nowrap; }
+  dl.tree dd { margin: 0; padding: .3rem 0; border-block-end: 1px solid var(--line); }
+  dl.tree dt.in { padding-inline-start: 1.4rem; }
+  dl.tree .copy { color: var(--good); font-weight: 600; }
+  dl.tree .stay { color: var(--soft); font-weight: 600; }
+  @media (max-width: 34rem) {
+    dl.tree { grid-template-columns: 1fr; }
+    dl.tree dt { border: 0; padding-block-end: 0; }
+  }
+</style>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Overview · 3 of 3</p>
+<h1>What is in the repository</h1>
+<p class="lead">Seven directories, placed by what each is for. A consumer copies two of them; the other five are the
+repository's own pages, examples and checks.</p>
+
+<p>There is no <code>src/</code> beside a <code>dist/</code>, and no build output: the files in <code>gad/</code>
+are the files a browser loads. A path in the repository is the path in the URL when
+<code>npm run serve</code> serves it.</p>
+
+<h2 id="top">The top level</h2>
+<dl class="tree">
+  <dt>gad/</dt><dd><span class="copy">Copied.</span> The library, whole. Runs in a page and in Node.</dd>
+  <dt>protocol/</dt><dd><span class="copy">Copied.</span> The wire protocol and the source hop: the two references, their fixtures, and the Python side.</dd>
+  <dt>guide/</dt><dd><span class="stay">Stays.</span> These pages: the overview, the quickstart, the guide's steps and the feature pages.</dd>
+  <dt>examples/</dt><dd><span class="stay">Stays.</span> Code to read and run: the demo modules the pages embed, a TODO app, and a live search field.</dd>
+  <dt>test/</dt><dd><span class="stay">Stays.</span> The unit tests, run by Node's own test runner, and the Python tests of <code>protocol/</code>.</dd>
+  <dt>smoke/</dt><dd><span class="stay">Stays.</span> Pages that a headless Chrome loads to check the library in a real browser.</dd>
+  <dt>tools/</dt><dd><span class="stay">Stays.</span> The repository's scripts: the static server, the smoke runners, the vendoring and export checks, the measurements.</dd>
+  <dt>index.html</dt><dd>The start page.</dd>
+  <dt>package.json</dt><dd>The npm scripts below. It lists no dependencies, so there is nothing to install.</dd>
+  <dt>package-lock.json</dt><dd>npm's record of the same: no packages.</dd>
+  <dt>eslint.config.mjs</dt><dd>The lint rules, written out so that linting needs no package either.</dd>
+</dl>
+
+<h2 id="gad">gad/, the library</h2>
+<p>Every import inside <code>gad/</code> is relative and stays inside it, so the directory works wherever it is
+copied, as long as it is copied whole. The list is in three parts: the page half, from
+<code>engine.mjs</code> to <code>devtools.mjs</code>; the server half, from <code>hub.mjs</code> to
+<code>test-hub.mjs</code>; and what travels with them.</p>
+<dl class="tree">
+  <dt>engine.mjs</dt><dd>The one cascade.reactive world that every module shares, and a few helpers on top of it.</dd>
+  <dt>doc.mjs</dt><dd><code>Doc</code> and <code>Store</code>: the doc, its states, computed and prepared values, relations, actions and jobs.</dd>
+  <dt>track.mjs</dt><dd><code>track</code>, <code>need</code> and <code>row</code>: tracked draws, waiting for data, and the state written on the host.</dd>
+  <dt>collection.mjs</dt><dd><code>Collection</code>: a doc with members, its tagged rows, and the hold that keeps a list still.</dd>
+  <dt>request.mjs</dt><dd>Reads of your own whose answers land on docs, with retries.</dd>
+  <dt>link.mjs</dt><dd><code>Link</code>: a tab's half of the wire protocol, and the WebSocket transport for it.</dd>
+  <dt>cache.mjs</dt><dd><code>Cache</code>: confirmed docs kept in IndexedDB. Browser only.</dd>
+  <dt>session.mjs</dt><dd>The <code>session</code> and <code>tab</code> kinds a page registers to read its session docs.</dd>
+  <dt>devtools.mjs</dt><dd>A Chrome DevTools formatter, so that <code>console.log(doc)</code> shows the doc's kind, key and state.</dd>
+  <dt>hub.mjs</dt><dd><code>Hub</code>, and <code>Source</code>, a source that keeps its docs in memory.</dd>
+  <dt>hub-source.mjs</dt><dd><code>RemoteSource</code>: the hub's end of a source in another process.</dd>
+  <dt>hub-session.mjs</dt><dd><code>SessionSource</code>: session docs per device, for a hub that tells devices apart.</dd>
+  <dt>ws.mjs</dt><dd>WebSocket server framing for Node, written for Gad.</dd>
+  <dt>hub-ws.mjs</dt><dd><code>attach</code>: serves a hub on a Node <code>http</code> server's WebSocket upgrades.</dd>
+  <dt>test-hub.mjs</dt><dd>A program that starts a hub for a test written in another language.</dd>
+  <dt>cascade/</dt><dd>The cascade.reactive engine, changed only in its file names and import paths, with its <code>LICENSE</code> and a <code>provenance.json</code> that names its version and file hashes.</dd>
+  <dt>README.md</dt><dd><a href="../gad/README.md">How to copy Gad into a consumer</a>, and patterns for a page.</dd>
+  <dt>app-guide.md</dt><dd><a href="../gad/app-guide.md">A complete first app</a> from the copy: a Node hub, a Python source, a tracked page.</dd>
+</dl>
+
+<h2 id="protocol">protocol/, the contract</h2>
+<dl class="tree">
+  <dt>wire.md</dt><dd><a href="../protocol/wire.md">The messages and rules</a> between a tab and a hub.</dd>
+  <dt>source.md</dt><dd><a href="../protocol/source.md">The messages and rules</a> between a hub and a source in another process.</dd>
+  <dt>README.md</dt><dd><a href="../protocol/README.md">How to copy the directory</a>, and how to write a source in Python.</dd>
+  <dt>fixtures/</dt><dd>Conversations between a tab and a hub as JSON, which a hub replays in its own tests.</dd>
+  <dt>source-fixtures/</dt><dd>Conversations between a hub and a source, replayed the same way.</dd>
+  <dt>cases/</dt><dd>More conversations, for the replayers and a link client.</dd>
+  <dt>replay.mjs, replay.py</dt><dd>Reference replayers in JavaScript and Python. They agree on every fixture.</dd>
+  <dt>source.py</dt><dd>The source's end of the source hop, as a Python library.</dd>
+  <dt>host.py</dt><dd>Optional: hosts a <code>source.py</code> source over sockets on one event loop.</dd>
+  <dt>testhub.py</dt><dd>Starts <code>gad/test-hub.mjs</code> from a Python test.</dd>
+</dl>
+
+<h2 id="copy">What a consumer copies</h2>
+<p>A page takes <code>gad/</code> and serves it as <code>/gad/</code>. A hub takes <code>protocol/</code> too, and a
+hub or a source written in another language takes <code>protocol/</code> alone. Both are copied whole, from one
+commit, never from a working tree:</p>
+<pre class="shell">git -C &lt;gad&gt; archive &lt;commit&gt; gad protocol | tar -x -C &lt;destination&gt;</pre>
+<p>Record the commit in the consumer, and never edit the copy: an update replaces both directories. Nothing under
+<code>guide/</code>, <code>examples/</code>, <code>test/</code>, <code>smoke/</code> or <code>tools/</code> is
+imported by <code>gad/</code>, so none of it is needed.</p>
+
+<h2 id="examples">examples/</h2>
+<dl class="tree">
+  <dt>index.html</dt><dd><a href="../examples/index.html">The list of examples.</a></dd>
+  <dt>todo/</dt><dd>A TODO app in several tabs against a hub that runs in the page.</dd>
+  <dt>search-field/</dt><dd>A live search field, as an example to copy from.</dd>
+  <dt>overview/, quickstart/, guide/, features/</dt><dd>The demo modules these pages run, one file per demo, shown beside the demo.</dd>
+  <dt>lib/</dt><dd>What the demos share: <code>world.mjs</code> builds a source, a hub and tabs in one page, <code>in-memory.mjs</code> is the transport between them, <code>h.mjs</code> builds elements.</dd>
+</dl>
+
+<h2 id="scripts">The scripts</h2>
+<p>They need Node 22 or later and no <code>npm install</code>; the Python test that starts a hub, and
+<code>check:export</code>, need Node 22.3. The Python tests need Python 3.11 or later; the
+smokes need Chrome, named by <code>$CHROME</code> when it is not <code>google-chrome</code>.</p>
+<table>
+<thead><tr><th>Command</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>npm run serve</code></td><td>Serves the repository at <code>http://127.0.0.1:8765/</code>, with a strict Content-Security-Policy. Open it to read these pages with their demos running.</td></tr>
+<tr><td><code>npm test</code></td><td>Runs the unit tests in <code>test/</code>.</td></tr>
+<tr><td><code>npm run test:py</code></td><td>Runs the Python tests of <code>protocol/</code>.</td></tr>
+<tr><td><code>npm run smoke</code></td><td>Loads <code>smoke/</code> in headless Chrome. <code>npm run smoke:track</code>, <code>smoke:ws</code>, <code>smoke:cache</code> and <code>smoke:devtools</code> each load one more of its pages, and <code>smoke:demos</code> loads the TODO app's check page.</td></tr>
+<tr><td><code>npm run smoke:guide</code></td><td>Checks every link on these pages, and runs the check of every demo in headless Chrome.</td></tr>
+<tr><td><code>npm run check:export</code></td><td>Checks that <code>gad/</code> and <code>protocol/</code> as committed at <code>HEAD</code> are complete as a consumer would copy them. A commit named after the command is checked instead.</td></tr>
+</tbody>
+</table>
+<p>The remaining scripts in <code>package.json</code> are for work on Gad itself: <code>vendor</code> and
+<code>check:vendor</code> write and verify <code>gad/cascade/</code> from a checkout of the engine, and the
+<code>measure:</code> scripts time many tabs and large collections.</p>
+
+<nav class="pager" aria-label="Overview pages">
+  <a class="prev" href="stack.html" rel="prev"><small>« Previous</small><br>How the parts fit</a>
+  <a class="next" href="quickstart.html" rel="next"><small>Next »</small><br>Quickstart</a>
+</nav>
+</main>
+</body>
+</html>

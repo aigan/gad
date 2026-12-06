@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>14. Losing the connection, and a hub upgrade · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="14-reconnect-and-upgrade.html">
+<p class="kicker">Guide · step 14</p>
+<h1>Losing the connection, and a hub upgrade</h1>
+<p class="lead">A tab that loses its connection keeps its docs, gets them as they are now when it is back, and an action that was on its way still runs once.</p>
+
+<p>A link has a state, <code>store.net.link</code>: <code>connecting</code>, <code>up</code> or <code>down</code>.
+It is reactive, so a draw can read it. When the connection goes, the store keeps every doc it holds. Each of them
+is marked <code>stale</code>, meaning its data is no longer live, and <code>can_act</code> gives a reason to
+refuse actions on it until the hub has confirmed it again. Without that mark a reader could not tell a list that is current from one that stopped an hour ago.</p>
+
+<p>The link reconnects by itself. When to try is a policy the page may give it as <code>wait</code>: the link
+calls it with what it wants to do and gets back a number of milliseconds, or <code>null</code> for "not until
+<code>link.wake()</code>". The default tries at once and then backs off. This demo gives ann's link
+<code>on_wake</code>, which always answers <code>null</code> for a reconnect, so ann stays away until a button
+calls <code>wake()</code>.</p>
+
+<gad-demo src="../examples/guide/14-reconnect-and-upgrade.mjs">
+  <p><b>Try</b> Press <em>ann loses the connection</em>, then <em>bo renames Milk</em> and <em>bo ticks Bread</em>.
+  Press <em>ann reconnects</em>, then <em>bo renames Milk</em> once more.</p>
+  <p><b>Expect</b> Ann's link shows <code>down</code> and both of ann's rows say <em>not live: it is drawn from
+  memory and not yet confirmed</em>, and ann's list is dimmed and marked <code>updating</code>. Bo's changes show in bo's tab only.
+  After the reconnect ann's link is <code>up</code> and the rows read <em>☐ Oat milk · current</em> and
+  <em>☑ Bread · current</em>. Bo's last rename, made while ann is connected, shows in ann's tab as
+  <em>☐ Milk · changed</em>.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>With no connection, ann's store held the list and its two items as they last were. On the new connection the
+link asked the hub for each doc it holds, naming the version it has: a <em>resume</em>. The hub answered each
+changed doc with the doc as it is now, whole, and not with the changes one by one. A doc that arrives this way
+names no actor, so ann's rows came back <code>current</code>: what ann missed while away is not marked as
+step 10's <code>changed</code>. The rename bo made afterwards reached ann as a change by <code>user:bo</code>,
+and that row is tagged.</p>
+
+<h2>An action that was on its way</h2>
+<p>An action can be sent and not yet answered when the connection goes. The link cannot know whether it ran. So
+every action carries a request key, and the link sends an unanswered action again on the next connection under
+the same key. The source remembers the keys it has run: a repeat gets the first run's answer, or waits for it.</p>
+
+<p>A hub upgrade is the planned case. The new hub starts taking connections; the old one says <code>offline</code>
+on each of its connections, answers what it still has open, and closes. The link opens its next connection as
+soon as it hears <code>offline</code>, without asking <code>wait</code>, so for a moment it has two.</p>
+
+<gad-demo src="../examples/guide/14-reconnect-and-upgrade-action.mjs">
+  <p><b>Try</b> Press <em>ann ticks Milk</em>, then <em>ann loses the connection</em>, then <em>The source
+  finishes</em>. Press <em>ann ticks Milk</em> again, then <em>Upgrade the hub</em>, then <em>The source
+  finishes</em>.</p>
+  <p><b>Expect</b> After the lost connection: <em>sent again</em> is 1, <em>reconnects asked of wait</em> is 1 and
+  <em>runs at the source</em> stays 1. Finishing ticks Milk with <em>answers</em> 1. After the upgrade: the hub is
+  <code>H2</code>, the link stays <code>up</code>, ann has 2 connections, and <em>reconnects asked of wait</em> is
+  still 1. Finishing unticks Milk with runs 2 and answers 2, and ann is back to 1 connection.</p>
+</gad-demo>
+
+<h2>What happened to the action</h2>
+<p>The first <code>tick</code> was running at the source when ann's connection closed. The link asked
+<code>wait</code>, reconnected, and sent the action again; the source found its key and ran nothing new, so one
+run produced one answer. In the upgrade the old hub kept ann's first connection until the second
+<code>tick</code> was answered on it, while the new hub already served the item on the other connection. The
+link's state never left <code>up</code>, and nothing was sent again.</p>
+
+<p class="note"><strong>In full:</strong> <a href="features/live-sync.html#reconnect-resume">Live sync</a> covers
+resuming by version, the retry policy and sending an action again under its request key.
+<a href="features/transactions.html">Transactions, ordering and settling</a> covers what an action's answer
+settles, and <a href="features/server-runtime.html">Server runtime</a> covers stopping and replacing a hub.</p>
+</main>
+</body>
+</html>

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>2. Values a kind computes · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="02-computed-values.html">
+<p class="kicker">Guide · step 2</p>
+<h1>Values a kind computes</h1>
+<p class="lead">A kind can work values out from a doc's data, and a draw reads them like fields.</p>
+
+<p>The item of step 1 has a <code>name</code> and a <code>done</code> flag. The page also wants to know whether the
+name is long, and what to print for the item. Those are not data to store: they follow from the data. A kind lists
+such values in <code>static computed</code>, each as a function whose <code>this</code> is the doc, and
+<code>store.register</code> turns each into a property of the doc: <code>item.long</code>, <code>item.label</code>.
+Without them every draw repeats the same expression, and the copies drift apart.</p>
+
+<p>A computed value is not kept. Every read runs its function again, which is right for something cheap. A value
+that costs more, or that several draws read, goes in <code>static prepared</code> instead: for as long as a draw
+reads it, Gad keeps its result and runs the function again only when a doc it read changes.</p>
+
+<gad-demo src="../examples/guide/02-computed-values.mjs">
+  <p><b>Try</b> Type a space, <kbd>1</kbd> and <kbd>l</kbd> after the name, so that it reads <em>Oat milk 1l</em>.
+  Press <em>Read both three times</em>, then <em>Toggle done</em>.</p>
+  <p><b>Expect</b> <em>long</em> says <em>no</em> at ten characters and <em>yes</em> at the eleventh. Both run
+  counts start at 1 and go up by one for each of the three characters, to 4. The three reads take <code>long</code>
+  from 4 runs to 7 and leave <code>letters</code> at 4. Toggling done adds one run to each: 8 and 5.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>The draw read <code>item.label</code>, <code>item.long</code> and <code>item.letters</code>. Their functions read
+<code>item.data</code>, so the draw depends on the doc exactly as in step 1, and every typed character ran the
+draw again.</p>
+<p>The button read the two values outside a draw. <code>long</code> is computed, so its function ran three more
+times. <code>letters</code> is prepared, so the three reads got the kept result and its function did not run.</p>
+<p>Toggling done changed the doc, so <code>letters</code> ran once more although the name was the same: a prepared
+value follows the docs it read, not single fields of them. Its result was the same number as before.</p>
+
+<p class="note"><strong>In full:</strong> <a href="features/data-model.html">Data model</a> covers computed and
+prepared values, and <a href="features/reactive-state.html">Reactive state</a> covers what a
+draw records when it reads them.</p>
+</main>
+</body>
+</html>

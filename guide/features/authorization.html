@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Authorization · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Authorization</h1>
+<p class="lead">Gad decides who may run an action. A source runs an action only when the handler for the doc's
+kind returns <code>true</code> for that actor, and the tab that was refused is told why.</p>
+
+<p>The decision is made in the source, at the moment the action arrives. A page cannot grant itself anything: it
+sends the action's name and params, the hub adds the actor of the connection, and the source's handler answers.
+A kind with no handler refuses every action.</p>
+
+<p>Reading is not covered by a handler today. A hub answers a subscription without asking who the actor is, unless
+the source's own <code>load</code> refuses that read. A <code>load</code> is asked only for a subscription; a doc
+can also reach a tab as a member of a collection or through a pushed relation, so a <code>load</code> does not
+keep a doc private.</p>
+
+<p>The demos on this page use the <code>Source</code> class of
+<code>gad/hub.mjs</code>, which runs in the page; a source in a process of its own is handed the action with its
+actor and decides by its own rules, as <a href="../../gad/app-guide.md">gad/app-guide.md</a> shows.</p>
+
+<section class="feature" id="handlers-by-kind">
+<h3>Authorization handlers by kind <span class="status built">built</span></h3>
+<p>A source is given <code>authorize</code>, a map from kind to a handler. Before an action runs, the handler of
+the doc's kind is called with <code>{actor, kind, key, name, params, doc}</code>. It returns <code>true</code> to
+allow the action, or a string that becomes the reason of the refusal. One handler can therefore allow one action
+and refuse the next, and one actor can be allowed on one kind and refused on another.</p>
+<p class="api">gad/hub.mjs: new Source({authorize: {kind: handler}}), Source.run, Refusal</p>
+<gad-demo src="../../examples/features/authorization/handlers-by-kind.mjs">
+  <p><b>Try</b> In bo's tab press <em>Toggle done</em>, then <em>Archive</em>. In ann's tab press <em>Raise
+  budget</em>, then <em>Archive</em>. Then press <em>Raise budget</em> in bo's tab.</p>
+  <p><b>Expect</b> Bo's toggle shows in both tabs. His archive shows <code>denied: only ann may archive a
+  todo</code> and ann's raise shows <code>denied: only bo keeps the budget</code>; neither changes anything. Ann's
+  archive adds <code>(archived)</code> in both tabs and bo's raise makes the budget 110 in both. The log has one
+  line per action, with the actor, the action's name and the handler's answer.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="deny-by-default-actions">
+<h3>Actions are denied by default <span class="status partly">built in part</span></h3>
+<p>Only <code>true</code> from the kind's own handler lets an action run. A kind with no handler refuses every
+action, the built-in <code>set</code> included, so a source made without handlers runs no action at all. A handler that
+returns anything else, a truthy value or a promise, refuses too: a rule that was forgotten or written wrongly
+closes the kind instead of opening it.</p>
+<p>Built so far: the default for actions.</p>
+<p>Not yet: any check on reading. No subscription, collection membership, presence or flux message asks a
+handler.</p>
+<p class="api">gad/hub.mjs: new Source({authorize}), refusal <code>{class: 'denied', why: 'no handler allows &lt;kind&gt;.&lt;name&gt;'}</code></p>
+<gad-demo src="../../examples/features/authorization/deny-by-default-actions.mjs">
+  <p><b>Try</b> Press <em>Add one</em> on each of the three rows: <code>note</code> has a handler that returns
+  <code>true</code>, <code>memo</code> has no handler, and the handler of <code>draft</code> returns <code>1</code>.</p>
+  <p><b>Expect</b> All three rows show <code>n = 0</code> at the start, so all three were read. Only
+  <code>note</code> counts up. <code>memo</code> shows <code>denied: no handler allows memo.set</code> and
+  <code>draft</code> shows <code>denied: no handler allows draft.set</code>; both stay at 0 and their buttons stay
+  enabled.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="no-held-grants">
+<h3>Handlers are asked at every action <span class="status built">built</span></h3>
+<p>Gad keeps no grants. The handler is called for each action and its answer is used once, so a rule that changes
+holds from the next action on. There is nothing to revoke, and a tab that stays connected gains nothing by it.</p>
+<p>One answer is kept, and it is not a grant: an action that ran and that a link sends again after its connection
+broke is the same action. The source answers it with the first run's answer and does not ask the handler again.</p>
+<p class="api">gad/hub.mjs: Source.run (the handler is called on every run)</p>
+<gad-demo src="../../examples/features/authorization/no-held-grants.mjs">
+  <p><b>Try</b> Press <em>Toggle done</em>. Untick <em>bo may edit</em> and press it again. Tick the rule and press
+  it a third time.</p>
+  <p><b>Expect</b> The first toggle ticks the todo. The second shows <code>denied: bo may not edit now</code> and
+  the todo stays ticked. The third unticks it and clears the message. The handler was asked 3 times, once per
+  action.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="refusal-reason">
+<h3>Refusals carry their reason <span class="status partly">built in part</span></h3>
+<p>A refused action is answered with the class <code>denied</code> and the handler's own sentence. The tab gets it
+twice: the action's promise rejects with <code>{class, why}</code>, and the doc's <code>error</code> holds the same class
+and reason, so a draw can show it beside the row. A subscription that the source's <code>load</code>
+refuses is answered the same way: the doc gets no data, its <code>error</code> is the refusal, and its
+<code>lock_reason</code> is the reason.</p>
+<p>Built so far: the reason of a refused action, and of a subscription refused by a source's
+<code>load</code>.</p>
+<p>Not yet: a hint that names what the actor lacks, a log of refusals in the hub, and a general rule for refusing
+reads.</p>
+<p class="api">gad/hub.mjs: Refusal, Source <code>load</code> option · gad/doc.mjs: doc.error, doc.lock_reason, ERROR_CLASSES</p>
+<gad-demo src="../../examples/features/authorization/refusal-reason.mjs">
+  <p><b>Try</b> Press <em>Toggle done</em>. Change the text in <em>The handler's reason</em> to
+  <code>ask Ann first</code> and press it again. Then read the last line, about a doc whose read the source
+  refused.</p>
+  <p><b>Expect</b> The promise and <code>doc.error</code> both show <code>denied: the list is closed on
+  Sundays</code>, then both show <code>denied: ask Ann first</code>; the todo is never ticked. The salary line shows
+  state <code>unavailable</code>, error <code>denied: salaries are for the board</code> and the same sentence as
+  its <code>lock_reason</code>; <code>can_act</code> answers <code>it is not read yet</code>, since the doc has no
+  data.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="can-act-and-lock-reason">
+<h3>Controls that know why they are disabled <span class="status partly">built in part</span></h3>
+<p><code>can_act(...docs)</code> returns the first reason an action may not run on those docs now, or an empty
+string. A draw that reads it runs again when the answer changes, so a button can disable itself and say why.
+A doc whose read was refused as <code>denied</code> carries the reason as <code>doc.lock_reason</code>; the demo
+above shows that case.</p>
+<p>Built so far: the reason an action may not run now (the page's lock, the doc's own lock, its kind's rule, a
+refused read, a delete on its way), and <code>doc.action</code> refusing while there is one.</p>
+<p>Not yet: fields that hide or disable themselves from what the actor may do. <code>can_act</code> does not ask
+the source's handler in advance, so a button can be enabled for an action the source will refuse.</p>
+<p class="api">gad/doc.mjs: can_act, doc.lock_reason, doc.kind_lock, Store.page_lock</p>
+<gad-demo src="../../examples/features/authorization/can-act-and-lock-reason.mjs">
+  <p><b>Try</b> Press <em>The source locks it</em>, then <em>The source unlocks it</em>. Press <em>Lock the
+  page</em>, then <em>Unlock the page</em>. Press <em>Delete</em>, then <em>The source finishes the delete</em>.
+  Last, press <em>Rename</em>.</p>
+  <p><b>Expect</b> <code>can_act</code> shows <code>the list is being closed</code>, then <code>the page is moving
+  to another view</code>, then <code>it is being deleted</code>, and is empty in between. While it shows a reason,
+  <em>Rename</em> and <em>Delete</em> are disabled and carry the reason as their tooltip. <code>lock_reason</code>
+  is filled only by the doc's own lock. This demo's delete removes nothing, so the todo is still there when the
+delete has finished. The rename at the end is sent, because <code>can_act</code> is empty, and
+  comes back as <code>denied: bo may not rename</code>.</p>
+</gad-demo>
+</section>
+
+<h2 id="planned">Planned</h2>
+<ul class="planned">
+  <li><strong>Page guards.</strong> Restricting a whole page to logged-in or privileged actors. Gad serves no
+  pages and has no routes, so today the application that serves the page guards it.</li>
+</ul>
+</main>
+</body>
+</html>

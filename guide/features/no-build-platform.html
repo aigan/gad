@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>No-build platform · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>No-build platform</h1>
+<p class="lead">Gad needs no build step. The library is a folder of ES modules that a browser, a module worker
+and Node load as they are written.</p>
+
+<p>Every <code>.mjs</code> file under <code>gad/</code> is a native ES module with relative imports only. <code>package.json</code>
+lists no dependency, and a page loads its code with one <code>&lt;script type="module"&gt;</code>. Nothing is
+bundled, transpiled, minified or generated between the editor and the browser, so the file a stack trace names
+is the file in the repository.</p>
+
+<p>The one piece of third-party code is the reactive engine, cascade.reactive. It is not installed; it is copied
+into <code>gad/cascade/</code>, and a record beside it says which upstream files the copy came from.</p>
+
+<h2>Built</h2>
+
+<section class="feature" id="no-bundling">
+<h3>No bundling or transpiling <span class="status built">built</span></h3>
+<p>Save a file and reload the page: that is the whole development loop. The browser fetches each module of
+<code>gad/</code> by its own address and runs it as written. Without a build there is no source map to keep
+right, no watcher to keep running, and no difference between what is tested and what is served.</p>
+<p class="api">gad/*.mjs; package.json ("type": "module", no dependencies)</p>
+
+<gad-demo src="../../examples/features/no-build-platform/no-bundling.mjs">
+  <p><b>Try</b> Read the list, then press <em>Read gad/track.mjs as served</em>.</p>
+  <p><b>Expect</b> The page has one script element, <code>module ../lib/page.mjs</code>. The list names the
+  modules the browser fetched from <code>gad/</code> one by one, among them <code>gad/doc.mjs</code>,
+  <code>gad/track.mjs</code>, <code>gad/engine.mjs</code> and <code>gad/cascade/cascade.mjs</code>, and no
+  script came from another origin. The file read back has more than 100 lines and starts with its own comment,
+  <code>// Drawing:</code>, as it does in the repository.</p>
+</gad-demo>
+<p>To check the last point, compare with <code>head -2 gad/track.mjs</code> in a checkout.</p>
+</section>
+
+<section class="feature" id="isomorphic-imports">
+<h3>The same files load in the browser and in Node <span class="status built">built</span></h3>
+<p>Every import in <code>gad/</code> is relative and stays inside the folder, and no module imports a Node
+built-in. So the same files load by URL in a page or a module worker and by file path in Node, with no import
+map and no resolve hook. The modules that work on Node objects are handed them by their caller:
+<code>attach(server, hub)</code> of <code>gad/hub-ws.mjs</code> takes the HTTP server it binds to.</p>
+<p>One module is a Node program and loads only there. <code>gad/test-hub.mjs</code> reads <code>process</code> as
+it loads, and gets Node's socket module at run time with <code>process.getBuiltinModule</code>, so it too imports
+nothing by name.</p>
+<p>This is what lets a hub run inside a page. The demos on these pages that have a hub do that: they import
+<code>gad/hub.mjs</code>, the module a Node server imports, and run it in the tab.</p>
+<p class="api">gad/*.mjs; for example gad/hub.mjs: Hub, Source</p>
+
+<gad-demo src="../../examples/features/no-build-platform/isomorphic-imports.mjs">
+  <p><b>Try</b> Read the lines, then press <em>The source commits</em>.</p>
+  <p><b>Expect</b> <em>running in</em> says <code>a browser tab</code> and the hub in this page is
+  <code>H1</code>. The note shows <code>written by the source</code>, read through that hub, and after the
+  press <code>commit 1 of the source</code>. <code>14 of 15</code> modules of <code>gad/</code> load in the tab,
+  and the one not loaded is <code>gad/test-hub.mjs</code>.</p>
+</gad-demo>
+<p>For the Node half, run <code>node --test test/consumer-gate.test.mjs</code>. It loads
+<code>gad/engine.mjs</code> and <code>gad/doc.mjs</code> in a fresh Node process by file URL, and checks that
+every import under <code>gad/</code> is relative and stays inside it.</p>
+</section>
+
+<section class="feature" id="strict-csp">
+<h3>Runs under a strict Content-Security-Policy, in pages and module workers <span class="status built">built</span></h3>
+<p>A Content-Security-Policy that allows script from the page's own origin only forbids inline script and code
+made from a string (<code>eval</code>, <code>new Function</code>). The engine and the library use neither, so a
+site with such a policy can serve <code>gad/</code> unchanged, to a page and to a module worker.</p>
+<p>The policy is a response header, so the server decides it. <code>tools/serve.mjs</code>, which
+<code>npm run serve</code> starts, sends a policy that begins <code>default-src 'self'</code> with every file of
+this repository, these pages included. No later part of it names script, so that rule governs script and
+workers.</p>
+<p class="api">gad/*.mjs; tools/serve.mjs: serve(port)</p>
+
+<gad-demo src="../../examples/features/no-build-platform/strict-csp.mjs">
+  <p><b>Try</b> Nothing to press: the demo runs when the page loads. Read the five lines.</p>
+  <p><b>Expect</b> Served by <code>npm run serve</code>, <em>code from a string</em> and <em>inline script</em>
+  both say <code>refused</code>, and the round trip gives <code>[1,2,3]</code> in the page and in the module
+  worker. Served by a server that sends no policy, the first two say <code>allowed</code> and the demo says
+  so.</p>
+</gad-demo>
+<p><code>npm run smoke</code> makes the same check from the command line: it serves the repository with the
+policy, loads <code>smoke/index.html</code> in headless Chrome, and passes only when the engine ran in the page
+and in a module worker, the policy refused code made from a string, and it refused nothing else.</p>
+</section>
+
+<section class="feature" id="vendor-by-copy">
+<h3>Third-party code vendored by copy, with a pinned provenance <span class="status partly">built in part</span></h3>
+<p>The reactive engine is copied into <code>gad/cascade/</code> from one commit of its repository. A copy is
+enough because the engine's source has only relative imports: each file is renamed from <code>.js</code> to
+<code>.mjs</code> and its import specifiers follow, and nothing else changes. There is no install step, so a
+checkout of this repository is complete as it is.</p>
+<p>Built so far: the copy, made by <code>npm run vendor</code>; its record,
+<a href="../../gad/cascade/provenance.json"><code>gad/cascade/provenance.json</code></a>, with the package,
+version, commit and the sha256 of every upstream file; and two checks that the copy matches the record.
+<code>npm run check:export</code> needs no other checkout. <code>npm run check:vendor</code> also rebuilds
+the copy from the pinned commit and runs the engine's own tests on it, and needs a checkout of the engine's
+repository named by <code>$CASCADE_REPO</code>.</p>
+<p>Not yet: taking in a package that needs more than a copy. The vendoring script copies and renames; it runs no
+bundler and resolves no bare import, and the engine is the only package it vendors.</p>
+<p class="api">tools/vendor-cascade.mjs, tools/check-vendor.mjs, tools/check-export.mjs,
+gad/cascade/provenance.json; npm run vendor, npm run check:vendor, npm run check:export</p>
+
+<gad-demo src="../../examples/features/no-build-platform/vendor-by-copy.mjs">
+  <p><b>Try</b> Press <em>Check the copy</em>, then <em>Check a copy with one character changed</em>.</p>
+  <p><b>Expect</b> The first press hashes the five engine files this page is running and says
+  <code>5 of 5</code> match the record. The second changes one character of <code>cascade.js</code> before
+  hashing it: that file says <code>differs</code> and the count is <code>4 of 5</code>.</p>
+</gad-demo>
+<p>The demo hashes with the browser's <code>crypto.subtle</code>, which exists only in a secure context:
+<code>https</code>, or a page served from the same machine (<code>localhost</code>, <code>127.0.0.1</code>).
+Elsewhere it says it cannot hash.</p>
+</section>
+
+<h2>Planned</h2>
+<ul class="planned">
+  <li><strong>A consumer copies <code>gad/</code> into its web tree.</strong> The steps are written in
+  <a href="../../gad/README.md"><code>gad/README.md</code></a>, and <code>npm run check:export</code> checks that
+  the <code>gad/</code> of one commit loads on its own in Node. Nothing in this repository yet checks a copy
+  served at <code>/gad/</code> from another web tree and loaded in a browser.</li>
+</ul>
+</main>
+</body>
+</html>

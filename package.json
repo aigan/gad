@@ -21,6 +21,7 @@
     "smoke:cache": "node tools/smoke.mjs cache",
     "smoke:demos": "node tools/smoke.mjs demos",
     "smoke:devtools": "node tools/smoke.mjs devtools",
+    "smoke:guide": "node tools/smoke-guide.mjs",
     "measure:tabs": "node tools/tabs.mjs",
     "measure:list": "node tools/smoke.mjs list-large",
     "measure:large": "node tools/large-collection.mjs"

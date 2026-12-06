@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>15. Sessions: one device, many tabs · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="15-sessions.html">
+<p class="kicker">Guide · step 15</p>
+<h1>Sessions: one device, many tabs</h1>
+<p class="lead">A session is a doc the hub keeps for each device: its members are the tabs that device has open, and logging out is an action on it that every one of those tabs sees.</p>
+
+<p>Until now the hub knew a connection only by its actor. A person has the shopping list open in several tabs of
+one browser, and when they log out in one, the others must follow. For that the hub has to know which connections
+belong to one device. Give the hub a <code>SessionSource</code> beside the source that owns the items, and let each
+connection name its <strong>device</strong>. The hub then publishes a <code>session</code> doc for each device and a
+<code>tab</code> doc for each connection, and tells every tab the keys of its own two.</p>
+
+<p>The page registers the kinds <code>Session</code> and <code>Tab</code> and reads the session like any other doc.
+<code>Session</code> is a collection, as the list is since step 12, so <code>combined()</code> gives one row per
+open tab. The keys are on the link as <code>link.session_key</code> and <code>link.tab_key</code> once it is
+connected. They are plain properties, so the draw first reads <code>store.net.link</code>, the link's state as a
+value a draw follows, and runs again when that becomes <code>up</code>.</p>
+
+<gad-demo src="../examples/guide/15-sessions.mjs">
+  <p><b>Try</b> Press <em>Ann opens another tab on her laptop</em> twice, then <em>Ann closes her newest tab</em>.
+  Then press <em>Log out</em> in the tab <em>ann 2</em>. Last, open one more tab on the laptop.</p>
+  <p><b>Expect</b> <em>tabs on this device</em> in every laptop tab counts 1, 2, 3 and back to 2, while bo's phone
+  stays at 1. Each tab lists the keys of the session's tab docs and marks one as <em>this tab</em>. After the logout both laptop tabs say <em>logged out</em> and stop showing Milk, the line
+  <code>on_logout: user:ann on laptop</code> appears under the demo, and bo's phone still says <em>logged in</em>
+  and shows Milk. The tab opened afterwards goes from <em>connecting</em> to <em>logged out</em> and never says <em>logged in</em>.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>Each connection came with a device. At a device's first connection the <code>SessionSource</code> made its
+session doc; at every connection it added a tab doc to that session's members, and when a tab closed it took the
+tab doc out again. Every laptop tab had drawn the session's rows, so each change of the members ran their draws.</p>
+<p><em>Log out</em> called <code>session.logout()</code>, an action like those of step 6. The source called
+<code>on_logout</code> with the device and the actor, then set <code>logged_out</code> on the session doc, and that
+change reached every tab that reads the doc: the laptop's, and not the phone's, which reads another session.
+The source lets only the session's own actor log it out and refuses every other action on a session or a tab.</p>
+<p>Gad stops there. It does not end the login or close the connections: <code>on_logout</code> is where the hub
+does that, and what a logged-out tab shows is the page's draw. A tab that connects later on the same device joins
+the same session doc, which is still logged out.</p>
+
+<p class="note"><strong>In full:</strong> <a href="features/sessions-users.html">Sessions and users</a> covers the
+session and tab docs, where a served hub gets the device from, and what the source refuses.</p>
+</main>
+</body>
+</html>

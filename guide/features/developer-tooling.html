@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Developer tooling · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Developer tooling</h1>
+<p class="lead">Calls that say why a host drew, why a value is what it is and what a store holds; ways to
+make a hub slow or lossy on purpose; and the tests that run without a server.</p>
+
+<p>Gad has no log switches. A developer asks a question with a call and gets plain data back: a host's draw
+reasons, the inputs of a computed value, the counts of a store. A Chrome console formatter shows a doc as its
+kind, key and state. Gad itself writes to the console only an error a draw throws, an error inside a hub and one warning
+about a store that holds too many docs.</p>
+
+<p>A <code>Source</code>, a <code>Hub</code> and a <code>Link</code> can all be made in memory, so a test or a demo
+builds its whole world in one process, with no database and no server. Every demo on this page runs that way, some with
+a store alone, and every demo has a check that a headless browser runs.</p>
+
+<h2>Asking instead of logging</h2>
+
+<section class="feature" id="ask-dont-switch-diagnostics">
+<h3>Diagnostics you call instead of log switches <span class="status built">built</span></h3>
+<p>Three calls answer the three usual questions. <code>handle.reasons</code> says why a host drew,
+<code>doc.explain(name)</code> says why a computed value is what it is, and <code>store.stats()</code> says what
+the store holds. Each returns plain data at the moment it is asked, so nothing has to be switched on before the
+problem happens.</p>
+<p class="api">gad/track.mjs: handle.reasons, handle.draws · gad/doc.mjs: doc.explain(name), store.stats()</p>
+<gad-demo src="../../examples/features/developer-tooling/ask-dont-switch-diagnostics.mjs">
+  <p><b>Try</b> Press <em>The source ticks "Sweep"</em>, then <em>Ask</em>.</p>
+  <p><b>Expect</b> The reasons start with <code>connect, change</code> and end with <code>change</code>. The
+  explanation reads <code>done, read from chore#c1.doc_db</code>. The stats read <code>2 docs, 2 observed, chore
+  {"normal":2}</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="draw-reasons">
+<h3>Why did this host draw? <span class="status partly">built in part</span></h3>
+<p>The handle <code>track</code> returns keeps the reason of each draw, newest last: <code>connect</code>,
+<code>change</code>, or the word given to <code>request_update</code>. Beside them it has the draw count, the last
+draw's error, whether the draw waits for data, and the host's state. A host that draws too often shows it here
+before anyone opens a profiler.</p>
+<p>Built so far: the newest 16 reasons, with <code>draws</code>, <code>error</code>, <code>waiting</code> and
+<code>state</code>.</p>
+<p>Not yet: a reason says that something the draw read changed, not which doc or which field.</p>
+<p class="api">gad/track.mjs: track() handle: reasons, draws, error, waiting, state, request_update(reason); REASONS_KEPT</p>
+<gad-demo src="../../examples/features/developer-tooling/draw-reasons.mjs">
+  <p><b>Try</b> Press <em>Change the data</em>, <em>request_update('resize')</em>, then <em>Disconnect and
+  connect</em>. Then press <em>Change the data</em> sixteen more times.</p>
+  <p><b>Expect</b> After the first three the reasons read <code>connect, change, resize, connect</code> and the
+  draw count is 4. After twenty draws the list still holds 16 reasons: the oldest have left.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="explain-inputs">
+<h3>Dependency introspection with explain() <span class="status partly">built in part</span></h3>
+<p><code>doc.explain(name)</code> runs one computed value once and returns its value and every stored field it
+read, each as <code>kind#key.field</code>. A doc's data is the stored field <code>doc_db</code>. When the value
+throws, the answer holds the error and its provenance, the path of values the error passed through.</p>
+<p>Built so far: the inputs of one computed value, on request.</p>
+<p>Not yet: a list of everything that is reacting right now, or a switch that traces every run. A prepared value
+or a relation cannot be explained; <code>explain</code> throws for a name that is not a computed value.</p>
+<p class="api">gad/doc.mjs: Doc.explain(name) → {name, value | error, provenance, inputs}</p>
+<gad-demo src="../../examples/features/developer-tooling/explain-inputs.mjs">
+  <p><b>Try</b> Press <em>Ask</em>. Press <em>The source adds a jar</em> and <em>Ask</em> again. Press
+  <em>The source weighs a jar at -5 g</em> and <em>Ask</em> a third time.</p>
+  <p><b>Expect</b> First three inputs: the shelf and two jars, value <code>1 of 2</code>. Then four inputs, the
+  last <code>jar#j3.doc_db</code>, value <code>2 of 3</code>. Then the error <code>a jar weighs less than
+  nothing</code> with the provenance <code>shelf#s1.full</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="store-stats">
+<h3>store.stats(): what the store holds <span class="status partly">built in part</span></h3>
+<p>One call returns the store's docs by kind with their states, how many are observed and how many stale, the
+reads of <code>store.doc()</code> per doc, reads and errors per computed value, and starts, runs, errors and
+teardowns per prepared value. These are the numbers to look at when a page reads more than it should or holds
+docs nobody draws.</p>
+<p>Built so far: the numbers, as one plain object.</p>
+<p>Not yet: a panel that shows them. The demo below and the developer view of
+<a href="../../examples/todo/index.html">the todo example</a> draw their own.</p>
+<p class="api">gad/doc.mjs: Store.stats() → {docs, ceiling, locals, observed, kinds, hits, computed, prepared, pending_checks, warning?}</p>
+<gad-demo src="../../examples/features/developer-tooling/store-stats.mjs">
+  <p><b>Try</b> When the three books show, press <em>Ask stats()</em>. Then press <em>Close the list</em>, and <em>Open the list</em> again.</p>
+  <p><b>Expect</b> Open: 3 docs, 3 observed, states <code>normal 3</code>, and 3 <code>words</code> running.
+  Closed: still 3 docs, but 0 observed, states <code>updating 3</code> (held from memory, not confirmed), and 0
+  running, because each was torn down. The started and torn-down counters are kept by kind name for the whole
+  page, so <em>Reset</em> does not zero them.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="stats-shows-refused-docs">
+<h3>Refused and unready docs show up as counts <span class="status partly">built in part</span></h3>
+<p>A doc the source does not have, or refuses to give, is not a thrown error on the page: it is a doc in the
+state <code>missing</code> or <code>unavailable</code>. <code>stats().kinds[kind].states</code> counts the docs of
+a kind under each state, so a refused read is seen in the numbers.</p>
+<p>Built so far: a count per state and kind.</p>
+<p>Not yet: a list of the reads that failed. Each doc's own <code>error</code> says why it did.</p>
+<p class="api">gad/doc.mjs: Store.stats().kinds[kind].states</p>
+<gad-demo src="../../examples/features/developer-tooling/stats-shows-refused-docs.mjs">
+  <p><b>Try</b> Press <em>Read a letter the source does not have</em>, then <em>Read a letter the source
+  refuses</em>.</p>
+  <p><b>Expect</b> The states go from <code>normal 1</code> to <code>normal 1, missing 1</code> to <code>normal
+  1, missing 1, unavailable 1</code>. The refused letter's row says <code>denied: not yours to read</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="doc-ceiling-warning">
+<h3>A warning when a store holds too many docs <span class="status built">built</span></h3>
+<p>A store has a ceiling on its docs, 10,000 unless the store is made with another. Past it,
+<code>stats()</code> carries a <code>warning</code> that names the count and the three kinds with the most docs,
+and the console is warned once, not again for every new doc. It makes a loop that keeps reading new keys
+visible without anyone asking.</p>
+<p class="api">gad/doc.mjs: DOC_CEILING, new Store({ceiling}), Store.stats().warning</p>
+<gad-demo src="../../examples/features/developer-tooling/doc-ceiling-warning.mjs">
+  <p><b>Try</b> Press <em>A loop reads 10 new notes</em> four times.</p>
+  <p><b>Expect</b> At 20 docs the warning is <code>none</code>. At 30 it reads <code>30 docs, past the ceiling of
+  20: note 30</code> and the console has been warned once. At 40 the warning says 40 and the console count is
+  still 1.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="devtools-doc-formatter">
+<h3>Chrome console view of a doc <span class="status built">built</span></h3>
+<p>A doc is a reactive proxy, and a console shows a proxy as its handler and target. With
+<code>gad/devtools.mjs</code> imported, <code>console.log(doc)</code> in Chrome shows <code>kind#key</code> and
+the doc's state on one line. Opened, it is a table of the doc's data, its facts, and each computed value, prepared
+value and relation, with a value that fails shown as its error and provenance. The formatter only reads: it
+subscribes no doc and starts no prepared value.</p>
+<p>Chrome uses a formatter only after <em>Custom formatters</em> is turned on in the DevTools settings, which no
+page can do for its reader. The demo asks the same formatter and draws the answer in the page.</p>
+<p class="api">gad/devtools.mjs: formatter_doc (header, hasBody, body), added to window.devtoolsFormatters on import</p>
+<gad-demo src="../../examples/features/developer-tooling/devtools-doc-formatter.mjs">
+  <p><b>Try</b> When <em>Basil pot</em> shows, press <em>console.log(pot)</em>.</p>
+  <p><b>Expect</b> The line reads <code>pot#p1 normal</code>. The table under it has <code>doc_db</code> with the
+  data, <code>live</code> true, <code>label</code> <em>Basil pot</em>, and <code>price</code> as <code>error: no
+  price list (pot#p1.price)</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="equal-write-cutoff">
+<h3>Writing an equal value changes nothing <span class="status built">built</span></h3>
+<p>A doc's data is frozen all the way down, and the engine compares frozen content when it is written. Writing
+data equal to what the doc holds is not a change, so no host is drawn again and a needless write costs no draw.</p>
+<p class="api">gad/engine.mjs: deep_freeze · gad/doc.mjs: Store.apply</p>
+<gad-demo src="../../examples/features/developer-tooling/equal-write-cutoff.mjs">
+  <p><b>Try</b> Press <em>Write an equal value</em> three times, then <em>Write a different value</em>.</p>
+  <p><b>Expect</b> The writes go to 3 while the draws stay at 1. The different value makes it 2 draws.</p>
+</gad-demo>
+</section>
+
+<h2>Making things go wrong</h2>
+
+<section class="feature" id="provoked-failures">
+<h3>Provoking slowness and transport faults <span class="status partly">built in part</span></h3>
+<p>A page seldom meets a slow hub or a lost message while it is being written, so both can be produced on demand.
+The in-memory transport of the examples takes a delay for every message. A hub connection takes
+<code>fault('drop')</code>, <code>fault('duplicate')</code> or <code>fault('reorder')</code>, which spoils the next
+transaction the hub sends on it.</p>
+<p>Built so far: the delay, the three transport faults, and in <a href="../../examples/todo/index.html">the todo
+example</a> a todo whose label fails when its name holds a <code>!</code>.</p>
+<p>Not yet: an input that makes a hub's action fail on demand; a demo writes an action that refuses.</p>
+<p class="api">gad/hub.mjs: connection.fault(kind) · examples/lib/in-memory.mjs: in_memory(hub, {delay}) · examples/lib/world.mjs: world.slow(ms)</p>
+<gad-demo src="../../examples/features/developer-tooling/provoked-failures.mjs">
+  <p><b>Try</b> Press <em>drop</em>, then <em>Ann turns the dial up</em> twice. Press <em>reorder</em> and turn
+  the dial up twice more. Press <em>Slow hub: 0.4 s each way</em> and turn it up once.</p>
+  <p><b>Expect</b> After the drop ann shows 1 and bo stays at 0; the next turn brings both to 2, because bo's link
+  recovers what it missed. After the reorder bo stays one behind until the turn after. On the slow
+  hub ann's number is marked <code>updating</code> for most of a second before it changes.</p>
+</gad-demo>
+</section>
+
+<h2>Tests and checks</h2>
+
+<section class="feature" id="in-memory-tests">
+<h3>Tests build their whole world in memory <span class="status partly">built in part</span></h3>
+<p>Each test makes its own <code>Store</code>, <code>Source</code>, <code>Hub</code> and <code>Link</code> in the
+test process, so it brings its own data, shares none and leaves none behind.</p>
+<p>Built so far: the suite runs this way, with no database and no server to start by hand.</p>
+<p>Not yet: a throwaway database per checkout, which nothing in Gad needs today.</p>
+<p class="api">gad/hub.mjs: Hub, Source · gad/link.mjs: Link · test/support/link.mjs</p>
+<p>See it: <code>npm test</code> runs every <code>test/*.test.mjs</code> with Node's test runner.</p>
+</section>
+
+<section class="feature" id="model-tests">
+<h3>Model tests without a browser <span class="status built">built</span></h3>
+<p>Kinds, computed and prepared values, actions and jobs need no DOM, so they are tested in plain Node on a store
+the test makes.</p>
+<p class="api">test/doc.test.mjs, test/actions.test.mjs</p>
+<p>See it: <code>node --test test/doc.test.mjs test/actions.test.mjs</code>.</p>
+</section>
+
+<section class="feature" id="engine-facts-for-tests">
+<h3>White-box questions tests can ask the engine <span class="status partly">built in part</span></h3>
+<p>A test can ask what a function read and what a host's draw observes, and assert on the answer instead of
+guessing from draw counts. <code>test/engine-facts.test.mjs</code> pins what the vendored engine answers, so an
+engine upgrade that changes an answer fails a test.</p>
+<p>Built so far: <code>reads_of</code>, <code>observed_by</code> and the engine's own
+<code>world.hasObservers</code>.</p>
+<p>Not yet: any hook made only for tests; these are the questions Gad itself asks.</p>
+<p class="api">gad/engine.mjs: reads_of(fn), observed_by(recorder), world.hasObservers(object, key)</p>
+<gad-demo src="../../examples/features/developer-tooling/engine-facts-for-tests.mjs">
+  <p><b>Try</b> Press <em>Ask the engine</em>.</p>
+  <p><b>Expect</b> The draw observes <code>pebble#grey</code> alone. The function read <code>pebble#grey.doc_db,
+  pebble#red.doc_db</code> and returned 55, and nothing observes the red pebble afterwards: <code>false</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="health-checks-by-counts">
+<h3>Health checks through asserted counts <span class="status partly">built in part</span></h3>
+<p>A leak or a needless run is a number that is off, so the tests assert numbers: draws per host, and starts, runs
+and teardowns per prepared value. <code>settled()</code> resolves once every pending draw and release has run;
+after it, <code>stats().observed</code> says what is still held.</p>
+<p>Built so far: run counts and observation counts, and a measurement of ten tabs on one origin in Chrome
+(<code>npm run measure:tabs</code>).</p>
+<p>Not yet: load tests, floods of reads, or stress tests of subscription limits.</p>
+<p class="api">gad/track.mjs: handle.draws, settled() · gad/doc.mjs: Store.stats() · test/track.test.mjs, test/doc.test.mjs</p>
+<gad-demo src="../../examples/features/developer-tooling/health-checks-by-counts.mjs">
+  <p><b>Try</b> Press <em>Mount the list</em>, then <em>Unmount it</em>, then <em>Mount and unmount 10
+  times</em>.</p>
+  <p><b>Expect</b> Mounted: 3 observed docs, and 3 more prepared values started than torn down. Unmounted: 0
+  observed, and the two numbers are equal. After the ten rounds: 0 observed, both numbers 30 higher, still
+  equal.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="wire-tests-and-fixtures">
+<h3>Wire tests and shared protocol fixtures <span class="status built">built</span></h3>
+<p>The protocol between a tab and a hub is written down in <a href="../../protocol/wire.md">protocol/wire.md</a>
+and kept as recorded conversations in <code>protocol/fixtures/</code>. A JavaScript replayer and a Python
+replayer both walk every fixture and must agree, so a hub written in another language can prove that it speaks
+the protocol (<a href="../../protocol/README.md">protocol/README.md</a>). A further test drives the hub's
+WebSocket bridge with a real WebSocket client.</p>
+<p class="api">protocol/fixtures/*.json, protocol/replay.mjs, protocol/replay.py · gad/hub-ws.mjs · test/protocol.test.mjs, test/test_protocol.py, test/ws.test.mjs</p>
+<p>See it: <code>node --test test/protocol.test.mjs test/ws.test.mjs</code> for the JavaScript side and
+<code>npm run test:py</code> for the Python side.</p>
+</section>
+
+<section class="feature" id="headless-browser-tests">
+<h3>Headless-browser smoke tests <span class="status built">built</span></h3>
+<p>Some things only a browser can show: custom elements, a WebSocket from a page, IndexedDB across a reload, the
+console formatter. <code>tools/smoke.mjs</code> serves the repository on a free port and drives headless Chrome
+through a page that reports pass or fail.</p>
+<p class="api">tools/smoke.mjs, tools/serve.mjs</p>
+<p>See it: <code>npm run smoke</code>; it needs Chrome, named by <code>$CHROME</code> when it is not
+<code>google-chrome</code>.</p>
+</section>
+
+<section class="feature" id="smoke-pages">
+<h3>Browser pages checked in headless Chrome <span class="status partly">built in part</span></h3>
+<p>Each smoke page under <code>smoke/</code> exercises one part of the library in a real browser: tracked hosts,
+the link over WebSocket, the cache, lists, and the console formatter.</p>
+<p>Built so far: those pages, each with a script of its own.</p>
+<p>Not yet: an index of tests per component; that waits for the UI components.</p>
+<p class="api">smoke/*.html · package.json: smoke, smoke:track, smoke:ws, smoke:cache, smoke:devtools</p>
+<p>See it: <code>npm run smoke:track</code>, <code>npm run smoke:ws</code>, <code>npm run smoke:cache</code> or
+<code>npm run smoke:devtools</code>.</p>
+</section>
+
+<section class="feature" id="demo-page-as-test">
+<h3>A demo page that is also a test <span class="status built">built</span></h3>
+<p>A demo that is only looked at stops being true without anyone noticing. The todo example has a check page,
+<a href="../../examples/todo/check.html">examples/todo/check.html</a>, that runs each of its scenarios in the
+browser against the in-memory hub and prints pass or fail for each with what it saw. The pages of this guide do
+the same: every demo module exports a <code>check</code> that presses the demo's buttons and reads the result,
+and a page opened with <code>?check</code> added to its address runs them all.</p>
+<p class="api">examples/todo/check.html, examples/todo/check.mjs · guide/lib/demo.mjs, guide/lib/page.mjs</p>
+<p>See it: <code>npm run smoke:demos</code> for the todo example and <code>npm run smoke:guide</code> for these
+pages, or run <code>npm run serve</code> and open either page yourself.</p>
+</section>
+
+<section class="feature" id="examples-per-idea">
+<h3>A runnable example per idea <span class="status partly">built in part</span></h3>
+<p>An example shows an idea in the smallest page that still runs.
+<a href="../../examples/todo/index.html">The todo example</a> puts two tabs on one in-memory hub with a control
+for each idea it keeps: a slow hub, another person's edit, an action held in flight, a hub upgrade, a developer
+view.</p>
+<p>Built so far: the todo example, a live search field, and the demos of this guide; the full list is on
+<a href="../../examples/index.html">the examples page</a>.</p>
+<p>Not yet: a page of its own for each idea; outside this guide most of them share the one todo page.</p>
+<p class="api">examples/todo/, examples/search-field/, examples/lib/in-memory.mjs</p>
+<p>See it: <code>npm run serve</code>, then open <code>examples/</code> at the address it prints.</p>
+</section>
+
+<h2>Planned</h2>
+<ul class="planned">
+  <li><strong>Tests for UI components.</strong> Browser tests per component come with the UI components, which
+  are not in Gad yet.</li>
+  <li><strong>A warning on nested reactive runs.</strong> The vendored engine can tell when one reactive run is
+  started inside another; Gad does not turn that warning on, so nothing is printed today.</li>
+</ul>
+</main>
+</body>
+</html>

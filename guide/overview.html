@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>What Gad is · Gad overview</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Overview · 1 of 3</p>
+<h1>What Gad is</h1>
+<p class="lead">Gad is a JavaScript library that keeps the state a web page shows in step with a server, in every
+open tab. A page reads <strong>docs</strong> and draws them; Gad fetches each doc from the one place that owns it,
+runs the draw again when the doc changes, and tells the page what state the doc is in meanwhile.</p>
+
+<p>This overview is three short pages: the ideas, <a href="stack.html">how the parts fit</a>, and
+<a href="layout.html">what is in the repository</a>. Each idea below names the problem first and then what Gad does
+about it.</p>
+
+<h2 id="docs">Docs and tracked draws</h2>
+<p><strong>The problem.</strong> A page that shows data must also find every place that shows it when the data
+changes. Code that subscribes by hand and patches elements forgets a place, or updates one too often.</p>
+<p><strong>What Gad does.</strong> All state is in docs: an object of some <em>kind</em>, with a <em>key</em> and its
+<code>data</code>. <code>track(host, draw)</code> runs <code>draw</code> and records which docs it read. When one of
+them changes, the draw runs again. A draw declares nothing and subscribes to nothing.</p>
+<p>A spreadsheet works the same way. A cell with a formula does not list the cells it depends on, and nobody tells it
+to recalculate: it is calculated again when a cell it read changes, and at no other time. A draw is the formula and
+the docs are the cells.</p>
+<p>The record is of what the draw read on its last run. A doc the draw would have read in another branch of an
+<code>if</code> changes nothing, and a doc written again with equal content redraws nobody.</p>
+
+<gad-demo src="../examples/overview/two-tabs.mjs">
+  <p><b>Try</b> Press <em>Ann ticks the milk</em>, then <em>Bo renames the bread</em>.</p>
+  <p><b>Expect</b> Both tabs start at <em>draws: 1</em>. The tick shows in both tabs and both counts become 2,
+  because both draws read the milk. The rename shows in bo's tab, whose count becomes 3; ann's tab never read the
+  bread, so its count stays 2.</p>
+</gad-demo>
+
+<p>The two panels are two tabs of one small world that runs inside this page: a source that owns the docs, a hub,
+and for each tab a store and a link. A real page has the same parts with a WebSocket between them.</p>
+
+<h2 id="owner">One owner per doc, and every tab live</h2>
+<p><strong>The problem.</strong> A page left open shows what was true when it loaded. A second tab, a second device
+or a second person changes something, and the first page shows the old value until someone reloads it.</p>
+<p><strong>What Gad does.</strong> Every doc has one owner, a <strong>source</strong> on the server. A tab never
+changes its own copy of a doc. It subscribes to the docs its draws read, through a <strong>link</strong> to a
+<strong>hub</strong>, and the hub sends each of the owner's transactions to every tab that subscribes a doc in it.
+A tab applies one transaction as a whole, so no draw sees half of a change.</p>
+<p>A doc that no draw reads any more is unsubscribed, so a tab receives changes only for what it shows. After a lost
+connection the link reconnects and resumes each doc from the version it holds.</p>
+
+<h2 id="actions">Actions are jobs with visible states</h2>
+<p><strong>The problem.</strong> Between a click and the server's answer the page is in an in-between state. Code
+that hides it shows a change that may be refused; code that shows it writes a spinner flag for every button.</p>
+<p><strong>What Gad does.</strong> A change is an <strong>action</strong> on a doc:
+<code>doc.action('rename', {name})</code>. The action is recorded on the doc as a <strong>job</strong> at once, and
+the doc's state is <code>updating</code> until the owner's change has arrived. <code>track</code> writes that state
+on the host element as <code>data-gad-state</code>, with <code>aria-busy</code>, so a stylesheet shows it and no
+draw has to.</p>
+<p>A doc is always in one named state: <code>initiating</code>, <code>loading</code>, <code>normal</code>,
+<code>updating</code>, <code>changed</code>, <code>flux</code>, <code>locked</code>, <code>deleting</code>,
+<code>deleted</code>, <code>missing</code> or <code>unavailable</code>. <code>can_act(doc)</code> gives the reason
+an action is not possible now, or an empty string. A refused action rejects with the reason, and the data
+stays as the owner has it.</p>
+<p>Not every state is written on the host. <code>track</code> writes <code>locked</code>, <code>flux</code>,
+<code>updating</code> and <code>loading</code>; it writes <code>deleting</code> as <code>updating</code>, and
+<code>missing</code> and <code>unavailable</code> as <code>error</code>. A host whose docs are all
+<code>normal</code> has no <code>data-gad-state</code>, and neither has one whose doc is <code>changed</code>: a draw
+reads <code>doc.state</code> to mark that.</p>
+
+<h2 id="changed">Other people's changes stay visible until you accept them</h2>
+<p><strong>The problem.</strong> On a live page, a value another person changes is replaced under the reader's eyes.
+The reader does not know that it changed, or what it was.</p>
+<p><strong>What Gad does.</strong> A change made by another actor puts the doc in the state <code>changed</code>.
+The doc holds both versions: <code>data</code> is the new one and <code>doc_old</code> the one the reader last
+accepted, so a page can mark the row or show the difference. <code>doc.acknowledge()</code> accepts the new version.
+The reader's own actions never show as <code>changed</code>.</p>
+<p>Before a change there is <code>flux</code>: a tab can say that its user is about to change a field, and every
+tab that reads the doc sees who and what, before anything is saved.</p>
+
+<h2 id="lists">Lists that hold still</h2>
+<p><strong>The problem.</strong> In a live list, a row that arrives or leaves moves every row below it. The reader
+aims at one row and clicks another.</p>
+<p><strong>What Gad does.</strong> A <strong>collection</strong> is a doc whose members are pointers to other docs,
+in order. Each row carries a tag: <code>added</code>, <code>removed</code> or <code>changed</code> for what happened since
+the reader last acknowledged, <code>current</code> otherwise, and <code>new</code> for a row the reader added
+that the source has not listed yet. A page can hold the list, for example while the pointer is over it:
+rows that arrive wait, rows that leave stay in place marked as held, and the collection counts what is waiting.
+Releasing the hold shows the current list.</p>
+
+<h2 id="failure">A failure stays with the value that failed</h2>
+<p><strong>The problem.</strong> One bad record throws while the page draws, and the whole page is blank or stuck.</p>
+<p><strong>What Gad does.</strong> Each host is drawn on its own: a draw that throws marks its own host
+<code>data-gad-state="error"</code> and the other hosts draw. Inside a draw, <code>row()</code> does the same for one
+row of a list. A value a kind computes that throws fails for that value alone; the error names the path of values it
+came through, and the doc's other values keep working. Missing data is not a failure: a draw that needs data that
+has not arrived waits, keeps what it drew, and runs again when the data comes.</p>
+
+<h2 id="no-build">No build step and no dependencies</h2>
+<p><strong>The problem.</strong> A library that needs a bundler, a transpiler and a tree of packages makes every
+page that uses it need them too, and puts generated code between the developer and the error.</p>
+<p><strong>What Gad does.</strong> Gad is plain ES modules that a browser and Node load as they are. Its
+<code>package.json</code> lists no dependencies. The one thing it builds on, the
+<a href="https://github.com/erobwen/liquefy">cascade.reactive</a> engine, is kept inside the library directory with its licence and file hashes; only its file
+names and the import paths between its files differ from the engine's own repository. You use Gad by copying the directory <code>gad/</code> into your web
+tree; <a href="../gad/README.md">its README</a> says how. Save a file and reload the page.</p>
+<p>Gad has no renderer. A draw sets <code>textContent</code>, builds elements, or calls whatever library you like.</p>
+
+<h2 id="not-yet">What is not here</h2>
+<ul>
+  <li><strong>UI components.</strong> Gad is the state. Form fields and other components with these states built in
+  are planned and not written. The live search field under <code>examples/search-field/</code> is an example to
+  copy from, not a component Gad ships.</li>
+  <li><strong>A database.</strong> A source is your code. The source in <code>gad/hub.mjs</code> keeps its docs in
+  memory, for tests, demos and a first app.</li>
+  <li><strong>An npm package.</strong> Nothing is published; a consumer copies <code>gad/</code> and
+  <code>protocol/</code> from one commit.</li>
+</ul>
+<p class="note"><strong>In full:</strong> <a href="features/index.html">Features</a> lists every feature with its
+status and a live demo of each one that is built.</p>
+
+<nav class="pager" aria-label="Overview pages">
+  <a class="next" href="stack.html" rel="next"><small>Next »</small><br>How the parts fit</a>
+</nav>
+</main>
+</body>
+</html>

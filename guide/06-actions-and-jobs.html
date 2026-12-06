@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>6. Actions and their jobs · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="06-actions-and-jobs.html">
+<p class="kicker">Guide · step 6</p>
+<h1>Actions and their jobs</h1>
+<p class="lead">A tab changes a doc by sending an action to the source, and the doc shows <code>updating</code> until the answer is back.</p>
+
+<p>An <strong>action</strong> is a named request to change a doc: <code>doc.action(name, params)</code>. The source
+owns the doc, so the source makes the change, and every tab that reads the doc then receives it, the asking tab
+included. Every kind has the action <code>set</code>, which merges its params into the data. A source adds its own
+under <code>actions</code>: a function that gets the params and a transaction <code>tx</code>, and changes docs
+through it. The tab does not change its own copy first, so a tab never shows data the source did not commit.</p>
+
+<p>From the call until the answer the doc carries a <strong>job</strong>. A doc with a job is in state
+<code>updating</code> (<code>deleting</code> when the action is named <code>delete</code>), and a host that drew
+it carries that word, with no code in the draw. An action cannot run on a doc that is not read yet or not live:
+<code>can_act(doc)</code> returns the reason when an action may not run now, and an empty string when it may. A
+draw reads it to disable a control.</p>
+
+<gad-demo src="../examples/guide/06-actions-and-jobs.mjs">
+  <p><b>Try</b> In tab ann, press <em>☐ Milk</em>. Tick <em>Slow hub</em> and press <em>☑ Milk</em> again. Then
+  press ann's <em>All bought</em>.</p>
+  <p><b>Expect</b> The first press turns Milk to ☑ in both tabs at once. On the slow hub, ann's Milk row and her
+  count line say <code>updating</code> and Milk stays ☑ for about two seconds, then it turns to ☐ in both tabs and
+  the word goes. After <em>All bought</em> the same two say <code>updating</code> again and no other row does,
+  then all three items turn to ☑ in both tabs, "left to buy" is 0, bo's "drawn" count is one higher than before, and the line under the demo reads
+  <code>ann: all_bought answered 3</code>.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>Each press called <code>doc.action</code>, which put a job on that doc in ann's store and sent the action
+through the link. The row and the count line are hosts that had drawn the doc, so Gad wrote <code>updating</code> on both; the data stayed as
+it was, and bo saw nothing yet. The source ran the action and committed, the hub sent the change to both tabs, and
+ann's job ended when her store had the answer and the change.</p>
+<p><code>all_bought</code> was called on <code>item#i1</code>, so the job was on that doc and on no other,
+although the action changed three. All changes of one <code>tx</code> are one transaction: a tab receives them together and no
+draw sees a part of them, so bo's count line, which reads all three items, drew once for three changed docs. The
+promise of <code>doc.action</code> resolved with what the action returned, the number of items it ticked.</p>
+
+<p class="note"><strong>In full:</strong> <a href="features/transactions.html">Transactions</a> covers what an
+action commits, <a href="features/transactions.html#queued-saves">queued actions</a> and
+<a href="features/transactions.html#result-versions-settle">when a job clears</a>.
+<a href="features/live-sync.html#actions-as-transactions">Live sync</a> covers the messages of an action and the
+<code>tx</code> an action is given.</p>
+</main>
+</body>
+</html>

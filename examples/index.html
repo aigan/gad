@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Examples · Gad</title>
+<link rel="stylesheet" href="../guide/guide.css">
+<script type="module" src="../guide/lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="../guide/quickstart.html">Quickstart</a>
+  <a href="../guide/index.html">Guide</a>
+  <a href="../guide/features/index.html">Features</a>
+  <a href="index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Examples</p>
+<h1>Examples</h1>
+<p class="lead">The demo apps, and where the source of every demo on these pages lives.</p>
+<p>Nothing under <code>examples/</code> is part of the library. Copy the pattern, not the files.</p>
+
+<h2>Complete apps</h2>
+<ul class="cards">
+  <li><a href="quickstart/index.html">Quickstart</a><p>The smallest whole page: one doc, two tabs, one action. <a href="../guide/quickstart.html">Explained here</a>.</p></li>
+  <li><a href="todo/index.html">TODO with derived groups</a><p>Two tabs on one hub with every control on one page: a slow hub, another person's edit, who is typing, an action held in flight, a hub upgrade, and a developer view per tab.</p></li>
+</ul>
+<p><code>examples/search-field/search-field.mjs</code> is a cookbook component, a live search field over a native
+input with its styles embedded. It needs no Gad; <code>node tools/smoke.mjs search-field</code> runs it over a
+Gad collection. <a href="../guide/features/search.html">Search</a> shows it in use.</p>
+
+<h2>The demos on the guide's pages</h2>
+<table>
+<thead><tr><th>Directory</th><th>What is in it</th><th>Shown on</th></tr></thead>
+<tbody>
+<tr><td><code>examples/guide/</code></td><td>One module per step of the guide</td><td><a href="../guide/index.html">The guide</a></td></tr>
+<tr><td><code>examples/features/&lt;area&gt;/</code></td><td>One module per feature that has a demo</td><td><a href="../guide/features/index.html">Features</a></td></tr>
+<tr><td><code>examples/overview/</code></td><td>The demo of the overview</td><td><a href="../guide/overview.html">What Gad is</a></td></tr>
+<tr><td><code>examples/lib/</code></td><td><code>world.mjs</code> builds a page's world (a source, a hub, tabs); <code>in-memory.mjs</code> is the transport to a hub in the same page; <code>h.mjs</code> builds an element</td><td>every demo that has a hub</td></tr>
+</tbody>
+</table>
+
+<h2>How a demo is written</h2>
+<p>A demo is one module. Its default export draws into the element it is given and returns what undoes it. Its
+<code>check</code> export drives the demo the way a reader would and says what it saw. The page shows the module's
+own text beside the running demo, so the code you read is the code that runs.</p>
+<pre>export default function demo(stage, { log }) {
+  // …draw into stage with track()…
+  return () => { /* disconnect and stop */ };
+}
+export async function check(stage, { click, text, until }) {
+  click('#rename');
+  await until(() => text('#item') === 'Oat milk');
+  return { ok: true };
+}</pre>
+<p><code>npm run smoke:guide</code> opens every page in headless Chrome and runs every check.
+<code>npm run smoke:demos</code> does the same for the TODO app's scenarios.</p>
+</main>
+</body>
+</html>

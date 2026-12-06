@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Live sync · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<style>.feature > p { max-inline-size: 44rem; }</style>
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Live sync</h1>
+<p class="lead">Every tab's docs stay in step with their sources. A tab subscribes a doc when a draw first reads it,
+and the hub pushes each later change. Nothing polls.</p>
+
+<p>A tab has one connection to its hub, a WebSocket that carries one JSON message per frame. The tab's
+<code>Link</code> sends <code>sub</code> for a doc the first time something reads it, and the hub answers with the doc
+and then sends every change to it as a <code>tx</code> message. Actions run at the source as transactions. Who is
+viewing a doc and which field someone is about to change travel as fields of the doc. After a lost connection the
+link resumes every doc it holds by its version. The messages and their rules are in
+<a href="../../protocol/wire.md">protocol/wire.md</a>.</p>
+
+<p>The same hub runs in memory inside a page, which is how the demos below work: a source, a hub and one or two tabs,
+all in this page. Most of them print the tab's wire under the demo, <code>→</code> for a message the tab sent and
+<code>←</code> for one it received. Only a real network hop needs a served hub.</p>
+
+<h2>Subscribing and fetching</h2>
+
+<section class="feature" id="push-subscriptions">
+<h3>Push-only subscriptions <span class="status built">built</span></h3>
+<p>A tab subscribes a doc the first time a draw reads it, and the hub then pushes each change as one
+<code>tx</code>. There is one doc object for each kind and key in a store, so however many draws read it, one
+<code>sub</code> goes on the wire for the first and one <code>unsub</code> after the last. No code subscribes by
+hand, so no code can forget to unsubscribe.</p>
+<p class="api">gad/doc.mjs: Store.doc, Store.watched · gad/link.mjs: Link.sub, Link.unsub · gad/hub.mjs: Hub, Source.commit · protocol/wire.md rules 5 and 8</p>
+<gad-demo src="../../examples/features/live-sync/push-subscriptions.mjs">
+  <p><b>Try</b> Press <em>Bo opens another view</em>, then <em>Ann renames it</em>. Then press <em>Bo closes a
+  view</em> twice, change the name in the field and rename again.</p>
+  <p><b>Expect</b> Bo's second view draws <em>Milk</em> and bo's <em>sent sub</em> stays 1. The rename reaches both
+  of bo's views and <em>received tx</em> goes from 1 to 2. Closing the first view sends nothing; closing the last
+  sets <em>sent unsub</em> to 1, and the second rename no longer reaches bo: <em>received tx</em> stays 2.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="pushed-referents">
+<h3>Data sent before it is asked for <span class="status built">built</span></h3>
+<p>With a doc, the hub also sends the docs its relations name and the members of a collection, each marked
+<code>pushed</code>. A draw that reads a list and then its items would otherwise wait twice: once for the list and
+once more for the items. A relation declared <code>push: false</code> is left out, for referents a page rarely
+reads. The tab releases a pushed doc that no draw read within a grace period of one second; that part has no demo
+here and is covered by <code>node --test test/link.test.mjs</code>.</p>
+<p class="api">gad/doc.mjs: static relations {field: {kind, many, push}}, relations_of · gad/hub.mjs: Hub({relations}) · gad/link.mjs: PUSH_GRACE_MS · protocol/wire.md rules 6 and 8</p>
+<gad-demo src="../../examples/features/live-sync/pushed-referents.mjs">
+  <p><b>Try</b> Read the counts and the log, then tick <em>declare the relation push: false and load again</em>.</p>
+  <p><b>Expect</b> First: <em>sent sub</em> 1 and <em>received tx</em> 1, and that one <code>tx</code> in the log
+  lists the list and three items marked <code>pushed</code>. With <code>push: false</code> the same three names are
+  drawn after <em>sent sub</em> 4 and <em>received tx</em> 4: the list, then each item asked for by itself.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="lean-fetching">
+<h3>Grouped reads and a local cache <span class="status partly">built in part</span></h3>
+<p>A draw that names every doc it needs before it decides to wait sends all their subs together, so they cost one
+round trip. <code>need(a, b, c)</code> and <code>store.gather(kind, keys)</code> both work this way, and so does a
+<code>many</code> relation. A draw that waits at each doc in turn pays one round trip per doc.</p>
+<p>Built so far: grouped reads, and a cache in IndexedDB that lets a returning page draw before the hub answers.</p>
+<p>Not yet: choosing which fields of a doc to fetch, and fetching a doc's version without its data.</p>
+<p class="api">gad/track.mjs: need · gad/doc.mjs: Store.gather · gad/cache.mjs: Cache.open, Cache.restore, Cache.attach</p>
+<gad-demo src="../../examples/features/live-sync/lean-fetching.mjs">
+  <p><b>Try</b> Press <em>Read five docs in one pass</em>, then <em>Read five docs one after another</em>. The hub
+  in this demo takes 150 ms each way.</p>
+  <p><b>Expect</b> One pass: <em>subs sent before the first answer</em> is 5, and the names are drawn after about
+  one round trip. One after another: it is 1, and the same names take about five round trips, more than twice as
+  long.</p>
+</gad-demo>
+<p>The cache needs IndexedDB and a page that is loaded twice, so it is shown by <code>npm run smoke:cache</code>,
+which runs <code>smoke/cache.html</code> against a served hub in a browser, across a reload of the page.</p>
+</section>
+
+<section class="feature" id="data-lifecycle">
+<h3>Release of unused data <span class="status partly">built in part</span></h3>
+<p>A doc that no draw reads any more is released after the draw flush: the store gives up its subscription and
+keeps the data, marked <code>cached</code>. A draw that returns paints from the kept data at once, and the link
+resumes the doc by its version. Without this a long-lived page would stay subscribed to everything it ever
+showed.</p>
+<p>Built so far: release in the tab, subscriptions counted per doc, a warning when a store passes its ceiling of
+10 000 docs, and a local cache that evicts by size.</p>
+<p>Not yet: a hub that drops a subscription the tab may renew, and a limit counted in docs.</p>
+<p class="api">gad/doc.mjs: Store.release, Store.check_release, Store.stats, DOC_CEILING · gad/link.mjs: Link.wants · gad/cache.mjs: plan_evict, MAX_BYTES</p>
+<gad-demo src="../../examples/features/live-sync/data-lifecycle.mjs">
+  <p><b>Try</b> Press <em>Open the detail of Bread</em>, then <em>Close the detail of Bread</em>, then open it
+  again.</p>
+  <p><b>Expect</b> Open: the hub subscribes <code>item/i1, item/i2</code> and Bread is <em>live</em>. Closed: the
+  log shows <code>→ unsub item/i2</code>, the hub subscribes <code>item/i1</code> alone, and the store still holds
+  2 docs, 1 read by a draw, with Bread <em>kept, cached, not live</em>. Open again: the log shows
+  <code>→ sub item/i2 at version A 1</code> answered <code>← ready unchanged</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="live-computed-and-derived">
+<h3>Computed values and derived docs stay live <span class="status built">built</span></h3>
+<p>A computed value is read on a doc like a field and follows the data it was computed from. A derived doc
+computes its whole data from other docs: it is read like any doc, has no source, and is never subscribed. Reading it
+subscribes the docs it reads, so a change another tab makes to one of them reaches it.</p>
+<p class="api">gad/doc.mjs: Doc static computed, static prepared, Doc.derived, Doc.prepared()</p>
+<gad-demo src="../../examples/features/live-sync/live-computed-and-derived.mjs">
+  <p><b>Try</b> In bo's tab press <em>☐ Milk</em>, then <em>☑ Eggs</em>.</p>
+  <p><b>Expect</b> Ann's groups start as <em>open: 2</em> and <em>done: 1</em>. After the first press Milk is under
+  <em>done</em> with a ticked label; after the second Eggs is under <em>open</em>. Ann's link subscribes the list
+  and the three todos throughout, and no <code>group</code>.</p>
+</gad-demo>
+</section>
+
+<h2>Actions</h2>
+
+<section class="feature" id="actions-as-transactions">
+<h3>Actions are transactions <span class="status built">built</span></h3>
+<p><code>doc.action(name, params)</code> runs a named action at the source with the doc as its subject. One action
+is one transaction: nothing is committed until it returns, a tab that holds changed docs gets all their changes as
+one <code>tx</code> before the caller gets its <code>result</code>, and a refusal commits nothing. A page therefore
+never draws half of an action.</p>
+<p class="api">gad/doc.mjs: Doc.action, Doc.save, Store.act · gad/link.mjs: Link.method · gad/hub.mjs: Source({actions, authorize}), Source.run, Refusal</p>
+<gad-demo src="../../examples/features/live-sync/actions-as-transactions.mjs">
+  <p><b>Try</b> Press <em>Archive the done todos</em>, then <em>Remove every todo (refused)</em>.</p>
+  <p><b>Expect</b> The log shows <code>→ method</code>, <code>← ack</code>, one <code>← tx</code> naming
+  <code>todo/t1, todo/t3, list/main</code>, then <code>← result</code>. Milk and Eggs read <em>(archived)</em>,
+  <em>archived so far</em> is 2, and <em>draws</em> went up by one. The second action is answered
+  <code>result error denied: this list is kept</code> with no <code>tx</code>: three rows remain and
+  <em>draws</em> does not move.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="multi-doc-action">
+<h3>Many changes in one action <span class="status partly">built in part</span></h3>
+<p>An application that needs several changes to happen together writes one action whose transaction makes them
+all. The action is given a <code>tx</code> with <code>create</code>, <code>set</code>, <code>members</code>,
+<code>append</code> and <code>remove</code>, each for any doc of the source.</p>
+<p>Built so far: one action changes any number of docs, all or none.</p>
+<p>Not yet: a tab cannot send a list of separate actions to be committed as one.</p>
+<p class="api">gad/hub.mjs: an action is name(params, tx) with tx.get, tx.create, tx.set, tx.members, tx.append, tx.remove</p>
+<gad-demo src="../../examples/features/live-sync/actions-as-transactions.mjs">
+  <p><b>Try</b> Press <em>Archive the done todos</em> and read the <code>archive_done</code> action in the source
+  beside the demo: it calls <code>tx.set</code> for each of the two done todos and once for the list.</p>
+  <p><b>Expect</b> One <code>← tx</code> line names three docs, <code>todo/t1, todo/t3, list/main</code>, and
+  <em>draws</em> goes up by one, not three.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="create-and-link-in-one-action">
+<h3>Create and link in one transaction <span class="status partly">built in part</span></h3>
+<p>Inside an action, <code>tx.create</code> returns the new doc's reference at once, so the same action can put it
+in a list or point another doc at it. The new doc and the list that names it reach every tab in one
+<code>tx</code>, so no tab draws a row for a doc it has not got.</p>
+<p>Built so far: creating a doc and referring to it in the same transaction.</p>
+<p>Not yet: checking the new docs as a whole before the commit. Gad validates no data; an action checks what it is
+given and refuses by throwing.</p>
+<p class="api">gad/hub.mjs: tx.create(kind, data, key?), tx.set, tx.members, tx.append</p>
+<gad-demo src="../../examples/features/live-sync/create-and-link-in-one-action.mjs">
+  <p><b>Try</b> Press <em>Ann adds it</em>.</p>
+  <p><b>Expect</b> <em>Eggs</em> appears as a third row in both tabs. The log gets one <code>tx</code> line per
+  tab, each naming both <code>todos/main</code> and <code>todo/todo-1</code>, and <em>rows drawn before their todo
+  arrived</em> stays 0 in both.</p>
+</gad-demo>
+</section>
+
+<h2>Presence and flux</h2>
+
+<section class="feature" id="presence-and-flux">
+<h3>Who is viewing and what is about to change <span class="status built">built</span></h3>
+<p>A tab says which doc it is viewing (<code>viewed</code>, <code>leaving</code>) and which field it is about to
+change (<code>flux</code>, <code>unflux</code>). The source keeps both and publishes them as the doc's
+<code>viewers</code> and <code>flux</code> fields, so another tab can show that someone is editing before the edit
+is saved. A doc with a field in flux has the state <code>flux</code>.</p>
+<p>The link sends its presence again on every new connection, and the hub takes back the presence of a connection
+that closed. The demo does not show that part; <code>node --test test/link.test.mjs test/hub.test.mjs</code>
+covers it.</p>
+<p class="api">gad/link.mjs: Link.viewed, Link.leaving, Link.flux, Link.unflux · gad/hub.mjs: Source.presence, Source.flux · doc fields viewers and flux · state flux in STATES (gad/doc.mjs)</p>
+<gad-demo src="../../examples/features/live-sync/presence-and-flux.mjs">
+  <p><b>Try</b> In bo's tab tick <em>Bo is viewing the item</em>, type in the name field, then click outside the
+  field.</p>
+  <p><b>Expect</b> Ann's tab lists <em>viewers: user:bo</em>. While bo types, ann shows <em>in flux: name, by
+  user:bo</em> with what bo typed, and the word <em>flux</em> appears at the end of ann's view: the state
+  <code>track</code> wrote on the host. Ann's name stays <em>Milk</em>: nothing was saved. Leaving the field sets <em>in flux</em> back to
+  <em>nothing</em>, and unticking the box sets <em>viewers</em> back to <em>nobody</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="subscription-fields">
+<h3>Presence and flux without channel options <span class="status partly">built in part</span></h3>
+<p>A subscription has nothing to configure. There is one per doc, counted by how many readers hold it, and
+<code>viewers</code> and <code>flux</code> arrive as fields of the doc's changes whether or not the tab asked.</p>
+<p>Built so far: one counted subscription per doc, with presence and flux as doc fields.</p>
+<p>Not yet: a subscriber cannot opt in to or out of presence or flux. That choice was left out on purpose.</p>
+<p class="api">gad/link.mjs: Link.sub · gad/hub.mjs: DOC_FIELDS (flux, viewers, lock, not_live)</p>
+<gad-demo src="../../examples/features/live-sync/presence-and-flux.mjs">
+  <p><b>Try</b> Read <em>ann's sub, as sent</em>, then type in bo's name field.</p>
+  <p><b>Expect</b> The sub is <code>{"type":"sub","id":1,"kind":"item","key":"i1"}</code>: a kind and a key, and no
+  list of channels. Ann still shows <em>in flux: name, by user:bo</em>.</p>
+</gad-demo>
+</section>
+
+<h2>Errors and lost connections</h2>
+
+<section class="feature" id="uniform-errors">
+<h3>One error shape on the wire <span class="status built">built</span></h3>
+<p>Every refusal is <code>{class, why}</code>, and the class is one of <code>not_found</code>, <code>denied</code>,
+<code>transient</code> and <code>internal</code>. A refused subscription is answered <code>nosub</code>; a refused
+action or flux is answered <code>result</code> with the error. Every request is answered exactly once. A page
+needs one rule for all of them: only <code>transient</code> may be tried again, which is what
+<code>retryable(error)</code> says.</p>
+<p class="api">gad/hub.mjs: Refusal · gad/doc.mjs: ERROR_CLASSES, gad_error, retryable · protocol/wire.md rules 9 and 11</p>
+<gad-demo src="../../examples/features/live-sync/uniform-errors.mjs">
+  <p><b>Try</b> Press the four buttons from left to right.</p>
+  <p><b>Expect</b> Four rows: <code>nosub</code> with <code>not_found</code>, then three <code>result</code> rows
+  with <code>denied</code>, <code>transient</code> and <code>internal</code>. <em>try again</em> says <em>yes</em>
+  for <code>transient</code> alone. The missing doc reads <em>state missing</em>; Milk stays
+  <em>state normal</em> and carries the last action's error as <code>doc.error</code>.</p>
+</gad-demo>
+<p>A request that reaches a hub while it is stopping is answered <code>transient</code> with the reason
+<code>offline</code>, and the link sends it again on the next connection without telling the page. To see that
+every id is answered once whatever happens, run <code>node --test test/drain.test.mjs</code>.</p>
+</section>
+
+<section class="feature" id="reconnect-resume">
+<h3>Reconnect and resume <span class="status built">built</span></h3>
+<p>After a lost connection the link opens the next one when its <code>wait</code> policy says, by default at once
+and then after half a second, doubling up to 30 seconds. On it, the link resumes every doc it holds with the version it holds. The hub
+answers <code>unchanged</code>, or sends the doc again, or says it is gone. A doc held across the gap stays drawn,
+as <code>cached</code>, and refuses actions until it is confirmed, so nobody acts on data that may be old.</p>
+<p class="api">gad/link.mjs: Link.start, Link.stop, Link.wake, Link({wait}), backoff, on_wake, RETRY_MS, RETRY_MAX_MS · doc facts cached and live · gad/hub.mjs: Hub.stop, Source.restart · protocol/wire.md rules 7 and 13 to 16</p>
+<gad-demo src="../../examples/features/live-sync/reconnect-resume.mjs">
+  <p><b>Try</b> Press <em>Cut the connection</em>, then <em>The source renames Bread</em>, then <em>The network is
+  back</em>, then a <em>Tick</em> button.</p>
+  <p><b>Expect</b> Cut: both rows read <em>updating</em>, their buttons are off with the reason <em>it is drawn
+  from memory and not yet confirmed</em>, and <em>link</em> is <em>down</em>. The rename does not show. Back: the
+  log shows <code>← welcome</code>, a <code>→ sub … at version A 1</code> for each item, <code>← ready
+  unchanged</code> for Milk and a <code>← tx</code> for Bread, which now reads <em>Rye bread</em>. Both rows are
+  <em>normal</em> and <em>Tick</em> works.</p>
+</gad-demo>
+<p>The demo holds the reconnect with a <code>wait</code> policy of its own until <em>The network is back</em> is
+pressed, so it does not show the default timing; <code>node --test test/link.test.mjs</code> covers that.</p>
+<p>Every request a closed connection left open is sent again on the next one. An action is sent under the same
+request key, <code>req</code>, and the source that ran it keeps the key with the answer, so an action sent twice
+runs once.</p>
+<gad-demo src="../../examples/features/live-sync/resend-once.mjs">
+  <p><b>Try</b> Press <em>Bump, and cut the connection mid-action</em>.</p>
+  <p><b>Expect</b> The log shows <code>→ method counter/c bump (req ann.1)</code> twice, once before the cut and
+  once after the second <code>← welcome</code>. <em>The link sent it</em> reads 2, <em>the source ran bump</em>
+  reads 1, and the counter ends at <em>n = 1</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="resume-burst">
+<h3>Cheap resubscribe burst <span class="status partly">built in part</span></h3>
+<p>At a reconnect every held doc is resumed with its held version, so a doc that did not change costs one small
+answer and no data. A page with many docs open recovers from a short network loss without loading them again.</p>
+<p>Built so far: resume by version, answered <code>unchanged</code>.</p>
+<p>Not yet: a pool or a queue for the resumes. They are all sent at once, and reads are not limited in number.</p>
+<p class="api">gad/link.mjs: Link (the resume sent at welcome), Link.resync</p>
+<gad-demo src="../../examples/features/live-sync/resume-burst.mjs">
+  <p><b>Try</b> Read the first row of the table, then press <em>Cut the connection</em>.</p>
+  <p><b>Expect</b> First load: 50 docs sent whole, 0 answered unchanged. After the reconnect: 0 docs sent whole, 50
+  answered unchanged, in less than half the bytes of the first load. The 50 items stay drawn and end
+  <em>normal</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="client-cancel">
+<h3>Cancel a superseded request <span class="status partly">built in part</span></h3>
+<p>A doc fed by a <code>request</code> in mode <code>latest</code> starts each read at once and aborts the one
+before it, so a search field shows the answer to what was typed last, never an older answer that arrived later.
+An older load that answers all the same changes nothing: its answer is dropped.</p>
+<p>Built so far: cancelling in the tab. A <code>latest</code> read aborts the older read's
+<code>signal</code>, <code>reader.cancel(doc)</code> drops a pending read, and <code>Link.method</code> takes an
+<code>AbortSignal</code> that makes its caller stop waiting.</p>
+<p>Not yet: telling the hub. There is no cancel message on the wire, so work a source has started runs to its
+end.</p>
+<p class="api">gad/request.mjs: request(kind, load, {mode: 'latest'}), reader.read, reader.cancel · gad/link.mjs: Link.method(doc, name, params, {signal}) · protocol/wire.md rule 9</p>
+<gad-demo src="../../examples/features/live-sync/client-cancel.mjs">
+  <p><b>Try</b> Type <kbd>a</kbd>, <kbd>p</kbd>, <kbd>r</kbd> quickly. The loader takes longer for a shorter term,
+  so the answers come back in reverse order, and this loader returns its answer even after it was aborted.</p>
+  <p><b>Expect</b> <em>reads started</em> 3, <em>aborted</em> 2, <em>landed</em> 1, and the line reads
+  <em>"apr": apricot</em>. A moment later the two older loads return <em>ap</em> and <em>a</em>:
+  <em>late answers ignored</em> reaches 2 and the line still reads <em>"apr": apricot</em>.</p>
+</gad-demo>
+</section>
+
+<h2>Where the hub runs</h2>
+
+<section class="feature" id="separate-data-host">
+<h3>Data server on its own host <span class="status partly">built in part</span></h3>
+<p>A link is given its transport, so the hub can live anywhere a WebSocket reaches: a page swaps the in-memory
+transport of these demos for <code>websocket_transport(url)</code> and nothing else changes. A hub can also serve
+docs owned by a source that runs in another process.</p>
+<p>Built so far: the transport as an option of <code>Link</code>, the WebSocket bridge for a Node server, and the
+relay to a source in another process.</p>
+<p>Not yet: a hub packaged as a process to deploy. Starting one, and deciding who may connect, is the
+application's own code; <a href="../../gad/app-guide.md">gad/app-guide.md</a> shows it.</p>
+<p class="api">gad/link.mjs: websocket_transport(url), Link({transport}) · gad/hub-ws.mjs: attach(server, hub, {path}) · gad/hub-source.mjs: RemoteSource · gad/ws.mjs</p>
+<p>This needs a served hub, so it has no demo in the page. <code>npm run smoke:ws</code> serves two hubs over
+WebSocket and loads <code>smoke/ws.html</code> against them in a browser, and
+<code>node --test test/ws.test.mjs test/source-hop.test.mjs</code> runs the bridge and the relay to a source.</p>
+</section>
+
+<h2>Planned</h2>
+<ul class="planned">
+  <li id="relation-docs"><strong>A relation as a doc of its own.</strong> A link between two docs that is itself a
+  doc, listed in a collection at each end, so that it can be subscribed and changed like any other doc.</li>
+</ul>
+</main>
+</body>
+</html>
