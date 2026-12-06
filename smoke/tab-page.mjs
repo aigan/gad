@@ -1,4 +1,4 @@
-// One measured tab (scripts/tabs.mjs): mode `ws` holds board b through its
+// One measured tab (tools/tabs.mjs): mode `ws` holds board b through its
 // own link over a WebSocket, mode `sse` holds an EventSource instead, the
 // nexus's transport today and the control. It says when it is ready; then for
 // each commit that reaches it, it records how long the commit took and times

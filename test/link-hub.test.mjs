@@ -1415,7 +1415,7 @@ describe('a tentative doc through Store, Link and Hub', () => {
 });
 
 describe('a collection relayed through a RemoteSource, read by combined()', () => {
-  const measured = process.env.GUX_MEASURE_LARGE === '1';
+  const measured = process.env.GAD_MEASURE_LARGE === '1';
   const N = measured ? 1000 : 16;
   const wait_ms = measured ? 20_000 : 450;
   // A job about the size of the nexus board's: a title, a state and a few fields.

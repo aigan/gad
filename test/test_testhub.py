@@ -2,8 +2,8 @@
 reads and acts through it, and one Python source linked to a proto-1 hub and a proto-2 hub at once keeps
 its own reads and acts on proto 2, also across reconnection.
 
-It imports the copy from `GUX_EXPORT` when that is set, the directory an export of gad/ and protocol/ was
-unpacked into (scripts/check-export.mjs), and from this checkout otherwise. Run with unittest or pytest."""
+It imports the copy from `GAD_EXPORT` when that is set, the directory an export of gad/ and protocol/ was
+unpacked into (tools/check-export.mjs), and from this checkout otherwise. Run with unittest or pytest."""
 import contextlib
 import os
 import shutil
@@ -13,7 +13,7 @@ import time
 import unittest
 from pathlib import Path
 
-COPY = Path(os.environ.get('GUX_EXPORT') or Path(__file__).parent.parent)
+COPY = Path(os.environ.get('GAD_EXPORT') or Path(__file__).parent.parent)
 sys.path.insert(0, str(COPY))
 from protocol import source, testhub  # noqa: E402
 

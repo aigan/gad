@@ -5,7 +5,7 @@
   "repository": "https://github.com/erobwen/liquefy.git",
   "commit": "c48bbd72a4e9aa76167039cc5e57c6faf384bff3",
   "path": "cascade.reactive/src",
-  "build": "scripts/vendor-cascade.mjs: copied unchanged, renamed .js to .mjs, relative import specifiers rewritten to .mjs",
+  "build": "tools/vendor-cascade.mjs: copied unchanged, renamed .js to .mjs, relative import specifiers rewritten to .mjs",
   "rewrites": {
     "cascade.js": 4
   },

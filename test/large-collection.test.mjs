@@ -4,9 +4,9 @@ import { performance } from 'node:perf_hooks';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { run } from '../scripts/large-collection.mjs';
+import { run } from '../tools/large-collection.mjs';
 
-const measured = process.env.GUX_MEASURE_LARGE === '1';
+const measured = process.env.GAD_MEASURE_LARGE === '1';
 const members = measured ? 1691 : 64;
 const shape = { members, early: measured ? 1100 : 40, late_ms: 1500 };
 

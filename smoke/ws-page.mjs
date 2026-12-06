@@ -2,7 +2,7 @@
 // test/drain.test.mjs are node's): the page's native WebSocket talks to the
 // smoke server's two hubs, `/gad` (the old version) and `/gad-next` (the new
 // one), over one shared source. `/smoke-ctl/stop` stops the old and
-// `/smoke-ctl/release` lets its held action finish (scripts/smoke.mjs).
+// `/smoke-ctl/release` lets its held action finish (tools/smoke.mjs).
 
 function open(path) {
   const ws = new WebSocket(`ws://${location.host}${path}`);

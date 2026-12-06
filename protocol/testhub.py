@@ -6,7 +6,7 @@ on such a socket. A reader is a `Source` that owns no docs: it reads and acts th
 its source connection, which the hub admits as the actor the hub's config names for that socket,
 at proto 2. protocol/README.md, *Testing against a hub*, shows a test.
 
-It needs `gad/` from the same gux commit beside this directory, Node 22.3 or later on the path and
+It needs `gad/` from the same gad commit beside this directory, Node 22.3 or later on the path and
 Python 3.11 or later. It imports nothing outside the standard library and `protocol`.
 """
 import json

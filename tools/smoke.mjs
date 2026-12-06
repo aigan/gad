@@ -11,8 +11,8 @@
 // loads smoke/devtools.html with Chrome's custom formatters turned on over the
 // DevTools protocol (formatted below), since Chrome calls no formatter otherwise.
 //
-//   node scripts/smoke.mjs [page]   $CHROME names the browser (default: google-chrome)
-//   node scripts/smoke.mjs list-large   measure all four list scenarios with 1,000 rows
+//   node tools/smoke.mjs [page]   $CHROME names the browser (default: google-chrome)
+//   node tools/smoke.mjs list-large   measure all four list scenarios with 1,000 rows
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -196,7 +196,7 @@ const url = `http://127.0.0.1:${server.address().port}/${page}`;
 // Chrome puts a Unix socket in $TMPDIR, and a socket path over 107 bytes is
 // fatal, so a long $TMPDIR (a sandbox's) is replaced by /tmp for it.
 const tmp = os.tmpdir().length > 60 && fs.existsSync('/tmp') ? '/tmp' : os.tmpdir();
-const profile = fs.mkdtempSync(path.join(tmp, 'gux-smoke-'));
+const profile = fs.mkdtempSync(path.join(tmp, 'gad-smoke-'));
 // A shell-based Chrome launcher must inherit the short TMPDIR unchanged.
 const env = { ...process.env, TMPDIR: tmp };
 delete env.BASH_ENV;

@@ -9,7 +9,7 @@ until they are made to agree.
 
 The design comes from gux-test's finding *A simplified Gad good enough for the nexus*
 (2026-11-12, §§ 3.1, 3.5–3.7, 3.9) and the nexus signal-grain finding (§§ 3.4, 3.12–3.13).
-The reasons behind the rules are in gux's knowledge base, under its `link` concept, which does
+The reasons behind the rules are in gad's knowledge base, under its `link` concept, which does
 not travel with this directory.
 
 ## Scope
@@ -18,7 +18,7 @@ This document and the fixtures in `fixtures/` are the contract of one hop: a pag
 The hop behind the hub, between a hub and the sources it serves docs from, has a contract of its
 own.
 
-- **The hub-to-source contract is gux's too**, by the owner's agreement of 2026-11-14. `source.md`
+- **The hub-to-source contract is gad's too**, by the owner's agreement of 2026-11-14. `source.md`
   defines it, and its fixtures are in `source-fixtures/`. Both travel in this directory, and both
   reference replayers run them.
 - **The source-hop reference is `source.md`.** It specifies how many upstream subscriptions a doc needs
@@ -50,7 +50,7 @@ own.
   an id that is already open or a type the hub does not take, 1009 over the size limit, 1001
   when it is stopping, and 1013 when the tab reads slower than its docs change and more is unsent
   to it than the hub allows. A tab treats that close as any other: it resumes its docs and sends
-  its open requests again (rule 14). gux's own hub implements this side in `gad/`, beside this directory in its repository.
+  its open requests again (rule 14). gad's own hub implements this side in `gad/`, beside this directory in its repository.
   The hub must keep outgoing messages within the same limit. A doc's stream may exceed that
   limit and is sent in parts (rule 20). Every other doc must fit in one message; the source
   must split larger content into separate docs. A request over the limit is not sent in
@@ -553,7 +553,7 @@ replaces its previous value in full:
 20. A stream is sent in **parts**. A part is an `append` in a `tx` of its own, or the `append` of
     the `tx` that carries the doc whole, and it is applied when it arrives: a reader sees the
     stream grow. A hub chooses its part size, far enough below the message limit (*Transport*)
-    that every `tx` stays within it; gux's own hub sends 64 KiB of items. An item is never cut: a
+    that every `tx` stays within it; gad's own hub sends 64 KiB of items. An item is never cut: a
     source keeps each item well within the limit, and a part holds at least one.
     - `more: true` marks a part that is not the last the hub has to send of the stream on that
       connection now. A tab that was last sent `more` holds less than its source has.
@@ -649,7 +649,7 @@ Each file in `fixtures/` is one conversation, from the tab's side:
   close only when a reader holds it then, and never at a `connect`: it leaves out a doc
   restored from the cache, or pushed, that nothing reads.
   So a fixture that ends with such a doc to resume does not list `resync`, and the replayers'
-  tests in gux pin it.
+  tests in gad pin it.
 
 Fixtures `01`–`19` are conversations a correct hub produces and a replayer accepts.
 The following fixtures cover members and pushed docs:

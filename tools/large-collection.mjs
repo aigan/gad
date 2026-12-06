@@ -3,7 +3,7 @@
 // After tt-skills' kept case `docs/findings/2026-11-17-large-job-board-delivery-gap/wait-timers-case.mjs`.
 //
 //   npm run measure:large -- --verify   # assert every full-size drawing and relay case
-//   node scripts/large-collection.mjs [members=1691] [early=1100] [late_ms=1500] [answers=batched] [draw=flat]
+//   node tools/large-collection.mjs [members=1691] [early=1100] [late_ms=1500] [answers=batched] [draw=flat]
 //
 // `answers`: `batched` answers the list and the first `early` member subs in one macrotask and
 // the rest in one batch `late_ms` after that, as socket chunks reach a reader; `per-turn` answers the
@@ -170,7 +170,7 @@ if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === '--ve
     .map((file) => fileURLToPath(new URL(file, import.meta.url)));
   const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1',
     '--test-name-pattern=a large collection loading|a collection relayed through a RemoteSource', ...files], {
-    env: { ...process.env, GUX_MEASURE_LARGE: '1' }, stdio: 'inherit', timeout: 120_000,
+    env: { ...process.env, GAD_MEASURE_LARGE: '1' }, stdio: 'inherit', timeout: 120_000,
   });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;

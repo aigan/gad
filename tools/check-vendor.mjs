@@ -1,9 +1,9 @@
 // The vendoring check: gad/cascade/ is exactly cascade.reactive at the commit
 // its provenance.json names, and cascade's own suite passes on the vendored
 // .mjs. The suite is run here, from the liquefy checkout, never copied into
-// gux's tests.
+// gad's tests.
 //
-//   node scripts/check-vendor.mjs        needs a liquefy checkout ($CASCADE_REPO)
+//   node tools/check-vendor.mjs        needs a liquefy checkout ($CASCADE_REPO)
 //
 // 1. The pinned commit's source hashes to provenance.json.
 // 2. A fresh build from that commit is byte-identical to gad/cascade/.
@@ -120,7 +120,7 @@ async function runSuite(files) {
 
 const provenance = JSON.parse(fs.readFileSync(path.join(VENDOR, 'provenance.json'), 'utf8'));
 const repo = cascadeRepo();
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gux-check-vendor-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gad-check-vendor-'));
 let failed = false;
 try {
   const exported = path.join(tmp, 'upstream');

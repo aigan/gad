@@ -6,10 +6,10 @@ script applies one entry at a time to a copy of the library in a temporary direc
 copied test file against it, and reports the entry as killed (a test failed), survived (every
 test passed) or not run (its text is no longer in the library). The checkout is never written.
 
-    python3 scripts/mutate-source.py                    every entry
-    python3 scripts/mutate-source.py --only ID [ID ...]  the entries named
-    python3 scripts/mutate-source.py --batch owner       one batch
-    python3 scripts/mutate-source.py --out FILE          also write every result as JSON
+    python3 tools/mutate-source.py                    every entry
+    python3 tools/mutate-source.py --only ID [ID ...]  the entries named
+    python3 tools/mutate-source.py --batch owner       one batch
+    python3 tools/mutate-source.py --out FILE          also write every result as JSON
 
 An entry may carry `class` and `why`, written by whoever judged it: `equivalent`, `invalid`,
 `out-of-scope` or `behaviour`. The exit status is 0 when the unmutated tests pass, every entry

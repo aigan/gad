@@ -6,7 +6,7 @@
 // EventSource per tab, the nexus's transport today, is the control: it should
 // stall past the browser's six connections per origin.
 //
-//   node scripts/tabs.mjs [tabs]   $CHROME names the browser (default: google-chrome);
+//   node tools/tabs.mjs [tabs]   $CHROME names the browser (default: google-chrome);
 //                                  $TABS_FLAGS adds Chrome flags, space-separated
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -59,7 +59,7 @@ async function run(mode) {
   attach(server, new Hub({ ver_base: 'H1', sources: [source], auto: true }), { path: '/gad' });
   const origin = `http://127.0.0.1:${server.address().port}`;
   const tmp = os.tmpdir().length > 60 && fs.existsSync('/tmp') ? '/tmp' : os.tmpdir();
-  const profile = fs.mkdtempSync(path.join(tmp, 'gux-tabs-'));
+  const profile = fs.mkdtempSync(path.join(tmp, 'gad-tabs-'));
   const child = execFile(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--remote-debugging-port=0', ...(process.env.TABS_FLAGS ? process.env.TABS_FLAGS.split(' ') : []), `--user-data-dir=${profile}`, 'about:blank'], { env: { ...process.env, TMPDIR: tmp } }, () => {});
   try {

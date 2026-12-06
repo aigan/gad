@@ -5,13 +5,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, it } from 'node:test';
-import { checkExport, checkFiles, checkImports, checkProvenance, checkPython } from '../scripts/check-export.mjs';
-import { ROOT, rewrite, unrewrite } from '../scripts/vendor-cascade.mjs';
+import { checkExport, checkFiles, checkImports, checkProvenance, checkPython } from '../tools/check-export.mjs';
+import { ROOT, rewrite, unrewrite } from '../tools/vendor-cascade.mjs';
 
 describe('checkExport', () => {
   let repo;
   beforeEach((t) => {
-    repo = fs.mkdtempSync(path.join(os.tmpdir(), 'gux-export-test-'));
+    repo = fs.mkdtempSync(path.join(os.tmpdir(), 'gad-export-test-'));
     t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
     for (const dir of ['gad', 'protocol']) {
       fs.cpSync(path.join(ROOT, dir), path.join(repo, dir), {

@@ -1,7 +1,7 @@
 // The browser half of the cache's tests (test/cache.test.mjs is node's
 // planning): gad/cache.mjs on the browser's own IndexedDB, with links over its
 // WebSocket to the smoke server's hub, whose source this page changes through
-// /smoke-ctl/commit (scripts/smoke.mjs cache_hub). The first visit stores what
+// /smoke-ctl/commit (tools/smoke.mjs cache_hub). The first visit stores what
 // the hub sent and reloads the page for real; the scenarios after it run on
 // fresh stores and links in this page.
 import { detached } from '../gad/engine.mjs';

@@ -3,7 +3,7 @@
 // `_send`), `nosniff`, and its MIME types. Only for the smoke page and local
 // checks; it is not part of what a consumer copies.
 //
-//   node scripts/serve.mjs [port] [address]   then open http://<address>:<port>/smoke/
+//   node tools/serve.mjs [port] [address]   then open http://<address>:<port>/smoke/
 //                                             (address 127.0.0.1 by default)
 import fs from 'node:fs';
 import http from 'node:http';

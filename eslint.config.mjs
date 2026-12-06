@@ -1,4 +1,4 @@
-// ESLint flat config (ESLint 9+), with no imports so gux needs no npm
+// ESLint flat config (ESLint 9+), with no imports so gad needs no npm
 // dependency for it: the rules that catch real mistakes are named here rather
 // than taken from @eslint/js. gad/cascade/ is upstream's code, vendored
 // unchanged, and is not linted here;
