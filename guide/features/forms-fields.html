@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Forms and fields · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+<style>
+/* The state demo prints doc.state itself, so its host does not also print its data-gad-state. */
+.live .quiet[data-gad-state]::after { content: none; }
+</style>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Forms and fields</h1>
+<p class="lead">Gad has the data half of a form: a working copy to edit, a save, and the signals that say when an
+edit collides with someone else's. It has no form, field or input element yet.</p>
+
+<p>A doc keeps three versions of its content. <code>doc.data</code> is what the source has.
+<code>doc.doc_new</code> is a <strong>staged</strong> working copy that only this tab sees, and
+<code>doc.doc_old</code> is the version that was shown before a change; after someone else's change it stays at
+the version this tab last accepted until the tab acknowledges. A page stages what the user types, saves the staged
+copy as an action, and reads the doc's <strong>state</strong> to show whether it is being saved, edited by someone
+else, changed or locked.</p>
+
+<p>The code that connects an <code>&lt;input&gt;</code> to these is the page's own today. Every demo below writes it
+by hand, in a few lines: an <code>input</code> listener that calls <code>stage</code>, and a draw that puts the
+staged or shown value back in the field. A binding that does this, validation, autosave and the input elements are
+listed under <a href="#planned">Planned</a>.</p>
+
+<h2 id="built">Built, whole or in part</h2>
+
+<section class="feature" id="stage-and-save">
+<h3>Stage and save from code <span class="status built">built</span></h3>
+<p><code>doc.stage(patch)</code> merges an edit into the working copy <code>doc.doc_new</code>, and
+<code>doc.data</code> stays what the source has. A field therefore has somewhere to keep half-typed text without
+sending an action for each keystroke, and without showing unsaved text as if it were saved.
+<code>doc.save()</code> sends the staged copy as the action <code>set</code> and returns a promise that resolves
+once the doc shows the change.</p>
+<p>A save that is refused keeps the staged copy, so the user can try again without retyping. A save always waits
+for the doc's earlier queued actions, so a second save pressed before the first is answered goes out with the
+version the first one produced.</p>
+<p class="api">gad/doc.mjs: Doc.stage(patch), Doc.unstage(), Doc.save(name = 'set', options), doc.doc_new, doc.data</p>
+<gad-demo src="../../examples/features/forms-fields/stage-and-save.mjs">
+  <p><b>Try</b> Type a new name. Tick <em>The source refuses saves</em> and press <em>Save</em>. Untick it and press
+  <em>Save</em> again. Then tick <em>Slow hub</em>, and twice in a row type a name and press <em>Save</em> before
+  the first is answered.</p>
+  <p><b>Expect</b> Typing changes only <samp>staged copy</samp>; <samp>shown data</samp> stays
+  <samp>Buy milk</samp>. The refused save adds one to <samp>rejected</samp> with <samp>(not today)</samp>, and the
+  staged copy is still there. The second save adds one to <samp>resolved</samp>, the shown data becomes the name
+  you typed and the staged copy is <samp>(nothing)</samp>. The two quick saves both resolve, none is rejected, and
+  the shown data ends at the last name.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="save-and-why-not">
+<h3>Save, discard, and the reason a save cannot run <span class="status partly">built in part</span></h3>
+<p>A form needs to say why its Save button is off. <code>can_act(doc)</code> returns an empty string when an action
+may run on the doc now, and otherwise the reason: it is locked, not read yet, being deleted, or its source is out
+of reach. <code>doc.unstage()</code> drops the working copy, which is a form's Discard.
+<code>doc.save()</code> itself rejects with an error that ends <samp>nothing staged to save</samp> when there is
+no working copy.</p>
+<p>Built so far: an explicit save, discarding the staged copy, and the reason an action may not run.</p>
+<p>Not yet: validation of any kind, required fields, autosave and a form reset. <code>can_act</code> knows nothing
+about the staged values, so in the demo the line <samp>nothing staged</samp> is the page's own.</p>
+<p class="api">gad/doc.mjs: Doc.save(), Doc.unstage(), can_act(...docs), doc.doc_new</p>
+<gad-demo src="../../examples/features/forms-fields/save-and-why-not.mjs">
+  <p><b>Try</b> Change the name and press <em>Discard</em>. Change the note, press <em>The source locks it</em>, then
+  <em>The source unlocks it</em>, then <em>Save</em>.</p>
+  <p><b>Expect</b> Save is off with <samp>nothing staged</samp> until you type. Discard puts the shown name back
+  in the field. While the doc is locked, Save is off with the lock's reason, <samp>being audited</samp>, and your
+  note is still in the field. After the unlock Save works, and the shown data carries the new note.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="doc-states">
+<h3>Doc state derived from facts <span class="status partly">built in part</span></h3>
+<p>Every doc has one state: <code>missing</code>, <code>deleted</code>, <code>deleting</code>,
+<code>unavailable</code>, <code>initiating</code>, <code>loading</code>, <code>locked</code>, <code>flux</code>,
+<code>updating</code>, <code>changed</code> or <code>normal</code>. No code sets it. It follows from the facts the
+doc holds, such as a pending job, a lock, another actor's change or a removal, and the first state in that order
+that holds is the doc's state. A page cannot forget to clear a state, because there is nothing to clear.</p>
+<p>Built so far: the doc's states, as <code>doc.state</code>, and <code>doc.shown_state</code>, which is the same
+except that a read, a load, or the wait for a hub that announced a restart shows only after it has taken a
+second.</p>
+<p>Not yet: states of a single field. A field has no <code>saving</code>, <code>invalid</code> or
+<code>saved</code> state of its own; the state belongs to the whole doc.</p>
+<p class="api">gad/doc.mjs: Doc.state, Doc.shown_state, STATES, UPDATING_AFTER_MS</p>
+<gad-demo src="../../examples/features/forms-fields/doc-states.mjs">
+  <p><b>Try</b> Press <em>Bo renames it</em>, <em>Bo starts typing</em>, <em>The source locks it</em>, then undo
+  them in reverse: unlock, <em>Bo stops</em>, <em>Ann acknowledges</em>. Press <em>Ann saves</em>. Read the other
+  key and come back. Last, press <em>Ann deletes it</em>.</p>
+  <p><b>Expect</b> The word after the todo goes <samp>changed</samp>, <samp>flux</samp>, <samp>locked</samp>, and
+  back through <samp>flux</samp> and <samp>changed</samp> to <samp>normal</samp>: each fact still holds under the
+  one before it in the order. The save shows <samp>updating</samp> for 0.7 s. The other key is
+  <samp>missing</samp>. The delete shows <samp>deleting</samp>, then <samp>deleted</samp>, with the last name kept.</p>
+</gad-demo>
+<p>The states of a first read, <code>initiating</code> and <code>loading</code>, are shown in
+<a href="../04-waiting-for-data.html">step 4 of the guide</a>.</p>
+</section>
+
+<section class="feature" id="data-gad-state">
+<h3><code>data-gad-state</code> and <code>aria-busy</code> on the host <span class="status partly">built in part</span></h3>
+<p><code>track</code> writes the state of what an element drew onto the element, as the attribute
+<code>data-gad-state</code>, and sets <code>aria-busy="true"</code> while that is <code>loading</code> or
+<code>updating</code>. A stylesheet can then dim a field that is being saved or mark one that is locked, with no
+code in the element. When the draw read several docs, the element shows the highest rung any of them holds:
+<code>error</code>, <code>loading</code>, <code>updating</code>, <code>stale</code>, <code>flux</code>,
+<code>locked</code>, from high to low.</p>
+<p>Built so far: the attribute with those six rungs, and <code>aria-busy</code>.</p>
+<p>Not yet: a rung for <code>changed</code> or <code>normal</code>, and any icon. A page that wants to show
+<code>changed</code> reads <code>doc.acknowledged</code> or <code>doc.shown_state</code> in its draw, as the
+collision demo below does.</p>
+<p class="api">gad/track.mjs: track(host, draw), handle.state</p>
+<gad-demo src="../../examples/features/forms-fields/data-gad-state.mjs">
+  <p><b>Try</b> Press <em>The source locks todo 1</em>, then <em>Ann saves todo 2</em>. Press
+  <em>Bo starts typing in todo 2</em>, then <em>The source cannot keep todo 2 live</em>, then the three buttons
+  that undo, from the bottom up.</p>
+  <p><b>Expect</b> <samp>data-gad-state</samp> reads <samp>locked</samp>. During the save it reads
+  <samp>updating</samp> with <samp>aria-busy: true</samp> although todo 1 is still locked, then
+  <samp>locked</samp> again. Bo's typing gives <samp>flux</samp>, and the source that cannot keep the doc live
+  gives <samp>stale</samp>. Undoing takes it back down through <samp>flux</samp> and <samp>locked</samp> to
+  <samp>(none)</samp>. The card's text never changes, and its colour follows the attribute.</p>
+</gad-demo>
+<p>The ladder ranks docs against each other. Within one doc the state order decides first: a doc that is in flux
+and has a job is in state <code>flux</code>, so it contributes the <code>flux</code> rung. Press <em>Bo starts
+typing in todo 2</em> and then <em>Ann saves todo 2</em>: the attribute stays <samp>flux</samp> during the save.</p>
+<p>An action's job shows <code>updating</code> at once. The <code>loading</code> rung appears only after a read
+has taken a second, so a quick first read never flashes it.</p>
+</section>
+
+<section class="feature" id="collision-signals">
+<h3>Collision signals: flux, changed and acknowledge <span class="status partly">built in part</span></h3>
+<p>Two people can edit the same doc, and a form has to notice. Gad gives three signals. Before a change, a tab can
+announce it with a flux mark (next section). After another actor's change, the doc is <code>changed</code>:
+<code>doc.doc_old</code> stays at the version this tab last accepted, beside the new <code>doc.data</code>, until
+the page calls <code>doc.acknowledge()</code>. And an action carries the version it was sent against, so the source
+refuses a save that crossed a newer change, as <code>denied</code>, <samp>stale version</samp>, and the staged
+copy stays.</p>
+<p>Built so far: all three signals. The demo here shows the last two.</p>
+<p>Not yet: inputs that lock themselves or offer a revert on these signals. A save sent after the other person's
+change has arrived goes out with the new version and is accepted, replacing their text. Until inputs do this, the
+page decides whether to ask for an acknowledgement first.</p>
+<p class="api">gad/doc.mjs: doc.doc_old, doc.acknowledged, Doc.acknowledge(), states flux and changed · gad/hub.mjs: Source, the stale version refusal · gad/link.mjs: Link.flux, Link.unflux</p>
+<gad-demo src="../../examples/features/forms-fields/collision-signals.mjs">
+  <p><b>Try</b> Type <kbd>Oat milk</kbd> in tab <em>ann</em> and <kbd>Soy milk</kbd> in tab <em>bo</em>. Press
+  <em>Ann and Bo press Save at the same moment</em>. In tab <em>bo</em> press <em>Acknowledge</em>, then
+  <em>Save</em>.</p>
+  <p><b>Expect</b> Ann's save is <samp>saved</samp> and both tabs show <samp>Oat milk</samp>. Bo's is
+  <samp>refused: stale version</samp>; his tab shows <samp>was Milk</samp> and still has
+  <samp>staged here: Soy milk</samp>. Acknowledge removes <samp>was Milk</samp> and keeps the staged text. Bo's
+  second save is accepted: both tabs show <samp>Soy milk</samp>, and ann's shows <samp>was Oat milk</samp>.</p>
+</gad-demo>
+<p><a href="../10-acknowledge.html">Step 10 of the guide</a> introduces acknowledging, and
+<a href="../11-stage-save-flux.html">step 11</a> puts staging and flux in one editor.</p>
+</section>
+
+<section class="feature" id="flux-carries-value">
+<h3>An in-progress value held by the source <span class="status partly">built in part</span></h3>
+<p><code>link.flux(doc, field, value)</code> tells every reader of a doc that this tab's actor is about to change a
+field, and with what. The source keeps <code>{by, value}</code> for the field and sends it with the doc, so each tab
+reads it as <code>doc.flux[field]</code> and the doc's state is <code>flux</code>. A tab that opens later gets the
+mark with its first read. <code>link.unflux(doc, field)</code> takes it back.</p>
+<p>Built so far: the source holds the in-progress value and every reader is sent it.</p>
+<p>Not yet: giving it back to the person who typed it. An unsaved edit does not survive leaving the page, and the
+client cache keeps confirmed docs only. Gad also does not take a mark back when the tab that set it goes away: the
+code that calls <code>flux</code> calls <code>unflux</code>.</p>
+<p class="api">gad/link.mjs: Link.flux(doc, field, value), Link.unflux(doc, field) · gad/hub.mjs: Source.flux, Source.fluxes · gad/doc.mjs: doc.flux</p>
+<gad-demo src="../../examples/features/forms-fields/flux-carries-value.mjs">
+  <p><b>Try</b> Type in the field and press <em>Ann stops editing</em>. Type again, press <em>Ann's tab closes</em>,
+  then <em>Cy opens the page</em>.</p>
+  <p><b>Expect</b> While ann types, both tabs keep the name <samp>Milk</samp> and add
+  <samp>user:ann is typing:</samp> with her text; the rows end with the word <samp>flux</samp>. Stopping removes
+  the mark from both. After ann's tab closes, bo still shows her second text, and cy's new tab shows it too.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="computed-and-derived-values">
+<h3>Computed values and derived docs <span class="status partly">built in part</span></h3>
+<p>A form often shows a value nobody typed: a label, a total, a percentage. A kind declares such values as
+<code>computed</code> (run on each read) or <code>prepared</code> (kept, and run once for each change of what it
+reads). A <strong>derived doc</strong> goes one step further: its whole <code>data</code> is computed from other
+docs. A draw that reads any of these runs again when their inputs change, with no listener to register.</p>
+<p>Built so far: computed values, prepared values and derived docs as things to read.</p>
+<p>Not yet: an input bound to one. A derived doc has no source, so it refuses every action, a save included;
+<code>can_act</code> says <samp>it has no source</samp>.</p>
+<p class="api">gad/doc.mjs: static computed, static prepared, a computed named data (derived doc), Store.gather, Store.stats</p>
+<gad-demo src="../../examples/features/forms-fields/computed-and-derived-values.mjs">
+  <p><b>Try</b> Press <em>☐ Bread</em>.</p>
+  <p><b>Expect</b> The button turns to <samp>☑ Bread</samp>, the text to <samp>2 of 3 done, 67 %</samp>, and the
+  bar moves. Each of the two draw counts goes up by one and <samp>runs of percent</samp> by one, not two: both
+  hosts read one prepared value.</p>
+</gad-demo>
+<p>More on these in the guide: <a href="../02-computed-values.html">step 2</a> and
+<a href="../08-relations-and-derived.html">step 8</a>.</p>
+</section>
+
+<section class="feature" id="create-in-action">
+<h3>Creating docs inside an action <span class="status partly">built in part</span></h3>
+<p>An action on the source runs in one transaction, and the transaction can create, change and remove several docs.
+An <em>add a row</em> action creates the new doc and lists it in the same transaction, so every tab receives both
+together and none shows a list that names a doc it does not have.</p>
+<p>Built so far: creating a doc from an action, in one transaction with the other changes. A row the user fills in
+before it is created is the subject of <a href="../13-tentative-rows.html">step 13 of the guide</a>.</p>
+<p>Not yet: a new-record form, which would hold an empty unsaved record and create it on save.</p>
+<p class="api">gad/hub.mjs: tx.create(kind, data[, key]), tx.members(ref, list), tx.set, tx.remove, inside a Source action</p>
+<gad-demo src="../../examples/features/forms-fields/create-in-action.mjs">
+  <p><b>Try</b> Press <em>Ann adds it</em>.</p>
+  <p><b>Expect</b> Both tabs show <samp>list of 2 (tx 2)</samp> and a new row <samp>Bread (tx 2)</samp>: the list
+  and the new todo carry the same transaction number. <samp>Milk</samp> stays at <samp>(tx 1)</samp>, and the
+  action answers with the key the source made for the new todo.</p>
+</gad-demo>
+</section>
+
+<h2 id="planned">Planned</h2>
+<ul class="planned">
+  <li id="field-binding"><strong>Field binding.</strong> One binding that shows a doc's value in an input, stages
+  what is typed and reflects the doc's state on the field, in place of the hand-written lines in the demos above.</li>
+  <li id="registered-input-api"><strong>Any element as a field.</strong> Any element that can give and take a value
+  would work with the field binding.</li>
+  <li id="field-saving-invalid-saved"><strong>Field states saving, invalid and saved, with an icon.</strong> Feedback
+  for each field on a save in progress, a value that is not valid and a completed save.</li>
+  <li id="field-locks-and-revert"><strong>Field locking and revert on collision.</strong> An input that locks while
+  someone else edits the same field or a new version arrives, and offers to acknowledge or revert.</li>
+  <li id="validation-autosave-reset"><strong>Validation, autosave and reset.</strong> Checking the staged copy
+  against rules and against the current version, saving without a button, and resetting a form.</li>
+  <li id="validation-timing"><strong>Validation timing.</strong> A value would be judged when the user leaves the
+  field or tries to save, and one shown as invalid would be checked again on every keystroke.</li>
+  <li id="input-groups"><strong>Input groups.</strong> One field state for several inputs that make up one value,
+  such as an amount and its currency.</li>
+  <li id="form-associated-inputs"><strong>Form-associated custom inputs.</strong> Custom input elements that take
+  part in a native <code>&lt;form&gt;</code> through
+  <a href="https://developer.mozilla.org/en-US/docs/Web/API/ElementInternals">ElementInternals</a>.</li>
+  <li id="relation-with-properties-as-doc"><strong>A relation with its own properties as a doc.</strong> Where a
+  link between two records needs data of its own it would be a doc and be edited like any other; nothing is built
+  for it beyond docs themselves.</li>
+</ul>
+</main>
+</body>
+</html>

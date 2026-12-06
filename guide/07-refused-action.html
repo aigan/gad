@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>7. A refused action · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="07-refused-action.html">
+<p class="kicker">Guide · step 7</p>
+<h1>A refused action</h1>
+<p class="lead">The source decides who may act. A refusal comes back as a class and a reason, and changes nothing.</p>
+
+<p>Each tab connects to the hub as an <strong>actor</strong>: here <code>user:ann</code> and <code>user:bo</code>.
+The source has an <code>authorize</code> handler per kind, and asks it before every action on a doc of that kind.
+Only <code>true</code> lets the action run. A string it returns is the reason of the refusal, and a kind with no
+handler refuses every action. The page cannot be trusted to decide this, because anyone can change the code a page
+runs.</p>
+
+<p>A refusal has one of four classes. <code>denied</code>: the action is not allowed. <code>not_found</code>: the doc or
+the action does not exist. <code>internal</code>: the action threw. <code>transient</code>: it could not be done now
+and may work later. The refusal is a plain object with a <code>class</code> and a <code>why</code>, not an <code>Error</code>. It rejects the promise
+<code>doc.action</code> returned, and the doc keeps it as <code>doc.error</code>, which a draw can read.</p>
+
+<gad-demo src="../examples/guide/07-refused-action.mjs">
+  <p><b>Try</b> In bo's tab press <em>Rename</em>. In ann's tab press <em>An action that does not exist</em>, then
+  <em>An action that breaks</em>, then <em>Rename</em>.</p>
+  <p><b>Expect</b> bo's tab shows <code>denied: only ann may change the list</code>. ann's tab shows
+  <code>not_found: no action item.archive</code>, then <code>internal: the price service is down</code>. Through
+  all three both tabs still say Milk, every button stays enabled, and <em>jobs</em> is 0 after each. ann's rename then shows Oat milk in both tabs
+  and clears her error; bo's stays. The log under the demo has one line per press.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>bo's rename reached the source, the handler for <code>item</code> returned a string, and the source answered
+<code>denied</code> with that string as the reason. Nothing was committed, so neither tab's data changed, and the
+job the action had recorded on bo's doc ended with the answer. The same happened for the action the source does not
+have and for the one that threw: a refused action leaves no job behind.</p>
+<p>The draw reads <code>doc.error</code> and shows it beside the item. The error belongs to one tab's copy of the
+doc, so ann never saw bo's refusal. It does not block the doc: the buttons stay enabled, and the next action on the
+doc that succeeds clears it, as ann's rename did.</p>
+
+<p class="note"><strong>In full:</strong> <a href="features/authorization.html">Authorization</a> covers the
+handler and what it is given, and <a href="features/errors.html">Errors</a> covers the four classes and where each
+one shows.</p>
+</main>
+</body>
+</html>

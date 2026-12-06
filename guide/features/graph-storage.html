@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Graph storage and schema · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Graph storage and schema</h1>
+<p class="lead">Gad has no database and no schema engine. A source owns its docs and stores them its own way; Gad
+carries them to every tab in order, and a kind declares its shape in code.</p>
+
+<p>What Gad provides here is the protocol side of consistency. A source numbers its transactions, a tab holds each
+doc at one of those versions, a tab that was away catches up by version, and several hubs can serve one source.
+The rules are written down in <a href="../../protocol/wire.md">protocol/wire.md</a>.</p>
+
+<p>The <code>Source</code> class of <code>gad/hub.mjs</code> is an owner that keeps its docs in memory, for tests,
+examples and the demos on this page. Nothing in Gad checks data against a declared shape today; that is under
+<a href="#planned">Planned</a>.</p>
+
+<section class="feature" id="schema-in-class">
+<h3>Shape declared with the kind class <span class="status partly">built in part</span></h3>
+<p>A kind's class is where its shape is declared: what it computes, what it keeps prepared and which docs it
+refers to. <code>Store.register</code> checks the names first, so one name is one value: a name declared twice,
+or one that <code>Doc</code> itself defines, is refused with a <code>TypeError</code> and the kind is not
+registered.</p>
+<p>Built so far: the class declares computed values, prepared values and relations, and a version number for the
+kind's cached form (<code>static shape</code>).</p>
+<p>Not yet: a declaration of what a stored value is. There are no field types, and nothing checks data against the
+class.</p>
+<p class="api">gad/doc.mjs: static kind, static computed, static prepared, static relations, Store.register, relations_of · gad/cache.mjs: static shape, shape_of</p>
+<gad-demo src="../../examples/features/graph-storage/schema-in-class.mjs">
+  <p><b>Try</b> Press <em>Register Card</em>, then <em>Register Twice</em>, then <em>Register Shadow</em>. Each
+  registers one kind on a new store that holds only <code>person</code>.</p>
+  <p><b>Expect</b> Card lists its names: computed <code>shout</code>, prepared <code>words</code>, relation
+  <code>owner → person</code>, cache shape 2, and a doc of it answers <code>doc.shout = BUY MILK</code>; the store
+  then holds <code>person, card</code>. Twice shows <code>TypeError: twice.n is both computed and prepared</code>
+  and Shadow shows <code>TypeError: shadow.state shadows Doc's own state</code>; after each of those the store
+  holds only <code>person</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="consistent-view">
+<h3>Every tab sees the same state, in order <span class="status partly">built in part</span></h3>
+<p>Each source numbers its transactions in order under a base id, and a tab holds every doc at one of those
+versions. The demo writes a version as base and number, so <code>A:2</code> is transaction 2 under base
+<code>A</code>. On the wire a transaction is one <code>tx</code> message.</p>
+<p>A tab drops a change at or below the version it holds, and a patch that builds on a version the tab does
+not hold makes the tab ask for the doc again. Without these two rules a repeated or lost message would leave one
+tab showing something no other tab shows.</p>
+<p>Built so far: ordered, versioned delivery of each source's transactions to every tab, one transaction applied
+as one change in the tab.</p>
+<p>Not yet: anything about the source's own storage. Whether that is consistent is the source's concern.</p>
+<p class="api">gad/hub.mjs: Source.commit, ver_base, ver_g · gad/link.mjs: Link · gad/doc.mjs: Doc.version · protocol/wire.md rules 1 to 4</p>
+<gad-demo src="../../examples/features/graph-storage/consistent-view.mjs">
+  <p><b>Try</b> Press <em>The source commits +1</em>. Press <em>Send bo an old tx again</em>. Press <em>Lose bo's
+  next tx</em>, then <em>The source commits +1</em> twice. Then press <em>The source commits 20 times</em>.</p>
+  <p><b>Expect</b> After the first commit all three tabs show 1 at version <code>A:2</code>. The old tx says
+  n = -1 and changes nothing in bo. After the lost tx ann and cy show 2 at <code>A:3</code> while bo stays at 1,
+  <code>A:2</code>; the next commit brings all three to 3 at <code>A:4</code>. After the 20 commits all three show
+  the same number at the same version.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="resume-catch-up">
+<h3>Catch-up after a disconnect <span class="status partly">built in part</span></h3>
+<p>A tab that reconnects does not read everything again. It subscribes each doc it holds once more and names the
+version it has, which the protocol calls a resume. The hub answers each one: unchanged, the doc whole, or gone.
+While the connection is down the tab keeps drawing what it holds, marked <code>updating</code>.</p>
+<p>Built so far: the tab's side, a resume by version on every new connection, and the hub's three answers.</p>
+<p>Not yet: a hub that replays a source's own history of events when it starts.</p>
+<p class="api">gad/link.mjs: Link, on_wake, Link.wake · gad/hub.mjs: Hub · protocol/wire.md rule 7</p>
+<gad-demo src="../../examples/features/graph-storage/resume-catch-up.mjs">
+  <p><b>Try</b> Press <em>Cut the connection</em>, then <em>The source renames t2 and removes t3</em>, then
+  <em>Reconnect</em>. Read the log under the rows.</p>
+  <p><b>Expect</b> After the cut every row says <code>updating</code>, and the source's change does not show. On
+  reconnect the log has three subs, each saying <code>I hold A:1</code>, and three answers: <code>t1 is
+  unchanged</code>, <code>t2 whole, at A:2</code> and <code>t3 is gone</code>. The rows then read <em>Buy milk
+  (normal)</em>, <em>Call dad (normal)</em> and <em>Fix the bug (deleted)</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="several-hubs">
+<h3>Several hubs on one source <span class="status partly">built in part</span></h3>
+<p>A source publishes each commit to every hub attached to it. So a new hub can take the new connections while
+the old one says <code>offline</code> and finishes the requests it has open: a hub is replaced and no action is
+lost or run twice.</p>
+<p>Built so far: several hubs on one source, and the handover from a stopping hub to its successor.</p>
+<p>Not yet: read replicas, hubs that answer reads from a copy of the source's docs.</p>
+<p class="api">gad/hub.mjs: Source.hubs, new Hub({sources}), Hub.stop({timeout}), Hub.detach · gad/link.mjs: Link · protocol/wire.md rules 13 and 14</p>
+<gad-demo src="../../examples/features/graph-storage/several-hubs.mjs">
+  <p><b>Try</b> Press <em>Start a slow action</em>, then <em>Upgrade the hub</em>, then <em>The source renames
+  it</em>, then <em>Let the action finish</em>.</p>
+  <p><b>Expect</b> After the upgrade the source has two hubs, <code>H1 (stopping): 1 connection</code> and
+  <code>H2: 1 connection</code>. The rename shows while the action is still open. When the action finishes the
+  todo is ticked, the answer is <code>held and done</code>, the action ran 1 time, the log says H1 had to close 0
+  connections with work open, and only <code>H2: 1 connection</code> is left.</p>
+</gad-demo>
+</section>
+
+<h2 id="planned">Planned</h2>
+<ul class="planned">
+  <li><strong>Schema-checked writes.</strong> Checking written data against a declared shape (types, required
+  fields, allowed values, defaults) is an idea for a hub; nothing in Gad does it today.</li>
+  <li><strong>Validating a staged change.</strong> A doc keeps the version the reader accepted, the current one
+  and a staged local change (<code>Doc.stage</code>); checking the staged one against rules and against the
+  version the source holds is not built.</li>
+</ul>
+</main>
+</body>
+</html>

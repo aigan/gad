@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Reactive state · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Reactive state</h1>
+<p class="lead">A draw reads docs, and Gad runs it again when one of them changes. Nothing is subscribed by hand.</p>
+
+<p>Gad runs on one shared reactive <strong>world</strong>, the cascade.reactive engine kept in
+<code>gad/cascade/</code>. A doc, the values its kind computes and its relations to other docs all record what they
+read. <code>track(host, draw)</code> draws a host and draws it again when something that draw read has changed.</p>
+
+<p>Waiting is data, not a promise: a value is <code>undefined</code> while it is not known yet and
+<code>null</code> when there is none. A doc's data is frozen and compared by content, so writing the same content
+again wakes nobody, and a failure is a value with a class. There is no component base class and no build step:
+the library is a folder of ES modules. <a href="../../gad/app-guide.md">gad/app-guide.md</a> walks through
+a first app built on the same calls.</p>
+
+<h2 id="built">Built</h2>
+
+<section class="feature" id="dependency-tracking">
+<h3>Automatic dependency tracking <span class="status built">built</span></h3>
+<p>A host is drawn again when a doc its draw read changes, and only then. Nothing declares the dependency: a
+computed value, a prepared value and a relation record what they read, and so does the draw that reads them.
+Without this, every change needs code that knows which parts of the page show it.</p>
+<p class="api">gad/track.mjs: track(host, draw, {pace, name}) · gad/engine.mjs: world · gad/doc.mjs: static computed, static prepared, static relations</p>
+<gad-demo src="../../examples/features/reactive-state/dependency-tracking.mjs">
+  <p><b>Try</b> Press <em>The source renames todo A</em>, then <em>The source ticks todo B</em>.</p>
+  <p><b>Expect</b> Both cards start at one draw. The rename takes card A to two draws and leaves card B at one;
+  the tick then takes card B to two and leaves card A at two.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="track-any-host">
+<h3>Reactive drawing without a component base class <span class="status partly">built in part</span></h3>
+<p><code>track</code> draws any element. It has no renderer of its own: the draw calls whatever builds the DOM. A
+draw is synchronous, so when data is missing it calls <code>need()</code>, which throws <code>WAIT</code>; what
+was drawn before stays, and the draw runs again when the data arrives.</p>
+<p>Built so far: <code>track</code>, <code>need</code>, <code>WAIT</code>, the row boundary <code>row</code> and
+the handle <code>track</code> returns.</p>
+<p>Not part of Gad: a base class for components, a property system, or an asynchronous step before the first
+draw. A page that wants one brings its own.</p>
+<p class="api">gad/track.mjs: track, need(...values), WAIT, row(fn, on_error), handle {connect, disconnect, request_update, draws, error, waiting, state, reasons}</p>
+<gad-demo src="../../examples/features/reactive-state/track-any-host.mjs">
+  <p><b>Try</b> Wait for <em>Buy milk</em>, then press <em>Show the other todo</em>.</p>
+  <p><b>Expect</b> The <code>div</code> says <em>nothing drawn yet</em> until the first todo arrives. After the
+  button it keeps saying <em>Buy milk</em> while <code>handle.waiting</code> is <code>true</code>, then shows
+  <em>Walk the dog</em> and <code>handle.waiting</code> goes back to <code>false</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="loading-as-data">
+<h3>Loading as data: undefined means loading, null means none <span class="status built">built</span></h3>
+<p>A doc's data is <code>undefined</code> until a version of it lands. A relation is <code>undefined</code> while
+data it needs is missing and <code>null</code> when its field holds no key. The doc's <code>state</code> says why
+it is not ready. A draw reads these as plain values, so it needs no promise and no flag of its own.</p>
+<p class="api">gad/doc.mjs: Doc.data, Doc.state, Doc.shown_state, STATES, UPDATING_AFTER_MS, static relations</p>
+<gad-demo src="../../examples/features/reactive-state/loading-as-data.mjs">
+  <p><b>Try</b> Press <em>Reset</em> and watch the three lists fill in; the hub takes 0.3 s for each message.</p>
+  <p><b>Expect</b> <code>list#main</code> starts at <em>data: undefined · state: initiating · items:
+  undefined</em>, passes <em>state: loading</em> and ends at <em>data: held · state: normal · items: 2 docs</em>.
+  <code>list#bare</code> ends with <em>items: null</em>. <code>list#nope</code> ends at <em>data: undefined ·
+  state: missing</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="frozen-data">
+<h3>Immutable data, compared by content <span class="status built">built</span></h3>
+<p>A doc's data is plain JSON, frozen all the way down. A view cannot change it by accident: a change is a new
+version applied to the doc. Because the data never changes in place, the engine can compare two versions by
+content, which is what makes an equal write cost nothing.</p>
+<p class="api">gad/engine.mjs: deep_freeze(value) · gad/doc.mjs: Doc.data, Store.apply</p>
+<gad-demo src="../../examples/features/reactive-state/frozen-data.mjs">
+  <p><b>Try</b> Press the two <em>Run …</em> buttons, then <em>Apply a patch instead</em>.</p>
+  <p><b>Expect</b> Both frozen checks say <code>true</code>. Each <em>Run</em> button shows a
+  <code>TypeError</code> and the todo still reads <em>Buy milk [shop]</em>. The patch shows <em>no error</em> and
+  the todo reads <em>Buy oat milk [shop]</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="equal-write-cutoff">
+<h3>Loop-safe reactions: equal writes notify nobody <span class="status partly">built in part</span></h3>
+<p>Writing content equal to what a doc holds runs no reader, however often it is written. A prepared value goes
+one step further: when it computes a result equal to its last one, the hosts that read it are not drawn. A
+source that sends a whole doc on every save therefore costs the page nothing when nothing changed.</p>
+<p>Built so far: the cutoff of an equal write, for doc data and for prepared values.</p>
+<p>Not yet: a guard of Gad's own against a reaction that writes what it reads. The engine runs such a reaction
+again until it writes an equal value, which <code>node --test test/engine-facts.test.mjs</code> pins; one that
+never writes an equal value is not stopped by Gad.</p>
+<p class="api">gad/engine.mjs: deep_freeze · gad/doc.mjs: Store.apply, static prepared</p>
+<gad-demo src="../../examples/features/reactive-state/equal-write-cutoff.mjs">
+  <p><b>Try</b> Press the three buttons from left to right.</p>
+  <p><b>Expect</b> Ten commits of the same data: both draw counts stay at 1. Another short name: the host that
+  reads the data goes to 2, the host that reads only <code>long</code> stays at 1. A long name: 3 and 2.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="merge-patch-identity">
+<h3>Patches keep row identity <span class="status partly">built in part</span></h3>
+<p>A change can arrive as a merge patch that names only what changed. The doc's new data is a new frozen object
+that shares every nested object the patch did not touch, so a list can tell changed rows from unchanged ones
+with <code>===</code>. Nothing is changed in place: the patched object and the data around it are new objects.</p>
+<p>Built so far: <code>merge_patch</code>, used for every <code>{patch}</code> a store applies, with the
+untouched parts shared.</p>
+<p>Not yet: a patch for every change. What an action changes with <code>tx.set</code> reaches the tab as the
+whole doc, so then every nested object is new.</p>
+<p class="api">gad/doc.mjs: merge_patch(target, patch), Store.apply(doc, {patch}) · gad/hub.mjs: Source.commit([{kind, key, patch}])</p>
+<gad-demo src="../../examples/features/reactive-state/merge-patch-identity.mjs">
+  <p><b>Try</b> Press <em>The source patches row b</em>, then <em>The source sends an equal patch</em>, then
+  <em>An action changes row b</em>.</p>
+  <p><b>Expect</b> After the patch, rows a and c say <em>same object</em>, row b and the data itself say
+  <em>new object</em>, frozen says <code>true</code> and draws is 2. The equal patch leaves draws at 2. After
+  the action all three rows say <em>new object</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="lazy-computed">
+<h3>Lazy computed values, intentional prepared values <span class="status built">built</span></h3>
+<p>A <code>static computed</code> entry is a getter: it runs when it is read, every time, and keeps nothing. A
+value that is costly or read in several places is declared <code>static prepared</code> instead: it starts at its
+first read, is kept current while something reads it, and is torn down when nothing does. Neither runs for a doc
+nobody looks at.</p>
+<p class="api">gad/doc.mjs: static computed, static prepared, Doc.prepared(name, fn), Store.register, Store.stats</p>
+<gad-demo src="../../examples/features/reactive-state/lazy-computed.mjs">
+  <p><b>Try</b> Press <em>Change the data</em> five times, then <em>Mount a reader</em>, <em>Change the data</em>,
+  <em>Unmount it</em> and <em>Change the data</em> once more.</p>
+  <p><b>Expect</b> With no reader both run counts stay at 0. Mounting gives computed 2 and prepared 1: the reader
+  reads each value twice. The change gives 4 and 2. Unmounting shows 1 prepared value torn down, and the last
+  change leaves the counts at 4 and 2.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="read-driven-loading">
+<h3>Read-driven loading and subscription <span class="status built">built</span></h3>
+<p>Reading a doc is what loads it. <code>store.doc(kind, key)</code> subscribes the doc the first time it is
+read, and the store releases it a moment after the last draw that read it has stopped. A page never keeps a list
+of what it is subscribed to, so it cannot leak a subscription or forget one.</p>
+<p class="api">gad/doc.mjs: Store.doc(kind, key), Store.gather(kind, keys), Store.watched, Store.release · gad/link.mjs: Link</p>
+<gad-demo src="../../examples/features/reactive-state/read-driven-loading.mjs">
+  <p><b>Try</b> Press <em>Show the list</em>, then <em>Hide it</em>, and read the log under the demo.</p>
+  <p><b>Expect</b> Before the first press the tab has sent nothing. <em>Show</em> sends one message,
+  <em>sub list/main</em>, and one <em>tx</em> brings the list and both items. <em>Hide</em> sends three
+  <em>unsub</em> messages, one for each doc.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="gather-and-push">
+<h3>No request waterfalls: gather and pushed referents <span class="status built">built</span></h3>
+<p>Docs that refer to docs that refer to docs do not cost one round trip for each doc. The hub sends the
+referents of the relations a kind declares along with the doc, unless the relation says
+<code>push: false</code>. And where the tab does have to ask, a relation and <code>need()</code> read every
+referent before they decide, so one level is asked for together.</p>
+<p class="api">gad/doc.mjs: Store.gather, static relations {field: {kind, many, push}}, relations_of · gad/track.mjs: need · gad/hub.mjs: Hub({relations})</p>
+<gad-demo src="../../examples/features/reactive-state/gather-and-push.mjs">
+  <p><b>Try</b> Press <em>Load both boards</em>.</p>
+  <p><b>Expect</b> Both sides end at <em>Milk, Bread | Stamps</em>. The pushed side says <em>1 sub in 1 round
+  trip</em>. The <code>push: false</code> side says <em>6 subs in 3 round trips</em>, one round trip for each
+  level and not one for each doc, and takes longer.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="empty-flag">
+<h3>Empty versus loading for lists <span class="status partly">built in part</span></h3>
+<p>A page must not say "no hits" while the list is still on its way. A to-many relation is
+<code>undefined</code> while the doc or any of its referents is missing, and an empty array once the list is
+known to be empty, so a draw can tell the two apart.</p>
+<p>Built so far: <code>undefined</code> against an empty frozen array, for relations and for
+<code>Store.gather</code>.</p>
+<p>Not yet: <code>ready</code> and <code>empty</code> flags on the array itself.</p>
+<p class="api">gad/doc.mjs: Store.gather(kind, keys), static relations {field: {kind, many: true}}</p>
+<gad-demo src="../../examples/features/reactive-state/empty-flag.mjs">
+  <p><b>Try</b> Wait for the todo, then press <em>Remove the last todo</em>.</p>
+  <p><b>Expect</b> <em>Shown so far</em> ends as <em>loading… → Buy milk → No todos</em>: <em>No todos</em>
+  appears only after the removal, never while the list loads.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="previous-version">
+<h3>Previous version kept for the UI <span class="status partly">built in part</span></h3>
+<p>When another user changes a doc, the doc keeps the version this reader last accepted in
+<code>doc_old</code> and its state is <code>changed</code> until the reader calls <code>acknowledge()</code>. A
+view can show what the value was, or move from the old one to the new one. A reader's own change is never
+marked.</p>
+<p>Built so far: the one previous version, the <code>changed</code> state and <code>acknowledge()</code>.</p>
+<p>Not yet: the steps in between. Several changes before an acknowledgement leave one previous version, not a
+list of changes to animate.</p>
+<p class="api">gad/doc.mjs: Doc.doc_old, Doc.data, Doc.acknowledged, Doc.acknowledge(), state 'changed'</p>
+<gad-demo src="../../examples/features/reactive-state/previous-version.mjs">
+  <p><b>Try</b> Press <em>bo renames it</em> twice, then <em>Acknowledge</em> in ann's tab, then <em>ann renames
+  it</em>.</p>
+  <p><b>Expect</b> After both of bo's renames ann's tab shows the new name and <em>was "Buy milk"</em>; bo's
+  shows no mark. <em>Acknowledge</em> clears ann's mark. After ann's rename it is bo's tab that says
+  <em>was "Buy milk (bo, 2)"</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="classified-errors">
+<h3>Classified failures: not_found, denied, transient, internal <span class="status built">built</span></h3>
+<p>Every failure has one of four classes. A doc that could not be read holds <code>error</code> as
+<code>{class, why}</code>, and its state follows: <code>missing</code> for <code>not_found</code>,
+<code>unavailable</code> for the others while it has no data. Only <code>transient</code> is tried again, so a
+page never retries what cannot succeed. A hub-side action refuses with the same classes, by throwing a
+<code>Refusal</code>.</p>
+<p class="api">gad/doc.mjs: ERROR_CLASSES, gad_error(class, why), retryable(error), Doc.error · gad/request.mjs: request(kind, load, {retries, wait}) · gad/hub.mjs: Refusal · gad/link.mjs: RETRIES</p>
+<gad-demo src="../../examples/features/reactive-state/classified-errors.mjs">
+  <p><b>Try</b> Press <em>Read the four reports</em>.</p>
+  <p><b>Expect</b> <em>nope</em> ends <em>missing · not_found</em>, <em>secret</em> ends <em>unavailable ·
+  denied: not yours</em> and <em>broken</em> ends <em>unavailable · internal: division by zero</em>, each read 1
+  time. <em>flaky</em> ends <em>normal · the report · read 3 times</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="settle-detection">
+<h3>Settle detection: settled() and until(pred) <span class="status built">built</span></h3>
+<p>Code that has to wait, a test above all, waits for a condition and not for a time.
+<code>until(pred)</code> resolves with the first truthy value of a predicate and checks it again only when
+something the predicate read changes. <code>settled()</code> resolves once no host waits to be drawn and every
+release check has run, which is the moment to read the DOM.</p>
+<p class="api">gad/engine.mjs: until(pred) · gad/track.mjs: settled()</p>
+<gad-demo src="../../examples/features/reactive-state/settle-detection.mjs">
+  <p><b>Try</b> Press <em>Add a todo and wait</em> and read the three lines under the demo.</p>
+  <p><b>Expect</b> <em>sent: 2 rows drawn</em>, then <em>until: 3 items in the data, 2 rows drawn</em>, then
+  <em>settled: 3 rows drawn</em>. The data is ahead of the page until <code>settled()</code> resolves.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="detached-and-pace">
+<h3>Detached reactions and paced redraws <span class="status partly">built in part</span></h3>
+<p>The <code>pace</code> option of <code>track</code> limits a host to one draw in a number of milliseconds or
+one per display frame, for progress and lists that change faster than anyone can read. Without it a host is
+drawn after every change.</p>
+<p><code>detached(fn)</code> runs a reaction apart from the one that started it. The engine stops what a
+reaction started when that reaction runs again; a detached one goes on until its <code>dispose()</code> is
+called.</p>
+<p>Built so far: <code>detached</code>, and <code>pace</code> as milliseconds or <code>'frame'</code>.</p>
+<p>Not yet: a debounce, which waits for the changes to stop before it draws.</p>
+<p class="api">gad/track.mjs: track(host, draw, {pace: ms | 'frame'}) · gad/engine.mjs: detached([name,] fn [, options]) → {repeater, dispose}</p>
+<gad-demo src="../../examples/features/reactive-state/detached-and-pace.mjs">
+  <p><b>Try</b> Press <em>Change it 100 times</em>.</p>
+  <p><b>Expect</b> All three hosts end at 100. The host with no pace has drawn 101 times: once at the start
+  and once for each change. The host at <code>pace: 250</code> has drawn a handful of times. The host at
+  <code>pace: 'frame'</code> has drawn at most once per display frame: about 30 times on a 60 Hz display.</p>
+</gad-demo>
+<gad-demo src="../../examples/features/reactive-state/detached.mjs">
+  <p><b>Try</b> Press <em>Change what the inner ones read</em>, then <em>Change what the outer one reads</em>,
+  then the first button again. Then <em>Dispose the detached one</em> and the first button once more.</p>
+  <p><b>Expect</b> The counts read outer/plain/detached. They go 1/1/1, then 1/2/2, then 2/2/2 when the outer
+  reaction runs again, then 2/2/3: only the detached one still follows. After the dispose they stay at 2/2/3.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="active-hidden-reads">
+<h3>Hold reads while hidden <span class="status partly">built in part</span></h3>
+<p>A panel nobody sees should not fetch. <code>active()</code> makes a hold for a host's reads: while it is
+hidden, a read asked through it is owed and not made, and showing it makes each owed read once, however often
+it was asked. It applies to docs read through <code>request</code>.</p>
+<p>Built so far: holding and owing a request's reads.</p>
+<p>Not part of Gad: holding the draw, and binding a value both ways between a parent and a child. A hidden
+host is drawn as ever; only its reads wait.</p>
+<p class="api">gad/request.mjs: active(shown) → {shown, owed, hide(), show(), owe(reader, doc, mode)}, request(kind, load, {mode})</p>
+<gad-demo src="../../examples/features/reactive-state/active-hidden-reads.mjs">
+  <p><b>Try</b> Press <em>Hide the panel</em>, press <em>Refresh</em> five times, then <em>Show the panel</em>.</p>
+  <p><b>Expect</b> While hidden the line stays <em>answer from load 1</em> and <em>reads owed</em> says 1.
+  Showing the panel gives <em>answer from load 2</em>, not 6, and <em>reads owed</em> says 0.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="draw-write-guard">
+<h3>Side-effect-free draws <span class="status partly">built in part</span></h3>
+<p>A draw reads; it must not change a doc. A write from a draw is a mistake that shows up somewhere else,
+later. With <code>configure({development: true})</code> a write to a doc or any other observable from inside a
+draw throws, and the message names the doc and the field.</p>
+<p>Built so far: the development guard for writes made inside a draw.</p>
+<p>Not yet: a guard that is on without the setting, and a check of anything else a draw might do. Without
+<code>development</code> the write goes through unnoticed.</p>
+<p class="api">gad/track.mjs: configure({development, report})</p>
+<gad-demo src="../../examples/features/reactive-state/draw-write-guard.mjs">
+  <p><b>Try</b> Untick the checkbox, press <em>Change the todo</em>, then tick the checkbox again.</p>
+  <p><b>Expect</b> Ticked, the outcome is <em>a draw wrote todo#t1.acknowledged: draws are free of side
+  effects</em>. Unticked, it is <em>went through, and nothing said so</em>, also after the change.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="standalone-library">
+<h3>A library you copy, with no build step <span class="status partly">built in part</span></h3>
+<p><code>gad/</code> is a folder of ES modules whose imports are all relative paths inside the folder. A page
+copies the folder and imports from it; there is nothing to install, bundle or compile. The engine module, with the
+cascade files it imports, works without the rest.</p>
+<p>Built so far: the whole folder as one copy, with <code>node --test test/consumer-gate.test.mjs</code>
+checking that no import leaves it.</p>
+<p>Not yet: taking one module without the rest. <code>track</code>, <code>collection</code>,
+<code>request</code>, <code>cache</code> and <code>link</code> each import <code>doc.mjs</code>.</p>
+<p class="api">gad/engine.mjs, gad/doc.mjs, gad/track.mjs, gad/collection.mjs, gad/request.mjs, gad/cache.mjs, gad/link.mjs, gad/hub.mjs · gad/cascade/ (the engine, kept unchanged)</p>
+<gad-demo src="../../examples/features/reactive-state/standalone-library.mjs">
+  <p><b>Try</b> Press <em>Add one</em>, then <em>Follow the imports of track.mjs</em>.</p>
+  <p><b>Expect</b> The count goes from <em>n = 0</em> to <em>n = 1</em>, with only <code>engine.mjs</code>
+  imported. The list of files names <code>track.mjs</code>, <code>engine.mjs</code>, <code>doc.mjs</code> and
+  files under <code>cascade/</code>, and the imports from outside <code>gad/</code> are 0.</p>
+</gad-demo>
+</section>
+
+<h2 id="planned">Planned</h2>
+<ul class="planned">
+  <li><strong>Reactions shared between page and hub.</strong> Kind classes that also run in the hub, so that a
+  value derived over several owners is computed once for every tab; today the hub takes only a kind's relation
+  declarations.</li>
+</ul>
+</main>
+</body>
+</html>

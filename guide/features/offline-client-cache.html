@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Offline and client cache · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Offline and client cache</h1>
+<p class="lead">A page knows whether its link is up, keeps the docs the hub confirmed in IndexedDB so the next visit
+draws at once, and holds its own state where neither the hub nor the cache sees it.</p>
+
+<p>Gad's client cache is disposable. It holds copies of docs the hub confirmed, and the hub stays the only place
+a doc is changed. A doc drawn from the cache, or kept after its connection was lost, is marked
+<code>cached</code>: it is drawn, and no action runs on it until the hub has confirmed it again. Losing the cache
+costs a page nothing but a later first draw.</p>
+
+<p>Gad has no offline editing. A page without a connection shows what it holds and can say that it is not live.
+An action on a doc that is not confirmed is refused; it is not kept to send later.</p>
+
+<section class="feature" id="knows-link-state">
+<h3>The client knows whether its link is up <span class="status partly">built in part</span></h3>
+<p><code>store.net.link</code> is <code>connecting</code>, <code>up</code> or <code>down</code>, and a draw reads it
+like any other value. When a connection is lost, the docs it fed keep their data and become <code>cached</code> and
+not <code>live</code>, so a page can show that what it draws may be out of date, and <code>can_act</code> gives the
+reason no action runs.</p>
+<p>Built so far: the link state, the <code>cached</code> and <code>live</code> facts of each doc, and the reconnect
+that confirms the docs again.</p>
+<p>Not yet: nothing in Gad reads the browser's own online flag, and Gad ships no element that tells the user the
+page is offline. A page draws that itself from <code>store.net.link</code>, as this demo does.</p>
+<p class="api">gad/doc.mjs: store.net.link, doc.cached, doc.live, can_act · gad/link.mjs: Link, on_wake, link.wake()</p>
+<gad-demo src="../../examples/features/offline-client-cache/knows-link-state.mjs">
+  <p><b>Try</b> Press <em>Drop the connection</em>, read the lines, then press <em>Wake the link</em>.</p>
+  <p><b>Expect</b> The link goes from <code>up</code> to <code>down</code>. The todo keeps its name, with
+  <code>cached: true</code>, <code>live: false</code>, the mark <code>updating</code> after its name and "may act:
+  it is drawn from memory and not yet confirmed".
+  After the wake the link is <code>up</code>, the todo is live again, the mark is gone and may act says yes.</p>
+</gad-demo>
+<p>A link reconnects by itself by default. This demo gives it <code>wait: on_wake</code>, which holds the reconnect
+until <code>link.wake()</code>, so that the state in between stays on screen.</p>
+</section>
+
+<section class="feature" id="disposable-cache">
+<h3>A disposable client cache in IndexedDB <span class="status built">built</span></h3>
+<p>A <code>Cache</code> writes each doc the link confirms to IndexedDB. At the next page load the page calls
+<code>cache.restore(link)</code> before it starts the link, which puts the stored docs into the store. The
+returning page draws at once, each restored doc marked <code>cached</code> and refusing actions until the hub
+confirms it. Without the cache a returning page shows no doc until the hub has answered the read for it.</p>
+<p>Entries are written under the page's build and its user. Opening the cache deletes every entry of another
+build or user, so one user's docs are never restored for the next. Each entry carries its kind's
+<code>static shape</code> version and is dropped when the kind's shape has changed. The cache keeps under
+<code>max_bytes</code> by evicting whole entries, the highest <code>tier</code> first and the oldest first within
+a tier.</p>
+<p class="api">gad/cache.mjs: Cache.open({store, build, user, name, max_bytes, tier}), cache.restore(link),
+cache.attach(link), cache.flush(), MAX_BYTES, FLUSH_MS, scope_of, shape_of, plan_restore, plan_evict ·
+gad/link.mjs: link.restore · gad/doc.mjs: doc.cached, can_act</p>
+<gad-demo src="../../examples/features/offline-client-cache/disposable-cache.mjs">
+  <p><b>Try</b> Press <em>Ann renames it</em>, then <em>Reload the page</em>, then <em>Start the link</em>. Then
+  press <em>Reload as build b2</em>, <em>Start the link</em>, and <em>Reload as bo</em>.</p>
+  <p><b>Expect</b> After the first reload the line reads "Buy oat milk (cached)" before any connection exists,
+  with "restored from IndexedDB: 1 todo/t1", the rename button disabled and "may act: it is drawn from memory and
+  not yet confirmed". Starting the link turns it to "(live)" and may act to yes. The reload as another build and
+  the reload as another user both restore 0 and show "… (no data yet)".</p>
+</gad-demo>
+<p>In this demo a reload makes a new store, a new link and a new <code>Cache</code> on the same database, which is
+what a page load makes; the source and the hub live on, as a server does. A real page starts its link right after
+the restore. The demo leaves that to a button so that the cached draw can be read. The size limit, the shape
+versions and a real browser reload are covered by <code>node --test test/cache.test.mjs</code> and
+<code>npm run smoke:cache</code>.</p>
+</section>
+
+<section class="feature" id="local-docs-stay-local">
+<h3>Local docs never leave the tab <span class="status partly">built in part</span></h3>
+<p>A local doc is state the store holds for one page: <code>store.local(kind, key, data)</code> makes it, no
+source feeds it, and the link neither subscribes nor sends it. A change staged on a served doc with
+<code>doc.stage(patch)</code> also stays in the page, in <code>doc_new</code>, until the page calls
+<code>doc.save()</code>. A filter, an open panel or a half-typed name therefore costs no message.</p>
+<p>Built so far: local docs, and staged changes that stay in the page until they are saved.</p>
+<p>Not yet: a kind cannot opt out of the cache, so the confirmed docs of every registered kind are written to it,
+and there is no store in the client for secrets.</p>
+<p class="api">gad/doc.mjs: Store.local(kind, key, data), store.apply(doc, {data}), doc.stage(patch), doc.unstage(),
+doc.doc_new, doc.save()</p>
+<gad-demo src="../../examples/features/offline-client-cache/local-docs-stay-local.mjs">
+  <p><b>Try</b> Note the count of messages. Type in <em>Filter</em>, then in <em>New name</em>, then press
+  <em>Save</em>.</p>
+  <p><b>Expect</b> Typing changes "shown" and "staged" and leaves the count where it was. The name the hub
+  confirmed stays "Buy milk". <em>Save</em> adds one message to the count, the todo takes the new name and staged returns to
+  nothing.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="state-apart-from-data">
+<h3>State kept apart from data <span class="status partly">built in part</span></h3>
+<p>The page's state is in local docs and the hub's data is in the docs the link feeds. The cache listens to the
+link alone, so it stores data and never state, and the doc and store code know nothing of IndexedDB.</p>
+<p>Built so far: the separation itself, which follows from how local docs and the cache are made.</p>
+<p>Not yet: there is no further API for page state, such as keeping some of it across a reload.</p>
+<p class="api">gad/doc.mjs: Store.local, Store.doc · gad/cache.mjs: Cache.attach(link) · gad/link.mjs: link.on_doc</p>
+<gad-demo src="../../examples/features/offline-client-cache/state-apart-from-data.mjs">
+  <p><b>Try</b> Type <kbd>milk</kbd> in <em>Filter</em>, read the "in IndexedDB" line, then press <em>Reload the
+  page</em>.</p>
+  <p><b>Expect</b> With the filter set, one row shows, the local doc reads <code>{"text":"milk"}</code> and
+  IndexedDB holds <code>todo/t1 todo/t2</code> and no filter; the line is read from the database again at each
+  key press. After the reload both todos are restored from the
+  cache and drawn, and the filter is empty again.</p>
+</gad-demo>
+</section>
+
+<h2>Planned</h2>
+<ul class="planned">
+  <li><strong>Small preferences in localStorage.</strong> Page preferences such as theme and language, kept in
+  localStorage and passed between tabs by the storage event. Gad writes nothing to localStorage today.</li>
+</ul>
+</main>
+</body>
+</html>

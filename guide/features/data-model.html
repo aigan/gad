@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Data model · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Data model</h1>
+<p class="lead">Everything is a doc: one observable object for each kind and key, whose kind is a plain class.</p>
+
+<p>A <strong>kind</strong> is a class that extends <code>Doc</code>. It declares the values its docs compute and the
+fields that refer to other docs. A <strong>store</strong> makes one doc for each kind and key and hands that same
+object to every reader. A doc's data may come from a source through the hub, from a request, from the page itself
+(a local doc) or from other docs (a derived doc), and it reads the same in all four cases.</p>
+
+<p>What changes a doc is an <strong>action</strong>. On the hub side the actions of a kind are a plain object of
+functions; the page asks <code>can_act</code> before it sends one, and the source asks the kind's
+<code>authorize</code> handler before it runs one. Relations read from the other end, relationships with data of
+their own, mixins, hooks around an action and display names are not built; they are listed under
+<a href="#planned">Planned</a>.</p>
+
+<section class="feature" id="computed-on-doc">
+<h3>One object per doc, carrying its kind's computed values <span class="status built">built</span></h3>
+<p>There is no wrapper object beside the data. Each kind and key is one observable doc, made once per store, and
+the values its kind declares as computed, prepared or relations are getters on the doc's own class. (A prepared
+value is a computed value that is kept while something reads it; see
+<a href="reactive-state.html#lazy-computed">Reactive state</a>.) A draw reads
+<code>todo.data.name</code> and <code>todo.label</code> from the same object, so there is one thing to pass around
+and one thing to follow.</p>
+<p class="api">gad/doc.mjs: class Doc, Store.register, Store.doc, Store.peek, static computed, static prepared, static relations</p>
+<gad-demo src="../../examples/features/data-model/computed-on-doc.mjs">
+  <p><b>Try</b> Type a name longer than ten characters into the field and leave it, then press <em>Toggle done</em>.</p>
+  <p><b>Expect</b> Both answers in the line above the table say <code>true</code>. <code>todo.long</code> turns to
+  <code>true</code> with the long name, and <code>todo.label</code> follows the name and the tick.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="identity">
+<h3>Stable identity: kind and a source-minted key <span class="status partly">built in part</span></h3>
+<p>A doc is named by its kind and a key that its source owns. When an action creates a doc and gives no key, the
+source mints one. The store makes each doc once for its kind and key, so two hosts that ask for the same doc hold
+the same object and a change reaches both.</p>
+<p>Built so far: identity by kind and key, with keys minted by the source, and <code>doc.id</code> as
+<code>kind#key</code>.</p>
+<p>Not built: an id that names a doc without its kind. The key is the source's own, and a doc is always named by
+kind and key together.</p>
+<p class="api">gad/hub.mjs: Source.new_key(kind), tx.create(kind, data[, key]) · gad/doc.mjs: Store.doc, Store.peek, Doc.id</p>
+<gad-demo src="../../examples/features/data-model/identity.mjs">
+  <p><b>Try</b> Press <em>Add a todo</em> three times.</p>
+  <p><b>Expect</b> The left list shows <code>todo#todo-1</code>, <code>todo#todo-2</code> and
+  <code>todo#todo-3</code>, keys the page never chose. The line below says both hosts hold 3 docs and that they are
+  the same objects: <code>true</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="kinds-and-hub-actions">
+<h3>Kinds as plain classes; hub actions as plain objects <span class="status built">built</span></h3>
+<p>A kind is a plain class in a module the page imports. The hub side of a kind is a plain object of actions handed
+to the source. Each action is called with a frozen view of the doc as <code>this</code> and a transaction
+<code>tx</code>, and one action is one transaction: the docs it creates and changes are committed together when it
+returns. The hub is given the kind's relation declarations, which <code>relations_of(Kind)</code> reads from the
+same class.</p>
+<p class="api">gad/doc.mjs: Doc, relations_of · gad/hub.mjs: Source({actions, authorize, docs}), tx.get, tx.set, tx.create, tx.members, tx.append, tx.remove, tx.tentative</p>
+<gad-demo src="../../examples/features/data-model/kinds-and-hub-actions.mjs">
+  <p><b>Try</b> Press <em>Ann adds it</em>.</p>
+  <p><b>Expect</b> The todo appears in both tabs. The versions line shows the same number for
+  <code>list#main</code> and <code>todo#todo-1</code>, and the log says <code>this</code> was frozen and the source
+  committed 1 transaction, although the action made one doc and changed another.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="relations">
+<h3>Docs that refer to docs: declared relations <span class="status built">built</span></h3>
+<p>Gad keeps a graph of docs without a graph database. A doc's data holds the keys of the docs it refers to, and
+the kind declares <code>static relations = {field: {kind, many, push, ancestor}}</code>. Reading
+<code>doc.field</code> then gives the doc the key names, or an array of docs for a list of keys, so no draw looks a
+key up by hand.</p>
+<p>Only <code>kind</code> is required. <code>many</code> says the field holds a list of keys. <code>push</code>, on
+unless declared <code>false</code>, has the hub send the docs referred to along with the doc. <code>ancestor</code>
+makes a delete job on the doc referred to stop actions on this one.</p>
+<p class="api">gad/doc.mjs: static relations, relations_of(Kind), Store.doc, Store.gather</p>
+<gad-demo src="../../examples/features/data-model/relations.mjs">
+  <p><b>Try</b> Change the key list to <code>c3, c1</code> and leave the field.</p>
+  <p><b>Expect</b> The box first shows project#p1, its board#b1 and the cards c1 and c2, all reached through
+  relation reads. After the change it lists <code>card#c3: Order compost</code>, then
+  <code>card#c1: Sow beans</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="outgoing-relations">
+<h3>Relations as live computed properties <span class="status partly">built in part</span></h3>
+<p>A declared relation is a getter that runs on each read, over the keys in the doc's data. It returns the doc, or
+a frozen array of docs for a relation declared <code>many</code>. It returns <code>undefined</code> while the data
+or any doc it refers to is still missing, and <code>null</code> when the field holds no key, so a draw can tell
+"not known yet" from "none".</p>
+<p>Built so far: the outgoing side, from the doc that holds the keys.</p>
+<p>Not yet: the incoming side, a relation read from the doc that is referred to.</p>
+<p class="api">gad/doc.mjs: static relations (installed by Store.register), Store.gather</p>
+<gad-demo src="../../examples/features/data-model/outgoing-relations.mjs">
+  <p><b>Try</b> Press <em>Give the card to bo</em>, then <em>Clear the owner</em>, then <em>Bo watches it too</em>.</p>
+  <p><b>Expect</b> The owner line starts <code>undefined → person#ann</code> and ends as
+  <code>undefined → person#ann → person#bo → null</code>. The watchers line goes from a frozen array of 1 to a frozen array of 2.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="path-traversal">
+<h3>Paths as chained relation reads <span class="status partly">built in part</span></h3>
+<p>Walking the graph is ordinary property access: <code>shop.featured.maker.label</code>, each step returning a doc
+or a value. When a step throws, each computed value and relation the error passes through adds its
+<code>kind#key.name</code> to <code>error.provenance</code>, so the error says where the chain broke and who was
+reading.</p>
+<p>Built so far: chained getters, and the provenance path on a failure.</p>
+<p>Not yet: a path given as a string. The field in the demo is split and walked by the demo's own code.</p>
+<p class="api">gad/doc.mjs: relation and computed getters, error.provenance</p>
+<gad-demo src="../../examples/features/data-model/path-traversal.mjs">
+  <p><b>Try</b> Shorten the path to <code>featured.maker</code>, then <code>featured</code>. Type
+  <code>headline</code>, then press <em>Feature the stool</em>, whose maker has no country. Then type
+  <code>featured.maker.label</code> again.</p>
+  <p><b>Expect</b> The value reads <code>maker#m1</code>, then <code>product#p1</code>, then
+  <code>"Today: Lamp by Lund Glas (SE)"</code>. After the button it reads <code>a maker needs a country, through
+  maker#m2.label → shop#s1.headline</code>. Read directly, the same failure ends at <code>maker#m2.label</code>:
+  the headline was not reading.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="derived-docs">
+<h3>Derived docs <span class="status built">built</span></h3>
+<p>A view computed from other docs can itself be a doc: a kind whose <code>data</code> is a computed value. It has
+no source, is never subscribed and refuses actions, and it is read and drawn like any other doc. A draw that needs
+a count or a grouping reads one doc instead of repeating the arithmetic.</p>
+<p class="api">gad/doc.mjs: static computed = {data() {…}}, Doc.derived, can_act</p>
+<gad-demo src="../../examples/features/data-model/derived-docs.mjs">
+  <p><b>Try</b> Tick <em>Mend the fence</em>, then press <em>Try an action on the tally</em>.</p>
+  <p><b>Expect</b> The tally goes from <code>1 of 3 done</code> to <code>2 of 3 done</code>. The line under it says
+  the kind is derived, subscribed <code>false</code>, and <code>can_act</code> says "it has no source". The button
+  shows <code>tally#main: a derived doc has no source and refuses action set</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="local-docs">
+<h3>Local docs: a view's own state <span class="status built">built</span></h3>
+<p>State that belongs to one view, such as a filter or a selection, is a local doc. The view makes it with
+<code>store.local</code>; no source feeds it and the store never subscribes it, yet it has computed and prepared
+values like any doc and a draw follows it the same way. Each call makes a doc of its own, so two copies of a view
+do not share state by accident.</p>
+<p class="api">gad/doc.mjs: Store.local(kind, key, data), Store.apply</p>
+<gad-demo src="../../examples/features/data-model/local-docs.mjs">
+  <p><b>Try</b> Press <em>done</em> in the left copy and <em>open</em> in the right copy.</p>
+  <p><b>Expect</b> The left copy shows one todo and the right copy two; neither filter moves the other. The store
+  counts 2 local docs and keeps 0 docs by kind and key, and each filter says subscribed <code>false</code> and
+  <code>can_act</code> "it has no source".</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="resource-origin">
+<h3>One way to read a doc, whatever feeds it <span class="status partly">built in part</span></h3>
+<p>A doc reads the same whether the link feeds it, a request feeds it, or nothing outside the page feeds it at all,
+as with local and derived docs. A draw written for one works for the others. A doc restored from the local cache
+also reads the same and is marked <code>cached</code> until the hub confirms it.</p>
+<p>Built so far: the page side, for docs fed by the link, by a request, by the cache, and for docs with no
+source.</p>
+<p>Not part of Gad: where a hub's sources get their data. That is the application's code.</p>
+<p class="api">gad/link.mjs: Link · gad/request.mjs: request(kind, load, options) · gad/cache.mjs: Cache.open · gad/doc.mjs: Store.local, Doc.derived, Doc.cached, fresh(doc)</p>
+<gad-demo src="../../examples/features/data-model/resource-origin.mjs">
+  <p><b>Try</b> Press the three buttons in turn.</p>
+  <p><b>Expect</b> Four rows, drawn by one function. <em>The source commits</em> changes the first row and the
+  last, which is derived from it. <em>Ask the loader again</em> changes the second to <code>answer 2 of the
+  loader</code>. <em>The page changes its own doc</em> changes the third.</p>
+</gad-demo>
+<p>The demo leaves the cache out. <a href="../16-cache.html">Guide step 16</a> restores docs from it.</p>
+</section>
+
+<section class="feature" id="action-gate">
+<h3>Action gates with reasons: can_act and authorize <span class="status built">built</span></h3>
+<p>Before an action is sent, <code>can_act(...docs)</code> gives <code>''</code> or the first reason it may not run
+now: the doc's lock, its kind's rule, not yet read, not live, being deleted, and more. A draw reads it to disable a
+button and show why. On the hub, the source asks the kind's <code>authorize</code> handler before every action; a
+refusal comes back with class <code>denied</code> and the handler's reason. <code>doc.action</code> itself
+refuses, without sending, while <code>can_act</code> gives a reason; the source's handler is asked whatever the
+page did.</p>
+<p class="api">gad/doc.mjs: can_act(...docs), Doc.kind_lock, Doc.lock_reason, relations {ancestor: true} · gad/hub.mjs: Source({authorize: {kind: handler}}), Refusal</p>
+<gad-demo src="../../examples/features/data-model/action-gate.mjs">
+  <p><b>Try</b> Press <em>The source locks it</em>, then <em>The source unlocks it</em>. Press <em>The source marks
+  it paid</em>, then <em>… and unpaid</em>. Then press <em>Annotate</em> in bo's tab, and in ann's.</p>
+  <p><b>Expect</b> While locked, both <em>Annotate</em> buttons are disabled and <code>can_act</code> reads "the
+  month is being closed"; while paid it reads "it is paid", the kind's own rule. Bo's button is enabled, and
+  pressing it shows <code>denied: only ann may annotate invoices</code> with the count unchanged. Ann's press takes
+  the count to 1 in both tabs.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="explain">
+<h3>Explain a computed value <span class="status partly">built in part</span></h3>
+<p><code>doc.explain(name)</code> says why a computed value is what it is: the value, each stored field of each doc
+it read as <code>kind#key.field</code>, and, for a failure, the error and its provenance path. A doc's data is
+stored in its field <code>doc_db</code>, so a read of <code>todo.data</code> is listed as
+<code>todo#t1.doc_db</code>.</p>
+<p>Built so far: explaining a value declared in <code>static computed</code>.</p>
+<p>Not yet: explaining a prepared value, a relation or stored data. <code>explain</code> throws for a name that
+is not in <code>static computed</code>.</p>
+<p class="api">gad/doc.mjs: Doc.explain(name) → {name, value | error, provenance, inputs} · gad/engine.mjs: reads_of(fn)</p>
+<gad-demo src="../../examples/features/data-model/explain.mjs">
+  <p><b>Try</b> Press <em>Why?</em> beside <code>percent_done</code>. Press <em>Rename t2 to Mend the fence!</em>,
+  then <em>Why?</em> beside <code>summary</code>.</p>
+  <p><b>Expect</b> The first answer gives value <code>50</code> and the inputs <code>list#main.doc_db,
+  todo#t1.doc_db, todo#t2.doc_db</code>. After the rename the summary fails while percent_done still reads 50%, and
+  the second answer gives the error and the provenance <code>todo#t2.label → list#main.summary</code>.</p>
+</gad-demo>
+</section>
+
+<h2 id="planned">Planned</h2>
+<ul class="planned">
+  <li id="reverse-relations"><strong>Reverse lookup in loaded data.</strong> A relation read from the doc that is
+  referred to, answered from the docs the page already holds.</li>
+  <li id="arcs-with-properties"><strong>Relationships with their own properties, read from either end.</strong> A
+  relationship that carries data would be a doc of its own, holding its two ends and its properties.</li>
+  <li id="isomorphic-kinds"><strong>Kind modules that run on both page and hub.</strong> Today only a kind's
+  relation declarations cross to the hub; computed values and <code>can_act</code> run in the page.</li>
+  <li id="action-hooks"><strong>Hooks around an action, declared in the kind.</strong> Today an action is one
+  transaction, committed when it returns, with no steps before or after it.</li>
+  <li id="component-local-decoration"><strong>Component-local computed values on a shared doc.</strong> A component
+  would add its own computed values to a doc without touching the kind; until then its own state goes in a
+  <a href="#local-docs">local doc</a>.</li>
+  <li id="capability-mixins"><strong>Capability mixins on kinds.</strong> Behaviour shared by unrelated kinds would
+  be included as a mixin instead of inherited.</li>
+  <li id="readable-names"><strong>Readable display names.</strong> One display name for any value or doc; today a
+  doc's only name is its id, <code>kind#key</code>.</li>
+</ul>
+</main>
+</body>
+</html>

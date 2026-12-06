@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Sessions and users · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Sessions and users</h1>
+<p class="lead">Gad knows who is on the other end of a connection. Every connection has an actor, and a hub that
+tells devices apart publishes a session doc for each device and a tab doc for each open connection.</p>
+
+<p>An <strong>actor</strong> is a string such as <code>user:ann</code> that the hub is given when a connection
+opens. A <strong>device</strong> is a second value the hub may be given with it. It stands for one browser, and
+the application usually takes it from a cookie. Connections with the same device are that device's tabs.</p>
+
+<p>Gad stops at those two values. It has no login, no stored session and no user object with access levels. The
+application authenticates the request, tells the hub the actor and the device, and decides what a logout ends.
+The session and tab docs live in the hub's memory and end with its process. What Gad adds is that the session is
+a doc: a page reads it like any other, and a logout is an action on it that reaches every tab of the device.</p>
+
+<section class="feature" id="actor-per-connection">
+<h3>An actor for every connection <span class="status partly">built in part</span></h3>
+<p>The hub tells each tab its actor in <code>welcome</code>, hands the actor to the source's authorize handler
+with every action, and marks every change an action makes with the actor that made it. A tab can therefore tell
+its own change from someone else's: a change by another actor leaves the doc in the state <code>changed</code>
+until the page calls <code>acknowledge()</code> on it.</p>
+<p>Built so far: the actor string, from the opening of the connection to the authorize handler and to the
+<code>by</code> of each change.</p>
+<p>Not yet: a user object, access levels such as guest, user and admin, or a model of accounts and identities.</p>
+<p class="api">gad/hub.mjs: Hub.connect({actor}), welcome {actor}, Source authorize ({actor, kind, key, name, params, doc}) · gad/link.mjs: link.actor, store.agent · gad/hub-ws.mjs: attach(server, hub, {actor_of})</p>
+<gad-demo src="../../examples/features/sessions-users/actor-per-connection.mjs">
+  <p><b>Try</b> Press <em>Rename to Oat milk</em> in ann's tab. Then press <em>Archive</em> in each tab.</p>
+  <p><b>Expect</b> Each tab shows its own actor, <code>user:ann</code> and <code>user:bo</code>. After the rename
+  both show Oat milk; bo's tab adds <em>changed, was Buy milk</em> and ann's adds nothing. Ann's archive answers
+  <code>allowed</code>, bo's answers <code>denied: user:bo may not archive</code>.</p>
+</gad-demo>
+<p>A served hub gets the actor from <code>actor_of(req)</code>, called for each connection's upgrade request; when
+it returns <code>null</code> the connection is refused with status 403. <code>npm run smoke:ws</code> serves a hub
+whose <code>actor_of</code> reads the actor from the URL, and <code>node --test test/ws.test.mjs</code> includes
+the refusal.</p>
+</section>
+
+<section class="feature" id="device-session-doc">
+<h3>A session doc per device <span class="status partly">built in part</span></h3>
+<p>Add a <code>SessionSource</code> to the hub's sources and open each connection with a device. The hub then
+publishes one doc of kind <code>session</code> for that device, with the data
+<code>{actor, created, logged_out}</code> and the device's open tabs as its members, and names its key in
+<code>welcome</code>. Because it is a doc, a draw that reads it runs again whenever the session changes.</p>
+<p>Built so far: the session doc, its key on the link as <code>link.session_key</code>, and a served hub's
+<code>device_of(req)</code>, which names each connection's device.</p>
+<p>Not yet: storage, the cookie and the authentication. The doc is kept in the hub's memory, and the application
+sets the cookie and decides who the actor is.</p>
+<p class="api">gad/hub-session.mjs: SessionSource({on_logout, now, new_key}) · gad/session.mjs: Session · gad/hub.mjs: Hub.connect({actor, device}), welcome {session, tab} · gad/link.mjs: link.session_key · gad/hub-ws.mjs: attach(server, hub, {device_of})</p>
+<gad-demo src="../../examples/features/sessions-users/device-session-doc.mjs">
+  <p><b>Try</b> Press <em>Open a tab on the laptop</em>, then <em>Open a tab on the phone</em>, then <em>Open a
+  tab with no device</em>.</p>
+  <p><b>Expect</b> Both laptop tabs show the same session, <code>k2</code>, created at 1, and its <em>tabs</em>
+  goes from 1 to 2 in the first tab without anything being asked again. The phone tab shows another session,
+  <code>k5</code>, with 1 tab. The tab with no device says <em>no session doc</em>.</p>
+</gad-demo>
+<p>The session's key is made by the source and is never the device's value, so the cookie stays out of the doc.
+The doc itself is not private: a hub answers every subscription, so any connection that has a session's key can
+read it.</p>
+<p>The served side, where <code>device_of(req)</code> reads the device from each upgrade request, runs in
+<code>node --test test/session.test.mjs</code>.</p>
+</section>
+
+<section class="feature" id="tab-doc">
+<h3>A tab doc per connection <span class="status partly">built in part</span></h3>
+<p>Each connection of a device gets a doc of kind <code>tab</code>, with the data
+<code>{session, actor, connected}</code>, listed as a member of the device's session doc. When the connection
+closes the hub removes it. A page can therefore show which tabs a device has open, and the list follows as tabs
+open and close.</p>
+<p>Built so far: the tab doc, published and removed by the hub, and its key on the link as
+<code>link.tab_key</code>.</p>
+<p>Not yet: state of a tab's own. The source refuses every action on a tab doc, so a tab writes nothing to it,
+and its key does not survive a reload: a new connection is a new tab doc.</p>
+<p class="api">gad/hub-session.mjs: SessionSource.joined(conn), SessionSource.release(conn) · gad/session.mjs: Tab · gad/link.mjs: link.tab_key</p>
+<gad-demo src="../../examples/features/sessions-users/tab-doc.mjs">
+  <p><b>Try</b> Press <em>Open a tab on the laptop</em>. Press <em>Write to my tab doc</em> in tab 1. Then press
+  <em>Close this tab</em> in tab 2.</p>
+  <p><b>Expect</b> Every tab lists one row per open tab, each with its key and when it connected, and marks its
+  own with <em>this tab</em>: two rows at the start, three after the new tab. The write answers
+  <code>denied: a tab takes no set</code>. After tab 2 closes, tabs 1 and 3 each list two rows, <code>k1</code>
+  and <code>k4</code>.</p>
+</gad-demo>
+<p>The <code>tab</code> option of a <code>Link</code> is a different thing: a prefix for the ids of that link's
+requests, chosen by the page. It is not the key of the tab doc.</p>
+</section>
+
+<section class="feature" id="login-state-across-tabs">
+<h3>Logout reaches every tab of the device <span class="status partly">built in part</span></h3>
+<p><code>session.logout()</code> is an action on the session doc. The source calls <code>on_logout</code> with the
+device and the actor, then sets <code>logged_out</code> on the doc, and every tab that reads the doc sees the
+change, with no reload and no messages from tab to tab. Another device's session is a different doc and stays as
+it was. The source lets only the session's own actor log it out.</p>
+<p>Built so far: the logout half. What it ends is up to <code>on_logout</code>, and what a logged-out tab shows is
+up to the page's draw; Gad closes no connection.</p>
+<p>Not yet: a login action. Nothing sets <code>logged_out</code> back to <code>false</code>.</p>
+<p class="api">gad/session.mjs: Session.logout() · gad/hub-session.mjs: SessionSource({on_logout}), the logout action and the session authorize handler</p>
+<gad-demo src="../../examples/features/sessions-users/login-state-across-tabs.mjs">
+  <p><b>Try</b> Press <em>Log out</em> in bo's tab, which shows the session of ann's laptop. Then press
+  <em>Log out</em> in <em>ann 2</em>.</p>
+  <p><b>Expect</b> Bo's answer is <code>denied: not your session</code> and every tab still says <em>logged
+  in</em>. After ann's logout <em>ann 1</em>, <em>ann 2</em> and bo's view of the laptop session say <em>logged
+  out</em>, <em>ann phone</em> still says <em>logged in</em>, and one line appears under the demo:
+  <code>on_logout: user:ann on laptop</code>. Every tab still says <em>link up, connections opened: 1</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="session-lifetime">
+<h3>Session and tab lifetime <span class="status partly">built in part</span></h3>
+<p>A session doc is made at its device's first connection and is kept while the hub runs, also when the device
+has no tab open. A tab doc lasts as long as one connection. A tab that loses its connection, as a laptop does
+when it sleeps, reconnects, is told its actor again, and reads the same session doc under a new tab doc.</p>
+<p>Built so far: the session made at the first connection, the tab doc removed at the close, and the reconnect.</p>
+<p>Not yet: an end. No rule expires or removes a session doc, and nothing is stored, so a new hub process starts
+with no sessions.</p>
+<p class="api">gad/hub-session.mjs: SessionSource.joined, SessionSource.release · gad/link.mjs: Link (reconnect), link.session_key, link.tab_key</p>
+<gad-demo src="../../examples/features/sessions-users/session-lifetime.mjs">
+  <p><b>Try</b> Press <em>Drop the connection</em>. Then press <em>Close the tab</em>, and then <em>Open a tab on
+  the laptop again</em>.</p>
+  <p><b>Expect</b> The session stays <code>k2</code>, created at 1, through all of it. After the drop the link is
+  <em>up</em> again as <code>user:ann</code> and the tab doc is <code>k3</code> where it was <code>k1</code>. With
+  the tab closed the source still holds 1 session doc, and the tab opened afterwards joins it as
+  <code>k4</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="local-doc">
+<h3>Local docs for per-element state <span class="status partly">built in part</span></h3>
+<p><code>store.local(kind, key, data)</code> makes a doc that no source feeds and the store never subscribes. It
+holds state that belongs to one element of the page, such as a filter choice, which is neither the user's nor the
+session's. A draw reads it like any doc and runs again when it changes.</p>
+<p>Built so far: a reactive doc that stays in the page, changes through <code>store.apply</code> and refuses
+actions. Each call makes a doc of its own, also when two calls give the same kind and key.</p>
+<p>Not yet: keeping it across a reload. Nothing writes a local doc to <code>sessionStorage</code> or anywhere
+else.</p>
+<p class="api">gad/doc.mjs: Store.local(kind, key, data), Store.apply(doc, {data | patch}), can_act</p>
+<gad-demo src="../../examples/features/sessions-users/local-doc.mjs">
+  <p><b>Try</b> Tick <em>open only</em> in the left copy. Then press <em>Toggle Mend the fence</em> in the right
+  copy.</p>
+  <p><b>Expect</b> The left copy drops <em>Sow beans</em> and the right copy keeps all three rows, while the count
+  of messages sent to the hub does not move. The toggle is an action: the count goes up by one, the right copy
+  shows <em>☑ Mend the fence</em> and the left copy is down to <em>☐ Order compost</em>. Each filter doc says
+  subscribed <code>false</code>, and <code>can_act</code> says <em>it has no source</em>.</p>
+</gad-demo>
+<p>The todo example uses a local doc the same way, for the filter of its list: <code>examples/todo/der.mjs</code>.</p>
+</section>
+
+<h2 id="planned">Planned</h2>
+<ul class="planned">
+  <li><strong>Login and account widget.</strong> A login box, a user menu and automatic sign-in. Gad has no login
+  action and no such element today; the application authenticates and tells the hub the actor.</li>
+  <li><strong>Public and private parts of a session.</strong> A session whose private part never reaches a tab.
+  Today the session doc is sent whole to every connection that subscribes to it, and only the device's value is
+  kept out of it.</li>
+</ul>
+</main>
+</body>
+</html>

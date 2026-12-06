@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>10. Another person's change · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="10-acknowledge.html">
+<p class="kicker">Guide · step 10</p>
+<h1>Another person's change</h1>
+<p class="lead">A change made by another actor arrives with what you last saw kept beside it, until you acknowledge it.</p>
+
+<p>Each tab connects to the hub as an <strong>actor</strong>: here <code>user:ann</code> and <code>user:bo</code>.
+A change made by an action carries the actor who made it. When a doc changes by an actor other than the tab's own, the doc's
+<code>acknowledged</code> turns <code>false</code> and its state is <code>changed</code>. <code>data</code> is already
+the new version; <code>doc_old</code> is the version this tab last accepted.</p>
+
+<p>Without this, a name would change under a reader's eyes with nothing to say that it did.
+<code>doc.acknowledge()</code> accepts the current version: the state returns to <code>normal</code>, and
+the next change moves <code>doc_old</code> again. The state <code>changed</code> sets no
+<code>data-gad-state</code> on the host, so the draw reads <code>doc.shown_state</code> and
+<code>doc.acknowledged</code> and shows them itself.</p>
+
+<gad-demo src="../examples/guide/10-acknowledge.mjs">
+  <p><b>Try</b> Press <em>bo renames it</em> twice and look at ann's tab. Press ann's <em>Acknowledge</em>. Then press
+  <em>ann renames it</em>.</p>
+  <p><b>Expect</b> Bo's tab shows each new name with state <code>normal</code>. Ann's tab shows the new name with
+  state <code>changed</code> and <em>was: Milk</em>, still <em>Milk</em> after the second rename. Acknowledge puts ann's
+  tab back to <code>normal</code> with no <em>was</em>. Ann's own rename then leaves ann <code>normal</code> and
+  shows <em>was: Soy milk</em> in bo's tab.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>Bo's action changed <code>item#i1</code> at the source, and the hub sent the new version to both tabs, marked as made
+by <code>user:bo</code>. Bo's store saw its own actor, so nothing was marked.
+Ann's store saw another actor: it kept the version ann had accepted in <code>doc_old</code> and cleared
+<code>acknowledged</code>. The second rename moved <code>data</code> again and left <code>doc_old</code> alone, so
+the two together show everything ann missed. <code>acknowledge()</code> writes to the doc, which is why the demo
+calls it from the button's handler and not from the draw.</p>
+
+<p class="note"><strong>In full:</strong> <a href="features/live-sync.html">Live sync</a> covers changed docs and
+acknowledgement with the other states a doc can show, and <a href="features/sessions-users.html">Sessions and
+users</a> covers where a tab's actor comes from.</p>
+</main>
+</body>
+</html>

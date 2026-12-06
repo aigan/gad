@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>More areas · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>More areas</h1>
+<p class="lead">Five areas where Gad builds little or nothing itself: stored inference and history, issue
+threads, integration with outside systems, the server process, and localization. For each, this page shows the
+small part Gad does build.</p>
+
+<p>Gad is state management. An issue tracker, an inbound endpoint, a process manager and a text catalog are
+applications or other libraries, and no module in <code>gad/</code> is one of them. What each of them needs from
+state management is built: values that are computed from docs, one earlier version of a doc, a link that
+resumes after a lost connection, list rows that stay where they are until the reader accepts a change, a follow-up
+read that is asked many times and made once, and a hub that can be replaced while tabs are connected.</p>
+
+<p>Each built feature below has a demo that runs in this page with an in-memory hub. Features that are
+planned and not built are listed at the <a href="#planned">end</a>.</p>
+
+<h2 id="derived-versions-reconnection">Derived values, versions and reconnection</h2>
+<p>Gad has no inference rules, no stored version history and no service worker. It has a small counterpart to
+each: a derived value is a function and is never stored, a doc keeps one earlier version, and a link
+re-establishes everything it held after a lost connection.</p>
+
+<section class="feature" id="derived-values-computed">
+<h3>Derived values are computed, never stored <span class="status built">built</span></h3>
+<p>A kind declares its computed values as plain functions over the doc's data and its relations. A computed
+value runs again when a doc it read changes, and it is never written to the source. A stored copy of a derived
+value has to be updated by every write that affects it, and is wrong after the one that forgets; a computed
+value has no copy.</p>
+<p class="api">gad/doc.mjs: static computed, static relations, relations_of(Kind), Doc.explain(name)</p>
+
+<gad-demo src="../../examples/features/more/derived-values-computed.mjs">
+  <p><b>Try</b> Press <em>Tick</em> on <em>Mend the fence</em>, then <em>Untick</em> on <em>Sow beans</em>, then
+  <em>What did percent_done read?</em></p>
+  <p><b>Expect</b> The percentage goes from 50% to 100% and back to 50%. The group as the source stores it
+  stays <code>{"name":"Garden","todos":["t1","t2"]}</code> at the same version throughout: it has no
+  percentage. The last button lists the three inputs: <code>group#g1.doc_db</code>, <code>todo#t1.doc_db</code>
+  and <code>todo#t2.doc_db</code>.</p>
+</gad-demo>
+<p><a href="data-model.html#computed-on-doc">Data model</a> has the rest: computed values that read each other,
+<a href="data-model.html#derived-docs">derived docs</a> and <a href="data-model.html#explain">explain</a> for
+a value that failed.</p>
+</section>
+
+<section class="feature" id="replaced-version-kept">
+<h3>A doc keeps the version it replaced <span class="status partly">built in part</span></h3>
+<p>A doc holds up to three versions of its data. <code>doc_db</code> is the confirmed one, which
+<code>data</code> shows. <code>doc_new</code> is what the reader staged and has not saved. <code>doc_old</code>
+is the version the reader last accepted: when another actor changes the doc, the data it replaced stays there,
+so the page can show what the value was. While the change is unacknowledged, later changes leave
+<code>doc_old</code> alone; after <code>acknowledge()</code> the next change moves it again.</p>
+<p><b>Built so far:</b> one earlier version per doc, held in the page's memory.</p>
+<p><b>Not yet:</b> a history of versions. Gad stores none at the source, and none is planned.</p>
+<p class="api">gad/doc.mjs: Doc.doc_old, Doc.doc_db, Doc.doc_new, Doc.acknowledged, Doc.acknowledge(), Doc.stage(patch), Doc.state</p>
+
+<gad-demo src="../../examples/features/more/replaced-version-kept.mjs">
+  <p><b>Try</b> Press <em>bo renames it</em> twice, then <em>ann stages a name</em>, then <em>ann
+  acknowledges</em>, then <em>bo renames it</em> once more.</p>
+  <p><b>Expect</b> After the first rename <code>doc_old</code> says <em>Buy milk</em> and the state is
+  <code>changed</code>. The second rename moves <code>doc_db</code> to <em>(bo 2)</em> and leaves
+  <code>doc_old</code> at <em>Buy milk</em>. Staging fills only <code>doc_new</code>. Acknowledging ends
+  <code>changed</code>: the state is <code>normal</code>, and the staged name is still there. The last rename
+  moves <code>doc_old</code> to <em>Buy milk (bo 2)</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="reconnect-resumes">
+<h3>Reconnection resumes everything <span class="status built">built</span></h3>
+<p>After a lost connection the link connects again, resumes every doc it holds with the version it has, and
+sends every request that was still open again. An action is sent under the <code>req</code> it had, and the
+source runs one <code>req</code> once, so an action whose answer was lost does not happen twice. Gad has no
+service worker, so a page cannot start without the network; an application that wants that adds it on top of
+this. The <a href="offline-client-cache.html#disposable-cache">cache</a> keeps the docs a tab confirmed, so a
+returning page draws before its link is up.</p>
+<p class="api">gad/link.mjs: Link ({wait}), Link.wake(), Link.resent, backoff(), on_wake; the rules are in
+<a href="../../protocol/wire.md">protocol/wire.md</a></p>
+
+<gad-demo src="../../examples/features/more/reconnect-resumes.mjs">
+  <p><b>Try</b> Press the five buttons from left to right: <em>ann ticks Milk</em>, <em>Cut ann's
+  connection</em>, <em>The source renames Bread</em>, <em>The network is back</em>, <em>The source finishes the
+  tick</em>.</p>
+  <p><b>Expect</b> While the link is <code>down</code> the list stays as it was. When the network is back the
+  log gains three lines: a <code>sub</code> of each item <code>at version A 1</code>, and the method
+  <code>tick</code> again with <code>req ann.1</code>. Bread becomes <em>Rye bread</em>, <em>sent again</em>
+  says 1 and <em>runs at the source</em> stays 1. After the last button Milk is ticked and <em>answers</em>
+  says 1.</p>
+</gad-demo>
+<p><a href="live-sync.html">Live sync</a> shows the hub's side of a resume, and
+<a href="../14-reconnect-and-upgrade.html">step 14 of the guide</a> walks through a lost connection with two
+users.</p>
+</section>
+
+<h2 id="issues-and-comments">Issues and comments</h2>
+<p>Issues and comment threads are an application, and Gad builds none. What a thread of other people's
+comments needs from the state layer is a list that does not jump under the reader, and that is built for
+every collection.</p>
+
+<section class="feature" id="acknowledgement-markers">
+<h3>Rows marked added, changed or removed until acknowledged <span class="status built">built</span></h3>
+<p>A collection's <code>combined()</code> gives the rows to draw, each with a tag. A row another actor added
+is tagged <code>added</code>, one they changed is <code>changed</code>, and one they removed stays in its
+place tagged <code>removed</code>. <code>acknowledge()</code> on the collection accepts its membership, and on
+a member doc accepts its change. Without this, a row disappears or moves at the moment the reader is about to
+click it. The reader's own changes are not tagged.</p>
+<p class="api">gad/collection.mjs: Collection.combined(viewer?), Collection.acknowledge(), Collection.viewer(),
+viewer.hold(), viewer.release(); gad/doc.mjs: Doc.acknowledge()</p>
+
+<gad-demo src="../../examples/features/more/acknowledgement-markers.mjs">
+  <p><b>Try</b> Press <em>bo adds Eggs</em>, <em>bo removes Milk</em> and <em>bo renames Bread</em>, then
+  <em>Acknowledge</em> in ann's tab.</p>
+  <p><b>Expect</b> Ann's list becomes <em>Milk · removed</em>, <em>Rye bread · changed</em>, <em>Eggs ·
+  added</em>, in that order, while bo's own list says <em>Rye bread · current, Eggs · current</em>. After
+  <em>Acknowledge</em> ann's list is the same as bo's.</p>
+</gad-demo>
+<p><a href="notifications.html">Notifications and collaboration</a> shows the viewer's hold, which also keeps
+added rows out until the reader lets them in.</p>
+</section>
+
+<h2 id="external-integration">External integration</h2>
+<p>Gad has no inbound endpoint; the endpoint that takes a notification from outside belongs to the application.
+The <a href="#inbound-change-notification">planned rule</a> is that such a notification carries no data: it
+only causes a read of the source of truth, so a forged notification can cost a read and nothing else. The
+page's side of that read is built.</p>
+
+<section class="feature" id="coalesced-reread">
+<h3>One follow-up read however often it is asked <span class="status built">built</span></h3>
+<p><code>request(kind, load)</code> makes a reader for docs that get their data from an async function of the
+page. A read asked in mode <code>again</code> while another read of the same doc is out is not started; one
+follow-up read is made when the pending one lands, however many times it was asked. A burst of notifications
+that arrives while one read is out therefore costs two reads: the one the first notification started, and
+one follow-up. The follow-up begins after every notification of the burst, so it has the latest value.</p>
+<p class="api">gad/request.mjs: request(kind, load, {mode: 'again'}), reader.read(doc, {mode}), MODES</p>
+
+<gad-demo src="../../examples/features/more/coalesced-reread.mjs">
+  <p><b>Try</b> Wait for the price 100, then press the button six times within a second, which is how long a
+  read takes here. When <em>a read is out</em> says <em>no</em>, press it once more.</p>
+  <p><b>Expect</b> <em>reads</em> is 1 once the page has drawn 100. The first press starts a read at once:
+  <em>reads</em> says 2. The other five start none. A second after the first press the page shows 101, the
+  price when that read began, and <em>reads</em> says 3. It stops there: a second later the price on the page
+  is 106, the same as at the source of truth, with <em>notifications</em> at 6. The single press afterwards
+  makes one read: <em>reads</em> says 4 and the price is 107.</p>
+</gad-demo>
+<p><a href="search.html#latest-read-for-search">Search</a> shows the mode <code>latest</code>, which drops the
+older answer instead.</p>
+</section>
+
+<h2 id="restart-and-tab-identity">Restart and tab identity</h2>
+<p>Gad ships no server process. It ships the hub as a class, and the hub's part of a restart: it stops by
+finishing what it owes, and a tab's link moves to the next hub by itself. The process around the hub, which
+holds the listening port and starts the next one, is the application's.</p>
+
+<section class="feature" id="tab-id-per-page-load">
+<h3>A tab id per page load <span class="status built">built</span></h3>
+<p>Each <code>Link</code> names its page load with a random id, made with <code>crypto.randomUUID()</code>
+unless the page passes <code>tab</code>. The id is kept in memory only; no module in <code>gad/</code> writes
+it to disk, so a reload is a new tab. The link puts it in the <code>req</code> of every action,
+<code>&lt;tab&gt;.&lt;n&gt;</code>, and that is what lets the source recognise an action sent a second time.</p>
+<p class="api">gad/link.mjs: new Link({tab}), Link.tab</p>
+
+<gad-demo src="../../examples/features/more/tab-id-per-page-load.mjs">
+  <p><b>Try</b> Press <em>Tick Milk</em> twice, then <em>Load the page again</em>, then <em>Tick Milk</em>.</p>
+  <p><b>Expect</b> The two ticks are sent with the tab id followed by <code>.1</code> and <code>.2</code>.
+  After the reload the tab id is a different one, <em>different tab ids</em> says 2, and the next tick is
+  <code>.1</code> of the new id.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="restart-keeps-the-port">
+<h3>A restart the tabs do not notice <span class="status partly">built in part</span></h3>
+<p>When a hub stops it says <code>offline</code> on every connection. A link that hears it opens its next
+connection at once, without asking its retry policy, and resumes its docs there, while the old connection
+stays open for what it still owes. The page sees no disconnect.</p>
+<p><b>Built so far:</b> the stopping hub's drain and the link's move to the next hub.</p>
+<p><b>Not yet:</b> the process that keeps the listening port open across the swap and starts the next hub.
+That belongs to the application that serves the hub.</p>
+<p class="api">gad/hub.mjs: Hub.stop({timeout}); gad/hub-ws.mjs: attach(server, hub).stop({timeout});
+gad/link.mjs: Link</p>
+
+<gad-demo src="../../examples/features/more/restart-keeps-the-port.mjs">
+  <p><b>Try</b> Press <em>Replace the hub</em>, then <em>The source renames Milk</em>.</p>
+  <p><b>Expect</b> The hub that takes connections goes from <code>H1</code> to <code>H2</code>,
+  <em>connections ann opened</em> goes to 2 and <em>old hubs stopped</em> to 1. The link states the page saw
+  stay <code>connecting → up</code>: no <code>down</code>. The rename arrives, through the new hub.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="stop-waits-for-jobs">
+<h3>A stop waits for jobs before closing a connection <span class="status partly">built in part</span></h3>
+<p><code>hub.stop()</code> answers every request the hub already received and closes a connection only when
+it has no job open. Without <code>timeout</code> it waits for that as long as it takes. With
+<code>{timeout}</code> it closes what is left at the deadline and reports, per connection, the ids it had to
+abandon; the tabs send those again to the next hub.</p>
+<p><b>Built so far:</b> everything up to the socket. <code>attach(…).stop()</code> also refuses new WebSocket
+upgrades with 503 while it drains.</p>
+<p><b>Not yet:</b> closing the listening port. That is the application's own <code>server.close()</code>.</p>
+<p class="api">gad/hub.mjs: Hub.stop({timeout}) → {forced: [{actor, jobs}]}; gad/hub-ws.mjs:
+attach(server, hub).stop({timeout})</p>
+
+<gad-demo src="../../examples/features/more/stop-waits-for-jobs.mjs">
+  <p><b>Try</b> Press <em>ann ticks Milk</em>, <em>Stop the hub, deadline 60 s</em>, wait a few seconds, then
+  <em>The source finishes</em>. Then <em>ann ticks Milk</em>, <em>Stop the hub, deadline 0.3 s</em>, and after its report
+  <em>The source finishes</em>.</p>
+  <p><b>Expect</b> The first stop waits: the stopping hub says <code>H1, 1 connection, 1 job open</code> until
+  the source finishes, then its report says <em>nothing abandoned</em> and Milk is ticked. The second stop
+  reports <em>closed user:ann with 1 job open</em> after 0.3 s. When the source finishes, Milk is unticked,
+  <em>answers ann got</em> says 2 and <em>runs at the source</em> says 2: the abandoned action was sent again
+  and ran once.</p>
+</gad-demo>
+<p>The same over real WebSockets, with the 503 for a late upgrade, is in <code>test/drain.test.mjs</code>: run
+<code>node --test test/drain.test.mjs</code>.</p>
+</section>
+
+<h2 id="localization">Localization</h2>
+<p>Gad has no localization: no text catalog, no translation function, no locale files and no language state.
+Nothing in this area is built. What is planned is small and is listed below.</p>
+
+<h2 id="planned">Planned</h2>
+<ul class="planned">
+  <li id="lang-preference"><strong>Language among the shared preferences.</strong> A language choice kept in
+  the browser and followed by every open tab. The preferences it would be kept with are
+  <a href="offline-client-cache.html">planned</a> too.</li>
+  <li id="language-selector"><strong>Language selector.</strong> A control that sets the interface language,
+  with every view following it; it stands on the shared preference above.</li>
+  <li id="inbound-change-notification"><strong>Inbound change notification as a trust rule.</strong> An outside
+  system posts "something changed" and the hub answers only by reading the source of truth; planned as a rule
+  for the application's hub, since Gad has no endpoint.</li>
+  <li id="schema-checked-writes"><strong>Schema-checked writes.</strong> Checking a write against a schema at
+  the hub; today a source refuses a write in its <code>authorize</code> handlers and its actions, and there is
+  no schema object.</li>
+  <li id="url-grammar"><strong>The URL as the input of a view's state.</strong> Reading a view's state from
+  the address and writing it back; no module in <code>gad/</code> reads or writes the page's address today.</li>
+</ul>
+</main>
+</body>
+</html>

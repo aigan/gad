@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>4. Waiting for data · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="04-waiting-for-data.html">
+<p class="kicker">Guide · step 4</p>
+<h1>Waiting for data</h1>
+<p class="lead">A draw says which data it needs with <code>need</code>, and Gad shows on the host that the data is
+on its way.</p>
+
+<p>Since step 3 the item is at the source, so a store that has only now asked for it has nothing to draw: the doc's
+<code>data</code> is <code>undefined</code> until the hub has answered. <code>need(doc.data)</code> returns its
+values as an array once every one of them is there. While one is missing it ends that run of the draw, and Gad runs
+the draw again when the data arrives. The draw holds no test for "not here yet", so it cannot forget one.</p>
+
+<p>While a draw waits, Gad writes the state on the host: <code>data-gad-state="loading"</code> and
+<code>aria-busy="true"</code>, for a stylesheet and a screen reader to use. It writes them only once the doc has
+been loading for a second. An answer that comes sooner shows no loading state at all, so a fast hub does not make
+the page flicker.</p>
+
+<gad-demo src="../examples/guide/04-waiting-for-data.mjs">
+  <p><b>Try</b> Tick <em>Slow hub: 1 s a message</em>, then press <em>Read the item again</em> and watch the log
+  under the demo. Untick it and press again.</p>
+  <p><b>Expect</b> On the slow hub the line is empty for about two seconds, then the log says
+  <code>data-gad-state="loading" aria-busy="true"</code> and the word <em>loading</em> stands in the line, and
+  about a second later <em>☐ Milk</em> is drawn and the state is removed. On the fast hub the item is drawn at once
+  and the log never mentions a state. Either way <em>the draw ran</em> ends at 2.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>The first run of the draw read <code>store.doc('item', 'i1').data</code>, which made the store ask the hub for
+the item, and <code>need</code> ended that run because the data was <code>undefined</code>. The second run came
+when the data arrived, and drew it. Nothing ran in between: the loading state is two attributes Gad sets on the
+host, not a draw, which is why the count is 2 on the slow hub as well.</p>
+<p>The slow hub holds each message for a second, and three cross before the item is here. The link is up after the
+first; from then the doc is loading, and a second later the host says so. What was drawn before stays in the host
+while a draw waits; here that is an empty line, and the stylesheet of these pages prints the state after it.</p>
+
+<p class="note"><strong>In full:</strong> <a href="features/reactive-state.html">Reactive state</a> covers
+<code>need</code>, <a href="features/styling.html#state-attribute-hook">Styling</a> lists every state Gad writes on a host,
+and <a href="features/forms-fields.html#doc-states">Forms and fields</a> lists the states of a doc.</p>
+</main>
+</body>
+</html>

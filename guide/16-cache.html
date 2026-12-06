@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>16. Coming back: the cache · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="16-cache.html">
+<p class="kicker">Guide · step 16</p>
+<h1>Coming back: the cache</h1>
+<p class="lead">A cache keeps the docs a tab held, so the next visit draws the list at once and the hub then confirms it.</p>
+
+<p>Without a cache, every visit starts with an empty store, and the list is blank until the hub has answered. A
+<code>Cache</code> stores each doc the link confirmed in the browser's
+<a href="https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API">IndexedDB</a>. On the next visit,
+<code>cache.restore(link)</code> puts those docs back in the store before the link starts, so the first draw has data.</p>
+
+<p>A restored doc is what the tab held last time, not what the hub holds now. It shows the state <code>updating</code> until the hub has confirmed
+it or sent a newer one, and it is not stored again until then. Three lines add the cache to a page:
+<code>Cache.open</code>, <code>restore</code>, <code>attach</code>, in that order, before <code>link.start()</code>.</p>
+
+<gad-demo src="../examples/guide/16-cache.mjs">
+  <p><b>Try</b> Press <em>Ann closes the page</em>, then <em>The source renames the first item</em>, tick
+  <em>Slow hub</em>, and press <em>Ann opens the page again</em>.</p>
+  <p><b>Expect</b> Before you press anything, the line under the list reads <q>docs drawn from the cache: 0</q>. After
+  the second opening the list is back at once as <em>Milk, Bread</em>, marked <code>updating</code>, with
+  <q>docs drawn from the cache: 3</q>. About three seconds later <em>Milk</em> becomes <em>Oat milk</em> and the mark
+  goes.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>During the first visit the cache stored the list and its two items as the link confirmed them. The second visit made
+a new store and a new link, and <code>restore</code> filled the store from the three entries, so the draw from step 12
+had its rows before any message reached the hub. When the link came up it asked the hub about each doc at the
+version it held. The hub sent the renamed item whole and confirmed the rest, and the state cleared.</p>
+<p>Close and open once more without a change at the source: the list shows <em>Oat milk, Bread</em> at once, because
+the cache stored the newer item when it arrived, and <code>updating</code> clears when the hub confirms all three.</p>
+
+<p class="note"><strong>About this demo:</strong> the hub of these pages lives in the page, so a real reload would
+make a new source as well. The two buttons play the reload instead: each visit gets a store, a link and a cache of
+its own, and only the IndexedDB database is carried over, as in a real reload. <code>npm run smoke:cache</code> runs
+the cache through a real reload against a served hub.</p>
+
+<p class="note"><strong>In full:</strong> <a href="features/offline-client-cache.html">Offline and the client
+cache</a> covers what is stored, what is dropped, and how the cache stays under its size.</p>
+</main>
+</body>
+</html>

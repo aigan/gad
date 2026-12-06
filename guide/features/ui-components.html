@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>UI components · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+<style>
+  .live table { margin: .4rem 0; }
+  .live pre { max-block-size: 16rem; font-size: .76rem; }
+  .live example-search-field { margin-block-end: .4rem; }
+  .live example-search-field input[aria-busy='true'] { outline: 2px dashed var(--warn); }
+</style>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>UI components</h1>
+<p class="lead">Gad ships no component library today. It ships what a component stands on: a tracked draw, a
+state attribute on the host, and a doc that carries everything an input or a notice has to show.</p>
+
+<p>A component in Gad is any element with a draw. <code>track(host, draw)</code> runs the draw, records the docs
+it read, and runs it again when one of them changes. It writes <code>data-gad-state</code> and
+<code>aria-busy</code> on the host, so a stylesheet can show loading and updating without code in the component.
+<code>row()</code> keeps one failing row from taking the list with it.</p>
+
+<p>The doc holds the rest: the confirmed data, the copy a form edits, the version a change replaced, who is
+editing a field, and why a computed value is what it is. The one finished element in the repository is a cookbook
+example, a live search field, kept under <code>examples/</code> to copy. Inputs, dialogs, menus and notifications
+are a later layer on top of <code>track</code>; they are listed under <a href="#planned">Planned</a>.</p>
+
+<h2 id="today">In the code today</h2>
+
+<section class="feature" id="view-reads-doc-in-draw">
+<h3>A view fetches nothing itself: it reads docs in a tracked draw <span class="status built">built</span></h3>
+<p>A view names a doc by kind and key and reads it from the store inside its draw. The store subscribes the doc
+while a draw reads it and lets the subscription go when none does, so no component carries code to fetch, to
+subscribe or to clean up.</p>
+<p class="api">gad/doc.mjs: Store.doc(kind, key), Store.gather(kind, keys) · gad/track.mjs: track, need</p>
+<gad-demo src="../../examples/features/ui-components/view-reads-doc-in-draw.mjs">
+  <p><b>Try</b> Press <em>Bo renames it</em>. Press <em>Remove ann's view</em>, then <em>Bo renames it</em> again,
+  then <em>Put ann's view back</em>.</p>
+  <p><b>Expect</b> Ann's line follows the first rename and her draw count goes up by one. With her view removed
+  her tab subscribes <code>nothing</code>, and her line and count stay as they were while Bo's line changes. Put
+  back, her tab subscribes <code>todo/t1</code> again and her line shows the current name.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="tracked-host-foundation">
+<h3>What a component stands on: track, the state attribute, the row boundary <span class="status built">built</span></h3>
+<p><code>track</code> has no renderer and no property system: the draw sets text, builds elements or calls any
+library. After each draw, and whenever a doc the draw read changes state, track writes on the host the highest
+that holds of <code>locked</code>, <code>flux</code>, <code>stale</code>, <code>updating</code>,
+<code>loading</code> and <code>error</code>, named here from lowest to highest, and <code>aria-busy</code> for
+loading and updating. Inside a draw,
+<code>row(fn, on_error)</code> catches what one row throws, reports it, and draws <code>on_error</code>'s answer
+in that row's place.</p>
+<p class="api">gad/track.mjs: track, need, row, WAIT, settled, configure · gad/doc.mjs: Doc.state, Doc.shown_state</p>
+<gad-demo src="../../examples/features/ui-components/tracked-host-foundation.mjs">
+  <p><b>Try</b> Press <em>Tick Sow beans</em>, then <em>Tick it on a slow hub: 0.4 s</em>, then <em>Rename Mend
+  the fence to Mend the fence!</em>.</p>
+  <p><b>Expect</b> The first row follows each tick, and each tick adds one to the draw count. Each action adds one
+  <code>updating (aria-busy true)</code> to <em>data-gad-state seen</em>, because the host is marked while the
+  action's job is open; on the slow hub the list stays dimmed long enough to see. After the rename the second row
+  reads <code>failed: a name cannot end in !</code>, the other two rows stay, and the line under the demo says
+  what was reported.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="loading-indicator-state">
+<h3>Per-component loading state <span class="status partly">built in part</span></h3>
+<p>A host whose draw lacks data keeps what it showed before. Only when the wait has lasted one second does track
+mark it <code>data-gad-state="loading"</code> and <code>aria-busy="true"</code>, so a read that answers quickly
+never flashes an indicator.</p>
+<p>Built so far: the state, the delay and the two attributes, for a stylesheet to turn into whatever indicator
+the page wants.</p>
+<p>Not yet: a spinner or icon component that draws the indicator.</p>
+<p class="api">gad/track.mjs: need, WAIT, data-gad-state, aria-busy · gad/doc.mjs: Doc.shown_state, UPDATING_AFTER_MS</p>
+<gad-demo src="../../examples/features/ui-components/loading-indicator-state.mjs">
+  <p><b>Try</b> Press <em>Open a tab: the source answers at once</em>, then <em>Open a tab: the source takes
+  1.6 s</em>, and watch the second tab.</p>
+  <p><b>Expect</b> Tab 1 shows its two todos and <em>data-gad-state seen</em> stays empty. Tab 2 keeps
+  <code>(what the host showed before)</code> with no mark for one second, then turns grey with
+  <code>loading</code> after it, then shows the two todos; it has seen <code>loading (aria-busy true) none</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="input-doc-side">
+<h3>The doc side an input reads and writes <span class="status built">built</span></h3>
+<p>A doc keeps three versions. <code>doc_db</code> is the data the source confirmed, <code>doc_new</code> is the
+copy a form edits, and <code>doc_old</code> is the version a change replaced. <code>stage(patch)</code>
+writes the form's copy and never touches the data, <code>save()</code> sends the copy as an action, and
+<code>unstage()</code> drops it. When another actor changes the doc, its state is <code>changed</code>, and
+<code>doc_old</code> stays at the version the reader last accepted, through any further change, until
+<code>acknowledge()</code>.</p>
+<p class="api">gad/doc.mjs: Doc.doc_db, doc_new, doc_old, stage(patch), unstage(), save(name = 'set'), acknowledge(), shown_state</p>
+<gad-demo src="../../examples/features/ui-components/input-doc-side.mjs">
+  <p><b>Try</b> Type <em>Buy oat milk</em> into the field and press <em>Cancel</em>. Type it again and press
+  <em>Save</em>. Then press <em>Bo renames it</em>, then <em>Acknowledge</em>.</p>
+  <p><b>Expect</b> While you type, <code>doc_new</code> has your text and <code>doc_db</code> still reads
+  <code>Buy milk</code>; Cancel empties <code>doc_new</code> and puts the field back. After Save,
+  <code>doc_db</code> is <code>Buy oat milk</code> and <code>doc_old</code> is <code>Buy milk</code>. After Bo's
+  rename the state is <code>changed</code>, <code>doc_db</code> is <code>Buy bread</code> and <code>doc_old</code>
+  is <code>Buy oat milk</code>; Acknowledge turns the state back to <code>normal</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="status-row-change-notices">
+<h3>Status row and change notices <span class="status partly">built in part</span></h3>
+<p>A notice such as "Buy milk changed" needs facts: that another actor changed a doc, what it was before, who is
+editing a field now, and which rows of a list arrived or left. Gad keeps these on the docs, for any element to
+draw.</p>
+<p>Built so far: a collection's <code>combined()</code> tags each row <code>current</code>, <code>changed</code>,
+<code>added</code>, <code>removed</code> or <code>new</code>; a changed doc keeps the replaced version in
+<code>doc_old</code>; <code>doc.flux</code> names the actor editing a field. <code>acknowledge()</code> on a doc
+accepts its change, and on the collection its added and removed rows.</p>
+<p>Not yet: the status row component, its wording, and a stream of past activity. A doc does not record who made
+a change it has already received, so the notice in this demo names the editor of a field and not the author of a
+rename.</p>
+<p class="api">gad/collection.mjs: Collection.combined(viewer), acknowledge() · gad/doc.mjs: Doc.doc_old, acknowledged, acknowledge(), flux · gad/link.mjs: Link.flux(doc, field, value), unflux(doc, field)</p>
+<gad-demo src="../../examples/features/ui-components/status-row-change-notices.mjs">
+  <p><b>Try</b> Press <em>Bo renames Buy milk</em>, <em>Bo adds a todo</em>, <em>Bo starts editing Call mom</em>
+  and <em>Bo stops editing</em>, reading the line under Ann's list after each. Then press Ann's
+  <em>Acknowledge</em>.</p>
+  <p><b>Expect</b> Ann's line reads <code>Buy oat milk changed, was "Buy milk"</code>, then adds <code>Sow beans
+  was added</code>, then shows <code>user:bo is editing the name of Call mom</code> between the two until Bo stops. Bo's own line says
+  <code>nothing new</code> throughout. After Acknowledge, Ann's line says <code>nothing new</code> and no row is
+  highlighted.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="latest-request-wins">
+<h3>Search answers never arrive out of order <span class="status built">built</span></h3>
+<p>A search box asks again on every keystroke, and a slow answer for old text can land after a quick answer for
+new text. <code>request()</code> reads a doc through a function of yours; asked in mode <code>latest</code>, it
+starts the new read at once, aborts the older one and ignores its late answer, so the doc only ever holds the
+answer to the newest text.</p>
+<p class="api">gad/request.mjs: request(kind, load, {mode}), reader.read(doc, {mode: 'latest'}), MODES</p>
+<gad-demo src="../../examples/features/ui-components/latest-request-wins.mjs">
+  <p><b>Try</b> Type <em>b</em>, <em>u</em>, <em>r</em> quickly. Then untick <em>mode 'latest'</em> and type
+  <em>c</em>.</p>
+  <p><b>Expect</b> Three reads start and two are aborted. The result line goes straight to
+  <code>"bur"</code>: <code>Bury the hatchet</code>, and the log shows the answers for <code>b</code> and
+  <code>bu</code> arriving later and being ignored. In mode <code>join</code> the fourth keystroke starts no read:
+  the count stays at 3 and the line still shows the results for <code>"bur"</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="live-search-field">
+<h3>Live search field, a cookbook example <span class="status built">built</span></h3>
+<p><code>&lt;example-search-field&gt;</code> wraps a labelled text input and adds a listbox of suggestions under
+it, chosen from with the arrow keys and Enter and closed with Escape. It needs no hub: its source is any function that
+publishes the options for a text. It marks the input busy when an answer is late and takes no answer for text
+that has been replaced. It is an example to copy into an application, with its few CSS rules inside the module,
+and not a part of <code>gad/</code>.</p>
+<p class="api">examples/search-field/search-field.mjs: SearchField, .source(text, publish, signal, pending), .open, attribute load-feedback-delay, event search-commit {text, option}</p>
+<gad-demo src="../../examples/features/ui-components/live-search-field.mjs">
+  <p><b>Try</b> Type <em>bu</em>, press the down arrow twice, then Enter. Tick <em>the source takes 0.5 s</em>,
+  clear the field, type <em>c</em> and, within half a second, <em>a</em>, then press the down arrow. Last, clear
+  the field, type <em>zebra</em> and press Enter.</p>
+  <p><b>Expect</b> The list offers <code>Buy milk</code>, <code>Buy bread</code> and <code>Bury the hatchet</code>,
+  the second arrow puts <code>Buy bread</code> in the field, and Enter gives <code>text "bu", option "Buy
+  bread"</code>. With the slow source, <em>input aria-busy</em> turns <code>true</code> and the field gets a
+  dashed outline until the answer comes; the answer for <code>c</code> is counted as dropped and the list shows
+  only <code>Call mom</code>. <code>zebra</code> commits as <code>option null</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="explain-and-stats">
+<h3>Why a value is what it is: explain, stats, draw reasons <span class="status built">built</span></h3>
+<p>Three questions a developer asks of a page have an answer in Gad. <code>doc.explain(name)</code> runs one
+computed value and names its result and every stored field it read. <code>store.stats()</code> counts the docs
+by kind and state, how many are observed, the lookups per doc and the reads per computed value. A track handle
+keeps <code>draws</code> and the newest sixteen <code>reasons</code> for its draws.</p>
+<p class="api">gad/doc.mjs: Doc.explain(name), Store.stats(), DOC_CEILING · gad/track.mjs: handle.draws, handle.reasons, REASONS_KEPT</p>
+<gad-demo src="../../examples/features/ui-components/explain-and-stats.mjs">
+  <p><b>Try</b> Press <em>Refresh the developer view</em>. Press <em>Tick Sow beans</em>, then refresh again.</p>
+  <p><b>Expect</b> The first view gives <code>explain.value</code> 50 with the inputs
+  <code>ui-plan#main.doc_db</code>, <code>ui-task#t1.doc_db</code> and <code>ui-task#t2.doc_db</code>, and
+  <code>reasons</code> starting with <code>connect</code>. After the tick the value is 100, <code>draws</code>
+  is one higher, <code>reasons</code> has one more <code>change</code>, and the hit and read counts under
+  <code>stats</code> have grown.</p>
+</gad-demo>
+<p>The same view, for each of two tabs, is on the todo example: open <a href="../../examples/todo/index.html">examples/todo/index.html</a>
+through <code>npm run serve</code> and open <em>Developer view</em> under a tab.</p>
+</section>
+
+<section class="feature" id="devtools-formatter">
+<h3>DevTools console formatter for docs <span class="status built">built</span></h3>
+<p>A doc is an observable, and the console shows an observable as a Proxy with a handler and a target. A page
+that imports <code>gad/devtools.mjs</code> gets a formatter: with <em>Custom formatters</em> enabled in the
+DevTools settings, <code>console.log(doc)</code> shows the doc's id and state, and opens to a table of its
+versions, the facts its state comes from and the values its kind declares. The formatter only reads, so logging
+a doc subscribes nothing.</p>
+<p class="api">gad/devtools.mjs: formatter_doc {header, hasBody, body} · gad/doc.mjs: inspect(fn)</p>
+<gad-demo src="../../examples/features/ui-components/devtools-formatter.mjs">
+  <p><b>Try</b> Press <em>console.log(todo#t1)</em>. Press <em>Bo renames t1</em> and log it again. Then press
+  <em>console.log(todo#t2), which nothing draws</em>.</p>
+  <p><b>Expect</b> The first line reads <code>todo#t1 normal</code> over a table with <code>doc_db</code>,
+  <code>live true</code> and <code>label ☐ Buy milk</code>. After the rename it reads <code>todo#t1 changed</code>
+  and the table has a <code>doc_old</code> row. For t2 it reads <code>todo#t2 initiating</code> with
+  <code>doc_db ...</code>, and the tab still subscribes only <code>todo/t1</code>.</p>
+</gad-demo>
+<p>To see it in the real console, open the DevTools settings, tick <em>Custom formatters</em> under Preferences,
+Console, and press the buttons again. <code>npm run smoke:devtools</code> runs the formatter in a headless Chrome
+with that setting on.</p>
+</section>
+
+<h2 id="planned">Planned</h2>
+<ul class="planned">
+  <li id="component-layer"><strong>Web components as a reusable component layer.</strong> A set of components,
+  each carrying its own style, built on <code>track</code> and tied to no rendering library.</li>
+  <li id="input-kit"><strong>Input kit.</strong> Text, number, select, checkbox, date, date span, money, list,
+  save and delete inputs that read a field's state from the doc and write to its staged copy.</li>
+  <li id="input-place"><strong>Place input with address completion.</strong> An input that completes an address
+  and stores the chosen place.</li>
+  <li id="input-two-prices"><strong>Two-prices input.</strong> An in price and an out price, with the fee between
+  them derived both ways, in money and in percent.</li>
+  <li id="display-fields"><strong>Display-only field components.</strong> Components that show a value such as an
+  email address or a phone number, separate from the inputs.</li>
+  <li id="notifications-store"><strong>Notifications: toast queue, history and bell.</strong> One store of
+  notifications feeding all three; today a draw's failure reaches the page through the
+  <code>report</code> function given to <code>configure</code>.</li>
+  <li id="dialog"><strong>Dialog.</strong> A dialog with a backdrop, scroll lock, a header and a footer, stacking
+  that Escape closes in order, and a confirm helper.</li>
+  <li id="dropdown-menu"><strong>Dropdown menu.</strong> A menu that opens on a click, follows the pointer to a
+  neighbouring menu and closes on a click outside.</li>
+  <li id="portals"><strong>Portals.</strong> A way for a component inside a dialog or a card to place content in
+  that parent's header or footer; whether it is kept at all is undecided.</li>
+  <li id="model-chosen-icons"><strong>Icons chosen by the model.</strong> An icon picked by a doc's kind, as a
+  computed value of the kind; Gad ships no icon today.</li>
+</ul>
+</main>
+</body>
+</html>

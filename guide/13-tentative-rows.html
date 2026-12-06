@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>13. Adding a row before the hub answers · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="13-tentative-rows.html">
+<p class="kicker">Guide · step 13</p>
+<h1>Adding a row before the hub answers</h1>
+<p class="lead">A new item is a row of the list the moment it is added, as the doc it will stay, while the hub is still working on it.</p>
+
+<p>Until now an added item showed when the hub's change arrived. On a slow hub that is a wait with nothing on
+screen, and the page cannot draw the item itself, because the source chooses its key. A <strong>tentative doc</strong>
+closes the gap: an action on the source calls <code>tx.tentative('item', data)</code>, which reserves an item with
+its permanent key for the one tab that asked. The source does not store it and sends it to no other tab.</p>
+
+<p>The tab then adds that doc with <code>list.add(doc, 'item_add', params, {queue: true})</code>. The list shows it
+at once as a row tagged <code>new</code>, and sends the action that stores it under the same key. What was typed is
+staged on the doc with <code>stage</code>, as in step 11, so the row has text to show while the item's own name
+is still empty.</p>
+
+<gad-demo src="../examples/guide/13-tentative-rows.mjs">
+  <p><b>Try</b> Tick <em>Slow hub</em>. In ann's tab type a name and press <em>Add</em>, three times in a row.</p>
+  <p><b>Expect</b> Each name is a row tagged <code>new</code> in ann's tab at once, and <em>reserved for ann</em>
+  counts down from 3 to 0. Bo's tab keeps its two rows. Then, one at a time, each row in ann's tab turns
+  <code>current</code> and the same item arrives in bo's tab tagged <code>added</code>, in the order ann added them.
+  At the end the count is back at 3.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>When the demo started, ann's tab ran <code>item_new</code>, and the source reserved three items for it. Each
+<em>Add</em> took one, staged the name on it and called <code>list.add</code>, which put a <code>new</code> row in
+ann's list without waiting for the hub. Each <code>item_add</code> then stored its item and listed it in one
+transaction; that change reached both tabs, where ann's row became <code>current</code> as the same doc and bo
+saw an item added by another actor.</p>
+<p>The three adds were sent one after another, because two actions on one doc sent together collide:
+<code>{queue: true}</code> makes each wait for the answer before it. The request for the next three reserved items
+queued behind them, which is why <em>Add</em> is disabled for a moment when the count is 0.</p>
+
+<p>A tentative doc lives on one connection. When a tab's connection ends, the source drops the ones that tab
+did not add, so after a reconnect the tab has to run the reserving action again. This demo leaves that out.</p>
+
+<p class="note"><strong>In full:</strong> <a href="features/list-handling.html">List handling</a> covers
+collections, <code>add</code> and the row tags;
+<a href="features/transactions.html">Transactions</a> covers what a source action may do with <code>tx</code>.</p>
+</main>
+</body>
+</html>

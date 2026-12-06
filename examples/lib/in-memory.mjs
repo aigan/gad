@@ -14,24 +14,26 @@ function lane() {
 }
 
 /**
- * A transport to whichever hub `hub()` returns at connect time, as `actor`.
+ * A transport to whichever hub `hub()` returns at connect time, as `actor`, on
+ * `device` when one is given (a hub with session docs makes them per device).
  * `conns` are the hub's connections, newest last.
  */
-export function in_memory(hub, { actor, delay = () => 0 } = {}) {
+export function in_memory(hub, { actor, device = null, delay = () => 0 } = {}) {
   const conns = [];
   const transport = ({ on_message, on_close }) => {
     const down = lane();
     const up = lane();
     let closed = false;
+    let shut = false; // closed from this side: no message is delivered after it, as with a socket
     const conn = hub().connect({
-      actor,
-      send: (msg) => { const m = JSON.stringify(msg); down(() => { if (!closed) on_message(JSON.parse(m)); }, delay()); },
+      actor, device,
+      send: (msg) => { const m = JSON.stringify(msg); down(() => { if (!closed && !shut) on_message(JSON.parse(m)); }, delay()); },
       on_close: (code) => down(() => { if (!closed) { closed = true; on_close({ code }); } }, delay()),
     });
     conns.push(conn);
     return {
       send: (msg) => { const m = JSON.stringify(msg); up(() => conn.receive(JSON.parse(m)), delay()); },
-      close: () => conn.close(),
+      close: () => { shut = true; conn.close(); },
     };
   };
   return { transport, conns };

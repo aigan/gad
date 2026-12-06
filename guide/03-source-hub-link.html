@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>3. A source, a hub and a link · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<style>
+.live .hops { font: .82rem var(--sans); line-height: 2.2; }
+.live .hops span { border: 1px solid var(--line); border-radius: 5px; padding: .15rem .45rem; white-space: nowrap; }
+</style>
+<script type="module" src="lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="03-source-hub-link.html">
+<p class="kicker">Guide · step 3</p>
+<h1>A source, a hub and a link</h1>
+<p class="lead">The item moves out of the page to a source that owns it, and the page follows the source's changes
+through a hub and a link.</p>
+
+<p>Until now the store made the item itself, so no other page could see it. A <strong>source</strong> is the owner
+of docs: it holds their data and is the only place a change to them is committed. A <strong>hub</strong> serves a source's
+docs to the pages that connect to it. In the page, a <strong>link</strong> connects one store to the hub and keeps
+the docs the page reads equal to the source's.</p>
+
+<p>The draw now gets its doc with <code>store.doc('item', 'i1')</code> in place of <code>store.local</code>. The
+first time a draw reads a doc, the link subscribes to it at the hub, and the hub sends the data and every later
+change. On these pages the source and the hub run inside the page, so there is no server to start; a real page
+gives its link <code>websocket_transport(url)</code> and the rest of the code is the same.</p>
+
+<gad-demo src="../examples/guide/03-source-hub-link.mjs">
+  <p><b>Try</b> Wait for the item to appear, then press <em>The source commits a change</em>.</p>
+  <p><b>Expect</b> The line starts as <em>(not here yet)</em> and becomes <em>☐ Milk</em> at draw 2. On the press,
+  the source box says <em>Oat milk, transaction 2</em> at once; a moment later the log adds
+  <em>hub → link: tx</em>, the store box reaches transaction 2 and the line reads <em>☐ Oat milk</em> at draw 3.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>The first draw read a doc the store did not have, so it drew <em>(not here yet)</em>. The hub's first message
+on a connection is <code>welcome</code>; once the link had it, the link sent <code>sub</code> for the item. The hub
+answered with a <code>tx</code>, a transaction carrying the item's data, then <code>ready</code>, which ends the
+answer to that <code>sub</code>. The draw ran again because the doc it had read changed. In the next step the draw
+says which data it needs, and Gad marks the host while the data is on its way, in place of the hand-written
+<em>(not here yet)</em>.</p>
+<p>The button called <code>source.commit</code>, which is the owner changing its own data: no code in the page
+asked for anything. The hub sent the transaction to the link because the link had subscribed to that item, the link
+put it in the store, and the draw ran once more. The store box shows the transaction number the source
+gave the change.</p>
+
+<p class="note"><strong>In full:</strong> <a href="features/live-sync.html">Live sync</a> covers subscribing, the
+messages between link and hub, and what happens when the connection drops.
+<a href="features/server-runtime.html">Server runtime</a> covers sources and serving a hub over a WebSocket.</p>
+</main>
+</body>
+</html>

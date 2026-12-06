@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Search · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Search</h1>
+<p class="lead">Gad has no search of its own. It has the three things a search-as-you-type needs from state
+management: a read that drops a stale answer, a collection as a live result list, and rows that show before
+their docs arrive.</p>
+
+<p>Which docs match a query, and in what order, is for the source to decide; no module in <code>gad/</code>
+matches or ranks anything. The page asks, shows the answer that belongs to what the reader typed last, and
+keeps the shown results live.</p>
+
+<p>The repository also holds one search field, as a cookbook example and not as part of the library:
+<a href="../../examples/search-field/search-field.mjs"><code>examples/search-field/search-field.mjs</code></a>
+is a custom element with a list of suggestions under an input. It imports nothing from <code>gad/</code>; the
+page gives it the function that answers a text. <code>node --test test/search-field.smoke.mjs</code> runs it
+in a browser.</p>
+
+<h2>Built</h2>
+
+<section class="feature" id="latest-read-for-search">
+<h3>A read that drops the older answer <span class="status built">built</span></h3>
+<p>A doc can get its data from an async function of the page, a <code>fetch</code> for example, instead of
+from the hub: <code>request(kind, load)</code> makes the reader of such a kind. When a read is asked while an
+older one of the same doc is still out, the mode decides what happens. <code>latest</code> starts the new read
+at once and ignores the older answer when it comes, so the results for an earlier query never replace the
+results for the current one. <code>again</code> lets the older read land and then reads once more, and
+<code>join</code>, the default, waits for the read that is out and reads nothing once the doc has answered.</p>
+<p>Without this, a page that searches on every keystroke shows whichever answer came back last, and a broad
+query often answers after a narrow one.</p>
+<p class="api">gad/request.mjs: request(kind, load, {mode}), MODES ('join', 'again', 'latest'),
+reader.read(doc, {mode}), reader.cancel(doc)</p>
+
+<gad-demo src="../../examples/features/search/latest-read-for-search.mjs">
+  <p><b>Try</b> Type <kbd>m</kbd>, <kbd>i</kbd>, <kbd>l</kbd> into the box with a short pause between the
+  letters. Then choose the read mode <em>again</em> and type the same three letters, the last two quickly.</p>
+  <p><b>Expect</b> With <em>latest</em>, <em>answers drawn</em> says only <code>mil</code> and the words are
+  <code>milk millet</code>; the log says the answer for "mil" was kept, and then that the answers for "mi" and
+  "m" came back and were dropped. With
+  <em>again</em>, <em>answers drawn</em> says <code>m → mil</code>: the answer for "m" was shown under a box
+  that already said "mil".</p>
+</gad-demo>
+<p>The load is given a <code>signal</code> that aborts when a newer read took over. This demo's load ignores it
+and answers anyway, which is why the log can show the late answers; a load that passes the signal to
+<code>fetch</code> stops the older request as well.</p>
+</section>
+
+<section class="feature" id="collection-as-result-list">
+<h3>A collection as a live result list <span class="status built">built</span></h3>
+<p>A collection is a doc whose members are an ordered list of other docs. A result list is a collection the
+source fills: the key says which results, and the meaning of the key is the source's own. Because the members
+are ordinary docs and the list is an ordinary subscription, a shown result follows a change of its doc, and
+the list follows a change of its members, for as long as it is read.</p>
+<p><code>collection_view</code> reads several keys of one collection kind as one list, which is how a long
+result list is read a range at a time. The <code>has_more</code> of the last range's data says whether the
+source has more to give.</p>
+<p class="api">gad/collection.mjs: Collection, collection_view(store, kind, rangeKeys) with combined(),
+has_more and dispose(); gad/hub.mjs: Source({kinds, load})</p>
+
+<gad-demo src="../../examples/features/search/collection-as-result-list.mjs">
+  <p><b>Try</b> Type <kbd>mi</kbd>. Press <em>More</em>. Then press <em>The source renames Milk</em> and
+  <em>The source adds Mint tea</em>.</p>
+  <p><b>Expect</b> Three rows and <em>more to come: yes</em>. After <em>More</em>, five rows, <em>more to
+  come: no</em>, and the button is gone. The first row becomes <code>Milk, oat</code>, and <code>Mint
+  tea</code> arrives as a sixth row, without the page asking again.</p>
+</gad-demo>
+<p>The in-memory <code>Source</code> of this demo makes a range in its <code>load</code> hook the first time a
+tab reads its key. <a href="../../gad/README.md">gad/README.md</a> describes the pattern under <em>Read a live
+range</em>, and <code>node --test test/range-subscription.test.mjs</code> runs it against a larger index.</p>
+</section>
+
+<section class="feature" id="rows-before-details">
+<h3>Rows shown before their details arrive <span class="status built">built</span></h3>
+<p>A doc without data has a state of its own: <code>initiating</code>, then <code>loading</code>. A draw reads
+it like anything else on the doc, so a result row can show as soon as the list names it and fill in when its
+doc arrives. One slow doc holds back no other row.</p>
+<p><code>doc.shown_state</code> says <code>loading</code> only after the load has taken a second
+(<code>UPDATING_AFTER_MS</code>), so a row that arrives quickly never flashes a loading mark. At the same
+moment <code>track</code> writes <code>data-gad-state="loading"</code> and <code>aria-busy="true"</code> on the
+host that read the doc, and takes both away when the data lands.</p>
+<p class="api">gad/doc.mjs: doc.state, doc.shown_state, STATES, UPDATING_AFTER_MS; gad/track.mjs: track,
+data-gad-state, aria-busy; gad/collection.mjs: collection_view(store, kind, rangeKeys, {push_members: false})</p>
+
+<gad-demo src="../../examples/features/search/rows-before-details.mjs">
+  <p><b>Try</b> Watch the three rows for two seconds. Press <em>Reset</em> to see it again.</p>
+  <p><b>Expect</b> Three rows at once: <code>Milk (normal)</code> and two that say <code>… (initiating)</code>.
+  Bread arrives after 0.6 s and never says loading. The third row turns to <code>… (loading)</code> after one
+  second, with the word <code>loading</code> from <code>data-gad-state</code> after it, and becomes
+  <code>Miso (normal)</code> after two.</p>
+</gad-demo>
+<p>By default a hub sends the member docs along with a collection, and then the rows arrive with their data.
+The demo reads the members only, with <code>push_members: false</code>, and lets each row read its own doc,
+which is the case where a row waits. <code>node --test test/collection.test.mjs</code> covers a row without
+data in a collection read the default way.</p>
+</section>
+
+<h2>Planned</h2>
+<ul class="planned">
+  <li id="search-list-box"><strong>A list box input with suggestions.</strong> A field input that offers
+  suggestions while the reader types is planned among the UX components, as a form input and not as a search
+  feature; the cookbook element named above shows the pattern until then.</li>
+</ul>
+</main>
+</body>
+</html>

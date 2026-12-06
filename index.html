@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Gad: reactive client-server state</title>
+<link rel="stylesheet" href="guide/guide.css">
+<script type="module" src="guide/lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="index.html">Gad</a>
+  <a href="guide/quickstart.html">Quickstart</a>
+  <a href="guide/index.html">Guide</a>
+  <a href="guide/features/index.html">Features</a>
+  <a href="examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Overview</p>
+<h1>Gad</h1>
+<p class="lead">Reactive state management for web pages that share live data with a server and with each other.</p>
+<p>A page reads <em>docs</em> and draws them. When a doc changes, on this page, in another tab or at its owner on the
+server, every draw that read it runs again, and only those. Gad is plain ES modules with no dependencies and no build
+step; you use it by copying one directory.</p>
+
+<ul class="cards">
+  <li><a href="guide/overview.html">What Gad is</a><p>The ideas, each with the problem it removes. Three short pages, read in order.</p></li>
+  <li><a href="guide/quickstart.html">Quickstart</a><p>Two tabs following one piece of state, in about thirty lines and five minutes.</p></li>
+  <li><a href="guide/index.html">The guide, step by step</a><p>One shopping list grown from a single doc to live rows, actions, failures and reconnects. Sixteen steps, each with a live demo beside its source.</p></li>
+  <li><a href="guide/features/index.html">Features</a><p>Every feature by area, marked built, built in part or planned, with a demo for each one that is built.</p></li>
+  <li><a href="examples/index.html">Examples</a><p>The complete demo apps and where every demo's source lives.</p></li>
+</ul>
+
+<h2>Run these pages</h2>
+<p>The pages are in the repository. Serve it and open the address it prints; there is nothing to install.</p>
+<pre class="shell">npm run serve</pre>
+<p>Then open <code>http://127.0.0.1:8765/</code>. Node 22 or later is the only requirement. Every demo runs in the
+page, against a hub that lives in the page too, so no other process is needed.</p>
+
+<h2>Use Gad in a project</h2>
+<p>Copy <code>gad/</code> into your web tree, and <code>protocol/</code> if you write a hub or a source.
+<a href="gad/README.md">gad/README.md</a> has the steps, and <a href="gad/app-guide.md">gad/app-guide.md</a> builds a
+first app on a real hub: a Node hub, a source in another process, and a page.</p>
+</main>
+</body>
+</html>

@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Server runtime · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Server runtime</h1>
+<p class="lead">Gad ships no server process to deploy. It ships the hub as a class, which an application constructs, puts on
+its own HTTP server and stops when it chooses.</p>
+
+<p>Four pieces make the server side. <code>Hub</code> answers the wire protocol: subscriptions, actions, presence
+and resumes. <code>Source</code> owns docs in memory, numbers their versions and runs actions as transactions.
+<code>RemoteSource</code> stands in a hub for a source that runs in another process. <code>attach()</code> binds a
+hub to the WebSocket upgrades of a Node <code>http.Server</code>.</p>
+
+<p>The process around them is the application's: which services start in which order, what a signal does, how a
+new worker takes over a port, where configuration comes from. Gad has the parts of that which belong to the hub
+and to the tab, such as draining a hub and moving a tab to its successor, and those are on this page. The rest is
+under <a href="#planned">Planned</a>. The protocol itself is written down in
+<a href="../../protocol/wire.md">protocol/wire.md</a>.</p>
+
+<h2 id="pieces">Pieces an application puts together</h2>
+
+<section class="feature" id="in-memory-hub">
+<h3>Hub and Source: the protocol answered in memory <span class="status built">built</span></h3>
+<p>A <code>Source</code> holds docs and runs actions; a <code>Hub</code> serves its sources to connections. Both
+are plain classes that run wherever JavaScript runs, a browser page included, so a page can hold a whole
+client-server pair. The demos on these pages that have a hub work that way, and so do tests such as
+<code>test/link-hub.test.mjs</code>. What they exchange is the same messages a socket would carry.</p>
+<p class="api">gad/hub.mjs: Source({owner, ver_base, docs, actions, authorize}), Hub({ver_base, sources, relations, auto, build}), Hub.connect({actor, send, on_close}) · examples/lib/in-memory.mjs: in_memory(hub, {actor, delay})</p>
+<gad-demo src="../../examples/features/server-runtime/in-memory-hub.mjs">
+  <p><b>Try</b> Tick <em>Buy milk</em> in ann's tab.</p>
+  <p><b>Expect</b> The same box is ticked in bo's tab and no other. The log, which began with
+  <code>hub → ann: welcome</code> and ann's three <code>sub</code> messages, gains four lines:
+  <code>ann → hub: method set t1</code>, then <code>ack</code>, <code>tx t1</code> and <code>result</code> from
+  the hub.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="explicit-composition">
+<h3>No service registry: nothing starts at import <span class="status partly">built in part</span></h3>
+<p>Importing a gad module starts nothing and registers nothing. Whoever uses a piece constructs it and hands it
+what it uses: a hub gets its sources, a link gets its store and its transport, <code>attach</code> gets a server
+and a hub. Because no module keeps a current hub or store, two complete worlds can live in one page or one test
+process without seeing each other.</p>
+<p>Built so far: every piece is made by a constructor call that names its parts.</p>
+<p>Not yet: a start order between services, with each one reporting when it is ready. That belongs to the hub
+process, which is planned.</p>
+<p class="api">gad/hub.mjs: new Hub({ver_base, sources, auto}), new Source({…}) · gad/link.mjs: new Link({store, transport}) · gad/hub-ws.mjs: attach(server, hub, opts)</p>
+<gad-demo src="../../examples/features/server-runtime/explicit-composition.mjs">
+  <p><b>Try</b> Press <em>Build a world</em> twice, then <em>+1 in world 1</em> twice.</p>
+  <p><b>Expect</b> Before the first press the count of worlds built is 0 and no world is drawn. After the presses
+  there are two, each with a source, hub, store and link of its own; world 1 shows 2 and world 2 stays at 0.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="piecewise-start">
+<h3>Start only the pieces a test or tool needs <span class="status built">built</span></h3>
+<p>Since nothing starts by itself, a test builds exactly what it is about. A source runs an action with no hub. A
+hub answers a connection that has no link, store or socket behind it: the caller hands it each message and takes
+what it answers. The helpers that join a hub to a link without a socket live in <code>examples/lib</code> and
+<code>test/support</code>, not in <code>gad/</code>; <code>examples/lib/in-memory.mjs</code> is under forty lines
+to copy.</p>
+<p class="api">gad/hub.mjs: Source.run(name, kind, key, params, {actor}), Source.view(kind, key), Hub.connect({actor}), connection.receive(msg), connection.take(), Hub.flush() · examples/lib/in-memory.mjs: in_memory</p>
+<gad-demo src="../../examples/features/server-runtime/piecewise-start.mjs">
+  <p><b>Try</b> Press <em>A source alone</em>, then <em>A hub and a source, no link</em>.</p>
+  <p><b>Expect</b> The first shows <code>"changed" at A:2</code>: the source ran <code>set</code> and committed
+  its second transaction. The second shows <code>welcome, tx, ready</code>: the three messages the hub answered
+  to one connection and one <code>sub</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="required-options-checked">
+<h3>Required options refused at construction <span class="status partly">built in part</span></h3>
+<p>A hub needs a <code>ver_base</code>, and a source needs an <code>owner</code> and a <code>ver_base</code>.
+These have no possible default, so a constructor called without one throws a <code>TypeError</code> that says
+what is missing. Every version a source or hub sends carries its <code>ver_base</code>, so one made without it
+would send versions that cannot be compared.</p>
+<p>Built so far: the options with no default are checked where the object is made.</p>
+<p>Not yet: a schema for options. An option that has a default is not checked for its type or range, so
+<code>new Hub({ ver_base: 'H1', working_ms: 'soon' })</code> is made without complaint.</p>
+<p class="api">gad/hub.mjs: new Hub({ver_base}), new Source({owner, ver_base})</p>
+<gad-demo src="../../examples/features/server-runtime/required-options-checked.mjs">
+  <p><b>Try</b> Press the four buttons, top to bottom. Each runs the expression on its label.</p>
+  <p><b>Expect</b> <code>TypeError: a hub needs a ver_base</code>, then <code>made</code>, then
+  <code>TypeError: a source needs an owner and a ver_base</code>, then <code>made</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="options-not-config">
+<h3>Options with defaults instead of layered config <span class="status partly">built in part</span></h3>
+<p>Each class and function takes one options object, and its defaults stand in its signature:
+<code>attach</code>'s path is <code>/gad</code>, a link's first retry wait is 500 ms, a socket's ping interval is
+20 s. Gad reads no environment variable and no configuration file, so what a hub does is decided by the code that
+constructs it and by nothing else.</p>
+<p>Built so far: options as plain arguments, with their defaults in the signatures.</p>
+<p>Not yet: configuration in layers, where the environment overrides a file and the file overrides a default.</p>
+<p class="api">gad/hub.mjs: Hub, Source · gad/hub-ws.mjs: attach · gad/ws.mjs: WsSocket · gad/link.mjs: Link, backoff · gad/cache.mjs: Cache.open</p>
+<p>This is a convention and has no demo. To see it, search <code>gad/</code> for <code>process.env</code>, which
+finds nothing, and read the signatures in the files named above.</p>
+</section>
+
+<h2 id="processes">Sockets and other processes</h2>
+
+<section class="feature" id="websocket-bridge">
+<h3>attach(): a hub on a Node HTTP server's WebSocket upgrades <span class="status built">built</span></h3>
+<p><code>attach(server, hub, {path, actor_of})</code> serves a hub over WebSocket on a server the application
+made. Each socket is one hub connection and each text frame one JSON message. <code>actor_of(req)</code> names
+the connection's actor from the upgrade request, and a request it answers <code>null</code> for is refused with
+403, so who a tab acts as is decided by the server and never by the page. The framing, the pings every 20 s and
+the close of a socket silent for 60 s are gad's own code, with no dependency.</p>
+<p class="api">gad/hub-ws.mjs: attach(server, hub, {path = '/gad', actor_of, device_of, build_of}) → {sockets, stop} · gad/ws.mjs: upgrade, WsSocket({ping_ms, silence_ms}) · gad/link.mjs: websocket_transport(url)</p>
+<p>This needs a Node process, so it has no demo here. <code>npm run smoke:ws</code> serves two hubs with
+<code>attach</code> and drives a page against them in a browser; <code>node --test test/ws.test.mjs</code> runs
+the handshake, framing and heartbeat cases. <a href="../../gad/app-guide.md">gad/app-guide.md</a> has a whole
+server to copy.</p>
+</section>
+
+<section class="feature" id="remote-source">
+<h3>RemoteSource: a source in another process <span class="status built">built</span></h3>
+<p>A hub can serve docs owned by a process other than its own. A <code>RemoteSource</code> is that owner's place
+among the hub's sources: the two exchange JSON lines over any byte stream, following
+<a href="../../protocol/source.md">protocol/source.md</a>, so the owner can be written in any language. While no
+connection to the owner is up, the hub marks its docs unreachable instead of serving them as current.</p>
+<p class="api">gad/hub-source.mjs: RemoteSource({kinds, on_state}), RemoteSource.connect({send, close}), encode, decode, lines · protocol/source.md · protocol/source.py</p>
+<p>This needs two processes, so it has no demo here. <code>node --test test/source-hop-live.test.mjs</code> joins
+a hub to the Python source library of <code>protocol/source.py</code> in a <code>python3</code> process, and
+<code>node --test test/source-hop.test.mjs</code> drives the hub's end through the protocol's fixtures.
+<code>gad/test-hub.mjs</code> runs a hub with a <code>RemoteSource</code> as a process, for tests of a source
+written in another language.</p>
+</section>
+
+<h2 id="deploy">Deploys, lost connections and shutdown</h2>
+
+<section class="feature" id="build-in-welcome">
+<h3>The running build travels as data <span class="status partly">built in part</span></h3>
+<p>The first message of every connection, <code>welcome</code>, names the build the hub serves. A link that was
+given the page's own build compares the two and calls <code>on_reload</code> once when they differ, so a page
+left open across a deploy learns that its code is old. The link keeps working meanwhile; whether and when to
+reload is the page's decision. The client cache is scoped by build as well, so docs cached under another build
+are not restored.</p>
+<p>Built so far: the build is carried in <code>welcome</code>, compared by the link, and part of the cache's
+scope.</p>
+<p>Not yet: anything that shows the build to a person, such as a version in a header.</p>
+<p class="api">gad/hub.mjs: Hub({build}) · gad/hub-ws.mjs: attach(…, {build_of}) · gad/link.mjs: Link({build, on_reload}) · gad/cache.mjs: scope_of(build, user)</p>
+<gad-demo src="../../examples/features/server-runtime/build-in-welcome.mjs">
+  <p><b>Try</b> Press <em>+1</em>, then <em>Deploy the next build</em>, then <em>+1</em> again. Then deploy once
+  more.</p>
+  <p><b>Expect</b> The first deploy sets <code>on_reload calls</code> to 1 and shows <em>The hub now serves v2.
+  Reload to get it.</em> The counter still counts on the new hub. The second deploy changes the hub build to v3
+  and leaves the calls at 1: a page is told once.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="reconnect-backoff">
+<h3>A lost connection reconnects with back-off <span class="status partly">built in part</span></h3>
+<p>A link whose connection is lost reconnects by itself: the first attempt at once, then after waits that double
+from 500 ms up to 30 s, so a hub that stays down is asked less and less often. The waits have no random part:
+tabs that lose their connections together try again together. While the link is down a doc that already has data keeps showing it in state <code>updating</code>, and a
+doc with no data yet is <code>unavailable</code>. The policy is one function, <code>wait</code>, which a page may
+replace.</p>
+<p>Built so far: the tab's side, which is the reconnect, its waits and the doc states that follow from a link
+that is down.</p>
+<p>Not yet: anything on the server that watches the health of its services and restarts one.</p>
+<p class="api">gad/link.mjs: Link({retry_ms, retry_max_ms, wait}), backoff({retry_ms, retry_max_ms}), on_wake, Link.wake(), RETRY_MS, RETRY_MAX_MS · gad/doc.mjs: store.net.link, doc.state</p>
+<gad-demo src="../../examples/features/server-runtime/reconnect-backoff.mjs">
+  <p><b>Try</b> Press <em>Cut the connection</em>, then <em>Open t2</em>, and watch the log for two seconds. Then
+  press <em>Restore the hub</em>. This link's waits are shortened to 100 ms doubling to 800 ms.</p>
+  <p><b>Expect</b> The link shows <code>down</code>, t1 keeps its name in state <code>updating</code>, and t2,
+  first read while down, shows <code>no data (unavailable)</code>. The log asks for waits of 0, 100, 200, 400,
+  800 and 800 ms. After the restore the next attempt connects: the link is <code>up</code> and both rows are
+  <code>normal</code>. The top line lists the default waits: 0, 500, 1000 and so on up to 30000 ms.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="graceful-shutdown">
+<h3>Graceful shutdown: drain, then a deadline <span class="status partly">built in part</span></h3>
+<p><code>Hub.stop</code> ends a hub without dropping work it has accepted. It tells every connection
+<code>offline</code>, closes a connection with nothing open at once, answers each request it had already
+received, refuses a request that arrives afterwards as <code>transient</code> without running it, and accepts no
+new connection. A connection is closed, with code 1001, when its last open request is answered. On a served hub,
+<code>attach().stop</code> does the same one level up: it refuses new upgrades with 503 and gives the hub its
+own timeout less one second.</p>
+<p>Built so far: the hub's drain and the WebSocket bridge's.</p>
+<p>Not yet: the process around them, which orders the services, handles signals and exits at a final timeout.</p>
+<p class="api">gad/hub.mjs: Hub.stop({timeout}) → {forced}, Hub.stopping · gad/hub-ws.mjs: attach(…).stop({timeout = 10_000}) → {forced, destroyed}</p>
+<gad-demo src="../../examples/features/server-runtime/graceful-shutdown.mjs">
+  <p><b>Try</b> Press the five buttons in order: <em>Ann: start a slow action</em>, <em>Stop the hub (5 s)</em>,
+  <em>Ann: send a late action</em>, <em>A new tab connects</em>, <em>The slow action finishes</em>, all within
+  five seconds of the stop.</p>
+  <p><b>Expect</b> The stop sends <code>offline</code> to both and closes idle bo's connection (1001) at once;
+  ann's stays open. The late action is answered <code>result 2 refused, transient: offline</code>, and cy is
+  refused: <code>the hub is stopping</code>. When the slow action finishes the log ends with
+  <code>hub → ann: result 1</code> and the close of ann's connection, and the stop report is
+  <code>{"forced":[]}</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="shutdown-report">
+<h3>Shutdown report of hanging jobs <span class="status partly">built in part</span></h3>
+<p>A stop that reaches its deadline closes the connections that are left and says what it cut off. The promise
+<code>Hub.stop</code> returns resolves to data: one entry per connection the deadline closed, with its actor and
+the ids of the requests still open on it. An operator reading a log sees which work a slow shutdown interrupted
+instead of only that it was slow. <code>attach().stop</code> adds <code>destroyed</code>, the number of sockets
+it had to end.</p>
+<p>Built so far: open requests are reported, per connection.</p>
+<p>Not yet: a list of what else keeps a process alive, such as open handles and timers.</p>
+<p class="api">gad/hub.mjs: Hub.stop({timeout}) → {forced: [{actor, jobs}]} · gad/hub-ws.mjs: attach(…).stop → {forced, destroyed}</p>
+<gad-demo src="../../examples/features/server-runtime/shutdown-report.mjs">
+  <p><b>Try</b> Press <em>Ann: start an action that hangs</em> twice, then <em>Stop the hub (0.5 s)</em>.</p>
+  <p><b>Expect</b> Idle bo's connection closes at once. Half a second later ann's closes with
+  <code>1001, stop deadline</code>, the stop took about 500 ms, and the report is
+  <code>{"forced":[{"actor":"user:ann","jobs":[1,2]}]}</code>. Bo is not in it.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="drain-and-takeover">
+<h3>Upgrade without downtime: drain and takeover <span class="status partly">built in part</span></h3>
+<p>A person using a tab does not see a running hub being replaced. When the old hub says
+<code>offline</code>, each tab opens a new connection at once and resumes every doc it holds, naming the version
+it has. A request still open when the old connection closes is sent again under the same request id, and the
+source runs an actor's request id once: the second sending gets the first run's answer. Without that rule an action cut
+off by an upgrade would either be lost or run twice.</p>
+<p>Built so far: the old hub's drain, the tab's move to the new hub, and the run-once rule at the source.</p>
+<p>Not yet: the primary process that keeps the port and swaps the worker behind it.</p>
+<p class="api">gad/hub.mjs: Hub.stop, Source.run(…, {req}) · gad/hub-ws.mjs: attach(…).stop · gad/link.mjs: Link (resume by version, Link.resent)</p>
+<gad-demo src="../../examples/features/server-runtime/drain-and-takeover.mjs">
+  <p><b>Try</b> Press <em>Ann: start a slow action</em>, then <em>Upgrade the hub (0.5 s)</em>. Wait for the log
+  line <code>H1 stopped</code>, then press <em>The slow action finishes</em>.</p>
+  <p><b>Expect</b> At the upgrade the log shows <code>ann → H2: sub t1, I hold A:1</code>. Half a second later H1
+  reports the request it closed on, and the log shows <code>ann → H2: method slow, req ann.1</code>: the same
+  request id that went to H1. The row stays <em>☐ Buy milk</em> throughout and becomes <em>☑ Buy milk</em> at
+  the end. The source ran the action 1 time, and the link states seen are only <code>connecting, up</code>.</p>
+</gad-demo>
+<p>The <a href="../../examples/todo/index.html">todo example</a> has the same upgrade as a button, <em>Upgrade
+the hub</em>, under a whole page.</p>
+</section>
+
+<h2 id="planned">Planned</h2>
+<ul class="planned">
+  <li><strong>The production hub process.</strong> A long-running process with a primary that keeps the port and
+  swaps in a new worker once it is ready is planned in the application that uses gad, written to
+  <a href="../../protocol/wire.md">protocol/wire.md</a>.</li>
+  <li><strong>Service start order.</strong> Starting services in dependency order, each reporting when it is
+  ready, is planned for that process.</li>
+  <li><strong>Layered configuration.</strong> Settings read from the environment, then a file, then defaults are
+  planned for that process; gad itself keeps taking plain options.</li>
+  <li><strong>Server-side health.</strong> A watchdog over running services is planned for that process.</li>
+</ul>
+</main>
+</body>
+</html>

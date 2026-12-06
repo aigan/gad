@@ -1,0 +1,593 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>List handling · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<style>
+/* What two demos on this page leave to the page: how a waiting row looks, and a slot of fixed width. */
+.live li.marker { block-size: 4px; padding: 0; margin: .3rem 0; border-radius: 2px; background: var(--accent); }
+.live li.dull { opacity: .45; }
+.live .slot { display: inline-block; min-inline-size: 11rem; font-weight: 600; }
+</style>
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>List handling</h1>
+<p class="lead">A list is a collection: a doc whose members are an ordered list of pointers to other docs. The source
+writes it, every tab follows it, and each reader decides when another person's change may move the rows.</p>
+
+<p>The data side of lists is built. A tab keeps the list its reader accepted beside the list the source has now,
+<code>combined()</code> turns the two into rows tagged <code>current</code>, <code>added</code>, <code>changed</code>,
+<code>removed</code> or <code>new</code>, and a <code>Viewer</code> holds the rows still from the moment the page
+calls its <code>hold()</code> until it calls <code>release()</code>. A long list can be read as several ranges through <code>collection_view</code>; run
+<code>node --test test/collection-view.test.mjs</code> to see that.</p>
+
+<p>The drawing side is not built. Gad ships no list element, no list input and no sorter, so on this page every
+list is drawn by the demo's own few lines, and the features that depend on such an element are marked
+<span class="status partly">built in part</span>. Steps <a href="../12-collection-rows.html">12</a> and
+<a href="../13-tentative-rows.html">13</a> of the guide introduce the same things more slowly.</p>
+
+<h2>Collections</h2>
+
+<section class="feature" id="collection-ordered-members">
+<h3>A collection is a doc with ordered members <span class="status built">built</span></h3>
+<p>A collection kind extends <code>Collection</code>. Its <code>members</code> are pointers, <code>{kind, key}</code>,
+in order; each member's data stays that member's own doc. Only the source writes the members, inside a transaction,
+so an action that makes an item and lists it reaches a reader as one change: no draw sees the row without its
+data.</p>
+<p class="api">gad/collection.mjs: Collection (members, member_docs, combined) · gad/hub.mjs: tx.create, tx.members ·
+<a href="../../protocol/wire.md">protocol/wire.md</a> rule 6</p>
+<gad-demo src="../../examples/features/list-handling/collection-ordered-members.mjs">
+  <p><b>Try</b> Press <em>Bo adds an item</em>.</p>
+  <p><b>Expect</b> A third row appears with its name, <code>list.members</code> gains the pointer
+  <code>item#item-1</code>, and <em>draws</em> goes up by exactly one. <em>Draws with a row still loading</em>
+  stays 0.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="collection-order-is-the-sources">
+<h3>A collection's order is the source's <span class="status built">built</span></h3>
+<p>A tab's <code>members</code> is the list the source sent last, whole and in the source's order, and a new
+order is the source writing the list again. No tab sorts <code>members</code> or merges anything into it, so two
+tabs cannot hold different orders and a reconnect cannot reshuffle one. (The rows of <code>combined()</code> add
+to that order the removed rows a reader has not accepted yet; see
+<a href="#combined-rows">the tagged rows</a> below.)</p>
+<p class="api">gad/collection.mjs: Collection.members, member_docs · gad/hub.mjs: Source.commit([{members}]),
+tx.members</p>
+<gad-demo src="../../examples/features/list-handling/collection-order-is-the-sources.mjs">
+  <p><b>Try</b> Press <em>The source reverses the list</em>, then <em>Ann's tab loses its connection</em>, then
+  reverse again.</p>
+  <p><b>Expect</b> Both tabs show Eggs · Bread · Milk after the first press. After the lost connection
+  <em>connections so far</em> reads 2, <em>docs live</em> returns to 4 and ann's order is unchanged. The second
+  reversal reaches both tabs.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="order-of-list-properties">
+<h3>List-valued properties keep their order <span class="status built">built</span></h3>
+<p>Not every list is a collection: a doc's data may hold an array. A change to a doc's data is a merge patch
+(<a href="https://www.rfc-editor.org/rfc/rfc7396">RFC 7396</a>), which merges objects key by key and replaces an
+array whole, in the order written. A reader never sees two writers' arrays mixed.</p>
+<p class="api">gad/doc.mjs: merge_patch · gad/hub.mjs: the built-in action set, tx.set</p>
+<gad-demo src="../../examples/features/list-handling/order-of-list-properties.mjs">
+  <p><b>Try</b> Press <em>Set tags</em>, then <em>Set shelf</em>.</p>
+  <p><b>Expect</b> <em>tags</em> becomes exactly <code>["organic","cold"]</code>: nothing is left of the three
+  tags before, and the order is the one written. <em>shelf</em> becomes <code>{"aisle":3,"row":2}</code>: the object
+  kept the key the patch did not name.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="row-identity">
+<h3>Each row keeps its doc and a stable id <span class="status built">built</span></h3>
+<p>A store makes one doc object for each kind and key and returns that object every time it is asked. A row of
+<code>combined()</code> carries that doc and the id <code>kind#key</code>. A draw can therefore key what it keeps
+for a row, an element or a typed note, by <code>row.id</code>.</p>
+<p class="api">gad/doc.mjs: Store.doc(kind, key) · gad/collection.mjs: row.id, row.doc</p>
+<gad-demo src="../../examples/features/list-handling/row-identity.mjs">
+  <p><b>Try</b> Press <em>Bo renames Milk</em> a few times, then <em>Bo adds an item</em>.</p>
+  <p><b>Expect</b> <em>draws</em> goes up with every press while <em>doc objects seen in all draws</em> stays 2,
+  then 3 once there are three rows. Every row keeps its id and says <em>same doc</em>.</p>
+</gad-demo>
+</section>
+
+<h2>Writing a list</h2>
+
+<section class="feature" id="list-write-whole-list">
+<h3>A list write sends the whole list, on the source <span class="status partly">built in part</span></h3>
+<p>An action writes a list by handing <code>tx.members</code> the complete new list. The hub sends that list
+whole to every reader, so a reader never has to apply an insert or a removal to a list it may hold differently.</p>
+<p>Built so far: the source side, where an action writes the whole list in one transaction.</p>
+<p>Not yet: a general way for a page to write a list. A page calls an action the source defines, and a write
+refused as stale is not sent again for it.</p>
+<p class="api">gad/hub.mjs: tx.members(ref, list)</p>
+<gad-demo src="../../examples/features/list-handling/list-write-whole-list.mjs">
+  <p><b>Try</b> Press <em>Add</em>, <em>Reverse</em> and <em>Remove last</em>.</p>
+  <p><b>Expect</b> The log starts with the list as a new reader is sent it, <code>members: i1 i2</code>. Each
+  press adds one line, and the line names every member of the new list, not only the one that changed:
+  <code>members: i1 i2 item-1</code>, then <code>members: item-1 i2 i1</code>, then
+  <code>members: item-1 i2</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="reorder-by-action">
+<h3>Reorder is an action that rewrites the members <span class="status partly">built in part</span></h3>
+<p>A collection's order is its members, which only the source writes, so moving a row is an action that writes
+the members in their new order.</p>
+<p>Built so far: the write, an action that calls <code>tx.members</code>, and every tab following it.</p>
+<p>Not yet: a sorter. Gad has no drag-and-drop element; the buttons here are the page's.</p>
+<p class="api">gad/hub.mjs: tx.members · gad/doc.mjs: doc.action(name, params, {queue})</p>
+<gad-demo src="../../examples/features/list-handling/reorder-by-action.mjs">
+  <p><b>Try</b> In ann's tab press <em>Up</em> beside Eggs, twice.</p>
+  <p><b>Expect</b> Eggs moves up one row with each press, in ann's tab and in bo's, and ends first:
+  Eggs, Milk, Bread.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="delete-leaves-collections">
+<h3>A deleted doc leaves its lists in the same transaction <span class="status partly">built in part</span></h3>
+<p>When an action removes a doc and writes the list without it, both changes are one transaction, so every reader
+sees the row and the doc go together.</p>
+<p>Built so far: the action does both, with <code>tx.members</code> and <code>tx.remove</code>.</p>
+<p>Not yet: nothing takes a deleted doc out of the collections that name it. An action that only deletes leaves a
+row pointing at a deleted doc.</p>
+<p class="api">gad/hub.mjs: tx.remove(ref), tx.members(ref, list)</p>
+<gad-demo src="../../examples/features/list-handling/delete-leaves-collections.mjs">
+  <p><b>Try</b> Press <em>Remove</em> beside Bread, then <em>Delete only</em> beside Eggs.</p>
+  <p><b>Expect</b> Bread's row leaves, and the log shows one transaction carrying both changes:
+  <code>list#main members i1 i3 + item#i2 gone</code>. Eggs stays listed as <em>Eggs (deleted)</em>, its
+  transaction carries only <code>item#i3 gone</code>, and <code>list.members</code> still reads <code>i1 i3</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="own-addition-shows-at-once">
+<h3>The reader's own addition shows at once <span class="status built">built</span></h3>
+<p><code>list.add(member, action, params)</code> runs a named action and draws the member's row meanwhile, tagged
+<code>new</code>, without waiting for the hub. When the source's list names the member the same row becomes an
+ordinary one. A refused action takes the row away and leaves the reason on the list's <code>error</code>. The
+member here is a tentative doc: one the source reserved for this tab, so the row has its final key from the
+start.</p>
+<p class="api">gad/collection.mjs: Collection.add(member, name, params, {via}), new_members, tag new ·
+gad/hub.mjs: tx.tentative(kind, data) · gad/doc.mjs: doc.stage, doc.unstage</p>
+<gad-demo src="../../examples/features/list-handling/own-addition-shows-at-once.mjs">
+  <p><b>Try</b> The hub here takes 0.4 s a message. Type a name and press <em>Add</em>. Then tick
+  <em>The source refuses the next add</em> and add another.</p>
+  <p><b>Expect</b> The row is there at once, in italics and tagged <em>new</em>, and turns <em>current</em> when
+  the answer arrives. The refused row also shows at once, then leaves, and the line under the list reads
+  <code>denied: the shop has no …</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="authorize-per-method">
+<h3>Authorization is asked once per action on a doc <span class="status partly">built in part</span></h3>
+<p>Before the source runs an action it asks the <code>authorize</code> handler of the doc's kind, once, and runs
+the action only when the handler answers <code>true</code>. A list write is allowed or refused as a whole.</p>
+<p>Built so far: one question per action on the list doc, with the actor, the action's name and its params.</p>
+<p>Not yet: a question per added or removed member. A handler that needs that reads the params itself.</p>
+<p class="api">gad/hub.mjs: new Source({authorize: {kind: handler}}), Refusal</p>
+<gad-demo src="../../examples/features/list-handling/authorize-per-method.mjs">
+  <p><b>Try</b> Press <em>Add one</em> in bo's tab, then <em>Add three in one action</em> in ann's.</p>
+  <p><b>Expect</b> Bo's tab shows <code>denied: user:bo may not add to this list</code> and no row is added.
+  Ann's three items appear in both tabs. The handler was asked 2 times: once for each action, not once for
+  each item.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="stale-write-refused">
+<h3>A stale write is refused, and only transient errors are retried <span class="status built">built</span></h3>
+<p>An action carries the version of the doc its tab holds, and the source refuses one that carries an older
+version than its own: <code>{class: 'denied', why: 'stale version'}</code>. Without this the second of two writers
+would overwrite a list it never saw. The link sends a refused request again by itself only when the refusal's
+class is <code>transient</code>: a subscription up to three times, and an action only when a stopping hub
+answered that it did not run it. A stale write is <code>denied</code>, so it comes back to the page, which
+queues its actions or asks the reader.</p>
+<p class="api">gad/hub.mjs: Source (stale version) · gad/doc.mjs: retryable, ERROR_CLASSES, doc.action(…, {queue: true}) ·
+gad/link.mjs: RETRIES</p>
+<gad-demo src="../../examples/features/list-handling/stale-write-refused.mjs">
+  <p><b>Try</b> Press <em>Send two adds together</em>, then <em>Send two adds queued</em>.</p>
+  <p><b>Expect</b> Together: one row is added, <em>first</em> reads <em>added</em> and <em>second</em> reads
+  <code>denied: stale version (retryable: false)</code>. Queued: two rows are added and both read
+  <em>added</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="flux-on-a-list">
+<h3>Editing-in-progress marks on a list <span class="status built">built</span></h3>
+<p>A tab can tell a doc's other readers that it is about to change a field (<code>flux</code>) and take that back
+(<code>unflux</code>). A collection is a doc, so the mark can sit on the list: other readers see who is adding
+before the item exists. A mark stops no action; it is information.</p>
+<p class="api">gad/link.mjs: Link.flux(doc, field, value), Link.unflux(doc, field) · gad/doc.mjs: doc.flux,
+state flux</p>
+<gad-demo src="../../examples/features/list-handling/flux-on-a-list.mjs">
+  <p><b>Try</b> Type in ann's field, clear it, type again and press <em>Add</em>.</p>
+  <p><b>Expect</b> While ann's field holds text, bo's tab reads <em>user:ann is adding: …</em> and his list state
+  is <em>flux</em>, with no new row. Clearing the field removes the line. After <em>Add</em> the row is in bo's
+  tab and the line is gone.</p>
+</gad-demo>
+</section>
+
+<h2>Another person's changes</h2>
+
+<section class="feature" id="combined-rows">
+<h3>Rows tagged added, changed, removed, current <span class="status built">built</span></h3>
+<p><code>combined()</code> returns the rows to draw, each <code>{id, doc, tag, held}</code>. It merges the list the
+reader accepted with the list the source has now: a row another agent added stands where the source put it, a
+row another agent removed stays after the row that preceded it, and a member whose own data another agent changed
+is tagged <code>changed</code>. <code>membership()</code> gives the same rows without their docs.</p>
+<p class="api">gad/collection.mjs: Collection.combined(viewer) → {rows, held}, Collection.membership(viewer)</p>
+<gad-demo src="../../examples/features/list-handling/combined-rows.mjs">
+  <p><b>Try</b> Press the three buttons from left to right.</p>
+  <p><b>Expect</b> Tea appears second, tagged <em>added</em>. Bread stays, struck through and tagged
+  <em>removed</em>, right after Milk. Eggs shows its new name tagged <em>changed</em>. The four rows read: Milk
+  current, Bread removed, Tea added, Free-range eggs changed.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="removed-but-shown">
+<h3>Another user's change waits for acknowledgement <span class="status built">built</span></h3>
+<p>A change another agent made arrives at once, and the tab also keeps what its reader had accepted: a doc's
+earlier data in <code>doc_old</code>, a list's removed rows in place. <code>acknowledge()</code> accepts the
+current version. The list's <code>acknowledge()</code> accepts its membership; a member's own change is accepted
+on that member.</p>
+<p class="api">gad/doc.mjs: doc.acknowledged, doc.doc_old, Doc.acknowledge() · gad/collection.mjs:
+Collection.acknowledge()</p>
+<gad-demo src="../../examples/features/list-handling/removed-but-shown.mjs">
+  <p><b>Try</b> Press <em>Bo renames Milk</em> and <em>Bo removes Bread</em>, then <em>Acknowledge</em>.</p>
+  <p><b>Expect</b> The first row reads <em>Oat milk changed, was Milk</em> and Bread stays as
+  <em>Bread removed</em>. After <em>Acknowledge</em> one row is left: <em>Oat milk current</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="acknowledgement-holds-changes">
+<h3>Acknowledgement holds others' changes <span class="status built">built</span></h3>
+<p>However many changes other agents make, the list stays in state <code>changed</code> and every removed row
+keeps its place until the reader accepts. One call accepts the list as it is at that moment.</p>
+<p class="api">gad/collection.mjs: Collection.acknowledge(), old_members · gad/doc.mjs: state changed</p>
+<gad-demo src="../../examples/features/list-handling/acknowledgement-holds-changes.mjs">
+  <p><b>Try</b> Press <em>Bo adds one item and removes another</em> twice, then <em>Acknowledge</em>.</p>
+  <p><b>Expect</b> After two presses the list state is <em>changed</em>, 4 rows wait, and Bread and Eggs are still
+  in rows 2 and 3, tagged <em>removed</em>. <em>Acknowledge</em> leaves Milk, Tea and Rice, all <em>current</em>,
+  state <em>normal</em>, 0 waiting.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="accepted-list-kept">
+<h3>The accepted list is kept until acknowledged <span class="status built">built</span></h3>
+<p>The first change by another agent sets the accepted list aside in <code>old_members</code>. Later changes move
+<code>members</code> only, so the rows are always compared with what the reader last accepted, not with the change
+before. <code>acknowledge()</code> does not write <code>old_members</code>: while the list is acknowledged the
+accepted list is <code>members</code> itself, which is how this demo prints it.</p>
+<p class="api">gad/collection.mjs: Collection.old_members, Collection.acknowledged</p>
+<gad-demo src="../../examples/features/list-handling/accepted-list-kept.mjs">
+  <p><b>Try</b> Press <em>Bo adds an item</em>, <em>Bo removes the first item</em> and <em>Bo adds an item</em>
+  again, then <em>Acknowledge</em>.</p>
+  <p><b>Expect</b> The source's list changes with every press, to <code>i2 i3 i4</code>, while the accepted list
+  stays <code>i1 i2</code>. <em>Acknowledge</em> makes the accepted list <code>i2 i3 i4</code> as well.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="removed-row-still-readable">
+<h3>A removed item stays readable <span class="status built">built</span></h3>
+<p>A row taken off a list still has its doc, and so its data. A doc the source deleted has no data, and keeps
+what it last held in <code>doc_old</code>. Either way the reader can see what went away, and <code>can_act</code>
+says why no action may be sent on it.</p>
+<p class="api">gad/doc.mjs: doc.doc_old, doc.gone, state deleted, can_act · gad/collection.mjs: tag removed</p>
+<gad-demo src="../../examples/features/list-handling/removed-row-still-readable.mjs">
+  <p><b>Try</b> Press <em>Bo takes Milk off the list</em> and <em>Bo deletes Bread</em>, then
+  <em>Acknowledge</em>.</p>
+  <p><b>Expect</b> The first row reads <em>Milk, from data · removed · doc normal · it was removed from
+  list#main</em>. The second reads <em>Bread, from doc_old · removed · doc deleted · it is gone</em>. After <em>Acknowledge</em> both rows are
+  gone.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="own-changes-apply-at-once">
+<h3>Your own changes apply at once <span class="status partly">built in part</span></h3>
+<p>A change made by the reader's own agent needs no acknowledgement: the reader made it and knows of it. A
+tab's agent is the actor it connected as, so a second tab of the same user counts as the
+same agent.</p>
+<p>Built so far: on a list the reader has accepted, an own addition is a <code>current</code> row and an own
+removal leaves at once, in every tab of that user.</p>
+<p>Not yet: while a list already waits on another agent's change, the reader's own addition is tagged
+<code>added</code> and the reader's own removal is drawn as <code>removed</code> until the list is
+acknowledged.</p>
+<p class="api">gad/doc.mjs: Store.agent, Store.apply (change.by), Store.answer_versions</p>
+<gad-demo src="../../examples/features/list-handling/own-changes-apply-at-once.mjs">
+  <p><b>Try</b> Press <em>Ann adds an item</em>, then <em>Ann removes the first item</em>. Then press
+  <em>Bo adds an item</em>, and <em>Ann removes the first item</em> again.</p>
+  <p><b>Expect</b> Tea is <em>current</em> in both of ann's tabs and <em>added</em> in bo's. Milk leaves both of
+  ann's tabs and stays as <em>Milk removed</em> in bo's. Then the gap, twice: bo's own Rice is tagged
+  <em>added</em> in his tab, whose list still waits on ann's changes, and with Rice waiting in ann's tabs her
+  second removal shows there as <em>Bread removed</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="surprise-with-author">
+<h3>Every change says who made it, and whether it is a surprise <span class="status built">built</span></h3>
+<p>A change carries the agent that made it. The store compares that with its own agent and with the versions its
+own actions were answered with, and leaves the doc acknowledged or not. A notice such as "bo changed Bread" is
+made from these two facts, which is why none is due for the reader's own changes. A doc's first version is never
+a surprise.</p>
+<p class="api">gad/doc.mjs: Store.apply (change.by), doc.acknowledged · gad/link.mjs: new Link({on_doc}),
+Link.model(doc).by</p>
+<gad-demo src="../../examples/features/list-handling/surprise-with-author.mjs">
+  <p><b>Try</b> Press the three buttons from left to right.</p>
+  <p><b>Expect</b> The log gains <code>user:ann changed item#i1: no surprise</code>, then
+  <code>user:bo changed item#i2: a surprise</code>, then two lines for bo's addition: the list is
+  <em>a surprise</em>, the new item, seen for the first time, is not.</p>
+</gad-demo>
+</section>
+
+<h2>Drawing the rows</h2>
+
+<section class="feature" id="batched-draws">
+<h3>Rows that arrive together are drawn once <span class="status built">built</span></h3>
+<p>A transaction from the hub is applied whole before any draw runs, and every host that read something it
+changed is drawn once, in one shared flush. A burst of rows in one transaction costs one draw, and no draw sees
+half of it.</p>
+<p class="api">gad/link.mjs: Link (a tx is one reactive transaction) · gad/track.mjs: track(host, draw, {pace}),
+settled()</p>
+<gad-demo src="../../examples/features/list-handling/batched-draws.mjs">
+  <p><b>Try</b> Press <em>Bo adds 20 items in one action</em>, then <em>Bo adds 5 items in 5 actions</em>.</p>
+  <p><b>Expect</b> The first press takes <em>rows</em> to 20 and <em>draws</em> up by 1. The second takes
+  <em>rows</em> to 25 and <em>draws</em> up by 5, one for each transaction. <em>Draws that saw a row without its
+  data</em> stays 0.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="keyed-rows">
+<h3>Keyed rows keep their element <span class="status partly">built in part</span></h3>
+<p>A draw that keeps one element per <code>row.id</code> keeps whatever lives in that element, such as text the
+reader typed, when other rows come and go.</p>
+<p>Built so far: the stable id and the stable doc that make keying possible.</p>
+<p>Not yet: a list element or a key helper. The page keeps the map from id to element, as the left list here
+does.</p>
+<p class="api">gad/collection.mjs: row.id</p>
+<gad-demo src="../../examples/features/list-handling/keyed-rows.mjs">
+  <p><b>Try</b> Type a note beside Bread in both lists. Press <em>Bo adds an item</em>, then
+  <em>Bo removes the first item</em>.</p>
+  <p><b>Expect</b> In the keyed list Bread keeps its note through both changes. In the other list the note is
+  gone.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="rows-patched-in-place">
+<h3>Rows patched in place by id <span class="status partly">built in part</span></h3>
+<p>When a row's content changes, a draw can write the new content into the row's existing element and leave the
+list's children alone. The row never leaves the document, so it keeps the focus and what the reader typed in
+it.</p>
+<p>Built so far: the stable id that lets a draw find the row's element again.</p>
+<p>Not yet: a renderer that patches. Nothing in gad keeps the focus through a change; the draw here does, by
+replacing the list's children only when the rows themselves differ.</p>
+<p class="api">gad/collection.mjs: row.id, row.doc</p>
+<gad-demo src="../../examples/features/list-handling/rows-patched-in-place.mjs">
+  <p><b>Try</b> Click into the note field beside Bread and type. Press <em>Bo renames Bread</em>, then
+  <em>Bo adds an item</em>.</p>
+  <p><b>Expect</b> The name changes beside your note and the note is still there. <em>Elements made</em> stays 2
+  and <em>times the list's children were replaced</em> stays 1 through the rename; the added row takes them to 3
+  and 2.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="client-side-sort">
+<h3>Client-side reactive sort <span class="status partly">built in part</span></h3>
+<p>A draw that sorts reads the value it sorts by from every row's doc, so gad runs it again when any of those
+values changes and the row moves. The collection keeps the source's order; only the view is sorted.</p>
+<p>Built so far: sorting inside a tracked draw works, with the page's own comparison.</p>
+<p>Not yet: a sort helper. Gad has no comparison by several keys or by type, and no tie-break by id.</p>
+<p class="api">gad/track.mjs: track · gad/collection.mjs: member_docs, combined().rows</p>
+<gad-demo src="../../examples/features/list-handling/client-side-sort.mjs">
+  <p><b>Try</b> Press <em>Bo renames Bread to Zwieback</em>, then <em>Bo adds Dates</em>, then untick
+  <em>Sort by name</em>.</p>
+  <p><b>Expect</b> Zwieback moves from first to last, and Dates is sorted in first, while
+  <code>list.members</code> only gains <code>item-1</code> at its end. Unticked, the rows are in the source's
+  order: Milk, Zwieback, Eggs, Dates.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="reveal-others-items">
+<h3>Reveal of others' items on acknowledgement <span class="status partly">built in part</span></h3>
+<p>Another person's new item should not push the rows apart under the reader, and a removed one should not
+vanish. The intended look is a thin marker where a new item waits and a faded row for a removed one, both
+resolved when the reader accepts.</p>
+<p>Built so far: the tags <code>added</code> and <code>removed</code> and the <code>acknowledge()</code> call.</p>
+<p>Not yet: any drawing or motion. The marker, the fading and the button in this demo are the page's, drawn from
+the tags with two CSS rules in this page's head.</p>
+<p class="api">gad/collection.mjs: row.tag added / removed, Collection.acknowledge()</p>
+<gad-demo src="../../examples/features/list-handling/reveal-others-items.mjs">
+  <p><b>Try</b> Press <em>Bo adds an item second</em> twice and <em>Bo removes the last item</em> once. Then press
+  the button that appeared.</p>
+  <p><b>Expect</b> Two thin lines appear between Milk and Bread, Eggs fades, and the button reads
+  <em>Show 2 new, clear 1 removed</em>. Pressing it shows Milk, Rice, Tea, Bread and hides the button.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="marker-and-duller-row">
+<h3>Addition as a marker, removal as a duller row <span class="status partly">built in part</span></h3>
+<p>This is the look of the feature above, taken alone: until acknowledged, an addition is a marker between the
+lines and a removal is a duller version of its line.</p>
+<p>Built so far: the tags the drawing is made from.</p>
+<p>Not yet: the drawing, which belongs to a list element gad does not have.</p>
+<p class="api">gad/collection.mjs: row.tag added / removed</p>
+<gad-demo src="../../examples/features/list-handling/reveal-others-items.mjs">
+  <p><b>Try</b> Press <em>Bo adds an item second</em> twice and <em>Bo removes the last item</em> once, and look at
+  the rows before pressing anything else.</p>
+  <p><b>Expect</b> The two added rows are lines without text (class <code>marker</code>) and Eggs is faded (class
+  <code>dull</code>). Each line is less than half as tall as a row of text.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="list-rows-component">
+<h3>A list component that draws the rows <span class="status partly">built in part</span></h3>
+<p>A ready-made list element would draw a collection's rows with their tags, hold them while the reader is in the
+list, and offer acknowledgement.</p>
+<p>Built so far: everything such an element reads: the rows, the tags, the count of changes kept back and
+<code>acknowledge()</code>.</p>
+<p>Not yet: the element. The function <code>list_rows</code> in this demo is a page-made stand-in of about
+25 lines, and a pattern to copy until gad has one.</p>
+<p class="api">gad/collection.mjs: combined(viewer), viewer(), acknowledge()</p>
+<gad-demo src="../../examples/features/list-handling/list-rows-component.mjs">
+  <p><b>Try</b> Bo's buttons act two seconds after the press. Press both and wait, then press
+  <em>Acknowledge</em>. Then press <em>In 2 s Bo adds an item</em> and move the pointer onto the list before the
+  two seconds are up.</p>
+  <p><b>Expect</b> First: <em>Oat milk changed</em>, <em>Tea added</em> and <em>2 waiting</em>, then all
+  <em>current</em> and 0. With the pointer on the list the new item is not drawn and the count reads 1; it is
+  drawn, tagged <em>added</em>, when the pointer leaves.</p>
+</gad-demo>
+</section>
+
+<h2>A list that holds still</h2>
+
+<section class="feature" id="stable-list-aim">
+<h3>A list that holds still under the reader <span class="status partly">built in part</span></h3>
+<p>A live list must not move under the pointer just before a click, or the click lands on the wrong row. Gad
+keeps the three things needed to prevent that: the list the source has now, the list this reader accepted, and a
+hold for each reader.</p>
+<p>Built so far: that data, and <code>combined(viewer)</code>, which draws rows from all three.</p>
+<p>Not yet: a list element that uses it. A page connects the hold to its own pointer and focus events.</p>
+<p class="api">gad/collection.mjs: Collection.members, old_members, viewer(), combined(viewer), Viewer.hold,
+Viewer.release</p>
+<gad-demo src="../../examples/features/list-handling/stable-list-aim.mjs">
+  <p><b>Try</b> Bo's buttons act two seconds after the press. Press both, and move the pointer onto the framed
+  rows before the two seconds are up. Then move the pointer away, and press <em>Acknowledge</em>.</p>
+  <p><b>Expect</b> With the pointer on the rows: the source's list becomes Bread Eggs Tea, the accepted list
+  stays Milk Bread Eggs, 2 changes are kept back, and the rows show Milk, Bread, Eggs with Milk struck through.
+  Away: Tea appears, tagged <em>added</em>. <em>Acknowledge</em>: Bread, Eggs, Tea, all <em>current</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="stable-list-priorities">
+<h3>Three priorities for a stable list <span class="status partly">built in part</span></h3>
+<p>In order of importance: what is under the pointer stays where it is; what the reader is reading or editing
+stays where it is; nothing moves that the reader did not cause. Acknowledgement serves the second, and the
+viewer's hold the first.</p>
+<p>Built so far: both, as data. Acknowledgement keeps removed rows in place, and the hold keeps added rows back as
+well.</p>
+<p>Not yet: anything that notices the pointer or the focus by itself.</p>
+<p class="api">gad/collection.mjs: member_docs, combined(), combined(viewer), Collection.acknowledge, Viewer</p>
+<gad-demo src="../../examples/features/list-handling/stable-list-priorities.mjs">
+  <p><b>Try</b> In each of the three modes press <em>Bo adds an item at the top</em>, then
+  <em>Bo removes the item above Eggs</em>, and watch the row number of Eggs.</p>
+  <p><b>Expect</b> Plain: Eggs goes from row 3 to 4 and back to 3; both changes moved it. Acknowledgement: 3,
+  then 4, then still 4; the addition moved it, the removal did not. Acknowledgement and hold: 3, 3, 3.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="pointer-hold">
+<h3>Changes deferred while the reader is in the list <span class="status partly">built in part</span></h3>
+<p>While a viewer holds, the rows its reader saw on entry keep their place and their order. Rows that arrive are
+left out, rows that leave stay, and <code>held</code> counts what is kept back.</p>
+<p>Built so far: <code>Viewer.hold()</code> and <code>release()</code>, the held rows and the count.</p>
+<p>Not yet: a list that calls them. The page listens for the pointer and the focus, as this demo does, and draws
+the notice of waiting updates.</p>
+<p class="api">gad/collection.mjs: Collection.viewer(), Viewer.hold(), Viewer.release(), combined(viewer).held,
+row.held · collection_view(…).hold / release</p>
+<gad-demo src="../../examples/features/list-handling/pointer-hold.mjs">
+  <p><b>Try</b> Bo's buttons act two seconds after the press. Press all three from left to right, then click the
+  framed list, or rest the pointer on it, before the two seconds are up. Afterwards click outside the list and
+  move the pointer off it.</p>
+  <p><b>Expect</b> While the focus or the pointer is in the list its three rows stay in order, Milk marked
+  <em>removed, kept by the hold</em>, and the count rises to 4: 1 for the addition, 1 for the removal, 2 for the
+  two rows the reversal moved. Outside, the count is 0 and the rows read Milk removed, Tea added, Eggs, Bread.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="held-counter">
+<h3>A count of waiting changes for a reserved slot <span class="status partly">built in part</span></h3>
+<p>A notice that appears when changes wait would itself shift the page. The list reports the count at all times,
+0 included, so a page can keep a slot of fixed size for it from the first paint. <code>membership(viewer)</code>
+gives the count without reading any member, so the slot's draw does not run when a member's data changes.</p>
+<p>Built so far: the count, on <code>combined(viewer)</code> and <code>membership(viewer)</code>.</p>
+<p>Not yet: an element that draws it. The slot here is the page's, with its width set in this page's head.</p>
+<p class="api">gad/collection.mjs: combined(viewer).held, membership(viewer).held</p>
+<gad-demo src="../../examples/features/list-handling/held-counter.mjs">
+  <p><b>Try</b> Bo's buttons act two seconds after the press. Press <em>In 2 s Bo adds an item</em> and move the
+  pointer onto the framed rows before the two seconds are up. Do the same with <em>In 2 s Bo renames Milk</em>.
+  Then move the pointer away.</p>
+  <p><b>Expect</b> The slot reads <em>changes waiting: 0</em> from the start and <em>changes waiting: 1</em>
+  after the addition. When the rename lands, <em>draws of the list</em> goes up by 1 and <em>draws of the slot</em>
+  does not move. Away from the rows the slot is back at 0.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="mark-action">
+<h3>Your own action shows its result despite the hold <span class="status built">built</span></h3>
+<p>A reader who clicks a button in a list has the pointer in that list, so the list is held and would hide the
+result of the click. <code>viewer.mark_action()</code> lifts the hold for one second, and after that the viewer
+holds again what is then shown, if the reader is still in the list.</p>
+<p class="api">gad/collection.mjs: Viewer.mark_action(), Viewer.acting, ACTION_WINDOW_MS</p>
+<gad-demo src="../../examples/features/list-handling/mark-action.mjs">
+  <p><b>Try</b> With the pointer on the list press <em>Remove</em> beside Milk. Wait until <em>action window</em>
+  reads <em>closed</em>, untick the box above the list, move the pointer back onto the list and press
+  <em>Remove</em> beside Bread. Then leave the list.</p>
+  <p><b>Expect</b> Milk's row leaves at once and <em>action window</em> reads <em>open</em> for a second. Bread's
+  row stays, marked <em>removed, kept by the hold</em>, with 1 change kept back, until the pointer leaves the
+  list.</p>
+</gad-demo>
+</section>
+
+<h2>Coming back</h2>
+
+<section class="feature" id="reconnect-resume">
+<h3>Reconnect resumes each doc by its version <span class="status built">built</span></h3>
+<p>After a lost connection a tab does not load its lists again. It asks for each doc it holds with the version it
+has, and the hub answers <code>unchanged</code>, sends the doc again, or says it is gone. A list is resumed for
+the list alone and each member by its own request, so one changed item costs one item. Meanwhile the tab draws
+what it holds, and each doc says that it is not live.</p>
+<p class="api">gad/link.mjs: Link (stop, start, retry_ms, wake), doc.live, doc.cached ·
+<a href="../../protocol/wire.md">protocol/wire.md</a> rules 6, 7 and 15</p>
+<gad-demo src="../../examples/features/list-handling/reconnect-resume.mjs">
+  <p><b>Try</b> Press <em>Ann's tab goes offline</em>, <em>Bo renames Bread</em>, then
+  <em>Ann's tab comes back</em>.</p>
+  <p><b>Expect</b> Offline, both rows read <em>held, not live</em> and Bread keeps its old name. Back, the log
+  shows three resumes: <code>item#i1</code> and <code>list#main</code> answered <em>unchanged</em>,
+  <code>item#i2</code> <em>sent again</em>. Both rows are <em>live</em>, and the second reads Rye bread, tagged
+  <em>current</em>.</p>
+</gad-demo>
+</section>
+
+<h2>Planned</h2>
+<ul class="planned">
+  <li id="collection-kind-methods"><strong>List writes as methods of the collection kind.</strong> Adding, removing
+  and reordering from a page would be methods of the collection; today <code>add()</code> is the only one, and the
+  rest are actions the source defines.</li>
+  <li id="reconnect-changes-unacknowledged"><strong>Changes found on reconnect shown as unacknowledged.</strong> A
+  list that changed while its tab was away would show the difference as rows that wait; today a resumed doc
+  arrives as current, as the last demo shows.</li>
+  <li id="flux-from-list-input"><strong>List inputs send and end the mark by themselves.</strong> An input would
+  send the editing mark while the reader types, lock on another person's mark, and end it on submit or when the
+  page closes; today the page calls <code>flux</code> and <code>unflux</code>.</li>
+  <li id="list-component-planned"><strong>The stable list component.</strong> A list element that connects the
+  hold to the pointer and the focus and announces the updates that wait.</li>
+  <li id="frozen-column-widths"><strong>Column widths frozen during interaction.</strong> Table columns would
+  keep their width while the reader is in the list, so a longer value that arrives does not shift the targets.</li>
+  <li id="list-change-notices"><strong>Notices for others' list changes.</strong> A status row and a toast saying
+  who added or removed what, and none for the reader's own changes.</li>
+  <li id="list-inputs"><strong>List input components.</strong> Inputs for editing a list in a form: a list of
+  chosen items and a list box with suggestions.</li>
+  <li id="list-input-row-state"><strong>Each list-input row has its own state.</strong> Every row of a list input
+  would show its own loading, changed or error state.</li>
+  <li id="list-input-undo-remove"><strong>Removed row stays with Undo remove.</strong> A row removed in a list
+  input would stay in place, struck through, with an Undo button where its remove button was.</li>
+  <li id="list-input-suggestions"><strong>Suggestions that survive out-of-order replies.</strong> A suggestion
+  list that ignores late answers to older queries, leaves out items already chosen, and stays open while
+  clicked.</li>
+  <li id="inline-type-ahead"><strong>Inline type-ahead in list inputs.</strong> Completion while typing, with key
+  handling, a guard for input methods, and reuse of earlier answers.</li>
+  <li id="list-input-layout-refit"><strong>List input refits its columns on resize.</strong> The input's layout
+  would refit its columns when its width changes, once per animation frame.</li>
+</ul>
+</main>
+</body>
+</html>

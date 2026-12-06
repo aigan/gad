@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Styling, theming and motion · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+<style>
+  .live textarea { font: .76rem/1.4 var(--mono); inline-size: 100%; margin-block-start: .5rem; }
+  .live table { margin: 0 0 .4rem; }
+</style>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Styling, theming and motion</h1>
+<p class="lead">Gad ships no stylesheet, no theme and no animation. It gives a page two attributes on every
+tracked host to style with plain CSS, and one option that limits how often a host redraws.</p>
+
+<p>How a page looks is for the page, or for a UI library on top of Gad, to decide. No module in
+<code>gad/</code> sets a class, a colour or a transition. What Gad knows is the state of the docs a host drew:
+whether one is loading, being updated, about to be changed by someone else, locked, held without being kept
+current, or in error. <code>track</code> writes that on the host as <code>data-gad-state</code> and
+<code>aria-busy</code>, and a stylesheet selects on them.</p>
+
+<p>Gad animates nothing. Its one part in motion is <code>pace</code>, which keeps a host that changes many
+times a second from drawing each change.</p>
+
+<h2 id="built">What is built</h2>
+
+<section class="feature" id="state-attribute-hook">
+<h3>data-gad-state and aria-busy: the styling hook <span class="status built">built</span></h3>
+<p>A tracked host carries the highest state among the docs its draw read, as the attribute
+<code>data-gad-state</code>. From low to high the values are <code>locked</code>, <code>flux</code>,
+<code>stale</code>, <code>updating</code>, <code>loading</code> and <code>error</code>; a host whose docs are
+all in order has no such attribute. <code>error</code> also shows when the draw itself threw. While the value
+is <code>loading</code> or <code>updating</code> the host has <code>aria-busy="true"</code> as well, the
+attribute that tells assistive technology an element is being updated.</p>
+<p>Without this, every draw would have to read each doc's state and set a class for it. With it, busy and
+failure feedback is a few attribute selectors, and the draw only draws data. track changes the attributes when
+a doc's state changes, without running the draw again.</p>
+<p class="api">gad/track.mjs: track(host, draw) writes data-gad-state and aria-busy on host; handle.state</p>
+
+<gad-demo src="../../examples/features/styling/state-attribute-hook.mjs">
+  <p><b>Try</b> Tick the first four boxes from the top, one at a time, then untick them from the bottom. Edit
+  a rule in the text box while its state shows, for example the border colour for <code>flux</code>. Then tick
+  <em>Slow hub</em> and press <em>Ann renames Bread</em>, and after that <em>Ann shows a third item</em>.</p>
+  <p><b>Expect</b> <em>data-gad-state</em> reads <code>locked</code>, then <code>flux</code>, then
+  <code>stale</code>, each one replacing the lower one, while <em>draws</em> stays at the number it had. Breaking the draw gives
+  <code>error</code> and one reported line under the demo. Unticking steps back down in reverse. The border
+  follows the rules in the text box, and an edited rule applies as it is typed. On the slow hub the rename shows
+  <code>updating</code> with <em>aria-busy</em> <code>true</code> until the hub answers. The third item shows
+  nothing for the first second and then <code>loading</code>, again with <em>aria-busy</em> <code>true</code>,
+  until <code>Eggs</code> is drawn.</p>
+</gad-demo>
+<p>The host draws two items, and the ladder is across them: Milk is locked, Bread is in flux, and the host
+shows <code>flux</code>. One doc has one state at a time, by an order of its own in which <code>locked</code>
+comes before <code>flux</code>, so a single doc that is both locked and in flux gives its host
+<code>locked</code>. <code>stale</code> is a flag beside the doc's state, which is why locked Milk can raise
+the host to <code>stale</code>.</p>
+<p><code>loading</code> waits a second before it shows, so a read that is answered quickly never flickers the
+host. A doc that is <code>changed</code>, <code>deleted</code> or still inside that first second gives the host
+no attribute; a draw that wants to show those reads <code>doc.shown_state</code> and writes what it likes, as
+the rows of <a href="../../examples/todo/index.html">examples/todo</a> do with an attribute of their own.</p>
+</section>
+
+<section class="feature" id="light-dom-example">
+<h3>A light-DOM element styled by the page <span class="status partly">built in part</span></h3>
+<p>An element that draws into the light DOM, that is, appends its nodes to itself instead of to a shadow root,
+takes the page's stylesheet as any other markup does. The todo example's element is written that way, so the
+page that uses it owns its look and the element carries no CSS of its own.</p>
+<p>Built so far: one example element without a shadow root,
+<a href="../../examples/todo/der.mjs"><code>examples/todo/der.mjs</code></a>, styled by its page's
+<a href="../../examples/todo/demo.css"><code>demo.css</code></a>.</p>
+<p>Not yet: Gad has no rule, helper or test for components in a shadow root, and nothing that lets one style
+file serve an element in both light and shadow DOM. That is left to the UI library.</p>
+<p class="api">examples/todo/der.mjs: &lt;example-todo-der&gt; (set its store property);
+examples/lib/h.mjs: h(tag, props, ...children)</p>
+
+<gad-demo src="../../examples/features/styling/light-dom-example.mjs">
+  <p><b>Try</b> Compare the two lists, tick the first todo in the left one, then press
+  <em>Swap the two looks</em>.</p>
+  <p><b>Expect</b> <em>shadow roots</em> says <code>0</code>. The left rows have a line under them and the right
+  rows a box around them: <em>row border</em> says <code>0px and 2px</code>. The ticked todo is struck through
+  in both lists, by a rule of the page. After the swap the box is on the left and the readout says
+  <code>2px and 0px</code>; the elements were not touched, only the class on what holds them.</p>
+</gad-demo>
+<p>The last todo is drawn in red in both lists. Its label fails on purpose in the example, the element draws
+the failure in the row's place with the class <code>failed</code>, and the colour is again a rule of the page.</p>
+</section>
+
+<section class="feature" id="pace-throttle">
+<h3>pace: throttle redraws to an interval or a frame <span class="status partly">built in part</span></h3>
+<p>Without <code>pace</code>, a host draws once for every round of changes to what it read. A doc that
+changes two hundred times a second then costs two hundred draws a second, most of which nobody sees.
+<code>track(host, draw, {pace})</code> limits that: a number is the least time in milliseconds between two
+draws of the host, and <code>'frame'</code> is one draw per display refresh. A paced host skips the changes in
+between and still draws the last one.</p>
+<p>Built so far: the redraw throttle, per host.</p>
+<p>Not yet: anything that animates. Gad has no transitions, no enter and leave hooks and no ordering of
+animations; a UI library on top does that, with CSS or script of its own.</p>
+<p class="api">gad/track.mjs: track(host, draw, {pace: ms | 'frame'})</p>
+
+<gad-demo src="../../examples/features/styling/pace-throttle.mjs">
+  <p><b>Try</b> Press <em>Change the doc 200 times</em> and watch the three <em>draws</em> columns.</p>
+  <p><b>Expect</b> All three hosts end showing <code>200</code>. Each <em>draws</em> count starts at 1, the
+  first draw. The host with no pace drew once per change, so its count rises by 200, to 201. The count of the
+  host with <code>pace: 250</code> rises by about one for every 250 ms under <em>took</em>: four or five when that is
+  one second. The count of the host with <code>pace: 'frame'</code> rises by no more than the number under
+  <em>display refreshes meanwhile</em>.</p>
+</gad-demo>
+<p>A browser pauses display refreshes in a tab that is not visible, so a host with <code>pace: 'frame'</code>
+draws nothing there until the tab is shown again.</p>
+</section>
+
+<h2 id="planned">Planned</h2>
+<ul class="planned">
+  <li>Nothing in this area is planned for the library: themes, style files for components and animation belong
+  to the UI library on top of Gad.</li>
+</ul>
+</main>
+</body>
+</html>

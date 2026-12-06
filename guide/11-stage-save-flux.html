@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>11. Editing: stage, save, and who is typing · Gad guide</title>
+<link rel="stylesheet" href="guide.css">
+<script type="module" src="lib/page.mjs"></script>
+<style>.live .tab input { flex: 1; min-width: 0; }</style>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../index.html">Gad</a>
+  <a href="quickstart.html">Quickstart</a>
+  <a href="index.html">Guide</a>
+  <a href="features/index.html">Features</a>
+  <a href="../examples/index.html">Examples</a>
+</nav></header>
+<main data-step="11-stage-save-flux.html">
+<p class="kicker">Guide · step 11</p>
+<h1>Editing: stage, save, and who is typing</h1>
+<p class="lead">An edit waits in the doc, unsent, until the user saves it, and the other tab sees who is typing before the change arrives.</p>
+
+<p>A name field should not send an action on every keystroke, and it needs somewhere to keep the half-typed text.
+<code>doc.stage(patch)</code> puts the edit in <code>doc.doc_new</code>, in this tab only: <code>doc.data</code> stays
+what the source has. <code>doc.save()</code> sends what is staged as the action <code>set</code>, and
+<code>doc.unstage()</code> drops it.</p>
+
+<p>Step 10 showed another person's change after it was made. <code>link.flux(doc, field, value)</code> says it
+beforehand, so that ann does not start typing a name that bo is about to replace. Every tab that reads the doc gets
+<code>doc.flux[field]</code>: the actor who is editing the field, and the value so far.
+<code>link.unflux(doc, field)</code> takes it back.</p>
+
+<gad-demo src="../examples/guide/11-stage-save-flux.mjs">
+  <p><b>Try</b> In tab <em>bo</em>, change the name in the field to <kbd>Oat milk</kbd> and wait. Press <em>Save</em>.
+  Press <em>Acknowledge</em> in tab <em>ann</em>. Then type another name in bo's field and press <em>Cancel</em>.</p>
+  <p><b>Expect</b> While bo types, both tabs still show <samp>Milk</samp>; bo's tab adds
+  <samp>staged here: Oat milk</samp>, ann's adds <samp>being edited by user:bo: Oat milk</samp>, and each tab
+  shows the word <samp>flux</samp> above its field. After Save both show <samp>Oat milk</samp>, those two lines and
+  the word <samp>flux</samp> are gone, and ann's tab shows <samp>was Milk</samp> until acknowledged. After Cancel
+  bo's field is back at <samp>Oat milk</samp>, and ann's tab shows neither the line nor the word.</p>
+</gad-demo>
+
+<h2>What happened</h2>
+<p>Each keystroke called <code>stage</code> and <code>flux</code>. <code>stage</code> sent nothing:
+<code>doc_new</code> is in bo's store only, so only bo's draw had one to show. <code>flux</code> sent the typed
+value through the hub to the source, which sent it to every tab reading <code>item#i1</code>, bo's included; the draw
+leaves out a flux made by its own tab's actor. A host that draws a doc with a flux gets
+<code>data-gad-state="flux"</code>, which these pages print as the word.</p>
+<p>Save sent the staged doc as one action. When the answer arrived Gad dropped <code>doc_new</code> in bo's tab, and
+ann's tab received the new name as another actor's change, as in step 10. Cancel sent no action: it dropped the
+staged edit and took the flux back.</p>
+<p>Gad does not take a flux back by itself, not even when the tab that sent it goes away, so the code that calls
+<code>flux</code> also calls <code>unflux</code>, on save and on cancel.</p>
+<p>Setting a flux and taking one back each give the doc a new version, and the source refuses an action sent with
+an older version as <code>denied</code>, <samp>stale version</samp>. So Save waits for the answer to the last
+<code>flux</code> before it sends the action, and calls <code>unflux</code> after the action's answer. A refused
+save keeps the edit staged.</p>
+
+<p class="note"><strong>In full:</strong> <a href="features/forms-fields.html">Forms and fields</a> covers staging and
+saving, and <a href="features/live-sync.html">Live sync</a> covers flux and the other things a tab is told about a doc.</p>
+</main>
+</body>
+</html>

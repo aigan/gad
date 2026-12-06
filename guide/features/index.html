@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Features · Gad</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Features</h1>
+<p class="lead">Everything Gad does, by area, each feature marked by how far it is built.</p>
+<p>Each area has a page. On it every feature has a short description and one of three marks:
+<span class="status built">built</span> <span class="status partly">built in part</span>
+<span class="status planned">planned</span>. A built feature has a live demo beside its source, and the demo is
+checked: <code>npm run smoke:guide</code> opens every page in a browser and fails if a demo does not do what its
+page says. A feature that needs a served hub or a second process names the command that shows it instead.</p>
+
+<ul class="cards">
+  <li><a href="reactive-state.html">Reactive state</a><p>Docs, tracked draws, computed and prepared values, and the states a host shows.</p></li>
+  <li><a href="data-model.html">Data model</a><p>Kinds, keys, relations, derived and local docs, and the three versions of a doc.</p></li>
+  <li><a href="graph-storage.html">Graph storage and schema</a><p>What a source owns and publishes, and what Gad leaves to it.</p></li>
+  <li><a href="live-sync.html">Live sync</a><p>Subscriptions, pushes, resume by version, presence and who is editing.</p></li>
+  <li><a href="list-handling.html">List handling</a><p>Collections, tagged rows, holds, ranges and tentative rows.</p></li>
+  <li><a href="transactions.html">Transactions, ordering and settling</a><p>Actions as jobs, queues, request keys, versions and settling.</p></li>
+  <li><a href="errors.html">Errors and failure reporting</a><p>Error classes, failure kept to the value that failed, and where it came from.</p></li>
+  <li><a href="notifications.html">Notifications and collaboration</a><p>Changes by others, acknowledgement, flux and viewers.</p></li>
+  <li><a href="sessions-users.html">Sessions and users</a><p>Device and tab sessions as docs, actors, and logout across tabs.</p></li>
+  <li><a href="authorization.html">Authorization</a><p>Handlers by kind that allow an action; everything else is refused.</p></li>
+  <li><a href="forms-fields.html">Forms and fields</a><p>Staged edits, saving, per-field marks and what a form needs from state.</p></li>
+  <li><a href="ui-components.html">UI components</a><p>What Gad gives a component, and the cookbook examples that use it.</p></li>
+  <li><a href="routing-and-pages.html">Routing and pages</a><p>View state in local docs, held reads for hidden panels, a reload drawn from the cache, and what is planned.</p></li>
+  <li><a href="no-build-platform.html">No-build platform</a><p>ES modules served as saved, a vendored engine, and a copy as the install.</p></li>
+  <li><a href="server-runtime.html">Server runtime</a><p>The hub over WebSocket, drains and upgrades, slow readers, sources in other processes.</p></li>
+  <li><a href="developer-tooling.html">Developer tooling</a><p>Stats, draw reasons, explain, the console formatter and the checks.</p></li>
+  <li><a href="search.html">Search</a><p>A read that drops a stale answer, a collection as a live result list, and rows shown before their docs arrive.</p></li>
+  <li><a href="styling.html">Styling, theming and motion</a><p>State attributes a stylesheet can follow.</p></li>
+  <li><a href="offline-client-cache.html">Offline and client cache</a><p>Painting from IndexedDB on a return visit and confirming by version.</p></li>
+  <li><a href="robustness.html">Robustness and correctness</a><p>Faults the link recovers from and rules the protocol enforces.</p></li>
+  <li><a href="more.html">More areas</a><p>Localization, comments, external integration and ideas carried forward.</p></li>
+</ul>
+</main>
+</body>
+</html>

@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Errors and failure reporting · Gad features</title>
+<link rel="stylesheet" href="../guide.css">
+<script type="module" src="../lib/page.mjs"></script>
+<style>
+  .live .toast { border: 1px solid currentColor; border-radius: 6px; padding: .3rem .6rem; margin: .3rem 0; }
+  .live output { font-family: var(--mono); font-size: .9em; }
+</style>
+</head>
+<body>
+<header class="site"><nav aria-label="Site">
+  <a class="name" href="../../index.html">Gad</a>
+  <a href="../quickstart.html">Quickstart</a>
+  <a href="../index.html">Guide</a>
+  <a href="index.html">Features</a>
+  <a href="../../examples/index.html">Examples</a>
+</nav></header>
+<main>
+<p class="kicker">Features</p>
+<h1>Errors and failure reporting</h1>
+<p class="lead">In Gad a failure is state: something a draw reads, like a name or a tick.</p>
+
+<p>A doc that could not be read, or whose action failed, carries one small <code>error</code> object. A computed
+value that throws fails alone, and its error names the values it passed through. Every tracked host and every row
+drawn inside <code>row()</code> has an error boundary of its own, so one failure does not blank a page.</p>
+
+<p>What is built is that state, and one hook that hears what draws and rows threw. The visible parts (a toast, an
+inline message, an error state on a form field) are not built; a page draws them itself from the state, as the
+demos below do. They are listed under <a href="#planned">Planned</a>.</p>
+
+<h2 id="state">Failure as state</h2>
+
+<section class="feature" id="one-failure-shape-everywhere">
+<h3>Failures look the same wherever they happen <span class="status partly">built in part</span></h3>
+<p>A failure can happen when a doc is read, in an action at the source, in a computed value or in a draw. Each ends
+as something the page's code can read afterwards: the doc's <code>error</code>, the rejected promise of the action,
+an error with the path it took, and the error on the host's handle. Without this, each of the four would need its
+own way of being caught.</p>
+<p>Built so far: the state, in all four places.</p>
+<p>Not yet: anything that shows it to the person at the screen. That waits for the UX components.</p>
+<p class="api">gad/doc.mjs: doc.error, doc.action · gad/track.mjs: track (handle.error), row, configure · gad/hub.mjs: Refusal</p>
+<gad-demo src="../../examples/features/errors/one-failure-shape-everywhere.mjs">
+  <p><b>Try</b> Press the four buttons from top to bottom.</p>
+  <p><b>Expect</b> The first line shows <code>{"class":"not_found","why":"no todo nope"}</code> and turns red. The
+  second shows the same shape with <code>"denied"</code> and <code>"from":"action"</code>. The third says the label
+  threw, through <code>todo#t1.label</code>. The fourth keeps the word <em>drawn</em>, marked <code>error</code>,
+  and <code>handle.error</code> reads <em>this draw is broken</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="error-shape-class-why">
+<h3>One error shape: {class, why} <span class="status partly">built in part</span></h3>
+<p>The error a doc carries is a frozen object <code>{class, why}</code>. <code>class</code> is one of
+<code>not_found</code>, <code>denied</code>, <code>transient</code> and <code>internal</code>; <code>why</code> is
+a sentence for a person. An action's own failure adds <code>from: 'action'</code>. A page branches on four names
+and never parses a message, and <code>retryable(error)</code> is true for <code>transient</code> alone.</p>
+<p>Built so far: the shape, the four classes, and the same object on the doc and on the action's rejected promise.</p>
+<p>Not yet: a cause chain, a severity or further properties on the error. None is planned.</p>
+<p class="api">gad/doc.mjs: ERROR_CLASSES, gad_error(class, why, from), retryable, doc.error · <a href="../../protocol/wire.md">protocol/wire.md</a></p>
+<gad-demo src="../../examples/features/errors/error-shape-class-why.mjs">
+  <p><b>Try</b> Press the four buttons from left to right.</p>
+  <p><b>Expect</b> Each shows an object with the class the button names. The three actions add
+  <code>"from":"action"</code> and say <em>the rejected promise got the same object: true</em>; the missing todo
+  has no <code>from</code>. <em>frozen</em> is <code>true</code> every time, and <em>worth a retry</em> is
+  <code>true</code> only for <code>transient</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="server-failures-as-data">
+<h3>Server failures come back as data <span class="status built">built</span></h3>
+<p>The hub answers every request once, also one that fails. A refused subscription is answered
+<code>nosub</code> with an <code>error</code>, a refused action <code>result</code> with an <code>error</code>. An
+action that throws a <code>Refusal</code> chooses its class; one that throws anything else is answered
+<code>internal</code>, so a bug at the source reaches the tab as an answer and not as silence. The link turns the
+answer into the doc's error or the action's rejection.</p>
+<p class="api">gad/hub.mjs: Refusal(class, why) · gad/link.mjs: Link.method, Link.flux, Link.unflux · <a href="../../protocol/wire.md">protocol/wire.md</a>, rules 9 and 11</p>
+<gad-demo src="../../examples/features/errors/server-failures-as-data.mjs">
+  <p><b>Try</b> Press <em>Refused action</em>, <em>Buggy action</em> and <em>Read a todo that does not exist</em>.</p>
+  <p><b>Expect</b> Each press adds one line under <em>from the hub</em> and one under <em>in the tab</em>, with the
+  same class and reason: <code>result</code> with <code>denied</code>, <code>result</code> with
+  <code>internal</code> and the bug's message, then <code>nosub</code> with <code>not_found</code>, after which the
+  doc's state is <code>missing</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="long-jobs-on-the-doc">
+<h3>A long job shows on its doc, and its failure stays there <span class="status partly">built in part</span></h3>
+<p>A running action is a job on its doc, with a kind and a label, from the moment it is called. The doc's state is
+<code>updating</code> while it runs, so every host that draws the doc shows it as busy without being told. When the
+job fails, the error stays on the doc, marked <code>from: 'action'</code>, until a later action on the doc
+succeeds. It does not stop a retry.</p>
+<p>Built so far: jobs, their state on the doc and on the host, and the kept failure.</p>
+<p>Not yet: a notice when a job succeeds. Today the page learns that from the action's promise.</p>
+<p class="api">gad/doc.mjs: doc.action(name, params, {label}), doc.jobs, doc.state, doc.shown_state, doc.error</p>
+<gad-demo src="../../examples/features/errors/long-jobs-on-the-doc.mjs">
+  <p><b>Try</b> Press <em>Start the export</em>, then <em>The source fails it</em>, then <em>Rename</em>.</p>
+  <p><b>Expect</b> While the export runs the state is <code>updating</code> and the job reads
+  <code>update "exporting to PDF"</code>. After the failure the job is gone, the state is <code>normal</code> and
+  the error reads <code>transient: the printer is out of paper (from action)</code>. The rename succeeds and the
+  error goes back to <code>none</code>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="failure-per-value">
+<h3>Failure per value, with provenance <span class="status built">built</span></h3>
+<p>A computed or prepared value that throws fails alone. Its error is thrown on with <code>kind#key.name</code>
+added to <code>error.provenance</code>, so a failure that passes through several values reads as a path from the
+value that threw to the one the draw asked for. The other values of the same doc keep working, and the value
+works again when its input does.</p>
+<p class="api">gad/doc.mjs: static computed, static prepared, error.provenance, doc.explain(name)</p>
+<gad-demo src="../../examples/features/errors/failure-per-value.mjs">
+  <p><b>Try</b> Press <em>Rename</em> with <code>Bread!</code> in the field. Then type <code>Rye</code> and press it again.</p>
+  <p><b>Expect</b> The second row says its label failed, through <code>todo#t2.label</code>, and still counts
+  <em>6 letters</em>. The other two rows stay. The summary fails through
+  <code>todo#t2.label → list#l1.summary</code>. With <code>Rye</code> the row and the summary are back.</p>
+</gad-demo>
+</section>
+
+<h2 id="drawing">A failure in a draw</h2>
+
+<section class="feature" id="host-error-state">
+<h3>A host that draws a failing value marks itself <span class="status built">built</span></h3>
+<p><code>track</code> writes <code>data-gad-state="error"</code> on a host whose draw threw, and on a host that drew
+a doc that is missing or unavailable. A stylesheet can show the failure with one rule, and no draw has to set a
+class. <code>error</code> is the highest rung of the attribute's ladder: error, loading, updating, stale, flux,
+locked.</p>
+<p class="api">gad/track.mjs: track(host, draw) writes data-gad-state and aria-busy; handle.state, handle.error</p>
+<gad-demo src="../../examples/features/errors/host-error-state.mjs">
+  <p><b>Try</b> Press <em>Point box 2 at an item that does not exist</em>, then <em>Mend box 2</em>, then
+  <em>Break box 2's draw</em>.</p>
+  <p><b>Expect</b> Both times box 2 keeps the word <em>Bread</em>, turns red and shows <code>error</code> after it,
+  which is the attribute printed by the stylesheet. Box 1 never changes. <em>Mend box 2</em> removes the mark.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="row-error-boundary">
+<h3>A failing row does not take the list down <span class="status partly">built in part</span></h3>
+<p><code>row(fn, on_error)</code> is an error boundary for one row inside a draw. When <code>fn</code> throws, the
+error is reported and <code>row</code> returns <code>on_error(error)</code> for the draw to put in the row's place;
+the other rows draw. Without it one throw ends the whole draw. Each later change to what the draw read runs it again and it throws
+again, so the list in the demo keeps its last picture, is marked <code>error</code>, and shows no change until the
+row is mended.</p>
+<p>Built so far: the boundary.</p>
+<p>Not yet: a component for the message. What <code>on_error</code> returns is the page's own markup.</p>
+<p class="api">gad/track.mjs: row(fn, on_error)</p>
+<gad-demo src="../../examples/features/errors/row-error-boundary.mjs">
+  <p><b>Try</b> Press <em>Take the price off row 3</em>, then <em>Tick row 1</em>, then <em>Put the price back</em>.</p>
+  <p><b>Expect</b> In the list with <code>row()</code> the third row reads <em>failed: no price for Eggs</em> and
+  row 1 gets its tick. The list without it is marked <code>error</code> and shows neither the failure nor the
+  tick. With the price back, both lists show the tick and all five rows.</p>
+</gad-demo>
+</section>
+
+<h2 id="reporting">Reporting</h2>
+
+<section class="feature" id="error-report-hook">
+<h3>One hook that hears every draw and row error <span class="status partly">built in part</span></h3>
+<p><code>configure({report})</code> names one function for the whole page. It is called with every error a draw or
+a row threw and with the handle of the host it came from; when none is named, errors go to
+<code>console.error</code>. <code>doc.explain(name)</code> answers the next question: which stored fields the
+computed value read, and the path its failure took.</p>
+<p>Built so far: the hook and <code>explain</code>.</p>
+<p>Not yet: formatted printing in the console, such as a trimmed stack or collapsed causes.</p>
+<p class="api">gad/track.mjs: configure({report(error, handle)}) · gad/doc.mjs: doc.explain(name)</p>
+<gad-demo src="../../examples/features/errors/error-report-hook.mjs">
+  <p><b>Try</b> Press <em>Rename</em> with <code>Milk!</code> in the field, then <em>Explain label</em>. Type
+  <code>Oat milk</code>, press <em>Rename</em> and <em>Explain label</em> again.</p>
+  <p><b>Expect</b> One reported error, <code>todo-line: a name cannot end in !</code>, where
+  <code>todo-line</code> is the host's name. The explanation lists the stored fields the label read, <code>todo#t1.doc_db</code>
+  first, and says it threw, through <code>todo#t1.label</code>. After the second rename the count is still 1 and the explanation gives
+  the value <em>Oat milk</em>.</p>
+</gad-demo>
+</section>
+
+<section class="feature" id="report-hook-for-a-store">
+<h3>A notification store plugs into the report hook <span class="status partly">built in part</span></h3>
+<p>The library imports no user interface. Until Gad has a notification store, the report hook is where an
+application connects its own toast or log.</p>
+<p>Built so far: the hook, the same one as <a href="#error-report-hook">above</a>.</p>
+<p>Not yet: the notification store, the toast, a status bar and a history to reopen.</p>
+<p class="api">gad/track.mjs: configure({report(error, handle)})</p>
+<gad-demo src="../../examples/features/errors/report-hook-for-a-store.mjs">
+  <p><b>Try</b> Press <em>Take the price off Bread</em>, then <em>Dismiss</em>, then <em>Put it back</em>.</p>
+  <p><b>Expect</b> One banner appears above the list, written by this page from the reported error, and the row
+  reads <em>Bread (no price)</em>. <em>Dismiss</em> removes the banner; the row stays as it is until the price is
+  back.</p>
+</gad-demo>
+</section>
+
+<h2 id="planned">Planned</h2>
+<ul class="planned">
+  <li id="user-facing-error-ui"><strong>Toasts, inline messages and field error states.</strong> The visible half
+  of error reporting, which arrives with the UX components.</li>
+  <li id="runtime-failures-as-notifications"><strong>Runtime failures become notifications.</strong> An uncaught
+  failure after load would appear as a toast and in a history the person can reopen, through a notification
+  store.</li>
+  <li id="field-error-state"><strong>An error state on form fields.</strong> A field bound to a failing value would
+  show an error state of its own; it comes with the field binding.</li>
+  <li id="inline-error-component"><strong>An inline message that names what failed.</strong> A component that says
+  in words what failed, for example that a todo was not found, in the place where the content would have been.</li>
+</ul>
+</main>
+</body>
+</html>

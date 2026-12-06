@@ -1,0 +1,151 @@
+/* The look of gad's pages for people: the root index, the quickstart, the guide's steps and the
+   feature pages. One file, no build. Colours follow the reader's light or dark preference. */
+
+:root {
+  --paper-light: #fbfaf7; --paper-dark: #16181c;
+  --ink-light: #1f2328; --ink-dark: #e6e3dc;
+  --soft-light: #5b616b; --soft-dark: #a3a8b1;
+  --line-light: #d9d5cb; --line-dark: #363a42;
+  --panel-light: #f1eee6; --panel-dark: #1e2126;
+  --accent-light: #9a3b12; --accent-dark: #f0a36b;
+  --good-light: #1d6b3a; --good-dark: #7fd19b;
+  --warn-light: #8a5a00; --warn-dark: #e5b95c;
+  --bad-light: #a3161f; --bad-dark: #ff8f8f;
+
+  --paper: var(--paper-light); --ink: var(--ink-light); --soft: var(--soft-light);
+  --line: var(--line-light); --panel: var(--panel-light); --accent: var(--accent-light);
+  --good: var(--good-light); --warn: var(--warn-light); --bad: var(--bad-light);
+
+  /* For a browser without light-dark(). */
+  @media (prefers-color-scheme: dark) {
+    --paper: var(--paper-dark); --ink: var(--ink-dark); --soft: var(--soft-dark);
+    --line: var(--line-dark); --panel: var(--panel-dark); --accent: var(--accent-dark);
+    --good: var(--good-dark); --warn: var(--warn-dark); --bad: var(--bad-dark);
+  }
+  @supports (color: light-dark(white, black)) {
+    --paper: light-dark(var(--paper-light), var(--paper-dark));
+    --ink: light-dark(var(--ink-light), var(--ink-dark));
+    --soft: light-dark(var(--soft-light), var(--soft-dark));
+    --line: light-dark(var(--line-light), var(--line-dark));
+    --panel: light-dark(var(--panel-light), var(--panel-dark));
+    --accent: light-dark(var(--accent-light), var(--accent-dark));
+    --good: light-dark(var(--good-light), var(--good-dark));
+    --warn: light-dark(var(--warn-light), var(--warn-dark));
+    --bad: light-dark(var(--bad-light), var(--bad-dark));
+  }
+
+  color-scheme: light dark;
+  accent-color: var(--accent);
+  --mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --serif: Charter, 'Bitstream Charter', 'Iowan Old Style', Georgia, serif;
+}
+
+* { box-sizing: border-box; }
+html { background: var(--paper); color: var(--ink); font: 17px/1.55 var(--serif); }
+body { margin: 0; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+a { color: var(--accent); text-underline-offset: .15em; }
+a:hover { text-decoration-thickness: 2px; }
+
+/* The band at the top of every page. */
+.site { border-bottom: 1px solid var(--line); font-family: var(--sans); font-size: .9rem; }
+.site nav { max-inline-size: 72rem; margin: 0 auto; padding: .7rem 1.25rem; display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; align-items: baseline; }
+.site .name { font-weight: 700; letter-spacing: .02em; color: var(--ink); text-decoration: none; margin-inline-end: auto; }
+.site a[aria-current='page'] { color: var(--ink); font-weight: 600; text-decoration-thickness: 2px; }
+
+main { max-inline-size: 72rem; margin: 0 auto; padding: 1.5rem 1.25rem 4rem; }
+main > :where(h1, h2, h3, p, ul, ol, dl, table, blockquote, .lead, .note) { max-inline-size: 44rem; }
+h1, h2, h3 { font-family: var(--sans); line-height: 1.2; text-wrap: balance; }
+h1 { font-size: 2.1rem; margin: 1rem 0 .4rem; letter-spacing: -.01em; }
+h2 { font-size: 1.35rem; margin: 2.6rem 0 .5rem; padding-block-start: .9rem; border-block-start: 1px solid var(--line); }
+h3 { font-size: 1.05rem; margin: 1.8rem 0 .3rem; }
+.lead { font-size: 1.15rem; color: var(--soft); margin-block-start: 0; }
+.kicker { font: 600 .78rem var(--sans); text-transform: uppercase; letter-spacing: .09em; color: var(--accent); margin: 0; }
+p { margin: .6rem 0; text-wrap: pretty; }
+
+code, kbd, pre { font-family: var(--mono); font-size: .86em; }
+:not(pre) > code { background: var(--panel); padding: .08em .3em; border-radius: 3px; }
+pre { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .8rem 1rem; overflow: auto; line-height: 1.45; tab-size: 2; }
+pre.shell::before { content: '$ '; color: var(--soft); }
+
+.note { border-inline-start: 3px solid var(--accent); padding: .1rem 0 .1rem .9rem; color: var(--soft); font-size: .95rem; }
+.note strong { color: var(--ink); }
+
+table { border-collapse: collapse; font: .9rem/1.4 var(--sans); margin: 1rem 0; }
+th, td { text-align: start; vertical-align: top; padding: .35rem .8rem .35rem 0; border-block-end: 1px solid var(--line); }
+th { color: var(--soft); font-weight: 600; }
+
+/* Lists of pages: the root index, the guide's contents, the feature index. */
+.cards { list-style: none; padding: 0; margin: 1.2rem 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: .9rem; max-inline-size: none; }
+.cards li { border: 1px solid var(--line); border-radius: 8px; padding: .8rem 1rem; background: var(--panel); }
+.cards a { font: 600 1rem var(--sans); }
+.cards p { margin: .25rem 0 0; font-size: .92rem; color: var(--soft); }
+ol.steps { counter-reset: step; list-style: none; padding: 0; }
+ol.steps li { counter-increment: step; padding: .45rem 0 .45rem 2.6rem; position: relative; border-block-end: 1px solid var(--line); }
+ol.steps li::before { content: counter(step, decimal-leading-zero); position: absolute; inset-inline-start: 0; font: 600 .85rem var(--mono); color: var(--accent); inset-block-start: .65rem; }
+ol.steps a { font: 600 1rem var(--sans); }
+ol.steps span { display: block; color: var(--soft); font-size: .92rem; }
+
+/* What a feature is: built, built in part, or planned. Said in words, coloured as well. */
+.status { font: 600 .72rem var(--sans); text-transform: uppercase; letter-spacing: .06em; padding: .1rem .45rem; border-radius: 99px; border: 1px solid currentColor; vertical-align: .15em; white-space: nowrap; }
+.status.built { color: var(--good); }
+.status.partly { color: var(--warn); }
+.status.planned { color: var(--soft); }
+.feature { margin-block-start: 2rem; }
+.feature > h3 { margin-block-end: .2rem; }
+.feature .api { font: .82rem var(--mono); color: var(--soft); }
+ul.planned li { color: var(--soft); }
+
+/* Previous and next, at the foot of a guide step. */
+.pager { display: flex; justify-content: space-between; gap: 1rem; margin-block-start: 3rem; padding-block-start: 1rem; border-block-start: 1px solid var(--line); font-family: var(--sans); max-inline-size: none; }
+.pager a { max-inline-size: 48%; }
+.pager .next { margin-inline-start: auto; text-align: end; }
+
+/* A live demo beside its source (guide/lib/demo.mjs). */
+gad-demo { display: block; margin: 1.2rem 0 1.6rem; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; font-family: var(--sans); font-size: .92rem; }
+gad-demo > .try { margin: 0; padding: .7rem 1rem; background: var(--panel); border-block-end: 1px solid var(--line); }
+gad-demo > .try :first-child { margin-block-start: 0; }
+gad-demo > .try :last-child { margin-block-end: 0; }
+gad-demo > .try b { font-weight: 600; color: var(--accent); }
+gad-demo > .frame { display: grid; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 60rem) { gad-demo > .frame.split { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); } }
+gad-demo .live { padding: 1rem; min-block-size: 6rem; }
+gad-demo .bar { display: flex; gap: .6rem; align-items: center; padding: .35rem 1rem; border-block-start: 1px solid var(--line); background: var(--panel); font-size: .8rem; color: var(--soft); }
+gad-demo .bar .file { font-family: var(--mono); margin-inline-end: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+gad-demo .source { border-inline-start: 1px solid var(--line); min-inline-size: 0; }
+gad-demo .source pre { margin: 0; border: 0; border-radius: 0; max-block-size: 30rem; font-size: .76rem; }
+gad-demo .log { margin: 0; border: 0; border-block-start: 1px dashed var(--line); border-radius: 0; max-block-size: 9rem; font-size: .76rem; white-space: pre-wrap; }
+gad-demo .log:empty { display: none; }
+gad-demo .failed { color: var(--bad); padding: 1rem; }
+gad-demo[data-check='pass'] .bar::after { content: 'checked'; color: var(--good); }
+gad-demo[data-check='fail'] .bar::after { content: 'check failed'; color: var(--bad); }
+
+/* Inside a demo's live area: plain controls, and Gad's states made visible. */
+.live button, .live input, .live select { font: inherit; }
+.live button { padding: .2rem .6rem; border: 1px solid var(--line); border-radius: 5px; background: var(--paper); color: var(--ink); cursor: pointer; }
+.live button:hover:not(:disabled) { border-color: var(--accent); }
+.live button:disabled { opacity: .5; cursor: default; }
+.live .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .4rem 0; }
+.live .tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .8rem; }
+.live .tab { border: 1px solid var(--line); border-radius: 6px; padding: .5rem .7rem; }
+.live .tab > h4 { margin: 0 0 .3rem; font-size: .8rem; color: var(--soft); text-transform: uppercase; letter-spacing: .05em; }
+.live ul { list-style: none; padding: 0; margin: .3rem 0; }
+.live li { padding: .15rem 0; }
+.live .muted { color: var(--soft); }
+.live .value { font: 600 1.4rem var(--mono); }
+.live [data-gad-state]::after, .live [data-state]:not([data-state=''])::after { content: ' ' attr(data-gad-state) attr(data-state); font: .72rem var(--mono); color: var(--soft); }
+.live [data-gad-state='loading'], .live [data-state='loading'] { color: var(--soft); }
+.live [data-gad-state='updating'], .live [data-state='updating'] { opacity: .6; }
+.live [data-gad-state='error'], .live [data-state='error'], .live .error { color: var(--bad); }
+.live [data-gad-state='stale'], .live [data-state='stale'] { color: var(--warn); }
+.live [data-state='changed'], .live [data-tag='changed'], .live [data-tag='added'] { background: color-mix(in srgb, var(--good) 14%, transparent); }
+.live [data-tag='removed'] { text-decoration: line-through; color: var(--soft); }
+.live [data-tag='new'] { font-style: italic; }
+.live [data-gad-state='flux'], .live [data-state='flux'], .live .flux { color: var(--warn); }
+.live [data-gad-state='locked'], .live [data-state='locked'] { color: var(--soft); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .live [data-gad-state], .live [data-state] { transition: opacity .15s; }
+}
+@media print { .site, .pager, gad-demo .bar button { display: none; } }
