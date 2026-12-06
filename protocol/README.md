@@ -190,8 +190,8 @@ What the library does for you:
   (`wire.md`, rule 16). When your record cannot be written, `done` raises and your application
   still needs to answer the action: call `done` again when it can. An `on_method` that raises after it
   committed is answered with what it changed, never with an error.
-- **Reading another owner's doc.** `read = router.read(kind, key, on_change)` holds a doc of the
-  nexus or of another router over the same connection. `read.doc` is `None` until something of
+- **Reading another owner's doc.** `read = router.read(kind, key, on_change)` holds a doc of
+  another owner over the same connection. `read.doc` is `None` until something of
   the doc arrived. Then it is a copy of what you hold: `data`, `version`, `owner`, the doc's
   fields, `cached` while it is unconfirmed after a lost connection, `gone` when its owner removed
   it (with the data it went with), and `error` when the hub refused it. `read.release()` ends the
@@ -329,5 +329,6 @@ A source linked to several hubs sends its own reads and actions only on a connec
 `proto` 2, the newest one, also when a `proto` 1 connection is newer; while none is up an action
 waits, and a reconnect resumes the reads. Both hubs still read the docs the source owns.
 
-`wire.md`, `source.md` and this file are the documentation that travels. gad's knowledge base
-is not in any commit you copy, so no file here points into it.
+`wire.md`, `source.md` and this file are the documentation that travels with a copy of
+`protocol/`. The guide pages in gad's repository (`guide/`, served by `npm run serve`) show the
+protocol running in a page and do not travel.

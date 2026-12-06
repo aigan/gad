@@ -2,19 +2,19 @@
 // holding Gad's three versions of its data and the facts its state is derived
 // from, with the kind's computed and prepared values and its relations on the
 // same object. The store makes each doc once, subscribes it while it is
-// observed and releases it when nothing is. Design: gux-test's finding *A
-// simplified Gad good enough for the nexus* §§ 3.1, 3.2, 3.4 and 4; concept
-// docs/concepts/gad-doc.md.
+// observed and releases it when nothing is. guide/stack.html shows where the
+// doc and the store sit among Gad's parts; guide/01-doc-and-draw.html and
+// guide/04-waiting-for-data.html show them running.
 //
 // @tt-about gad-doc
 import { world, deep_freeze, reads_of, detached } from './engine.mjs';
 
 const { observable, transaction, untrackedMeta } = world;
 
-/** How long a read or a load runs before it shows: the one delay (nexus-reading.mjs). */
+/** How long a read or a load runs before it shows: the one delay. */
 export const UPDATING_AFTER_MS = 1000;
 
-/** The doc states of finding § 4, in precedence order: the first that holds wins. */
+/** The doc states in precedence order: a doc's `state` is the first of them that holds. */
 export const STATES = Object.freeze(['missing', 'deleted', 'deleting', 'unavailable', 'initiating',
   'loading', 'locked', 'flux', 'updating', 'changed', 'normal']);
 
@@ -27,7 +27,7 @@ export const ACTION_DEADLINE_MS = 30_000;
 /**
  * How many docs a store holds before it warns, unless the store sets its own
  * `ceiling`. It is a warning of a runaway (a recursive derivation, a loop
- * asking for new keys), in place of gux-test's `loopy` stop: nothing is refused.
+ * asking for new keys). The store only warns: it refuses no doc.
  */
 export const DOC_CEILING = 10_000;
 
@@ -243,7 +243,7 @@ export class Doc {
    */
   get shown_stale() { return this.stale && !(this.handover && !this.waited); }
 
-  /** The doc's state, derived from its facts: the first row of § 4 that holds. */
+  /** The doc's state, derived from its facts: the first of `STATES` that holds. */
   get state() { return derive_state(this, false); }
 
   /**
@@ -480,7 +480,7 @@ function has_no_source(doc) {
   return book_of(doc)?.local === true || doc.constructor.derived;
 }
 
-// § 4. `delay` hides a read-sense `updating`, the `updating` of an announced handover and a
+// The order of `STATES`. `delay` hides a read-sense `updating`, the `updating` of an announced handover and a
 // `loading` that have not waited yet: loading then shows as initiating, the others as the row below.
 function derive_state(doc, delay) {
   const error = doc.error;

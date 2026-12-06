@@ -6,8 +6,8 @@
 // proven, and examples run, in one process. A source in another process is a
 // `RemoteSource` (gad/hub-source.mjs), which the hub reads the same way: its
 // docs are what that owner sent over the source hop (protocol/source.md).
-// Design: gux-test's finding *A simplified Gad good enough for the nexus*
-// §§ 3.1, 3.2, 3.9; concepts docs/concepts/memory-hub.md and remote-source.md.
+// guide/stack.html shows where the hub and its sources sit among Gad's parts;
+// guide/03-source-hub-link.html and guide/05-two-tabs.html show them running.
 //
 // @tt-about memory-hub
 import { merge_patch } from './doc.mjs';

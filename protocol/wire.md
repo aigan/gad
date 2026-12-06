@@ -7,10 +7,9 @@ The fixtures in `fixtures/` are conversations that both reference replayers, `re
 `replay.py`, must accept or refuse. Where this document and a fixture disagree, both are wrong
 until they are made to agree.
 
-The design comes from gux-test's finding *A simplified Gad good enough for the nexus*
-(2026-11-12, §§ 3.1, 3.5–3.7, 3.9) and the nexus signal-grain finding (§§ 3.4, 3.12–3.13).
-The reasons behind the rules are in gad's knowledge base, under its `link` concept, which does
-not travel with this directory.
+In gad's repository, `gad/link.mjs` is the tab's side of these rules and `gad/hub.mjs` is a hub
+that follows them. The guide pages under `guide/` show both running in a page, among them
+`guide/03-source-hub-link.html` and `guide/14-reconnect-and-upgrade.html`.
 
 ## Scope
 
@@ -18,9 +17,8 @@ This document and the fixtures in `fixtures/` are the contract of one hop: a pag
 The hop behind the hub, between a hub and the sources it serves docs from, has a contract of its
 own.
 
-- **The hub-to-source contract is gad's too**, by the owner's agreement of 2026-11-14. `source.md`
-  defines it, and its fixtures are in `source-fixtures/`. Both travel in this directory, and both
-  reference replayers run them.
+- **The hub-to-source contract is gad's too.** `source.md` defines it, and its fixtures are in
+  `source-fixtures/`. Both travel in this directory, and both reference replayers run them.
 - **The source-hop reference is `source.md`.** It specifies how many upstream subscriptions a doc needs
   regardless of the number of tabs, how a hub resumes after a source or the hub itself starts again,
   what a hub answers for a doc whose source has not made it yet, how a source and a hub of
@@ -64,7 +62,8 @@ own.
 
 - A doc is addressed by `kind` and `key`, both non-empty strings. The key is the source's topic
   key, such as `board:<checkout>`; the protocol gives it no grammar.
-- An **owner** is a source that numbers its own transactions: a router, the nexus job board.
+- An **owner** is a source that numbers its own transactions, such as a server process that owns
+  a set of boards, or a job queue.
 - **`ver_base`** is a string that is new each time an owner starts (a uuid). **`ver_g`** is the
   owner's transaction number, an integer of 1 or more, rising within one `ver_base`.
 - A doc's **version** is `{ver_base, ver_g}`: the owner's transaction that last delivered the

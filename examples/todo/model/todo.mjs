@@ -1,4 +1,4 @@
-// Kind 'todo' (was a Dot labelled Example_Todo).
+// Kind 'todo': one todo, its name and whether it is done.
 import {Doc} from '../../../gad/doc.mjs'
 
 export class Todo extends Doc {
@@ -7,8 +7,8 @@ export class Todo extends Doc {
   static computed = {
     long(){ return this.data && this.data.name.length > 10 },
 
-    // Added for the demos, not in the lab's example: a value that fails for one todo (a name with
-    // '!'), so failure per value has a subject. The row shows the error; its siblings draw.
+    // A value that fails for one todo (a name with '!'), so the demos can show a failure that
+    // stays with its value. The row shows the error; its siblings draw.
     label(){
       if( !this.data ) return
       if( this.data.name.includes('!') ) throw new Error(`no label for "${this.data.name}"`)

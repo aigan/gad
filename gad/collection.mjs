@@ -6,9 +6,9 @@
 // the new list, tagged new, until the source's membership lists it.
 // `membership(viewer)` gives the same rows without the docs, for a reader a
 // member's change should not run again. A viewer's
-// pointer hold keeps rows where they were while the reader is in the list. Design: gux-test's finding
-// *A simplified Gad good enough for the nexus* § 3.5, as the landed wire
-// carries it (protocol/wire.md, `members`); concept docs/concepts/collection.md.
+// pointer hold keeps rows where they were while the reader is in the list. The wire
+// carries the membership as `members` (protocol/wire.md). guide/12-collection-rows.html
+// and guide/13-tentative-rows.html show a collection running.
 //
 // @tt-about collection
 import { world } from './engine.mjs';

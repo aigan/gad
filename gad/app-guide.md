@@ -310,5 +310,4 @@ track(host, () => {
   The hub pushes each member, the link sends no `sub` of its own for a listed member until the
   list's answer, and each member's body comes once.
 
-This is how gux-test's `gux-list` drew its rows (`gux-test: public/components/gux/list.mjs`).
 `smoke/list-page.mjs` in gad draws 1000 rows this way through four kinds of chunked delivery.

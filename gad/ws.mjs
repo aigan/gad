@@ -4,8 +4,8 @@
 // pong, close, and backpressure through the socket's `drain`. It imports
 // nothing, so a copy of gad/ carries it: the caller hands it the socket of an
 // http server's `upgrade` event, and the accept key's SHA-1 comes from
-// `crypto.subtle`. The transport concept (docs/concepts/transport.md) holds
-// the limits and timeouts.
+// `crypto.subtle`. The limits and timeouts are the options of `FrameReader`
+// (`max_message`) and `WsSocket` (`ping_ms`, `silence_ms`, `close_ms`) below.
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const TEXT = 0x1;

@@ -6,8 +6,7 @@
 // is its own entry, written as changes arrive and deleted when it is gone or
 // its collection drops it, so nothing outlives its removal; eviction by size
 // drops the highest tier first.
-// Design: gux-test's finding *A simplified Gad good enough for the nexus*
-// § 3.7, *The cache*; concept docs/concepts/cache.md.
+// guide/16-cache.html shows a returning page drawn from the cache.
 //
 // @tt-about cache
 import { fresh } from './doc.mjs';

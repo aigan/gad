@@ -1,9 +1,9 @@
 // Reads that stay requests: an async read whose answer lands on a doc through
 // the store's apply path, as the link's do. cascade has no async, so computed
-// values stay synchronous and whatever must wait is a request. It keeps the
-// nexus's three read modes (its `Resource`, nexus-resource.mjs), each with an
-// incident behind it. Design: gux-test's finding *A simplified Gad good enough
-// for the nexus* §§ 3.3 and 3.8; concept docs/concepts/request.md.
+// values stay synchronous and whatever must wait is a request. A read asked
+// while another read of the same doc is pending goes by one of three modes,
+// `join`, `again` or `latest` (`MODES` below). guide/stack.html shows where a
+// request sits among Gad's parts.
 //
 // @tt-about request
 import { ERROR_CLASSES, gad_error, fed_by_request, gad_of } from './doc.mjs';
@@ -243,9 +243,9 @@ const STRENGTH = { join: 0, again: 1, latest: 2 };
 
 /**
  * A host's hold on its reads: while it is hidden (`shown` false), a read asked
- * through it is owed and returns at once, as the nexus's `owe()`. `show()`
- * reads each owed doc once, with the strongest mode asked (latest, again,
- * join), and returns a promise of their landing. It never stops a draw: a
+ * through it is owed and returns at once. `show()` reads each owed doc once,
+ * with the strongest mode asked (latest, again, join), and returns a promise
+ * of their landing. It never stops a draw: a
  * hidden host is drawn as ever, and only its reads wait.
  */
 export function active(shown = true) {

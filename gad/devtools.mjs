@@ -2,7 +2,7 @@
 // `kind#key` and the doc's state, and, opened, a table of what the doc holds,
 // instead of a Proxy's handler and target. A page imports this module; Chrome
 // uses it once "Custom formatters" is enabled in the DevTools settings, which
-// no code can do. Concept docs/concepts/devtools-formatters.md.
+// no code can do. guide/features/developer-tooling.html shows it.
 //
 // A formatter only reads: everything here runs inside `inspect`, which records
 // nothing, subscribes no doc and starts no prepared value.

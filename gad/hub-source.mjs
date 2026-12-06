@@ -10,7 +10,7 @@
 //
 // How the two processes are connected is the consumer's: it calls
 // `connect({send, close})` for each transport connection and hands over the
-// lines it reads. Concept: docs/concepts/remote-source.md.
+// lines it reads.
 //
 // @tt-about remote-source
 import { merge_patch } from './doc.mjs';
