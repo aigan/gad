@@ -10,10 +10,12 @@
 // guide/03-source-hub-link.html and guide/05-two-tabs.html show them running.
 //
 // @tt-about memory-hub
-import { merge_patch } from './doc.mjs';
+import { merge_patch, UPDATING_AFTER_MS } from './doc.mjs';
 
 /** The doc fields a source sets, each replaced whole and cleared by `null` (wire § A change). */
 export const DOC_FIELDS = Object.freeze(['flux', 'viewers', 'lock', 'not_live']);
+// What a change may carry and still leave every version of its doc current (wire rule 11).
+const PRESENCE_ONLY = new Set(['kind', 'key', 'flux', 'viewers', 'deriving', 'by']);
 
 const id_of = (kind, key) => `${kind}/${key}`;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -218,7 +220,7 @@ export class Source {
     for (const d of docs) {
       const fields = Object.fromEntries(DOC_FIELDS.filter((f) => f in d).map((f) => [f, freeze(d[f])]));
       this.docs.set(id_of(d.kind, d.key), { kind: d.kind, key: d.key, data: freeze(d.data), members: freeze(d.members ?? null),
-        fields, ver_g: d.ver_g ?? ver_g, stream: d.stream ? new_stream(d.stream, measure) : null });
+        fields, ver_g: d.ver_g ?? ver_g, data_g: d.ver_g ?? ver_g, stream: d.stream ? new_stream(d.stream, measure) : null });
       this.kinds.add(d.kind);
     }
   }
@@ -285,7 +287,7 @@ export class Source {
       if (('append' in ch || 'stream' in ch) && 'patch' in ch) throw new Error(`${this.owner} appends to ${id} beside a patch`);
       if (!d) {
         if (!('data' in ch)) throw new Error(`${this.owner} changes ${id}, which it does not have, without data`);
-        d = { kind: ch.kind, key: ch.key, data: undefined, members: null, fields: {}, ver_g: g, stream: null };
+        d = { kind: ch.kind, key: ch.key, data: undefined, members: null, fields: {}, ver_g: g, data_g: g, stream: null };
         created.push({ kind: ch.kind, id });
       } else if (d === undo.get(id).rec) d = { ...d, fields: { ...d.fields } };
       this.docs.set(id, d);
@@ -313,6 +315,8 @@ export class Source {
       d.deriving = ch.deriving === true;
       if (d.deriving) c.deriving = true;
       d.ver_g = g;
+      // Presence and flux say what other tabs do, not what the doc is: they leave an action's version current.
+      if (!Object.keys(ch).every((f) => PRESENCE_ONLY.has(f))) d.data_g = g;
     }
     if ('by' in ch) c.by = ch.by;
     return c;
@@ -397,7 +401,8 @@ export class Source {
 
   /**
    * Runs action `name` on a doc for `actor`, decided against `version`.
-   * Refuses a doc it does not have (`not_found`), an older version (`denied`)
+   * Refuses a doc it does not have (`not_found`), an older version (`denied`: older than the doc's
+   * last change other than its flux and viewers, wire rule 11)
    * and an action the handler of its kind does not allow (`denied`). A dry run, and an action that
    * changes nothing, commit nothing. Resolves with `{result, versions}`.
    * With `req`, a run of the same actor and `req` happens once: a repeat gets
@@ -428,7 +433,7 @@ export class Source {
   async #run(name, kind, key, params, actor, version, client) {
     const doc = this.view(kind, key);
     if (!doc) throw new Refusal('not_found', `no ${kind} ${key}`);
-    if (version && (version.ver_base !== this.ver_base || version.ver_g < doc.version.ver_g)) throw new Refusal('denied', 'stale version');
+    if (version && (version.ver_base !== this.ver_base || version.ver_g < this.docs.get(id_of(kind, key)).data_g)) throw new Refusal('denied', 'stale version');
     // Deny by default: only `true` from the kind's own handler lets the action run.
     const handler = Object.hasOwn(this.authorize, kind) ? this.authorize[kind] : undefined;
     const allowed = typeof handler === 'function' ? handler({ actor, kind, key, name, params, doc }) : undefined;
@@ -540,7 +545,10 @@ class Connection {
  * go between, and the `ready` of a `sub` after the last (wire rule 20). A
  * connection whose transport holds more than `max_buffered` bytes unsent after
  * a send is closed with 1013: its tab reads slower than its docs change, and
- * resumes each doc by version on its next connection.
+ * resumes each doc by version on its next connection. A closed connection's
+ * presence is committed `leaving_ms` after the close (the one delay), unless a
+ * hub pass commits it sooner: a tab that reconnects and says `viewed` again
+ * within it changes no doc's `viewers`.
  *
  * A source needs `owner`, `ver_base`, `ver_g`, `kinds`, `docs`, `hubs`,
  * `reserved`, `run`, `flux`, `presence`, `release`, `unreserve` and
@@ -554,13 +562,14 @@ class Connection {
  */
 export class Hub {
   constructor({ ver_base, build = 'dev', sources = [], relations = {}, auto = false, working_ms = WORKING_MS,
-    part_bytes = PART_BYTES, part_items = Infinity, max_buffered = MAX_BUFFERED } = {}) {
+    part_bytes = PART_BYTES, part_items = Infinity, max_buffered = MAX_BUFFERED, leaving_ms = UPDATING_AFTER_MS } = {}) {
     if (typeof ver_base !== 'string') throw new TypeError('a hub needs a ver_base');
-    Object.assign(this, { ver_base, build, relations, auto, working_ms, part_bytes, part_items, max_buffered });
+    Object.assign(this, { ver_base, build, relations, auto, working_ms, part_bytes, part_items, max_buffered, leaving_ms });
     this.sources = [];
     this.ids = 0; // the last id of a request this hub sent a source: one count for the hub process (source rule 13)
     for (const s of sources) this.add(s);
     this.conns = new Set();
+    this.fluxers = new Map(); // `${doc id}\n${field}` → the connection whose flux on that field stands
     this.queue = [];
     this.stopping = false;
     this.work = 0; // requests being served that take time: actions, and subs their source loads
@@ -807,15 +816,39 @@ export class Hub {
     conn.abandoned = [...conn.jobs];
     for (const id of conn.jobs) this.#worked(conn, id);
     conn.jobs.clear();
-    for (const [id, n] of conn.viewing) {
-      const [kind, key] = split(id);
-      for (let i = 0; i < n; i++) this.#source_of(kind, key)?.presence(kind, key, conn.actor, false);
-    }
+    // Its presence and flux end one delay after the close (`#left`): a tab that reconnects within it
+    // says `viewed` and its standing flux again (gad/link.mjs), and no other tab sees a change.
+    const fluxed = [...this.fluxers].filter(([, c]) => c === conn).map(([f]) => f);
+    if (conn.viewing.size || fluxed.length) setTimeout(() => this.#left(conn, fluxed), this.leaving_ms).unref?.();
     // The tentative docs it reserved and nobody added end with it.
     for (const s of this.sources) s.release(conn);
     this.conns.delete(conn);
     conn.on_close?.(how.code ?? (this.stopping ? 1001 : 1000), how.why ?? '');
     this.#settled();
+  }
+
+  // Ends a closed connection's presence, and each flux of it no connection has sent again since, and
+  // commits that. A transport's close may come when no hub pass follows, so this commits itself.
+  #left(conn, fluxed) {
+    const sources = new Set();
+    for (const [id, n] of conn.viewing) {
+      const [kind, key] = split(id);
+      const source = this.#source_of(kind, key);
+      if (!source) continue;
+      for (let i = 0; i < n; i++) source.presence(kind, key, conn.actor, false);
+      sources.add(source);
+    }
+    for (const f of fluxed) {
+      if (this.fluxers.get(f) !== conn) continue;
+      this.fluxers.delete(f);
+      const [id, field] = f.split('\n');
+      const [kind, key] = split(id);
+      const source = this.#source_of(kind, key);
+      if (!source) continue;
+      try { source.flux(kind, key, field, undefined, conn.actor)?.catch?.(() => {}); } catch { continue; } // a doc gone since
+      sources.add(source);
+    }
+    for (const s of sources) s.commit_pending();
   }
 
   /** Detaches from the sources, as a hub process that ends. */
@@ -897,6 +930,7 @@ export class Hub {
       try {
         if (!source) throw new Refusal('not_found', `no ${kind} ${key}`);
         const sent = source.flux(kind, key, msg.field, msg.type === 'flux' ? msg.value : undefined, conn.actor);
+        if (msg.type === 'flux') this.fluxers.set(`${id}\n${msg.field}`, conn); else this.fluxers.delete(`${id}\n${msg.field}`);
         // A source in another process answers when its owner has: the request stays open until then.
         if (typeof sent?.then === 'function') return sent.then(() => answer(), (e) => answer(error_of(e)));
         source.commit_pending();

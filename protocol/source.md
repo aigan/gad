@@ -133,10 +133,11 @@ Use the messages defined in `wire.md`, with the changes below.
     once. So a resume of such a doc after the close is answered with the doc whole, not
     `unchanged`.
 12. The hub forwards each tab's `viewed` and `leaving`, one for one. When a tab's connection
-    closes, the hub sends `leaving` for each count that tab still held. After every `welcome` of a
-    source, the hub sends its tabs' standing `viewed` again, after sending its subscriptions.
-
-    A `flux` remains in effect until its `unflux`, including across a connection close, as on the page hop.
+    closes, the hub sends `leaving` for each count that tab still held, and `unflux` for each
+    field whose `flux` it sent last and no connection has sent again since. It sends them one
+    delay (1 s) after the close, so a tab that reconnects within it and sends its `viewed` and
+    standing `flux` again (wire rule 22) changes no doc. After every `welcome` of a source, the
+    hub sends its tabs' standing `viewed` again, after sending its subscriptions.
 
 ### When either side starts again
 
@@ -432,7 +433,7 @@ Fixtures a replayer accepts:
 - `s22` a source that hands over: `offline`, the hub's `alive` and the open id answered on the old
   connection, then the successor's `welcome` and the hub's resumes (source rule 18);
 - `s25` flux and presence for one actor, and a tab that closes: the hub sends `leaving` for the
-  count the tab still held (source rules 4 and 12);
+  count the tab still held, one delay after the close (source rules 4 and 12);
 - `s26` a source that starts again without a doc the hub holds: the resume is answered `gone`
   (source rules 9 and 14);
 - `s29` a source that reads a doc again: `deriving` on each change until the new version (source

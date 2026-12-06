@@ -625,6 +625,7 @@ describe('explain and stats', () => {
     const failed = doc.explain('via_boom');
     assert.equal(failed.error.message, 'boom');
     assert.deepEqual(failed.provenance, ['session#k.boom', 'session#k.via_boom']);
+    assert.deepEqual(failed.inputs, [], 'naming the failure on its provenance reads no input');
     assert.throws(() => doc.explain('nothing'), /no computed value nothing/);
   });
 

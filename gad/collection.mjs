@@ -134,7 +134,10 @@ export class Collection extends Doc {
     this.write_held(new Set(shown_removed.map(id_of)));
   }
 
-  /** Accept the latest list and members' versions here: removed rows leave, added rows show. */
+  /**
+   * Accept the latest list here: removed rows leave, added rows show. Each member keeps its own
+   * acknowledgement, so a member stays `changed` until that doc is acknowledged.
+   */
   acknowledge() {
     transaction(() => {
       super.acknowledge();

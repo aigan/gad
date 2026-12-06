@@ -117,7 +117,8 @@ connection's unanswered ids are its **jobs**; the tab and the hub count them the
   its owner refuses the method (rule 11). A method whose `params.dry_run` is `true` changes
   nothing and may be sent again.
 - `flux` says another field change is about to come from this actor and keeps `value`; `unflux`
-  takes it back.
+  takes it back. A flux stands until its `unflux` or until one delay (1 s) after its connection
+  closes, unless the tab sends it again first (rule 22).
 - `sub.offset` is `{stream, end}`: the stream the tab holds of the doc and the offset after its
   last item (rule 19). It comes only with `version`, in a resume of a doc the tab holds a stream
   of.
@@ -375,7 +376,9 @@ replaces its previous value in full:
    (`result_before_ack`), and once (`double_ack`); an `ack` for an id that is not an open
    `method` is an error (`ack_not_method`). A missing `ack` is how a tab notices a
    half-open connection early: a method not acked within `max(1 s, 2 × the measured ack
-   time)` closes the connection as dead, and rule 14 applies.
+   time)` closes the connection as dead, and rule 14 applies. A link slower than that never
+   measures an ack, so each connection closed for a missing ack doubles the 1 s for the next
+   one, up to the 60 s silence, until an ack arrives.
 10. A method's `result` lists in `versions` `{owner, ver_base, ver_g}` for every owner the action
     changed; an empty list says it changed nothing. Before sending the `result`, the hub sends every `tx` that meets all three conditions:
     it belongs to one of those owners, its version is at or below that owner's listed `ver_g`,
@@ -388,7 +391,9 @@ replaces its previous value in full:
 
     - Its `ver_base` is not the `ver_base` the owner runs under now. The owner has started again
       since the tab was sent the doc.
-    - Its `ver_g` is lower than the `ver_g` of the transaction that last changed the doc.
+    - Its `ver_g` is lower than the `ver_g` of the transaction that last changed the doc in
+      more than its `flux` and `viewers`. Those two say what other tabs are doing, not what the
+      doc is, so a change that carries only them leaves every version of the doc current.
 
     The owner does not check a method whose `version` is `null`. It checks the version before it
     checks whether the actor may run the action. It answers a stale version with the error
@@ -597,6 +602,12 @@ replaces its previous value in full:
     - **What it does not say.** `upstream` says nothing about a doc the tab holds no data of. A
       `sub` of a doc the hub does not hold stays open while its owner is away, and the hub says
       `working` for it (rule 18).
+22. A tab's presence and flux outlive its connection. On each new connection, after its
+    `welcome`, the tab sends `viewed` for each doc it views and `flux` for each field it fluxed
+    and has not unfluxed. When a connection closes, the hub ends its presence, and each flux it
+    was the last to send, one delay (1 s) after the close. A flux some connection sent again in
+    that time stands. So a tab that reconnects within the delay changes no doc's `viewers` or
+    `flux`, and one that does not reconnect leaves neither behind.
 
 **Peers of another build.** `welcome.build` is the protocol's version: a tab of another build
 reloads, and a tab's cache is kept per build. A tab therefore holds a stream only from a hub of

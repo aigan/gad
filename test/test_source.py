@@ -1275,6 +1275,18 @@ class Flux(unittest.TestCase):
                          ({'cols': {'by': 'user:ann', 'value': 9}}, [{**B1, 'flux': None}], {'type': 'result', 'id': 6}))
         self.assertEqual(src.fluxes, {})
 
+    def test_a_flux_or_presence_leaves_an_actions_version_current(self):
+        ran = []
+        src, _, _ = make(on_method=lambda action: (ran.append(action.req), action.done()))
+        hub = Hub(src)
+        hub.say({'type': 'flux', 'id': 1, **B1, 'field': 'cols', 'value': 9, **ANN})
+        hub.say({'type': 'unflux', 'id': 2, **B1, 'field': 'cols', **ANN})
+        hub.say({'type': 'viewed', **B1, 'actor': 'user:bo'})
+        hub.take()
+        self.assertEqual(src.ver_g, 7, 'three commits of flux and presence')
+        hub.say(method(3, version=r1(4)))
+        self.assertEqual((hub.take()[-1], ran), ({'type': 'result', 'id': 3, 'versions': []}, ['t1.1']))
+
     def test_a_flux_for_a_doc_the_source_lacks_is_refused_and_an_unflux_still_runs(self):
         src, _, _ = make()
         hub = Hub(src)

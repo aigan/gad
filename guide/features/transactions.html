@@ -259,16 +259,17 @@ again are taken under the new base.</p>
 <p>A tab says it is looking at a doc with <code>viewed</code> and stops with <code>leaving</code>. Both go on the
 tab's one ordered connection. The link counts them, sends nothing for a <code>leaving</code> with no
 <code>viewed</code> before it, and sends <code>viewed</code> again on every new connection, so a viewer mark is
-not lost across a reconnect. The hub drops the presence of a connection that closed; the in-memory source
-publishes that drop with its next transaction.</p>
+not lost across a reconnect. The hub drops the presence of a connection that closed and commits that drop one
+second after the close, or sooner with the source's next transaction; a connection that comes back within that
+second says <code>viewed</code> again, and the drop changes nothing.</p>
 <p class="api">gad/link.mjs: Link.viewed, Link.leaving · gad/hub.mjs: Hub, Source.presence · gad/doc.mjs: doc.viewers</p>
 <gad-demo src="../../examples/features/transactions/presence-ordering.mjs">
   <p><b>Try</b> Press <em>ann looks away</em> (there is nothing to take back yet), then <em>ann looks at it</em>,
   then <em>Cut ann's connection</em>, then <em>Close ann's tab</em>, then <em>The source changes Milk's price</em>.</p>
   <p><b>Expect</b> The first press logs nothing. The look logs <code>ann sends: viewed</code> and bo sees
   <code>user:ann</code>. The cut logs a new connection and a second <code>viewed</code> with no press, and bo's
-  list never changes. After <em>Close ann's tab</em> bo still sees <code>user:ann</code>, until you press <em>The
-  source changes Milk's price</em>: that transaction carries the drop, and bo sees <code>nobody</code>.</p>
+  list never changes. After <em>Close ann's tab</em> bo still sees <code>user:ann</code> for a second, unless you press <em>The
+  source changes Milk's price</em> first: that transaction carries the drop, and bo sees <code>nobody</code>.</p>
 </gad-demo>
 </section>
 

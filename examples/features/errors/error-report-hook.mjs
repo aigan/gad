@@ -63,7 +63,7 @@ export async function check(stage, { click, type, text, texts, until, sleep }) {
   const mended = { count: text('#count'), why: text('#why'), state: stage.querySelector('#line').dataset.gadState ?? '' };
   const ok = first.line === 'Milk' && first.count === '0'
     && broken.line === 'Milk' && broken.reports.join('|') === 'todo-line: a name cannot end in !' && broken.state === 'error'
-    && why === 'todo#t1.label read todo#t1.doc_db, todo#t1.key; it threw "a name cannot end in !", through todo#t1.label'
+    && why === 'todo#t1.label read todo#t1.doc_db; it threw "a name cannot end in !", through todo#t1.label'
     && mended.count === '1' && mended.why === 'todo#t1.label read todo#t1.doc_db; its value is "Oat milk"' && mended.state === '';
   return { ok, first, broken, why, mended };
 }

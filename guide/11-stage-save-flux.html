@@ -51,12 +51,14 @@ leaves out a flux made by its own tab's actor. A host that draws a doc with a fl
 <p>Save sent the staged doc as one action. When the answer arrived Gad dropped <code>doc_new</code> in bo's tab, and
 ann's tab received the new name as another actor's change, as in step 10. Cancel sent no action: it dropped the
 staged edit and took the flux back.</p>
-<p>Gad does not take a flux back by itself, not even when the tab that sent it goes away, so the code that calls
-<code>flux</code> also calls <code>unflux</code>, on save and on cancel.</p>
-<p>Setting a flux and taking one back each give the doc a new version, and the source refuses an action sent with
-an older version as <code>denied</code>, <samp>stale version</samp>. So Save waits for the answer to the last
-<code>flux</code> before it sends the action, and calls <code>unflux</code> after the action's answer. A refused
-save keeps the edit staged.</p>
+<p>Gad takes a flux back by itself only when the tab that sent it goes away, a second after its connection closes
+unless it comes back, so the code that calls <code>flux</code> also calls <code>unflux</code>, on save and on
+cancel.</p>
+<p>Setting a flux and taking one back each give the doc a new version, but an action sent with the older one still
+counts as current: the source refuses an action as <code>denied</code>, <samp>stale version</samp>, only when the
+doc changed in more than its flux and viewers since. So Save sends the action at once, even before the last
+<code>flux</code> is answered, and calls <code>unflux</code> after the action's answer. A refused save keeps the
+edit staged.</p>
 
 <p class="note"><strong>In full:</strong> <a href="features/forms-fields.html">Forms and fields</a> covers staging and
 saving, and <a href="features/live-sync.html">Live sync</a> covers flux and the other things a tab is told about a doc.</p>

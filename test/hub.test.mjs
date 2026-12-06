@@ -100,10 +100,10 @@ describe('the in-memory hub replays the wire fixtures', () => {
 
 // A source and a hub with one connection for user:ann, subscribed to nothing. Unless a test
 // gives its own handlers, every kind of the source is open.
-function setup({ docs = [], actions, relations, kinds = [],
+function setup({ docs = [], actions, relations, kinds = [], leaving_ms,
   authorize = Object.fromEntries([...kinds, ...docs.map((d) => d.kind)].map((kind) => [kind, open])) } = {}) {
   const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds, docs, actions, authorize });
-  const hub = new Hub({ ver_base: 'H', sources: [source], relations });
+  const hub = new Hub({ ver_base: 'H', sources: [source], relations, leaving_ms });
   const conn = hub.connect({ actor: 'ann' });
   conn.take();
   let id = 0;
@@ -264,6 +264,20 @@ describe('actions run in the source', () => {
     assert.deepEqual(result.versions, [{ owner: 'r1', ver_base: 'A', ver_g: 2 }]);
     assert.deepEqual(await ask({ type: 'method', name: 'set', kind: 'board', key: 'b', params: { cols: { n: 4 } }, version: null }),
       [{ type: 'result', id: 3, versions: [] }]);
+  });
+
+  it('keep a version current across changes that carry only flux or viewers', async () => {
+    const { source, hub, ask } = setup({ docs: [board('b', { n: 1 })] });
+    const v = { ver_base: 'A', ver_g: 1 };
+    await ask({ type: 'flux', kind: 'board', key: 'b', field: 'n', value: 2 });
+    await ask({ type: 'unflux', kind: 'board', key: 'b', field: 'n' });
+    hub.connect({ actor: 'bo' }).receive({ type: 'viewed', kind: 'board', key: 'b' });
+    await hub.flush();
+    assert.equal(source.ver_g, 4, 'three commits of flux and presence');
+    const [result] = await ask({ type: 'method', name: 'set', kind: 'board', key: 'b', params: { data: { n: 2 } }, version: v });
+    assert.equal(result.error, undefined, 'a save sent right after its unflux is not stale');
+    const [late] = await ask({ type: 'method', name: 'set', kind: 'board', key: 'b', params: { data: { n: 3 } }, version: v });
+    assert.deepEqual(late.error, { class: 'denied', why: 'stale version' }, 'a data change makes it stale');
   });
 
   it('refuse a stale version, what authorize refuses, a missing doc or action, and pass a Refusal on', async () => {
@@ -891,7 +905,7 @@ describe('a doc sent whole carries its source\'s fields', () => {
 
 describe('presence, flux and restarts', () => {
   it('publish viewers and flux as doc fields with the next commit, and drop a closed tab\'s presence', async () => {
-    const { source, hub, conn, ask } = setup({ docs: [board('b', {})] });
+    const { source, hub, conn, ask } = setup({ docs: [board('b', {})], leaving_ms: 20 });
     await ask({ type: 'sub', kind: 'board', key: 'b' });
     const bo = hub.connect({ actor: 'bo' });
     bo.receive({ type: 'viewed', kind: 'board', key: 'b' });
@@ -900,10 +914,45 @@ describe('presence, flux and restarts', () => {
     const [tx, result] = await ask({ type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' });
     assert.deepEqual(tx.changes, [{ kind: 'board', key: 'b', flux: { name: { by: 'ann', value: 'Ma' } } }]);
     assert.deepEqual(result, { type: 'result', id: 2 });
+    // A transport's close comes outside any hub pass: the other tab is told after `leaving_ms`.
     bo.close();
-    await hub.flush();
+    assert.deepEqual(conn.take(), [], 'nothing at the close itself');
+    await new Promise((r) => setTimeout(r, 40));
     assert.deepEqual(conn.take()[0].changes, [{ kind: 'board', key: 'b', viewers: null }]);
     assert.equal(source.ver_g, 4);
+  });
+
+  it('let a tab that reconnects and views again within leaving_ms change no doc\'s viewers', async () => {
+    const { source, hub, conn, ask } = setup({ docs: [board('b', {})], leaving_ms: 20 });
+    await ask({ type: 'sub', kind: 'board', key: 'b' });
+    const bo = hub.connect({ actor: 'bo' });
+    bo.receive({ type: 'viewed', kind: 'board', key: 'b' });
+    await hub.flush();
+    conn.take();
+    const g = source.ver_g;
+    bo.close();
+    hub.connect({ actor: 'bo' }).receive({ type: 'viewed', kind: 'board', key: 'b' });
+    await hub.flush();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.deepEqual(conn.take(), []);
+    assert.equal(source.ver_g, g, 'no transaction');
+  });
+
+  it('end a closed connection\'s flux after leaving_ms, unless a connection fluxed that field again', async () => {
+    const { hub, conn, ask } = setup({ docs: [board('b', {})], leaving_ms: 20 });
+    await ask({ type: 'sub', kind: 'board', key: 'b' });
+    const bo = hub.connect({ actor: 'bo' });
+    bo.receive({ id: 1, type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' });
+    bo.receive({ id: 2, type: 'flux', kind: 'board', key: 'b', field: 'note', value: 'x' });
+    await hub.flush();
+    conn.take();
+    bo.close();
+    const again = hub.connect({ actor: 'bo' });
+    again.receive({ id: 1, type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' });
+    await hub.flush();
+    assert.deepEqual(conn.take(), [], 'the same flux again changes nothing');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.deepEqual(conn.take()[0].changes, [{ kind: 'board', key: 'b', flux: { name: { by: 'bo', value: 'Ma' } } }]);
   });
 
   it('re-send every held doc under the new ver_base when the source restarts', async () => {

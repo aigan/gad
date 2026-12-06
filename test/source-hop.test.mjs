@@ -67,7 +67,8 @@ async function drive(fixture, { stop = fixture.steps.length, hold = false } = {}
 
   const start = () => {
     remote = new RemoteSource({ serves: (kind) => !local.has(kind), actor, proto, build: hello?.build ?? 'h1' });
-    hub = new Hub({ ver_base: `hub-${++hubs}`, build: hello?.build ?? 'h1', sources: [...owners.values(), remote] });
+    // `leaving_ms: 0`: a closed tab's leaving and unflux go on the next task, so `settle` takes them.
+    hub = new Hub({ ver_base: `hub-${++hubs}`, build: hello?.build ?? 'h1', sources: [...owners.values(), remote], leaving_ms: 0 });
   };
   start();
 

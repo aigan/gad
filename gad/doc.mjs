@@ -118,6 +118,10 @@ function rethrow(error) {
   throw copy;
 }
 
+// `kind#key.name`, read without recording: forming a value's name inside its reader
+// must not make the doc's `key` an input of that reader.
+const label_of = (doc, name) => world.withoutRecording(() => `${doc.id}.${name}`);
+
 function with_provenance(thrown, label) {
   const error = thrown instanceof Error ? thrown : new Error(String(thrown));
   const provenance = Array.isArray(error.provenance) ? error.provenance : (error.provenance = []);
@@ -328,7 +332,7 @@ export class Doc {
     if (entry === undefined) {
       if (inspecting) return undefined;
       const doc = this;
-      const label = `${this.id}.${name}`;
+      const label = label_of(this, name);
       const counts = prepared_counts_of(this.kind, name);
       counts.starts++;
       entry = { handle: null, checking: false, latched: false };
@@ -363,7 +367,7 @@ export class Doc {
     if (entry === undefined) {
       if (inspecting) return undefined;
       const doc = this;
-      const label = `${this.id}.${name}`;
+      const label = label_of(this, name);
       entry = { handle: null, checking: false, latched: false };
       book.prepared.set(name, entry);
       entry.handle = detached(label, () => {
@@ -1207,7 +1211,7 @@ function install_relations(Kind) {
           const doc = this.store.doc(spec.kind, keys);
           return doc.data === undefined ? undefined : doc;
         } catch (thrown) {
-          throw with_provenance(thrown, `${this.kind}#${this.key}.${field}`);
+          throw with_provenance(thrown, label_of(this, field));
         }
       },
     });
@@ -1231,7 +1235,7 @@ function install_computed(Kind) {
           return fn.call(this);
         } catch (thrown) {
           counts.errors++;
-          throw with_provenance(thrown, `${this.kind}#${this.key}.${name}`);
+          throw with_provenance(thrown, label_of(this, name));
         }
       },
     });
