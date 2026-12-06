@@ -207,7 +207,7 @@ the test makes.</p>
 <section class="feature" id="engine-facts-for-tests">
 <h3>White-box questions tests can ask the engine <span class="status partly">built in part</span></h3>
 <p>A test can ask what a function read and what a host's draw observes, and assert on the answer instead of
-guessing from draw counts. <code>test/engine-facts.test.mjs</code> pins what the vendored engine answers, so an
+guessing from draw counts. <code>test/engine-facts.test.mjs</code> pins what the engine answers, so an
 engine upgrade that changes an answer fails a test.</p>
 <p>Built so far: <code>reads_of</code>, <code>observed_by</code> and the engine's own
 <code>world.hasObservers</code>.</p>
@@ -300,7 +300,7 @@ view.</p>
 <ul class="planned">
   <li><strong>Tests for UI components.</strong> Browser tests per component come with the UI components, which
   are not in Gad yet.</li>
-  <li><strong>A warning on nested reactive runs.</strong> The vendored engine can tell when one reactive run is
+  <li><strong>A warning on nested reactive runs.</strong> The engine can tell when one reactive run is
   started inside another; Gad does not turn that warning on, so nothing is printed today.</li>
 </ul>
 </main>

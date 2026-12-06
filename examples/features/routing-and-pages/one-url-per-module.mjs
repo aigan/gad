@@ -1,7 +1,9 @@
 // One URL per module. This demo reads the gad modules this page was served, starting from the
 // ones a page imports, follows every import and export specifier, and counts the ones that are
-// not relative or that lead out of the gad/ folder.
-const GAD = new URL('../../../gad/', import.meta.url);
+// not relative or that lead out of the gad/ folder and the engine's cascade/ folder beside it.
+const ROOT = new URL('../../../', import.meta.url);
+const GAD = new URL('gad/', ROOT);
+const INSIDE = [GAD.href, new URL('cascade/', ROOT).href];
 const START = ['track.mjs', 'link.mjs', 'request.mjs', 'cache.mjs', 'session.mjs', 'devtools.mjs', 'hub.mjs', 'hub-session.mjs'];
 // A specifier is the quoted path after `from`, or after a bare `import`, on a line that starts with import or export.
 const SPECIFIER = /^[ \t]*(?:import|export)\b[^'";]*?\bfrom\s*["']([^"'\n]+)["']|^[ \t]*import\s*["']([^"'\n]+)["']/gm;
@@ -10,7 +12,7 @@ export default async function demo(stage) {
   stage.innerHTML = `
     <p class="muted">folder: <output id="folder"></output></p>
     <p>modules read: <output class="value" id="modules">0</output> · specifiers: <output class="value" id="specifiers">0</output></p>
-    <p>not relative: <output class="value" id="bare">…</output> · leaving gad/: <output class="value" id="outside">…</output></p>
+    <p>not relative: <output class="value" id="bare">…</output> · leaving gad/ and cascade/: <output class="value" id="outside">…</output></p>
     <ul id="list"></ul>`;
   const $ = (id) => stage.querySelector(`#${id}`);
   $('folder').textContent = GAD.pathname;
@@ -29,7 +31,7 @@ export default async function demo(stage) {
       if (!spec.startsWith('./') && !spec.startsWith('../')) { bare += 1; continue; }
       // The browser resolves a relative specifier against the importing module's own URL.
       const target = new URL(spec, url).href;
-      if (!target.startsWith(GAD.href)) { outside += 1; continue; }
+      if (!INSIDE.some((dir) => target.startsWith(dir))) { outside += 1; continue; }
       if (!seen.has(target)) queue.push(target);
       seen.set(target, (seen.get(target) ?? 0) + 1);
     }
@@ -39,7 +41,7 @@ export default async function demo(stage) {
   $('bare').textContent = bare;
   $('outside').textContent = outside;
   $('list').replaceChildren(...[...seen].sort().map(([url, n]) => Object.assign(document.createElement('li'),
-    { textContent: `${url.slice(GAD.href.length)}: named by ${n} import${n === 1 ? '' : 's'}, one URL` })));
+    { textContent: `${url.slice(ROOT.href.length)}: named by ${n} import${n === 1 ? '' : 's'}, one URL` })));
 }
 
 export async function check(stage, { text, texts, until }) {
@@ -47,6 +49,6 @@ export async function check(stage, { text, texts, until }) {
   const saw = { modules: Number(text('#modules')), specifiers: Number(text('#specifiers')), bare: text('#bare'), outside: text('#outside') };
   const names = texts('#list li').map((line) => line.split(':')[0]);
   const ok = saw.bare === '0' && saw.outside === '0' && saw.modules >= 10 && saw.specifiers >= saw.modules
-    && names.includes('engine.mjs') && names.includes('cascade/cascade.mjs') && new Set(names).size === names.length;
+    && names.includes('gad/engine.mjs') && names.includes('cascade/src/cascade.js') && new Set(names).size === names.length;
   return { ok, ...saw, names };
 }

@@ -1,15 +1,16 @@
 // The export check: one gad commit, exported with nothing from a working tree,
-// holds a complete gad/ and protocol/ a consumer can copy.
+// holds a complete gad/ and protocol/ a consumer can copy, and with the engine
+// beside them as cascade/, the package `npm install` put behind the checkout's
+// cascade link, it loads and runs.
 //
-//   node tools/check-export.mjs [commit]      default HEAD; needs no liquefy checkout
+//   node tools/check-export.mjs [commit]      default HEAD; needs `npm install`
 //
 // 1. Every gad/*.mjs and protocol/replay.mjs loads in a fresh node by file URL,
 //    and a reactive round trip on engine.mjs gives the expected values.
 // 2. The copy instructions, both protocol documents and the engine's licence
-//    travel with it.
-// 3. gad/cascade/ is what its provenance.json records: each module, with the
-//    vendor script's specifier rewrite undone, has the upstream file's sha256,
-//    and no module is unrecorded.
+//    and package.json travel with it.
+// 3. cascade/ holds @liquefy/cascade.reactive at the version the commit's
+//    package-lock.json pins.
 // 4. The Python source library loads from the export as `protocol.source`, the
 //    path a consumer imports it by, and a connection it opens has `welcome` to send.
 // 5. Every file or directory a protocol document names is in the export: under
@@ -24,15 +25,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
-import { ROOT, git, sha256, unrewrite } from './vendor-cascade.mjs';
+
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ENGINE = '@liquefy/cascade.reactive';
 
 const PATHS = ['gad', 'protocol'];
 const TRAVELS = ['gad/README.md', 'protocol/README.md', 'protocol/wire.md', 'protocol/source.md', 'protocol/replay.py', 'protocol/source.py',
-  'protocol/testhub.py', 'protocol/host.py', 'gad/test-hub.mjs', 'gad/cascade/LICENSE', 'gad/cascade/provenance.json'];
+  'protocol/testhub.py', 'protocol/host.py', 'gad/test-hub.mjs', 'cascade/LICENSE', 'cascade/package.json'];
 
-function listFiles(dir, rel = '') {
-  return fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap((e) =>
-    e.isDirectory() ? listFiles(dir, `${rel}${e.name}/`) : [`${rel}${e.name}`]).sort();
+function git(repo, ...args) {
+  return execFileSync('git', ['-c', `safe.directory=${repo}`, '-C', repo, ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).trim();
 }
 
 /** Problems loading the exported modules in a fresh node, as a consumer's gate does. */
@@ -113,31 +115,16 @@ function checkPointers(dir, known = []) {
   return problems;
 }
 
-/** Problems with gad/cascade/ against the provenance.json exported beside it. */
-export function checkProvenance(dir) {
-  const cascade = path.join(dir, 'gad/cascade');
-  const file = path.join(cascade, 'provenance.json');
-  if (!fs.existsSync(file)) return { problems: [], provenance: null };
-  const provenance = JSON.parse(fs.readFileSync(file, 'utf8'));
+/** Problems with the cascade/ beside the export's gad/, against `lock`, a parsed package-lock.json. */
+export function checkEngine(dir, lock) {
+  const file = path.join(dir, 'cascade/package.json');
+  if (!fs.existsSync(file)) return { problems: [], engine: null };
+  const engine = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const pinned = lock.packages?.[`node_modules/${ENGINE}`]?.version;
   const problems = [];
-  for (const key of ['package', 'version', 'license', 'repository', 'commit']) {
-    if (!provenance[key]) problems.push(`gad/cascade/provenance.json: records no ${key}`);
-  }
-  const recorded = new Set();
-  for (const [rel, hash] of Object.entries(provenance.files ?? {})) {
-    const vendored = rel.replace(/\.js$/, '.mjs');
-    recorded.add(vendored);
-    const at = path.join(cascade, vendored);
-    if (!fs.existsSync(at)) { problems.push(`gad/cascade/${vendored}: missing`); continue; }
-    const { text, count } = unrewrite(fs.readFileSync(at, 'utf8'));
-    const want = provenance.rewrites?.[rel] ?? 0;
-    if (count !== want) problems.push(`gad/cascade/${vendored}: ${count} rewritten specifier(s), provenance.json records ${want}`);
-    if (sha256(text) !== hash) problems.push(`gad/cascade/${vendored}: differs from the upstream file provenance.json records`);
-  }
-  for (const rel of listFiles(cascade).filter((f) => f.endsWith('.mjs'))) {
-    if (!recorded.has(rel)) problems.push(`gad/cascade/${rel}: not recorded in provenance.json`);
-  }
-  return { problems, provenance };
+  if (engine.name !== ENGINE) problems.push(`cascade/package.json: names ${engine.name}, not ${ENGINE}`);
+  else if (engine.version !== pinned) problems.push(`cascade/: holds ${ENGINE} ${engine.version}, package-lock.json pins ${pinned ?? 'none'}`);
+  return { problems, engine };
 }
 
 /** Required files and references a consumer must find in the copied directories. */
@@ -147,8 +134,9 @@ export function checkFiles(dir) {
 }
 
 /**
- * Exports `gad/` and `protocol/` of the checkout `repo` as they are at `commit`
- * and checks the export alone; returns `{commit, provenance, problems}`.
+ * Exports `gad/` and `protocol/` of the checkout `repo` as they are at `commit`,
+ * puts the checkout's installed `cascade/` beside them, and checks the export
+ * alone; returns `{commit, engine, problems}`.
  */
 export function checkExport(repo, commit = 'HEAD') {
   const full = git(repo, 'rev-parse', '--verify', `${commit}^{commit}`);
@@ -156,19 +144,22 @@ export function checkExport(repo, commit = 'HEAD') {
   try {
     const tar = execFileSync('git', ['-c', `safe.directory=${repo}`, '-C', repo, 'archive', '--format=tar', full, ...PATHS], { maxBuffer: 256 * 1024 * 1024 });
     execFileSync('tar', ['-x', '-C', dir], { input: tar });
+    const installed = path.join(repo, 'cascade');
+    if (fs.existsSync(installed)) fs.cpSync(installed, path.join(dir, 'cascade'), { recursive: true, dereference: true });
+    const lock = JSON.parse(git(repo, 'show', `${full}:package-lock.json`));
     const { missing, pointers } = checkFiles(dir);
-    const { problems: vendored, provenance } = checkProvenance(dir);
-    const problems = [...missing, ...vendored, ...checkImports(dir), ...checkPython(dir), ...pointers];
-    return { commit: full, provenance, problems };
+    const { problems: pinned, engine } = checkEngine(dir, lock);
+    const problems = [...missing, ...pinned, ...checkImports(dir), ...checkPython(dir), ...pointers];
+    return { commit: full, engine, problems };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { commit, provenance, problems } = checkExport(ROOT, process.argv[2]);
-  console.log(`gad ${commit.slice(0, 7)}: ${PATHS.map((p) => `${p}/`).join(' and ')} exported alone`);
-  if (provenance) console.log(`engine ${provenance.package}@${provenance.version} at ${String(provenance.commit).slice(0, 7)} (${provenance.license})`);
+  const { commit, engine, problems } = checkExport(ROOT, process.argv[2]);
+  console.log(`gad ${commit.slice(0, 7)}: ${PATHS.map((p) => `${p}/`).join(' and ')} exported alone, cascade/ beside them`);
+  if (engine) console.log(`engine ${engine.name}@${engine.version} (${engine.license})`);
   for (const p of problems) console.log(`     ${p}`);
   console.log(problems.length ? 'export check FAILED' : 'export check passed');
   process.exitCode = problems.length ? 1 : 0;

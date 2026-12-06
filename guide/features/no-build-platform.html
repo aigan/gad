@@ -23,27 +23,29 @@
 and Node load as they are written.</p>
 
 <p>Every <code>.mjs</code> file under <code>gad/</code> is a native ES module with relative imports only. <code>package.json</code>
-lists no dependency, and a page loads its code with one <code>&lt;script type="module"&gt;</code>. Nothing is
+lists one dependency, the engine, and a page loads its code with one <code>&lt;script type="module"&gt;</code>. Nothing is
 bundled, transpiled, minified or generated between the editor and the browser, so the file a stack trace names
 is the file in the repository.</p>
 
-<p>The one piece of third-party code is the reactive engine, cascade.reactive. It is not installed; it is copied
-into <code>gad/cascade/</code>, and a record beside it says which upstream files the copy came from.</p>
+<p>The one piece of third-party code is the reactive engine, cascade.reactive. <code>npm install</code> puts it in
+<code>node_modules/</code>, and the repository keeps it beside <code>gad/</code> as <code>cascade/</code>, a link
+to the installed package.</p>
 
 <h2>Built</h2>
 
 <section class="feature" id="no-bundling">
 <h3>No bundling or transpiling <span class="status built">built</span></h3>
 <p>Save a file and reload the page: that is the whole development loop. The browser fetches each module of
-<code>gad/</code> by its own address and runs it as written. Without a build there is no source map to keep
+<code>gad/</code>, and of the engine beside it in <code>cascade/</code>, by its own address and runs it as written. Without a build there is no source map to keep
 right, no watcher to keep running, and no difference between what is tested and what is served.</p>
-<p class="api">gad/*.mjs; package.json ("type": "module", no dependencies)</p>
+<p class="api">gad/*.mjs, cascade/src/; package.json ("type": "module", one dependency, the engine)</p>
 
 <gad-demo src="../../examples/features/no-build-platform/no-bundling.mjs">
   <p><b>Try</b> Read the list, then press <em>Read gad/track.mjs as served</em>.</p>
   <p><b>Expect</b> The page has one script element, <code>module ../lib/page.mjs</code>. The list names the
-  modules the browser fetched from <code>gad/</code> one by one, among them <code>gad/doc.mjs</code>,
-  <code>gad/track.mjs</code>, <code>gad/engine.mjs</code> and <code>gad/cascade/cascade.mjs</code>, and no
+  modules the browser fetched from <code>gad/</code> and <code>cascade/</code> one by one, among them
+  <code>gad/doc.mjs</code>, <code>gad/track.mjs</code>, <code>gad/engine.mjs</code> and
+  <code>cascade/src/cascade.js</code>, and no
   script came from another origin. The file read back has more than 100 lines and starts with its own comment,
   <code>// Drawing:</code>, as it does in the repository.</p>
 </gad-demo>
@@ -52,7 +54,8 @@ right, no watcher to keep running, and no difference between what is tested and 
 
 <section class="feature" id="isomorphic-imports">
 <h3>The same files load in the browser and in Node <span class="status built">built</span></h3>
-<p>Every import in <code>gad/</code> is relative and stays inside the folder, and no module imports a Node
+<p>Every import in <code>gad/</code> is relative and stays inside the folder, but for the engine beside it in
+<code>cascade/</code>, and no module imports a Node
 built-in. So the same files load by URL in a page or a module worker and by file path in Node, with no import
 map and no resolve hook. The modules that work on Node objects are handed them by their caller:
 <code>attach(server, hub)</code> of <code>gad/hub-ws.mjs</code> takes the HTTP server it binds to.</p>
@@ -98,40 +101,37 @@ policy, loads <code>smoke/index.html</code> in headless Chrome, and passes only 
 and in a module worker, the policy refused code made from a string, and it refused nothing else.</p>
 </section>
 
-<section class="feature" id="vendor-by-copy">
-<h3>Third-party code vendored by copy, with a pinned provenance <span class="status partly">built in part</span></h3>
-<p>The reactive engine is copied into <code>gad/cascade/</code> from one commit of its repository. A copy is
-enough because the engine's source has only relative imports: each file is renamed from <code>.js</code> to
-<code>.mjs</code> and its import specifiers follow, and nothing else changes. There is no install step, so a
-checkout of this repository is complete as it is.</p>
-<p>Built so far: the copy, made by <code>npm run vendor</code>; its record,
-<a href="../../gad/cascade/provenance.json"><code>gad/cascade/provenance.json</code></a>, with the package,
-version, commit and the sha256 of every upstream file; and two checks that the copy matches the record.
-<code>npm run check:export</code> needs no other checkout. <code>npm run check:vendor</code> also rebuilds
-the copy from the pinned commit and runs the engine's own tests on it, and needs a checkout of the engine's
-repository named by <code>$CASCADE_REPO</code>.</p>
-<p>Not yet: taking in a package that needs more than a copy. The vendoring script copies and renames; it runs no
-bundler and resolves no bare import, and the engine is the only package it vendors.</p>
-<p class="api">tools/vendor-cascade.mjs, tools/check-vendor.mjs, tools/check-export.mjs,
-gad/cascade/provenance.json; npm run vendor, npm run check:vendor, npm run check:export</p>
+<section class="feature" id="dependency-by-install">
+<h3>The engine installed by npm, beside <code>gad/</code> <span class="status built">built</span></h3>
+<p>The engine is the npm package <code>@liquefy/cascade.reactive</code>, at the exact version
+<code>package.json</code> names and <code>package-lock.json</code> pins with its integrity hash. <code>npm install</code>
+puts it in <code>node_modules/</code>, and <code>cascade</code>, a link committed in the repository, puts that
+package beside <code>gad/</code>. <code>gad/engine.mjs</code> imports it as <code>../cascade/src/cascade.js</code>, a
+relative path like every other import, so a browser needs no import map and serves it as
+<code>/cascade/</code>. The engine's source has only relative imports, and its <code>package.json</code> makes Node
+load its <code>.js</code> files as modules.</p>
+<p>A consumer copies <code>gad/</code> and puts the same package beside it as <code>cascade/</code>
+(<a href="../../gad/README.md"><code>gad/README.md</code></a>). <code>npm run check:export</code> exports one
+commit's <code>gad/</code> and <code>protocol/</code>, puts the installed engine beside them, checks it is the
+version the lock pins, and loads the result in a fresh Node.</p>
+<p class="api">package.json, package-lock.json, cascade → node_modules/@liquefy/cascade.reactive,
+tools/check-export.mjs; npm install, npm run check:export</p>
 
-<gad-demo src="../../examples/features/no-build-platform/vendor-by-copy.mjs">
-  <p><b>Try</b> Press <em>Check the copy</em>, then <em>Check a copy with one character changed</em>.</p>
-  <p><b>Expect</b> The first press hashes the five engine files this page is running and says
-  <code>5 of 5</code> match the record. The second changes one character of <code>cascade.js</code> before
-  hashing it: that file says <code>differs</code> and the count is <code>4 of 5</code>.</p>
+<gad-demo src="../../examples/features/no-build-platform/dependency-by-install.mjs">
+  <p><b>Try</b> Press <em>Compare with package-lock.json</em>.</p>
+  <p><b>Expect</b> Before the press, the demo shows the package served as <code>cascade/</code>, with its name, version
+  and licence, and the engine modules this page fetched from there, <code>cascade/src/cascade.js</code> among
+  them. The press reads the lock: it pins the same version with a <code>sha512-</code> integrity, and the verdict
+  says the page runs the version the lock pins.</p>
 </gad-demo>
-<p>The demo hashes with the browser's <code>crypto.subtle</code>, which exists only in a secure context:
-<code>https</code>, or a page served from the same machine (<code>localhost</code>, <code>127.0.0.1</code>).
-Elsewhere it says it cannot hash.</p>
 </section>
 
 <h2>Planned</h2>
 <ul class="planned">
-  <li><strong>A consumer copies <code>gad/</code> into its web tree.</strong> The steps are written in
-  <a href="../../gad/README.md"><code>gad/README.md</code></a>, and <code>npm run check:export</code> checks that
-  the <code>gad/</code> of one commit loads on its own in Node. Nothing in this repository yet checks a copy
-  served at <code>/gad/</code> from another web tree and loaded in a browser.</li>
+  <li><strong>A consumer copies <code>gad/</code> into its web tree, with <code>cascade/</code> beside it.</strong> The
+  steps are written in <a href="../../gad/README.md"><code>gad/README.md</code></a>, and <code>npm run check:export</code>
+  checks that the <code>gad/</code> of one commit, with the engine beside it, loads on its own in Node. Nothing in
+  this repository yet checks a copy served at <code>/gad/</code> from another web tree and loaded in a browser.</li>
 </ul>
 </main>
 </body>

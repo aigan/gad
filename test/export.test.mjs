@@ -5,8 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, it } from 'node:test';
-import { checkExport, checkFiles, checkImports, checkProvenance, checkPython } from '../tools/check-export.mjs';
-import { ROOT, rewrite, unrewrite } from '../tools/vendor-cascade.mjs';
+import { ROOT, checkEngine, checkExport, checkFiles, checkImports, checkPython } from '../tools/check-export.mjs';
+
+const LOCK = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
 
 describe('checkExport', () => {
   let repo;
@@ -18,9 +19,12 @@ describe('checkExport', () => {
         recursive: true, filter: (src) => path.basename(src) !== '__pycache__',
       });
     }
+    // The engine as `npm install` put it behind the checkout's cascade link, and the lock that pins it.
+    fs.cpSync(path.join(ROOT, 'cascade'), path.join(repo, 'cascade'), { recursive: true, dereference: true });
+    fs.copyFileSync(path.join(ROOT, 'package-lock.json'), path.join(repo, 'package-lock.json'));
   });
 
-  it('passes the whole gad/ and protocol/, naming the commit and the engine pin', () => {
+  it('passes the whole gad/ and protocol/ with cascade/ beside them, naming the commit and the engine', () => {
     const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
     git('init', '-q');
     git('add', '-A');
@@ -29,23 +33,21 @@ describe('checkExport', () => {
     const r = checkExport(repo, whole);
     assert.deepEqual(r.problems, []);
     assert.equal(r.commit, whole);
-    assert.match(r.provenance.commit, /^[0-9a-f]{40}$/);
-    assert.equal(r.provenance.license, 'ISC');
+    assert.equal(r.engine.name, '@liquefy/cascade.reactive');
+    assert.equal(r.engine.version, LOCK.packages['node_modules/@liquefy/cascade.reactive'].version);
+    assert.equal(r.engine.license, 'ISC');
   });
 
   it('names a missing licence', () => {
-    fs.rmSync(path.join(repo, 'gad/cascade/LICENSE'));
-    assert.deepEqual(checkFiles(repo).missing, ['gad/cascade/LICENSE: missing']);
+    fs.rmSync(path.join(repo, 'cascade/LICENSE'));
+    assert.deepEqual(checkFiles(repo).missing, ['cascade/LICENSE: missing']);
   });
 
-  it('names an edited engine module', () => {
-    fs.appendFileSync(path.join(repo, 'gad/cascade/lib/utility.mjs'), '// local fix\n');
-    assert.deepEqual(checkProvenance(repo).problems, ['gad/cascade/lib/utility.mjs: differs from the upstream file provenance.json records']);
-  });
-
-  it('names an engine module provenance.json does not record', () => {
-    fs.writeFileSync(path.join(repo, 'gad/cascade/lib/extra.mjs'), 'export const extra = 1;\n');
-    assert.deepEqual(checkProvenance(repo).problems, ['gad/cascade/lib/extra.mjs: not recorded in provenance.json']);
+  it('names an engine at another version than the lock pins', () => {
+    const file = path.join(repo, 'cascade/package.json');
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), version: '9.9.9' }));
+    const pinned = LOCK.packages['node_modules/@liquefy/cascade.reactive'].version;
+    assert.deepEqual(checkEngine(repo, LOCK).problems, [`cascade/: holds @liquefy/cascade.reactive 9.9.9, package-lock.json pins ${pinned}`]);
   });
 
   it('names the Python source library when it cannot load from the export', () => {
@@ -88,18 +90,9 @@ sys.excepthook = lambda kind, error, traceback: print(
   });
 
   it('reports every import that cannot resolve when the engine is absent', () => {
-    fs.rmSync(path.join(repo, 'gad/cascade'), { recursive: true });
-    assert.ok(checkFiles(repo).missing.includes('gad/cascade/provenance.json: missing'));
+    fs.rmSync(path.join(repo, 'cascade'), { recursive: true });
+    assert.ok(checkFiles(repo).missing.includes('cascade/package.json: missing'));
     const problems = checkImports(repo);
     assert.ok(problems.some((p) => p.startsWith('gad/engine.mjs: ')), problems.join('\n'));
-  });
-});
-
-describe('unrewrite', () => {
-  it('undoes rewrite on relative specifiers and leaves the rest', () => {
-    const source = "import a from './a.js';\nexport * from \"../lib/b.js\";\nconst c = await import('./c.js');\nimport d from 'd.js';\n";
-    const vendored = rewrite(source);
-    assert.equal(vendored.count, 3);
-    assert.deepEqual(unrewrite(vendored.text), { text: source, count: 3 });
   });
 });

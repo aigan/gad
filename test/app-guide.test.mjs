@@ -70,7 +70,13 @@ it('the copied app guide reads Python updates and commits only allowed actions',
   const archive = execFileSync('git', ['-C', repo, 'archive', pin, 'gad', 'protocol'], { maxBuffer: 32 * 1024 * 1024 });
   execFileSync('tar', ['-x', '-C', app], { input: archive });
   fs.writeFileSync(path.join(app, 'gad-commit.txt'), `${pin}\n`);
-  assert.deepEqual(fs.readdirSync(app).sort(), ['gad', 'gad-commit.txt', 'protocol']);
+  // The guide unpacks the engine with npm pack; the package npm install put behind the cascade
+  // link is that same package at the version package.json names, and needs no network here.
+  const engine = path.join(ROOT, 'cascade');
+  const { dependencies } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(engine, 'package.json'), 'utf8')).version, dependencies['@liquefy/cascade.reactive']);
+  fs.cpSync(engine, path.join(app, 'cascade'), { recursive: true, dereference: true });
+  assert.deepEqual(fs.readdirSync(app).sort(), ['cascade', 'gad', 'gad-commit.txt', 'protocol']);
 
   const guide = fs.readFileSync(path.join(app, 'gad/app-guide.md'), 'utf8');
   for (const name of ['hub.mjs', 'source.py', 'index.html', 'page.mjs']) {
@@ -92,7 +98,7 @@ it('the copied app guide reads Python updates and commits only allowed actions',
   ws.searchParams.set('token', address.hash.slice(1));
   assert.equal(await upgradeStatus(new URL('/gad', address)), 403, 'no capability is refused');
   assert.equal(await upgradeStatus(ws, 'https://other.example'), 403, 'foreign browser Origin is refused');
-  for (const file of ['', 'page.mjs', 'gad/doc.mjs', 'gad/cascade/cascade.mjs']) {
+  for (const file of ['', 'page.mjs', 'gad/doc.mjs', 'cascade/src/cascade.js', 'cascade/src/lib/utility.js']) {
     const response = await fetch(new URL(`/${file}`, address));
     assert.equal(response.status, 200, `${file || 'index'} is served`);
     await response.arrayBuffer();

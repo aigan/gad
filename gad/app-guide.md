@@ -5,9 +5,10 @@ This app has one Node hub, one Python source in another process, and a page. The
 The hub routes that kind to the source; the page registers its own `Counter extends Doc` and
 reads the same pair through its `Store`. A `track` host subscribes while it reads the doc.
 
-You need Node 22+, Python 3.11+ as `python3`, Git and tar for the export, a POSIX system for
-the signal demonstration, and a current browser with modules, WebSocket and custom elements.
-There are no packages to install and no build step.
+You need Node 22+ with npm, Python 3.11+ as `python3`, Git and tar for the export, a POSIX
+system for the signal demonstration, and a current browser with modules, WebSocket and custom
+elements. The one package is the reactive engine, unpacked once beside `gad/`; there is no
+build step.
 
 ## Copy and pin
 
@@ -19,12 +20,18 @@ pin=FULL_COMMIT_SHA
 mkdir first-gad-app
 git -C "$gad" archive "$pin" gad protocol | tar -x -C first-gad-app
 git -C "$gad" rev-parse "$pin^{commit}" > first-gad-app/gad-commit.txt
+engine=$(git -C "$gad" show "$pin:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).dependencies["@liquefy/cascade.reactive"]')
+mkdir first-gad-app/cascade
+npm pack --silent --pack-destination first-gad-app "@liquefy/cascade.reactive@$engine"
+tar -xzf "first-gad-app/liquefy-cascade.reactive-$engine.tgz" -C first-gad-app/cascade --strip-components=1
+rm "first-gad-app/liquefy-cascade.reactive-$engine.tgz"
 cd first-gad-app
 ```
 
-Create the following four files **beside** `gad/` and `protocol/`. Keep these application files
-and `gad-commit.txt` when replacing both copied directories for an update. The engine's separate
-pin and licence are already in `gad/cascade/`. All links in this guide stay in the copy:
+`cascade/` is the npm package `@liquefy/cascade.reactive` at the version the pinned commit's
+`package.json` names, with its licence; `gad/engine.mjs` imports it as `../cascade/src/cascade.js`.
+Create the following four files **beside** `gad/`, `protocol/` and `cascade/`. Keep these
+application files and `gad-commit.txt` when replacing the three copied directories for an update. All links in this guide stay in the copy:
 [page protocol](../protocol/wire.md), [source protocol](../protocol/source.md),
 [Python API](../protocol/README.md#a-source-in-python).
 
@@ -67,7 +74,7 @@ peer.stdin.on('error', () => {}); // child exit below shuts the app down
 const server = http.createServer(async (req, res) => {
   const pathname = new URL(req.url, 'http://local').pathname;
   const file = pathname === '/' ? 'index.html' : pathname === '/page.mjs' ? 'page.mjs'
-    : /^\/gad\/[\w/-]+\.mjs$/.test(pathname) ? pathname.slice(1) : null;
+    : /^\/(gad\/[\w/-]+\.mjs|cascade\/src\/[\w/-]+\.js)$/.test(pathname) ? pathname.slice(1) : null;
   if (!file) { res.writeHead(404).end(); return; }
   try {
     const body = await readFile(new URL(file, import.meta.url));
