@@ -14,7 +14,7 @@ describe('checkExport', () => {
   beforeEach((t) => {
     repo = fs.mkdtempSync(path.join(os.tmpdir(), 'gad-export-test-'));
     t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
-    for (const dir of ['gad', 'protocol']) {
+    for (const dir of ['gad', 'protocol', 'guide']) {
       fs.cpSync(path.join(ROOT, dir), path.join(repo, dir), {
         recursive: true, filter: (src) => path.basename(src) !== '__pycache__',
       });
@@ -80,11 +80,15 @@ sys.excepthook = lambda kind, error, traceback: print(
     assert.match(problems[0], /^protocol\/testhub\.py: test\/test_testhub\.py failed against the export: FAILED/);
   });
 
-  it('names a file a protocol document points to outside the export, and one that left it', () => {
-    fs.appendFileSync(path.join(repo, 'protocol/wire.md'), '\nMore conversations are in `test/support/more-cases.json`, and `kind/key` names a doc.\n');
+  it('names a file a protocol document points to outside the export, one that left it, and a guide page gad lacks', () => {
+    fs.appendFileSync(path.join(repo, 'protocol/wire.md'), '\nMore conversations are in `test/support/more-cases.json`, `protocol/gone.md` '
+      + 'and `guide/99-gone.html`, and `kind/key` names a doc.\n');
     fs.rmSync(path.join(repo, 'protocol/cases/stream-cases.json'));
-    assert.deepEqual(checkFiles(repo).pointers, [
+    const guide = fs.readdirSync(path.join(repo, 'guide'), { recursive: true }).map((f) => `guide/${f}`);
+    assert.deepEqual(checkFiles(repo, guide).pointers, [
       'protocol/wire.md: names cases/stream-cases.json, which is not in the export',
+      'protocol/wire.md: names guide/99-gone.html, which is not in gad\'s repository at this commit',
+      'protocol/wire.md: names protocol/gone.md, which is not in the export',
       'protocol/wire.md: names test/support/more-cases.json, which is not in the export',
     ]);
   });
