@@ -7,7 +7,7 @@ const node = Object.fromEntries(['AbortController', 'DOMException', 'process', '
   .map((name) => [name, 'readonly']));
 const browser = Object.fromEntries(['AbortController', 'document', 'window', 'Worker', 'HTMLElement', 'customElements', 'postMessage', 'self', 'console', 'URL', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'TextEncoder', 'TextDecoder', 'btoa', 'atob', 'WebSocket', 'fetch', 'location', 'queueMicrotask', 'globalThis',
   'indexedDB', 'sessionStorage', 'URLSearchParams', 'performance', 'EventSource', 'requestAnimationFrame',
-  'Event', 'CustomEvent', 'MutationObserver']
+  'Event', 'CustomEvent', 'MutationObserver', 'CSSStyleSheet']
   .map((name) => [name, 'readonly']));
 
 export default [
@@ -34,5 +34,5 @@ export default [
       'no-fallthrough': 'error',
     },
   },
-  { files: ['smoke/**', 'gad/**', 'examples/**', 'ui/**'], languageOptions: { globals: browser } },
+  { files: ['smoke/**', 'gad/**', 'examples/**'], languageOptions: { globals: browser } },
 ];
