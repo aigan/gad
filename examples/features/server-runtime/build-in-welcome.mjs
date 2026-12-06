@@ -1,7 +1,8 @@
 // The build travels in the hub's welcome. This page's link says it runs v1; when a hub of another
 // build welcomes it, the link calls on_reload once. A real page would reload there; this one
-// shows a notice, and keeps working.
-import { Doc, Store } from '../../../gad/doc.mjs';
+// shows a notice, and keeps working. +1 is off while the counter is unconfirmed: from the old hub's
+// close until the new hub answers its resume, `can_act` refuses it.
+import { Doc, Store, can_act } from '../../../gad/doc.mjs';
 import { Hub, Source } from '../../../gad/hub.mjs';
 import { Link } from '../../../gad/link.mjs';
 import { track } from '../../../gad/track.mjs';
@@ -31,8 +32,13 @@ export default function demo(stage) {
     } }).start();
 
   const host = stage.querySelector('#count');
-  const view = track(host, () => { host.textContent = store.doc('counter', 'c').data?.n ?? '…'; });
-  stage.querySelector('#add').onclick = () => {
+  const add = stage.querySelector('#add');
+  const view = track(host, () => {
+    const doc = store.doc('counter', 'c');
+    host.textContent = doc.data?.n ?? '…';
+    add.disabled = can_act(doc) !== '';
+  });
+  add.onclick = () => {
     const doc = store.doc('counter', 'c');
     doc.action('set', { n: doc.data.n + 1 }, { queue: true });
   };
@@ -56,10 +62,11 @@ export async function check(stage, { click, text, until }) {
   click('#deploy');
   await until(() => text('#calls') === '1', 'on_reload called');
   const told = text('#notice');
+  await until(() => !stage.querySelector('#add').disabled, '+1 enabled once the new hub confirms the counter');
   click('#add');
   await until(() => text('#count') === '2', '+1 on the new hub');
   click('#deploy');
-  click('#add'); // answered only by the third hub: the second refuses what arrives after its offline
+  click('#add'); // still enabled, the second hub's offline not yet here: it refuses this, and the third hub answers it
   await until(() => text('#count') === '3', '+1 on the third hub');
   const after = { calls: text('#calls'), hub: text('#hub'), notice: text('#notice') };
   return { ok: before.calls === '0' && before.notice === '' && told === 'The hub now serves v2. Reload to get it.'
