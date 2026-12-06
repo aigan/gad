@@ -14,7 +14,8 @@
 // 4. The Python source library loads from the export as `protocol.source`, the
 //    path a consumer imports it by, and a connection it opens has `welcome` to send.
 // 5. Every file or directory a protocol document names is in the export: under
-//    protocol/, or under gad/ when the document says so.
+//    protocol/, or from the export's root when it starts with gad/ or protocol/.
+//    A path under guide/, which stays in gad's repository, is in the commit.
 // 6. test/test_testhub.py passes against the export: a Python test starts the
 //    exported gad/test-hub.mjs through the exported protocol/testhub.py, and a
 //    reader and a source linked at two protos run through it. Needs Node 22.3
@@ -30,6 +31,8 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const ENGINE = '@liquefy/cascade.reactive';
 
 const PATHS = ['gad', 'protocol'];
+// Directories of gad's repository that the protocol documents name although they do not travel.
+const REPOSITORY = ['guide'];
 const TRAVELS = ['gad/README.md', 'protocol/README.md', 'protocol/wire.md', 'protocol/source.md', 'protocol/replay.py', 'protocol/source.py',
   'protocol/testhub.py', 'protocol/host.py', 'gad/test-hub.mjs', 'cascade/LICENSE', 'cascade/package.json'];
 
@@ -94,21 +97,33 @@ function checkTestHub(dir) {
   return [];
 }
 
+/** The files of `commit` under the REPOSITORY directories, as paths from the repository's root. */
+export function repositoryFiles(repo, commit) {
+  return git(repo, 'ls-tree', '-r', '--name-only', commit, '--', ...REPOSITORY).split('\n').filter(Boolean);
+}
+
 /**
  * Problems with what the protocol documents name: in each protocol/*.md, a
  * backticked word that ends in `/` or in a file extension is a path, read from
- * protocol/, or from the export's root when it starts with `gad/`. A consumer
- * holds the export alone, so a path that is not in it leads nowhere. `known`
- * are the missing files already reported, which are not reported per document.
+ * protocol/, or from the export's root when it starts with `gad/` or `protocol/`.
+ * A consumer holds the export alone, so a path that is not in it leads nowhere.
+ * A path under a REPOSITORY directory is in gad's repository, and must be among
+ * `repository`, that commit's files there. `known` are the missing files
+ * already reported, which are not reported per document.
  */
-function checkPointers(dir, known = []) {
+function checkPointers(dir, known = [], repository = []) {
   const protocol = path.join(dir, 'protocol');
   const problems = [];
   for (const doc of fs.readdirSync(protocol).filter((f) => f.endsWith('.md')).sort()) {
     const text = fs.readFileSync(path.join(protocol, doc), 'utf8');
-    const named = new Set([...text.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]).filter((w) => /^[\w.\/-]+(\/|\.(md|json|mjs|js|py))$/.test(w)));
+    const named = new Set([...text.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]).filter((w) => /^[\w.\/-]+(\/|\.(md|json|mjs|js|py|html))$/.test(w)));
     for (const word of [...named].sort()) {
-      const rel = word.startsWith('gad/') ? word : `protocol/${word}`;
+      if (REPOSITORY.includes(word.split('/')[0])) {
+        const held = word.endsWith('/') ? repository.some((f) => f.startsWith(word)) : repository.includes(word);
+        if (!held) problems.push(`protocol/${doc}: names ${word}, which is not in gad's repository at this commit`);
+        continue;
+      }
+      const rel = /^(gad|protocol)\//.test(word) ? word : `protocol/${word}`;
       if (!known.includes(rel) && !fs.existsSync(path.join(dir, rel))) problems.push(`protocol/${doc}: names ${word}, which is not in the export`);
     }
   }
@@ -127,10 +142,13 @@ export function checkEngine(dir, lock) {
   return { problems, engine };
 }
 
-/** Required files and references a consumer must find in the copied directories. */
-export function checkFiles(dir) {
+/**
+ * Required files and references a consumer must find in the copied directories;
+ * `repository` are the commit's files under REPOSITORY, as repositoryFiles lists them.
+ */
+export function checkFiles(dir, repository = []) {
   const missing = TRAVELS.filter((rel) => !fs.existsSync(path.join(dir, rel)));
-  return { missing: missing.map((rel) => `${rel}: missing`), pointers: checkPointers(dir, missing) };
+  return { missing: missing.map((rel) => `${rel}: missing`), pointers: checkPointers(dir, missing, repository) };
 }
 
 /**
@@ -147,7 +165,7 @@ export function checkExport(repo, commit = 'HEAD') {
     const installed = path.join(repo, 'cascade');
     if (fs.existsSync(installed)) fs.cpSync(installed, path.join(dir, 'cascade'), { recursive: true, dereference: true });
     const lock = JSON.parse(git(repo, 'show', `${full}:package-lock.json`));
-    const { missing, pointers } = checkFiles(dir);
+    const { missing, pointers } = checkFiles(dir, repositoryFiles(repo, full));
     const { problems: pinned, engine } = checkEngine(dir, lock);
     const problems = [...missing, ...pinned, ...checkImports(dir), ...checkPython(dir), ...pointers];
     return { commit: full, engine, problems };
