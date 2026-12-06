@@ -1,6 +1,6 @@
 // Presence. A tab tells the hub which doc it is viewing and when it leaves; the source
 // publishes the actors as the doc's `viewers` field. Ann's draw reads that field. A tab that
-// closes is counted out by the hub, and the field says so with the source's next commit.
+// closes is counted out by the hub, which commits that after the one delay (1 s).
 import { Doc } from '../../../gad/doc.mjs';
 import { until } from '../../../gad/engine.mjs';
 import { track, need } from '../../../gad/track.mjs';
@@ -40,7 +40,7 @@ export default function demo(stage) {
   return () => { view.disconnect(); world.stop(); };
 }
 
-export async function check(stage, { click, text, until, sleep }) {
+export async function check(stage, { click, text, until }) {
   const saw = [];
   const step = async (button, want) => { if (button) click(button); await until(() => text('#viewers') === want, `viewers ${want}`); saw.push(text('#viewers')); };
   await until(() => text('#name') === 'Sow carrots' && !stage.querySelector('#bo').disabled && !stage.querySelector('#cy').disabled, 'three tabs holding the todo');
@@ -49,10 +49,10 @@ export async function check(stage, { click, text, until, sleep }) {
   await step('#bo', 'user:bo, user:cy');
   await step('#cy', 'user:bo');
   await step('#cy', 'user:bo, user:cy');
-  click('#close');
-  await sleep(200);
-  saw.push(text('#viewers'));                         // bo is counted out; nothing has published it yet
-  await step('#rename', 'user:cy');
-  const ok = saw.join(' / ') === 'nobody / user:cy / user:bo, user:cy / user:bo / user:bo, user:cy / user:bo, user:cy / user:cy' && text('#name') === 'Sow beans';
+  await step('#close', 'user:cy');                    // bo is counted out at the close
+  click('#rename');
+  await until(() => text('#name') === 'Sow beans', 'the rename');
+  saw.push(text('#viewers'));
+  const ok = saw.join(' / ') === 'nobody / user:cy / user:bo, user:cy / user:bo / user:bo, user:cy / user:cy / user:cy';
   return { ok, saw };
 }

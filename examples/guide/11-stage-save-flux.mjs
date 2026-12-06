@@ -27,15 +27,13 @@ function editor(tab, panel) {
   });
 
   // Each keystroke: keep the edit in doc_new, and tell the doc's other readers about it.
-  let told;                                // the answer to the last flux
   $('input').oninput = () => {
     item().stage({ name: $('input').value });
-    told = tab.link.flux(item(), 'name', $('input').value);
+    tab.link.flux(item(), 'name', $('input').value);
   };
-  // Save sends doc_new as the action `set`. Setting a typing mark and taking one back each give
-  // the doc a new version, and the source refuses an action sent with an older version as stale.
-  // So Save waits for the last flux's answer, and takes the mark back after the action's answer.
-  $('.save').onclick = async () => { await told; await item().save(); tab.link.unflux(item(), 'name'); };
+  // Save sends doc_new as the action `set`, and takes the mark back after the action's answer.
+  // A typing mark leaves the doc's version current for an action, so Save need not wait for it.
+  $('.save').onclick = async () => { await item().save(); tab.link.unflux(item(), 'name'); };
   $('.cancel').onclick = () => { tab.link.unflux(item(), 'name'); item().unstage(); };
   $('.ack').onclick = () => item().acknowledge();
   return view;

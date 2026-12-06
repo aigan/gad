@@ -265,13 +265,15 @@ waits on a handler that does not exist.</p>
 <p>The hub acknowledges each action when it receives it, before it runs it. A tab that gets no acknowledgement
 within <code>ack_min_ms</code>, or twice the measured round trip when that is longer, treats the connection as dead:
 it closes it and sends the action again on the next, with the same <code>req</code>, which the source runs only once.
-A connection that looks open and delivers nothing is otherwise the fault no error ever reports.</p>
+Each such close doubles that wait for the next connection until an acknowledgement arrives, so a link slower than
+<code>ack_min_ms</code> still gets its action through. A connection that looks open and delivers nothing is otherwise
+the fault no error ever reports.</p>
 <p class="api">gad/link.mjs: Link({ack_min_ms}), ACK_MIN_MS · gad/hub.mjs: Source.run · <a href="../../protocol/wire.md">protocol/wire.md</a> rules 9, 14 and 16</p>
 <gad-demo src="../../examples/features/robustness/unacked-method-closes-connection.mjs">
   <p><b>Try</b> Tick <em>Black hole</em>, press <em>Tick the todo</em> and watch the log for a second. Then untick
   <em>Black hole</em>.</p>
   <p><b>Expect</b> With the hole on, the log repeats <code>ann sends tick, req ann.1</code>, <code>ann closes
-  connection …</code> on one connection after another, the todo stays unticked and the source ran the action 0
+  connection …</code> on one connection after another, each a little later than the one before, the todo stays unticked and the source ran the action 0
   times. With the hole off the todo is ticked and the source ran it 1 time, however often it was sent.</p>
 </gad-demo>
 </section>
@@ -357,18 +359,18 @@ binding that shows it on the input of that field is planned.</p>
 <h3>Presence: who is viewing a doc <span class="status partly">built in part</span></h3>
 <p>A tab says which doc it is viewing and when it leaves. The hub counts that per connection and the source publishes
 the actors as the doc's <code>viewers</code> field with its next commit. A connection that closes is counted out
-without having to say so.</p>
+without having to say so, and the hub commits that one second after the close, so a tab that reconnects within it
+changes nothing.</p>
 <p>Built so far: the messages, the hub's count, the field on the doc and the link's two calls.</p>
 <p>Not yet: anything that calls them by itself. A page says <code>viewed</code> and <code>leaving</code> by hand, and
-the todo example does not draw viewers. A closed tab's leaving is published only when the hub next serves a message
-or the source next commits, not at the close.</p>
+the todo example does not draw viewers.</p>
 <p class="api">gad/link.mjs: Link.viewed(doc), Link.leaving(doc) · gad/hub.mjs: DOC_FIELDS · gad/doc.mjs: Doc.viewers · <a href="../../protocol/wire.md">protocol/wire.md</a></p>
 <gad-demo src="../../examples/features/robustness/presence-viewers.mjs">
   <p><b>Try</b> Tick <em>Cy is viewing the todo</em>, then <em>Bo is viewing the todo</em>. Untick and tick Cy. Then
   press <em>Bo closes his tab</em>, and then <em>The source renames the todo</em>.</p>
   <p><b>Expect</b> Ann's viewers read <code>nobody</code>, <code>user:cy</code>, <code>user:bo, user:cy</code>,
-  <code>user:bo</code>, <code>user:bo, user:cy</code>. Closing bo's tab leaves that as it is; the rename brings
-  <code>Sow beans</code> and <code>user:cy</code> together.</p>
+  <code>user:bo</code>, <code>user:bo, user:cy</code>. About a second after bo's tab closes it reads <code>user:cy</code>;
+  the rename brings <code>Sow beans</code> and leaves the viewers as they are.</p>
 </gad-demo>
 </section>
 

@@ -356,6 +356,21 @@ describe('connections come and go', () => {
     assert.equal(conn(), conns[1]);
   });
 
+  it('sends a standing flux again on a new connection, and not one it took back', async () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    link.flux(b, 'name', 'x').catch(() => {});
+    link.flux(b, 'note', 'y').catch(() => {});
+    conns[0].deliver({ type: 'result', id: 1 });
+    conns[0].deliver({ type: 'result', id: 2 });
+    link.unflux(b, 'note').catch(() => {});
+    conns[0].deliver({ type: 'result', id: 3 });
+    conns[0].close();
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.field, m.value]), [['flux', 'name', 'x']]);
+  });
+
   it('resends every open request when a connection dies, an action under its own req', async () => {
     const { link, conns, board, welcome } = setup();
     const b = board('b');
@@ -388,6 +403,19 @@ describe('connections come and go', () => {
     conns[1].deliver({ type: 'result', id: 2, versions: [] });
     assert.deepEqual(await set, { result: undefined, versions: [] });
     assert.ok(link.srtt !== null, 'the ack measured the round trip');
+  });
+
+  it('waits twice as long for the ack on each connection after one closed for a missing ack, so a slow healthy link settles', async () => {
+    const { link, conns, board, welcome } = setup({ ack_min_ms: 20 });
+    const set = link.method(board('b'), 'set', {}, { version: null });
+    await until(() => conns[0].closed, 'the missing ack');
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(conns[1].closed, false, 'an ack slower than the first wait still arrives in time on the next connection');
+    conns[1].deliver({ type: 'ack', id: 2 });
+    conns[1].deliver({ type: 'result', id: 2, versions: [] });
+    assert.deepEqual(await set, { result: undefined, versions: [] });
   });
 
   it('keeps a connection whose methods are acked, however long the result takes', async () => {

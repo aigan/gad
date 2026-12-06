@@ -38,7 +38,7 @@ fields it read and, for a failure, the values the error passed through.</p>
   <em>Ann renames it back</em>.</p>
   <p><b>Expect</b> In both tabs the row for <code>i2</code> turns into <samp>i2 failed: a name cannot end in !</samp>
   while Milk and Oat milk stay as they were: rows drawn 2, failed 1. <em>Why?</em> answers
-  <samp>item#i2.label read item#i2.doc_db, item#i2.key; the failure came through item#i2.label</samp>. Under the
+  <samp>item#i2.label read item#i2.doc_db; the failure came through item#i2.label</samp>. Under the
   demo, two lines <samp>reported: a name cannot end in !</samp> appear, one for each tab's failed row. After the
   rename back, all three rows draw again and no new line appears.</p>
 </gad-demo>
@@ -50,7 +50,7 @@ line, and the draw went on to the next item. The list's host never got <code>dat
 the draw itself did not throw.</p>
 <p>The failure is not stored anywhere. A computed value runs on every read, so once the name was valid again the
 same row read a good label and drew it. In <code>explain</code>'s answer, <code>doc_db</code> is the stored field
-behind <code>data</code>, and <code>key</code> is listed because naming the failure read it.</p>
+behind <code>data</code>, the one field <code>label</code> read before it threw.</p>
 <p>While data is still on its way, <code>need</code> does not throw an error: it makes the draw wait, and
 <code>row</code> lets that through to the host, so a loading list is never drawn as a list of failed rows.</p>
 

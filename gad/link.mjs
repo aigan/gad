@@ -118,12 +118,14 @@ export class Link {
     this.ids = 0;
     this.reqs = 0; // actions named so far: each `req` is `<tab>.<n>`
     this.srtt = null; // the smoothed time from a method to its ack (ms)
+    this.ack_wait = ack_min_ms; // the least ack wait: doubled by each connection closed for a missing ack (ms)
     this.conns = []; // live connections, oldest first
     this.current = null; // where new work goes: the newest connection
     this.open = new Map(); // id → request entry
     this.backlog = []; // request entries waiting for the current connection's welcome
     this.wants = new Map(); // doc id → the store's holds
     this.viewing = new Map(); // doc id → viewed without leaving
+    this.fluxing = new Map(); // `${doc id}\n${field}` → {doc, field, value}: fluxed and not unfluxed
     this.meta = new Map(); // doc id → {doc, owner, by, pushed, resync, sub, grace}
     this.owners = new Map(); // owner → its ver_base last seen
     this.down = new Map(); // owner → {why, conn}: the hub on `conn` said it cannot reach it (rule 21)
@@ -235,11 +237,18 @@ export class Link {
   }
 
   /** Another field change from this actor is coming (`flux`); `unflux` takes it back. */
+  /**
+   * Says another change of `field` is about to come from this actor, with `value`. It stands
+   * until `unflux`, and is sent again on every new connection, as presence is: a hub ends a
+   * closed connection's flux.
+   */
   flux(doc, field, value) {
+    this.fluxing.set(`${id_of(doc)}\n${field}`, { doc, field, value });
     return new Promise((resolve, reject) => this.#request({ type: 'flux', kind: doc.kind, key: doc.key, field, value }, doc, resolve, reject));
   }
 
   unflux(doc, field) {
+    this.fluxing.delete(`${id_of(doc)}\n${field}`);
     return new Promise((resolve, reject) => this.#request({ type: 'unflux', kind: doc.kind, key: doc.key, field }, doc, resolve, reject));
   }
 
@@ -421,6 +430,11 @@ export class Link {
       const [kind, key] = split(id);
       this.#write(conn, { type: 'viewed', kind, key });
     }
+    // A standing flux goes again, unless its own flux or a later unflux is among the requests that waited.
+    const waiting = new Set(rest.filter((e) => e.msg.type === 'flux' || e.msg.type === 'unflux').map((e) => `${id_of(e.doc)}\n${e.msg.field}`));
+    for (const [f, { doc, field, value }] of this.fluxing) {
+      if (!waiting.has(f)) this.#request({ type: 'flux', kind: doc.kind, key: doc.key, field, value }, doc);
+    }
     for (const entry of rest) this.#dispatch(entry);
   }
 
@@ -553,11 +567,14 @@ export class Link {
 
   // Rule 9: an ack measures the round trip; a method not acked within
   // max(ack_min_ms, 2 × that) shows a half-open connection, closed as dead so
-  // rule 14 sends its open ids again.
+  // rule 14 sends its open ids again. A link slower than that wait never gets
+  // an ack in time to measure, so each such close doubles the wait for the next
+  // connection, up to the silence limit, until an ack arrives.
   #acked(conn, id) {
     const entry = this.open.get(id);
     if (!entry || entry.conn !== conn || entry.acked !== false) return;
     entry.acked = true;
+    this.ack_wait = this.ack_min_ms;
     const rtt = now() - entry.sent;
     this.srtt = this.srtt === null ? rtt : 0.875 * this.srtt + 0.125 * rtt;
     this.#ack_watch(conn);
@@ -572,9 +589,10 @@ export class Link {
       if (entry.conn === conn && entry.acked === false && (!oldest || entry.sent < oldest.sent)) oldest = entry;
     }
     if (!oldest) return;
-    const wait = Math.max(this.ack_min_ms, 2 * (this.srtt ?? 0));
+    const wait = Math.max(this.ack_wait, 2 * (this.srtt ?? 0));
     conn.ack = setTimeout(() => {
       if (conn.closed || oldest.acked !== false || oldest.conn !== conn) return this.#ack_watch(conn);
+      this.ack_wait = Math.min(2 * wait, this.silence_ms);
       try { conn.t?.close(4000, 'no ack'); } catch { /* already gone */ }
       this.#closed(conn);
     }, Math.max(0, oldest.sent + wait - now()));

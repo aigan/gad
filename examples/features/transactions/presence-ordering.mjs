@@ -1,6 +1,7 @@
 // Presence cannot arrive out of order. `viewed` and `leaving` travel on the tab's one connection.
 // The link counts them and says `viewed` again on every new connection, and the hub drops the
-// presence of a connection that closed. That drop goes out with the source's next transaction.
+// presence of a connection that closed. That drop goes out with the source's next transaction,
+// or one second after the close, so a reconnect within that second changes nothing.
 import { Doc } from '../../../gad/doc.mjs';
 import { track, need } from '../../../gad/track.mjs';
 import { make_world } from '../../lib/world.mjs';

@@ -1,7 +1,8 @@
 // A connection that swallows messages is found out by the missing ack. The hub acknowledges
 // each action when it receives it. With the black hole on, nothing ann's tab sends arrives:
 // after ack_min_ms (300 ms here, 1000 by default) the link closes the connection, opens a new
-// one and sends the action again. The source runs it once, however often it was sent.
+// one and sends the action again, waiting twice as long there. The source runs it once, however
+// often it was sent.
 import { Doc } from '../../../gad/doc.mjs';
 import { track, need } from '../../../gad/track.mjs';
 import { make_world } from '../../lib/world.mjs';

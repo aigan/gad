@@ -316,7 +316,8 @@ class Source:
             doc, length = _copy({'kind': d['kind'], 'key': d['key'], 'data': d['data'], **{f: d.get(f) for f in DOC_FIELDS}}, 'a doc')
             if length > DOC_LIMIT:
                 raise ValueError(f"{d['kind']} {d['key']} would not fit a line of 16 MiB")
-            self.docs[doc_id(d['kind'], d['key'])] = {'ver_g': d.get('ver_g', ver_g), 'deriving': False, 'size': length,
+            self.docs[doc_id(d['kind'], d['key'])] = {'ver_g': d.get('ver_g', ver_g), 'data_g': d.get('ver_g', ver_g),
+                                                      'deriving': False, 'size': length,
                                                       'at': NEVER, **doc}
         self.paced = {}  # doc id → the change `commit(..., pace=)` holds for it: its plan, its length and when it is due
         self.missing = set()  # wanted doc ids the source has none of: the host said so, or the doc went gone
@@ -670,7 +671,7 @@ class Source:
             if f in c:
                 d[f] = out[f] = c[f]
         d['deriving'] = c.get('deriving') is True
-        d['ver_g'] = self.ver_g
+        d['ver_g'] = d['data_g'] = self.ver_g
         d['size'] = size
         d['at'] = self.clock()
         if 'data' in c:
@@ -687,6 +688,7 @@ class Source:
         out = []
         for i, field, value in items:
             d = self.docs[i]
+            # Presence and flux move the doc's ver_g and leave `data_g`, so no action's version goes stale.
             d['ver_g'] = self.ver_g
             # A doc is deriving while its last change said so (wire.md, A change), so this one repeats it.
             out.append((i, {'kind': d['kind'], 'key': d['key'], field: value, **({'deriving': True} if d['deriving'] else {})}))
@@ -913,7 +915,7 @@ class Source:
         if version['ver_base'] != self.ver_base:
             return True
         d = self.docs.get(doc_id(msg['kind'], msg['key']))
-        return d is not None and version['ver_g'] < d['ver_g']
+        return d is not None and version['ver_g'] < d['data_g']
 
     def _fail_action(self, a, e):
         """The host's code raised while it ran an action. The hub is owed one answer, and a true one: an

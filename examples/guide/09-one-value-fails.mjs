@@ -94,7 +94,7 @@ export async function check(stage, { click, text, texts, until, lines }) {
   const ok = first.join() === '☐ Milk,☐ Bread,☑ Oat milk' && mended.ann.join() === first.join() && mended.bo.join() === first.join()
     && broken.ann[0] === '☐ Milk' && broken.ann[2] === '☑ Oat milk' && broken.bo[0] === '☐ Milk' && broken.bo[2] === '☑ Oat milk'
     && broken.ann[1] === 'i2 failed: a name cannot end in ! Why?' && broken.bo[1] === broken.ann[1] && broken.drawn.join() === '2,2' && broken.state.join() === ','
-    && why === 'item#i2.label read item#i2.doc_db, item#i2.key; the failure came through item#i2.label'
+    && why === 'item#i2.label read item#i2.doc_db; the failure came through item#i2.label'
     && reports.join() === 'reported: a name cannot end in !,reported: a name cannot end in !' && lines().length === 2;
   return { ok, first, broken, why, reports, mended };
 }
