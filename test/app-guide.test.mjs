@@ -37,7 +37,7 @@ function upgradeStatus(url, origin) {
 }
 
 it('the copied app guide reads Python updates and commits only allowed actions', { timeout: 20_000 }, async (t) => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gux-app-guide-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gad-app-guide-'));
   let peer, exited, link, handle;
   let stderr = '';
   t.after(async () => {
@@ -69,8 +69,8 @@ it('the copied app guide reads Python updates and commits only allowed actions',
   const pin = git('rev-parse', 'HEAD');
   const archive = execFileSync('git', ['-C', repo, 'archive', pin, 'gad', 'protocol'], { maxBuffer: 32 * 1024 * 1024 });
   execFileSync('tar', ['-x', '-C', app], { input: archive });
-  fs.writeFileSync(path.join(app, 'gux-commit.txt'), `${pin}\n`);
-  assert.deepEqual(fs.readdirSync(app).sort(), ['gad', 'gux-commit.txt', 'protocol']);
+  fs.writeFileSync(path.join(app, 'gad-commit.txt'), `${pin}\n`);
+  assert.deepEqual(fs.readdirSync(app).sort(), ['gad', 'gad-commit.txt', 'protocol']);
 
   const guide = fs.readFileSync(path.join(app, 'gad/app-guide.md'), 'utf8');
   for (const name of ['hub.mjs', 'source.py', 'index.html', 'page.mjs']) {

@@ -1,7 +1,7 @@
 # The Gad wire protocol
 
 This directory contains the protocol references and implementations for communication between a Gad page and a hub, and between a hub and its sources. It
-comes from the gux repository, beside `gad/`, the page library. Authors of hubs or sources in any language
+comes from the gad repository, beside `gad/`, the page library. Authors of hubs or sources in any language
 can copy this directory without `gad/`.
 
 - `wire.md` defines the messages and the rules of the page hop.
@@ -19,22 +19,22 @@ can copy this directory without `gad/`.
 
 ## Copying it into a hub
 
-1. Export the directory from one gux commit, for example with
-   `git -C <gux> archive <commit> protocol | tar -x -C <destination>`. Take the files from the
+1. Export the directory from one gad commit, for example with
+   `git -C <gad> archive <commit> protocol | tar -x -C <destination>`. Take the files from the
    commit, never from a working tree.
-2. Copy it whole and record in the consumer the gux commit you copied. When the consumer also
+2. Copy it whole and record in the consumer the gad commit you copied. When the consumer also
    copies `gad/`, take both from the same commit.
 3. Replay the fixtures in the hub's own tests: send the client steps to the hub and compare what
    it sends with the server steps.
-4. To update, replace the whole directory from a newer gux commit, so a removed fixture does not
+4. To update, replace the whole directory from a newer gad commit, so a removed fixture does not
    stay behind, and record the new commit.
 
-Never edit the copy. A change to the protocol goes to gux, where `wire.md`, `source.md`, the
+Never edit the copy. A change to the protocol goes to gad, where `wire.md`, `source.md`, the
 fixtures and both replayers change together, and is copied again.
 
 ## What a hub speaks to its sources
 
-gux owns the contract between a hub and its sources, by the owner's agreement of 2026-11-14.
+gad owns the contract between a hub and its sources, by the owner's agreement of 2026-11-14.
 `source.md` defines it and `source-fixtures/` holds its fixtures, so a hub and a source in any
 language replay the same conversations. A source replays them as a hub replays `fixtures/`: it
 receives the client steps and its answers are compared with the server steps.
@@ -50,7 +50,7 @@ prevents an update from removing them.
 ## A source in Python
 
 A router written in Python imports `source.py` and writes no protocol code. The library needs
-Python 3.11 or later and nothing outside the standard library. gux drives every fixture in
+Python 3.11 or later and nothing outside the standard library. gad drives every fixture in
 `source-fixtures/` that a source can be driven through, all except `s28`, through the library.
 
 It uses `replay.py`, so copy this directory whole. Put the directory that holds your copy on the
@@ -274,7 +274,7 @@ hook's exception is raised from `run` once that turn is done; to keep the loop g
 ## Testing against a hub
 
 `testhub.py` starts Gad's own hub, `gad/test-hub.mjs`, in a Node process for a Python test, and
-connects a `Source` to it over a Unix socket. It needs `gad/` from the same gux commit beside this
+connects a `Source` to it over a Unix socket. It needs `gad/` from the same gad commit beside this
 directory, Node 22.3 or later on the path and Python 3.11 or later, and nothing outside the standard
 library. The hub holds in-memory docs, and every actor may run the built-in `set` on them.
 
@@ -329,5 +329,5 @@ A source linked to several hubs sends its own reads and actions only on a connec
 `proto` 2, the newest one, also when a `proto` 1 connection is newer; while none is up an action
 waits, and a reconnect resumes the reads. Both hubs still read the docs the source owns.
 
-`wire.md`, `source.md` and this file are the documentation that travels. gux's knowledge base
+`wire.md`, `source.md` and this file are the documentation that travels. gad's knowledge base
 is not in any commit you copy, so no file here points into it.

@@ -1,7 +1,7 @@
-// The export check: one gux commit, exported with nothing from a working tree,
+// The export check: one gad commit, exported with nothing from a working tree,
 // holds a complete gad/ and protocol/ a consumer can copy.
 //
-//   node scripts/check-export.mjs [commit]      default HEAD; needs no liquefy checkout
+//   node tools/check-export.mjs [commit]      default HEAD; needs no liquefy checkout
 //
 // 1. Every gad/*.mjs and protocol/replay.mjs loads in a fresh node by file URL,
 //    and a reactive round trip on engine.mjs gives the expected values.
@@ -84,7 +84,7 @@ print(json.dumps([json.loads(line) for line in conn.take()]))
 /** Problems running test/test_testhub.py against the export: the test hub as a Python test uses it. */
 function checkTestHub(dir) {
   const res = spawnSync('python3', ['-I', '-B', '-m', 'unittest', 'discover', '-s', path.join(ROOT, 'test'), '-p', 'test_testhub.py'],
-    { encoding: 'utf8', timeout: 120_000, cwd: dir, env: { ...process.env, GUX_EXPORT: dir } });
+    { encoding: 'utf8', timeout: 120_000, cwd: dir, env: { ...process.env, GAD_EXPORT: dir } });
   if (res.error) return [`protocol/testhub.py: python3 did not run: ${res.error.message}`];
   const last = stripVTControlCharacters(res.stderr).trim().split('\n').at(-1);
   if (res.status !== 0) return [`protocol/testhub.py: test/test_testhub.py failed against the export: ${last}`];
@@ -152,7 +152,7 @@ export function checkFiles(dir) {
  */
 export function checkExport(repo, commit = 'HEAD') {
   const full = git(repo, 'rev-parse', '--verify', `${commit}^{commit}`);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gux-check-export-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gad-check-export-'));
   try {
     const tar = execFileSync('git', ['-c', `safe.directory=${repo}`, '-C', repo, 'archive', '--format=tar', full, ...PATHS], { maxBuffer: 256 * 1024 * 1024 });
     execFileSync('tar', ['-x', '-C', dir], { input: tar });
@@ -167,7 +167,7 @@ export function checkExport(repo, commit = 'HEAD') {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { commit, provenance, problems } = checkExport(ROOT, process.argv[2]);
-  console.log(`gux ${commit.slice(0, 7)}: ${PATHS.map((p) => `${p}/`).join(' and ')} exported alone`);
+  console.log(`gad ${commit.slice(0, 7)}: ${PATHS.map((p) => `${p}/`).join(' and ')} exported alone`);
   if (provenance) console.log(`engine ${provenance.package}@${provenance.version} at ${String(provenance.commit).slice(0, 7)} (${provenance.license})`);
   for (const p of problems) console.log(`     ${p}`);
   console.log(problems.length ? 'export check FAILED' : 'export check passed');

@@ -1,23 +1,23 @@
 # Gad
 
 Gad is reactive client-server state management on cascade.reactive. This directory is the whole
-library, and a consumer uses it by copying it. It comes from the gux repository, together with
+library, and a consumer uses it by copying it. It comes from the gad repository, together with
 `protocol/`, the wire protocol between a page and a hub, and between a hub and its sources.
 
 ## Copying Gad into a consumer
 
-1. Export `gad/` and `protocol/` from one gux commit, for example with
-   `git -C <gux> archive <commit> gad protocol | tar -x -C <destination>`. Take the files from the
-   commit, never from a working tree. In gux, `npm run check:export <commit>` checks that the
+1. Export `gad/` and `protocol/` from one gad commit, for example with
+   `git -C <gad> archive <commit> gad protocol | tar -x -C <destination>`. Take the files from the
+   commit, never from a working tree. In gad, `npm run check:export <commit>` checks that the
    commit's export is complete.
 2. Copy `gad/` whole into the web tree and serve it as `/gad/`. Every import inside it is relative
    and stays inside it, so a partial copy does not load. A hub copies `protocol/` whole the same
    way and replays its fixtures in its own tests. A source written in Python copies `protocol/`
    whole too and imports `protocol/source.py` (`protocol/README.md`, *A source in Python*).
-3. Record in the consumer the gux commit you copied. The engine's version is already recorded in
+3. Record in the consumer the gad commit you copied. The engine's version is already recorded in
    the copy: `cascade/provenance.json` names the cascade.reactive version and the liquefy commit
    it was built from, with the sha256 of each upstream file.
-4. To update, replace both directories whole from a newer gux commit, so a removed file does not
+4. To update, replace both directories whole from a newer gad commit, so a removed file does not
    stay behind, and record the new commit.
 
 For a complete first app, follow [the copied app guide](app-guide.md): a Node hub, a Python
@@ -167,7 +167,7 @@ Its repeater can run during the pause and lose the dependencies it needs for the
 
 ## Patterns for a page
 
-Each of these is a plain use of what Gad exports, and `test/page-patterns.test.mjs` in gux keeps
+Each of these is a plain use of what Gad exports, and `test/page-patterns.test.mjs` in gad keeps
 it working.
 
 - **A count over a collection's members.** Put it in `static prepared` on the collection kind,
@@ -207,8 +207,8 @@ it working.
   `pace` throttles content draws only. The host's `data-gad-state` and `aria-busy` follow each doc
   on their own: a doc whose state changes, a member passing the one delay included, costs that
   one doc, however many docs the host draws, and is written in the same flush. Neither needs a
-  change to the copy or answers grouped into socket chunks. `scripts/large-collection.mjs` in
-  gux measures both at 1691 members.
+  change to the copy or answers grouped into socket chunks. `tools/large-collection.mjs` in
+  gad measures both at 1691 members.
 - **Time.** A draw or computed value that reads `Date.now()` records no input and never runs
   again. Keep the time in a doc, `store.local('clock', 'page', {now})`, and `apply` a new `now`
   at the next moment the page knows something changes; what reads it redraws then.
@@ -261,9 +261,9 @@ source's row-visit bound under *Live collection ranges*.
 
 Never edit the copy; the next replacement loses the change.
 
-- A fix to Gad or to the protocol goes to gux, passes its checks there, and is copied again.
+- A fix to Gad or to the protocol goes to gad, passes its checks there, and is copied again.
 - `cascade/` is cascade.reactive unchanged. A fix to it goes upstream to the repository
-  `cascade/provenance.json` names; gux then moves its pin and you copy again.
+  `cascade/provenance.json` names; gad then moves its pin and you copy again.
 
 ## What travels with the copy
 
@@ -278,8 +278,8 @@ Never edit the copy; the next replacement loses the change.
 - `test-hub.mjs` and `protocol/testhub.py`, a hub a Python test starts and connects a source or a
   reader to (`protocol/README.md`, *Testing against a hub*).
 
-gux's knowledge base under `docs/` (the concepts and the setup guide) is not in any commit and
-does not travel. Read it in a gux working tree.
+gad's knowledge base under `docs/` (the concepts and the setup guide) is not in any commit and
+does not travel. Read it in a gad working tree.
 
 ## Layout
 

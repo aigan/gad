@@ -8,7 +8,7 @@
 // `provenance.json` records the version, the commit and each upstream file's
 // sha256, which `check-vendor.mjs` verifies.
 //
-//   node scripts/vendor-cascade.mjs            refresh gad/cascade/ from the checkout
+//   node tools/vendor-cascade.mjs            refresh gad/cascade/ from the checkout
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -101,7 +101,7 @@ export function build({ pkgDir, outDir, commit, repository }) {
     repository,
     commit,
     path: `${PACKAGE_DIR}/src`,
-    build: 'scripts/vendor-cascade.mjs: copied unchanged, renamed .js to .mjs, relative import specifiers rewritten to .mjs',
+    build: 'tools/vendor-cascade.mjs: copied unchanged, renamed .js to .mjs, relative import specifiers rewritten to .mjs',
     rewrites,
     files,
   };

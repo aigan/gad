@@ -1,7 +1,7 @@
 // The TODO demo's automated checks: each kept idea as one scenario on a world
 // of its own (world.mjs), drawn by the example's element in a real browser.
 // Each scenario returns {ok, ...what it saw}; the page posts them all to
-// /smoke-ctl/result (scripts/smoke.mjs demos).
+// /smoke-ctl/result (tools/smoke.mjs demos).
 import { configure, track, settled } from '../../gad/track.mjs';
 import { UPDATING_AFTER_MS } from '../../gad/doc.mjs';
 import { make_world } from './world.mjs';

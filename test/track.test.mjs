@@ -1,7 +1,7 @@
 // track(host, draw): the shared draw flush, recovery per host, disconnect and
 // reconnect, WAIT, row(), pace, the development write guard, the reason
 // buffer, settled() and data-gad-state, on a DOM-free stand-in host. The browser
-// half is smoke/track-page.mjs (node scripts/smoke.mjs track).
+// half is smoke/track-page.mjs (node tools/smoke.mjs track).
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { world, observed_by } from '../gad/engine.mjs';

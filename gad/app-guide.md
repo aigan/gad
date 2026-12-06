@@ -11,19 +11,19 @@ There are no packages to install and no build step.
 
 ## Copy and pin
 
-Choose a gux commit containing this guide. In a shell, replace the two values below:
+Choose a gad commit containing this guide. In a shell, replace the two values below:
 
 ```sh
-gux=/path/to/gux
+gad=/path/to/gad
 pin=FULL_COMMIT_SHA
 mkdir first-gad-app
-git -C "$gux" archive "$pin" gad protocol | tar -x -C first-gad-app
-git -C "$gux" rev-parse "$pin^{commit}" > first-gad-app/gux-commit.txt
+git -C "$gad" archive "$pin" gad protocol | tar -x -C first-gad-app
+git -C "$gad" rev-parse "$pin^{commit}" > first-gad-app/gad-commit.txt
 cd first-gad-app
 ```
 
 Create the following four files **beside** `gad/` and `protocol/`. Keep these application files
-and `gux-commit.txt` when replacing both copied directories for an update. The engine's separate
+and `gad-commit.txt` when replacing both copied directories for an update. The engine's separate
 pin and licence are already in `gad/cascade/`. All links in this guide stay in the copy:
 [page protocol](../protocol/wire.md), [source protocol](../protocol/source.md),
 [Python API](../protocol/README.md#a-source-in-python).
@@ -304,4 +304,4 @@ track(host, () => {
   list's answer, and each member's body comes once.
 
 This is how gux-test's `gux-list` drew its rows (`gux-test: public/components/gux/list.mjs`).
-`smoke/list-page.mjs` in gux draws 1000 rows this way through four kinds of chunked delivery.
+`smoke/list-page.mjs` in gad draws 1000 rows this way through four kinds of chunked delivery.

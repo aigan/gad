@@ -1,7 +1,7 @@
 # The Gad source hop
 
 This document defines the link between a hub and a *source*: a process that owns docs, such as a
-router. This is the hub-to-source connection described separately from the page connection in `wire.md` (`wire.md`, *Scope*). gux owns it
+router. This is the hub-to-source connection described separately from the page connection in `wire.md` (`wire.md`, *Scope*). gad owns it
 by the owner's agreement of 2026-11-14.
 
 **On this connection, the source serves requests and the hub sends them.** The messages, their shapes and
@@ -367,7 +367,7 @@ to the fixture's `expect` with no violation.
   replays with no violation.
 - A fixture refused at a client step is the hub's violation. Fed the client steps up to it, a
   source has sent the server steps before it. The source chooses how to handle the refused message,
-  subject to *Transport*; gux's Python source ends the connection and sends nothing for it. In
+  subject to *Transport*; gad's Python source ends the connection and sends nothing for it. In
   `s23` the source has already ended the connection it said `offline` on, with nothing open there.
 - `s28` has no `source` section: its violation is the hub's toward a successor, and no one source
   sees both connections.
@@ -387,7 +387,7 @@ it answers a source's `sub` when it arrives (`s37` lists that answer behind the 
 - A step `restart` without `of` is the `hub` op of the section: a new hub process, with every
   tab's connection ended.
 - A fixture refused at a server step is the source's violation. Fed that step, a hub ends the
-  connection: gux's hub closes it with the fixture's code. A hub keeps no list of the ids it has
+  connection: gad's hub closes it with the fixture's code. A hub keeps no list of the ids it has
   answered, so it sees the reused id of `s45` only while the first request is open: the fixture
   is driven with the other owner not answering.
 - A fixture refused at a client step is a message no correct hub sends. Driven to that step, a
