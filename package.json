@@ -1,7 +1,7 @@
 {
   "name": "gad",
   "version": "0.0.0",
-  "description": "Gad: reactive client-server state management on cascade.reactive. Consumers copy gad/ into their web tree.",
+  "description": "Gad: reactive client-server state management on cascade.reactive. Consumers copy gad/ into their web tree, with cascade/ beside it.",
   "private": true,
   "type": "module",
   "license": "UNLICENSED",
@@ -11,8 +11,6 @@
   "scripts": {
     "test": "node --test --test-concurrency=4 --test-timeout=5000 \"test/**/*.test.mjs\"",
     "test:py": "python3 -m unittest discover -s test -p 'test_*.py'",
-    "vendor": "node tools/vendor-cascade.mjs",
-    "check:vendor": "node tools/check-vendor.mjs",
     "check:export": "node tools/check-export.mjs",
     "serve": "node tools/serve.mjs",
     "smoke": "node tools/smoke.mjs",
@@ -25,5 +23,8 @@
     "measure:tabs": "node tools/tabs.mjs",
     "measure:list": "node tools/smoke.mjs list-large",
     "measure:large": "node tools/large-collection.mjs"
+  },
+  "dependencies": {
+    "@liquefy/cascade.reactive": "4.0.0"
   }
 }

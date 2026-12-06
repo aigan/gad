@@ -106,14 +106,14 @@ row of a list. A value a kind computes that throws fails for that value alone; t
 came through, and the doc's other values keep working. Missing data is not a failure: a draw that needs data that
 has not arrived waits, keeps what it drew, and runs again when the data comes.</p>
 
-<h2 id="no-build">No build step and no dependencies</h2>
+<h2 id="no-build">No build step and one dependency</h2>
 <p><strong>The problem.</strong> A library that needs a bundler, a transpiler and a tree of packages makes every
 page that uses it need them too, and puts generated code between the developer and the error.</p>
 <p><strong>What Gad does.</strong> Gad is plain ES modules that a browser and Node load as they are. Its
-<code>package.json</code> lists no dependencies. The one thing it builds on, the
-<a href="https://github.com/erobwen/liquefy">cascade.reactive</a> engine, is kept inside the library directory with its licence and file hashes; only its file
-names and the import paths between its files differ from the engine's own repository. You use Gad by copying the directory <code>gad/</code> into your web
-tree; <a href="../gad/README.md">its README</a> says how. Save a file and reload the page.</p>
+<code>package.json</code> lists one dependency, the one thing it builds on: the
+<a href="https://github.com/erobwen/liquefy">cascade.reactive</a> engine, which <code>npm install</code> fetches at an exact
+version and the repository keeps beside the library directory as <code>cascade/</code>, unchanged. You use Gad by copying
+the directory <code>gad/</code> into your web tree with the engine beside it; <a href="../gad/README.md">its README</a> says how. Save a file and reload the page.</p>
 <p>Gad has no renderer. A draw sets <code>textContent</code>, builds elements, or calls whatever library you like.</p>
 
 <h2 id="not-yet">What is not here</h2>

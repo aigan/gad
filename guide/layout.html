@@ -32,8 +32,8 @@
 <main>
 <p class="kicker">Overview · 3 of 3</p>
 <h1>What is in the repository</h1>
-<p class="lead">Seven directories, placed by what each is for. A consumer copies two of them; the other five are the
-repository's own pages, examples and checks.</p>
+<p class="lead">Seven directories and the engine's link, placed by what each is for. A consumer copies two of them and
+the engine; the other five are the repository's own pages, examples and checks.</p>
 
 <p>There is no <code>src/</code> beside a <code>dist/</code>, and no build output: the files in <code>gad/</code>
 are the files a browser loads. A path in the repository is the path in the URL when
@@ -42,15 +42,16 @@ are the files a browser loads. A path in the repository is the path in the URL w
 <h2 id="top">The top level</h2>
 <dl class="tree">
   <dt>gad/</dt><dd><span class="copy">Copied.</span> The library, whole. Runs in a page and in Node.</dd>
+  <dt>cascade</dt><dd><span class="copy">Copied.</span> The engine, cascade.reactive: a link to the npm package <code>npm install</code> puts in <code>node_modules/</code>. A consumer copies the package beside its <code>gad/</code>.</dd>
   <dt>protocol/</dt><dd><span class="copy">Copied.</span> The wire protocol and the source hop: the two references, their fixtures, and the Python side.</dd>
   <dt>guide/</dt><dd><span class="stay">Stays.</span> These pages: the overview, the quickstart, the guide's steps and the feature pages.</dd>
   <dt>examples/</dt><dd><span class="stay">Stays.</span> Code to read and run: the demo modules the pages embed, a TODO app, and a live search field.</dd>
   <dt>test/</dt><dd><span class="stay">Stays.</span> The unit tests, run by Node's own test runner, and the Python tests of <code>protocol/</code>.</dd>
   <dt>smoke/</dt><dd><span class="stay">Stays.</span> Pages that a headless Chrome loads to check the library in a real browser.</dd>
-  <dt>tools/</dt><dd><span class="stay">Stays.</span> The repository's scripts: the static server, the smoke runners, the vendoring and export checks, the measurements.</dd>
+  <dt>tools/</dt><dd><span class="stay">Stays.</span> The repository's scripts: the static server, the smoke runners, the export check, the measurements.</dd>
   <dt>index.html</dt><dd>The start page.</dd>
-  <dt>package.json</dt><dd>The npm scripts below. It lists no dependencies, so there is nothing to install.</dd>
-  <dt>package-lock.json</dt><dd>npm's record of the same: no packages.</dd>
+  <dt>package.json</dt><dd>The npm scripts below, and the one dependency, the engine, at an exact version.</dd>
+  <dt>package-lock.json</dt><dd>npm's record of the same: the engine's version and integrity hash.</dd>
   <dt>eslint.config.mjs</dt><dd>The lint rules, written out so that linting needs no package either.</dd>
 </dl>
 
@@ -124,12 +125,11 @@ smokes need Chrome, named by <code>$CHROME</code> when it is not <code>google-ch
 <tr><td><code>npm run test:py</code></td><td>Runs the Python tests of <code>protocol/</code>.</td></tr>
 <tr><td><code>npm run smoke</code></td><td>Loads <code>smoke/</code> in headless Chrome. <code>npm run smoke:track</code>, <code>smoke:ws</code>, <code>smoke:cache</code> and <code>smoke:devtools</code> each load one more of its pages, and <code>smoke:demos</code> loads the TODO app's check page.</td></tr>
 <tr><td><code>npm run smoke:guide</code></td><td>Checks every link on these pages, and runs the check of every demo in headless Chrome.</td></tr>
-<tr><td><code>npm run check:export</code></td><td>Checks that <code>gad/</code> and <code>protocol/</code> as committed at <code>HEAD</code> are complete as a consumer would copy them. A commit named after the command is checked instead.</td></tr>
+<tr><td><code>npm run check:export</code></td><td>Checks that <code>gad/</code> and <code>protocol/</code> as committed at <code>HEAD</code>, with the installed engine beside them, are complete as a consumer would copy them. A commit named after the command is checked instead.</td></tr>
 </tbody>
 </table>
-<p>The remaining scripts in <code>package.json</code> are for work on Gad itself: <code>vendor</code> and
-<code>check:vendor</code> write and verify <code>gad/cascade/</code> from a checkout of the engine, and the
-<code>measure:</code> scripts time many tabs and large collections.</p>
+<p>The remaining scripts in <code>package.json</code> are for work on Gad itself: the <code>measure:</code> scripts
+time many tabs and large collections.</p>
 
 <nav class="pager" aria-label="Overview pages">
   <a class="prev" href="stack.html" rel="prev"><small>« Previous</small><br>How the parts fit</a>

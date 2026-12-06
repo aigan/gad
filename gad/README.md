@@ -2,7 +2,9 @@
 
 Gad is reactive client-server state management on cascade.reactive. This directory is the whole
 library, and a consumer uses it by copying it. It comes from the gad repository, together with
-`protocol/`, the wire protocol between a page and a hub, and between a hub and its sources.
+`protocol/`, the wire protocol between a page and a hub, and between a hub and its sources. The
+engine is the npm package `@liquefy/cascade.reactive`, which sits beside this directory as
+`cascade/`.
 
 ## Copying Gad into a consumer
 
@@ -10,15 +12,21 @@ library, and a consumer uses it by copying it. It comes from the gad repository,
    `git -C <gad> archive <commit> gad protocol | tar -x -C <destination>`. Take the files from the
    commit, never from a working tree. In gad, `npm run check:export <commit>` checks that the
    commit's export is complete.
-2. Copy `gad/` whole into the web tree and serve it as `/gad/`. Every import inside it is relative
-   and stays inside it, so a partial copy does not load. A hub copies `protocol/` whole the same
-   way and replays its fixtures in its own tests. A source written in Python copies `protocol/`
-   whole too and imports `protocol/source.py` (`protocol/README.md`, *A source in Python*).
-3. Record in the consumer the gad commit you copied. The engine's version is already recorded in
-   the copy: `cascade/provenance.json` names the cascade.reactive version and the liquefy commit
-   it was built from, with the sha256 of each upstream file.
-4. To update, replace both directories whole from a newer gad commit, so a removed file does not
-   stay behind, and record the new commit.
+2. Put the engine beside it as `cascade/`: the package `@liquefy/cascade.reactive` whole, at the
+   version the commit's `package.json` names. `npm pack @liquefy/cascade.reactive@<version>` gives
+   it as a tarball whose `package/` directory is `cascade/`; in a gad working tree after
+   `npm install`, `cp -RL <gad>/cascade <destination>/` copies the installed one. Keep its
+   `package.json`, which makes Node load its `.js` files as modules, and its `LICENSE`.
+3. Copy `gad/` whole into the web tree and serve it as `/gad/`, with `cascade/` beside it served
+   as `/cascade/`. Every import inside `gad/` is relative and stays inside it, but for
+   `engine.mjs`'s one import of `../cascade/src/cascade.js`, so a partial copy does not load. A hub
+   copies `protocol/` whole the same way and replays its fixtures in its own tests. A source
+   written in Python copies `protocol/` whole too and imports `protocol/source.py`
+   (`protocol/README.md`, *A source in Python*).
+4. Record in the consumer the gad commit you copied. The engine's version is in
+   `cascade/package.json`.
+5. To update, replace the three directories whole from a newer gad commit and the engine version
+   it names, so a removed file does not stay behind, and record the new commit.
 
 For a complete first app, follow [the copied app guide](app-guide.md): a Node hub, a Python
 source in another process, and a tracked page with an action round trip.
@@ -262,15 +270,17 @@ source's row-visit bound under *Live collection ranges*.
 Never edit the copy; the next replacement loses the change.
 
 - A fix to Gad or to the protocol goes to gad, passes its checks there, and is copied again.
-- `cascade/` is cascade.reactive unchanged. A fix to it goes upstream to the repository
-  `cascade/provenance.json` names; gad then moves its pin and you copy again.
+- `cascade/` is the npm package cascade.reactive unchanged. A fix to it goes upstream to the
+  repository its `package.json` names; once a release has it, gad moves its version and you copy
+  again.
 
 ## What travels with the copy
 
 - This file.
 - [app-guide.md](app-guide.md), the complete first app using only the copy.
-- `cascade/LICENSE`. The engine's ISC licence requires its notice in every copy, so keep it.
-- `cascade/provenance.json`, the engine's version, source commit and file hashes.
+- `cascade/LICENSE`, beside `gad/`. The engine's ISC licence requires its notice in every copy,
+  so keep it.
+- `cascade/package.json`, the engine's name and version.
 - `protocol/README.md` and `protocol/wire.md`, the messages and rules of the wire protocol.
 - `protocol/source.md`, the messages and rules of the hop between a hub and its sources.
 - `protocol/source.py`, the source's end of that hop as a Python library, with `protocol/replay.py`,
@@ -316,4 +326,4 @@ does not travel. Read it in a gad working tree.
   the offset the doc holds and resumes from that offset after a lost connection
   (`protocol/wire.md`, rules 19 and 20). The in-memory hub sends a stream in parts: its
   `part_bytes` (64 KiB of items) and `part_items` options bound one.
-- `cascade/` is the vendored engine.
+- `../cascade/` is the engine, beside this directory.

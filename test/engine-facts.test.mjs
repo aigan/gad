@@ -1,18 +1,18 @@
-// Facts about the vendored cascade.reactive, 4.0.0, that Gad's design rests on.
+// Facts about cascade.reactive, 4.0.0 as package.json pins it, that Gad's design rests on.
 // The oldest come from § 7 of the gux-test finding of 2026-11-12, "a simplified
 // Gad", as revised for the timeless observable() of cascade.reactive 3.0. A
 // test whose title names a probe, as "(probe P2)", was ported from that lab
 // probe of the finding. A title names a release, as "(3.0)", "(3.0.7)" or
 // "(4.0)", when that release introduced the fact.
 //
-// A refresh of gad/cascade/ that breaks one of these tests changes what Gad's
+// A version bump of the engine that breaks one of these tests changes what Gad's
 // design can assume, so review the design before you change the test.
-// cascade's own behaviour is its suite's (npm run check:vendor), and Gad's own
+// cascade's own behaviour is its own repository's suite, and Gad's own
 // contracts (the frozen `equals` cutoff, inbound writes, prepared values) are
 // tested where Gad implements them (engine.test.mjs).
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { getWorld } from '../gad/cascade/cascade.mjs';
+import { getWorld } from '../cascade/src/cascade.js';
 
 describe('worlds', () => {
   it('are keyed by name alone, and a read in one world is not tracked by another (probe10)', () => {

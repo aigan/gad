@@ -1,6 +1,6 @@
-// gad/ is the unit a consumer copies. These check what makes a copy work:
-// it loads the way the nexus's Node gate loads a module, and nothing inside it
-// reaches outside it.
+// gad/ is the unit a consumer copies, with cascade/ beside it. These check what
+// makes a copy work: it loads the way the nexus's Node gate loads a module, and
+// nothing inside it reaches outside it but the one import of the engine.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,6 +8,8 @@ import { describe, it } from 'node:test';
 import { ROOT, nodeRun } from './support/node-run.mjs';
 
 const GAD = path.join(ROOT, 'gad');
+// The one import that leaves gad/: engine.mjs takes the engine from cascade/ beside it.
+const ENGINE = { file: 'gad/engine.mjs', spec: '../cascade/src/cascade.js' };
 // `import … from`, `export … from` (across lines), a bare `import '…'`, and import().
 const SPECIFIER = /^[ \t]*(?:import|export)\b[^'";]*?\bfrom\s*(["'])([^"'\n]+)\1|^[ \t]*import\s*(["'])([^"'\n]+)\3|\bimport\(\s*(["'])([^"'\n]+)\5\s*\)/gm;
 
@@ -42,21 +44,23 @@ describe('gad/ as a consumer copies it', () => {
     assert.deepEqual(out, [[null, 'T'], 'normal'], 'JSON carries the first, undefined, read as null');
   });
 
-  it('imports only relative paths that stay inside gad/', () => {
+  it('imports only relative paths that stay inside gad/, but for the engine beside it', () => {
     const problems = [];
     let found = 0;
+    let engine = false;
     for (const file of modules(GAD)) {
       for (const match of fs.readFileSync(file, 'utf8').matchAll(SPECIFIER)) {
         const spec = match[2] ?? match[4] ?? match[6];
         found++;
         const rel = path.relative(ROOT, file);
+        if (rel === ENGINE.file && spec === ENGINE.spec) engine = true;
         const target = path.resolve(path.dirname(file), spec);
         if (!spec.startsWith('./') && !spec.startsWith('../')) problems.push(`${rel}: ${spec} is not relative`);
-        else if (!target.startsWith(GAD + path.sep)) problems.push(`${rel}: ${spec} leaves gad/`);
+        else if (!target.startsWith(GAD + path.sep) && !(rel === ENGINE.file && spec === ENGINE.spec)) problems.push(`${rel}: ${spec} leaves gad/`);
         else if (!fs.existsSync(target)) problems.push(`${rel}: ${spec} does not exist`);
       }
     }
     assert.deepEqual(problems, []);
-    assert.ok(found >= 5, `the scan saw ${found} specifiers; engine.mjs and cascade.mjs alone hold 5`);
+    assert.ok(found > 1 && engine, `the scan saw ${found} specifiers, and engine.mjs's import of the engine ${engine ? 'among them' : 'not'}`);
   });
 });

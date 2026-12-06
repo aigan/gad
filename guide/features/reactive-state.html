@@ -21,8 +21,8 @@
 <h1>Reactive state</h1>
 <p class="lead">A draw reads docs, and Gad runs it again when one of them changes. Nothing is subscribed by hand.</p>
 
-<p>Gad runs on one shared reactive <strong>world</strong>, the cascade.reactive engine kept in
-<code>gad/cascade/</code>. A doc, the values its kind computes and its relations to other docs all record what they
+<p>Gad runs on one shared reactive <strong>world</strong>, the cascade.reactive engine, an npm package kept
+beside <code>gad/</code> as <code>cascade/</code>. A doc, the values its kind computes and its relations to other docs all record what they
 read. <code>track(host, draw)</code> draws a host and draws it again when something that draw read has changed.</p>
 
 <p>Waiting is data, not a promise: a value is <code>undefined</code> while it is not known yet and
@@ -298,19 +298,20 @@ draw throws, and the message names the doc and the field.</p>
 
 <section class="feature" id="standalone-library">
 <h3>A library you copy, with no build step <span class="status partly">built in part</span></h3>
-<p><code>gad/</code> is a folder of ES modules whose imports are all relative paths inside the folder. A page
-copies the folder and imports from it; there is nothing to install, bundle or compile. The engine module, with the
-cascade files it imports, works without the rest.</p>
-<p>Built so far: the whole folder as one copy, with <code>node --test test/consumer-gate.test.mjs</code>
-checking that no import leaves it.</p>
+<p><code>gad/</code> is a folder of ES modules whose imports are all relative paths inside the folder, but for the
+engine, the npm package kept beside it as <code>cascade/</code>. A page copies the two folders and imports from
+<code>gad/</code>; there is nothing to bundle or compile. The engine module, with the cascade files it imports,
+works without the rest.</p>
+<p>Built so far: the whole folder as one copy beside the engine, with
+<code>node --test test/consumer-gate.test.mjs</code> checking that no other import leaves it.</p>
 <p>Not yet: taking one module without the rest. <code>track</code>, <code>collection</code>,
 <code>request</code>, <code>cache</code> and <code>link</code> each import <code>doc.mjs</code>.</p>
-<p class="api">gad/engine.mjs, gad/doc.mjs, gad/track.mjs, gad/collection.mjs, gad/request.mjs, gad/cache.mjs, gad/link.mjs, gad/hub.mjs · gad/cascade/ (the engine, kept unchanged)</p>
+<p class="api">gad/engine.mjs, gad/doc.mjs, gad/track.mjs, gad/collection.mjs, gad/request.mjs, gad/cache.mjs, gad/link.mjs, gad/hub.mjs · cascade/ (the engine, an npm package kept unchanged)</p>
 <gad-demo src="../../examples/features/reactive-state/standalone-library.mjs">
   <p><b>Try</b> Press <em>Add one</em>, then <em>Follow the imports of track.mjs</em>.</p>
   <p><b>Expect</b> The count goes from <em>n = 0</em> to <em>n = 1</em>, with only <code>engine.mjs</code>
-  imported. The list of files names <code>track.mjs</code>, <code>engine.mjs</code>, <code>doc.mjs</code> and
-  files under <code>cascade/</code>, and the imports from outside <code>gad/</code> are 0.</p>
+  imported. The list of files names <code>gad/track.mjs</code>, <code>gad/engine.mjs</code>, <code>gad/doc.mjs</code>
+  and files under <code>cascade/</code>, and the imports from outside <code>gad/</code> and <code>cascade/</code> are 0.</p>
 </gad-demo>
 </section>
 

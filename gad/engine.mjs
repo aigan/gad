@@ -1,13 +1,14 @@
 // The engine Gad runs on: one cascade.reactive world that every Gad module
-// shares. cascade is vendored unchanged in ./cascade/ (provenance.json there);
-// what Gad adds on top of it lives here and in its sibling modules, never in
-// the vendored files.
+// shares. cascade is the npm package @liquefy/cascade.reactive, kept beside gad/
+// as cascade/; what Gad adds on top of it lives here and in its sibling
+// modules, never in cascade's files.
 //
-// Every import under gad/ is relative, so a consumer that copies gad/ whole
-// loads it as /gad/… in a page or worker and by file URL in node.
+// Every import under gad/ is relative, and this one is the only one that leaves
+// gad/, so a consumer that copies gad/ whole with cascade/ beside it loads it as
+// /gad/… in a page or worker and by file URL in node.
 //
 // @tt-about gad-engine
-import { getWorld } from './cascade/cascade.mjs';
+import { getWorld } from '../cascade/src/cascade.js';
 
 // The guard track installs in development; null lets every write through.
 let write_guard = null;
