@@ -21,8 +21,9 @@
 <h1>Gad</h1>
 <p class="lead">Reactive state management for web pages that share live data with a server and with each other.</p>
 <p>A page reads <em>docs</em> and draws them. When a doc changes, on this page, in another tab or at its owner on the
-server, every draw that read it runs again, and only those. Gad is plain ES modules with no dependencies and no build
-step; you use it by copying one directory.</p>
+server, every draw that read it runs again, and only those. Gad is plain ES modules with no build step and one
+dependency, <code>@liquefy/cascade.reactive</code>; you use it by copying <code>gad/</code> with
+<code>cascade/</code> beside it.</p>
 
 <ul class="cards">
   <li><a href="guide/overview.html">What Gad is</a><p>The ideas, each with the problem it removes. Three short pages, read in order.</p></li>
@@ -32,16 +33,11 @@ step; you use it by copying one directory.</p>
   <li><a href="examples/index.html">Examples</a><p>The complete demo apps and where every demo's source lives.</p></li>
 </ul>
 
-<h2>Run these pages</h2>
-<p>The pages are in the repository. Serve it and open the address it prints; there is nothing to install.</p>
-<pre class="shell">npm run serve</pre>
-<p>Then open <code>http://127.0.0.1:8765/</code>. Node 22 or later is the only requirement. Every demo runs in the
-page, against a hub that lives in the page too, so no other process is needed.</p>
-
 <h2>Use Gad in a project</h2>
-<p>Copy <code>gad/</code> into your web tree, and <code>protocol/</code> if you write a hub or a source.
-<a href="gad/README.md">gad/README.md</a> has the steps, and <a href="gad/app-guide.md">gad/app-guide.md</a> builds a
-first app on a real hub: a Node hub, a source in another process, and a page.</p>
+<p>Copy <code>gad/</code> into your web tree with <code>cascade/</code> beside it, and <code>protocol/</code> if you
+write a hub or a source. <a href="gad/README.md">gad/README.md</a> has the steps, and
+<a href="gad/app-guide.md">gad/app-guide.md</a> builds a first app on a real hub: a Node hub, a source in another
+process, and a page.</p>
 </main>
 </body>
 </html>
