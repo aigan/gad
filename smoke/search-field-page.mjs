@@ -1,4 +1,4 @@
-import '../ui/search-field.mjs';
+import '../examples/search-field/search-field.mjs';
 import { Collection, collection_view } from '../gad/collection.mjs';
 import { Store } from '../gad/doc.mjs';
 import { detached } from '../gad/engine.mjs';

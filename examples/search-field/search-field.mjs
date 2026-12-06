@@ -1,8 +1,22 @@
 // @tt-about input-list-box
+// A cookbook example: docs/guides/live-search-field.md is its recipe.
 const DEFAULT_LOAD_FEEDBACK_DELAY = 300;
 const MAX_TIMER_DELAY = 2_147_483_647;
 let nextId = 0;
-const domId = () => `gux-search-${++nextId}`;
+const domId = () => `example-search-${++nextId}`;
+
+// Only what shows the list under the input; the page styles the rest.
+const sheet = new CSSStyleSheet();
+sheet.replaceSync(`
+example-search-field { position: relative; display: inline-block; }
+example-search-field > [role="listbox"] {
+  position: absolute; z-index: 1; inset-inline: 0; inset-block-start: 100%;
+  max-block-size: 16rem; overflow: auto; margin: 0; padding: 0; list-style: none;
+  background: Canvas; border: 1px solid GrayText;
+}
+example-search-field [aria-selected="true"] { background: Highlight; color: HighlightText; }
+example-search-field [aria-disabled="true"] { color: GrayText; }
+`);
 
 /**
  * Wrap a labelled text or search input. Assign source(text, publish, signal, pending)
@@ -11,7 +25,7 @@ const domId = () => `gux-search-${++nextId}`;
  * Listen for search-commit with {text, option}; option is null for free text.
  * Setting open shows or dismisses the list.
  */
-export class GuxSearchField extends HTMLElement {
+export class SearchField extends HTMLElement {
   #input;
   #list;
   #children;
@@ -58,12 +72,8 @@ export class GuxSearchField extends HTMLElement {
   focus(options) { this.#input?.focus(options); }
 
   connectedCallback() {
-    // A consumer may have supplied the source before the element was defined.
-    if (Object.hasOwn(this, 'source')) {
-      const source = this.source;
-      delete this.source;
-      this.source = source;
-    }
+    const root = this.getRootNode();
+    if (!root.adoptedStyleSheets.includes(sheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
     const connect = () => {
       const input = this.querySelector('input[type="search"], input[type="text"], input:not([type])');
       if (!input) return;
@@ -339,4 +349,4 @@ export class GuxSearchField extends HTMLElement {
   }
 }
 
-customElements.define('gux-search-field', GuxSearchField);
+customElements.define('example-search-field', SearchField);
