@@ -16,7 +16,7 @@ import { ACTION_DEADLINE_MS, Doc, gad_error, gad_of, reserve_names } from './doc
 
 const { observable, transaction, withoutRecording } = world;
 
-/** How long after a reader's own action its changes show while it holds the list (StableTable's window). */
+/** How long after a reader's own action its changes show while it holds the list. */
 export const ACTION_WINDOW_MS = 1000;
 
 const id_of = (ref) => `${ref.kind}#${ref.key}`;
