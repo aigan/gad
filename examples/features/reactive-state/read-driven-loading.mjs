@@ -1,7 +1,7 @@
 // Reading a doc is what loads it. The log shows every message this tab's link sends (→) and
 // gets (←). Nothing here subscribes: a draw reads a doc, and the store asks for it; the draw
 // stops, and the store lets it go.
-import { Doc, Store, relations_of } from '../../../gad/doc.mjs';
+import { Doc, Store } from '../../../gad/doc.mjs';
 import { track, need } from '../../../gad/track.mjs';
 import { Link } from '../../../gad/link.mjs';
 import { make_world } from '../../lib/world.mjs';
