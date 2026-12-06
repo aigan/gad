@@ -1,5 +1,6 @@
-// The hand-driven TODO demo: two tabs on one in-memory hub, controls for the
-// kept ideas, and per tab the developer view (stats, draw reasons, explain,
+// The hand-driven TODO demo: two tabs on one in-memory hub, controls that slow
+// the hub, make another person's edit, show who is typing, hold an action in
+// flight and upgrade the hub, and per tab the developer view (stats, draw reasons, explain,
 // and a doc as the DevTools console shows it).
 import { configure } from '../../gad/track.mjs';
 // Registers the console formatter for docs; Chrome uses it once "Custom

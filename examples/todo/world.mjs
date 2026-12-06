@@ -1,4 +1,4 @@
-// The TODO demo's world in one page: one source holding the lab's sandbox and a todo list,
+// The TODO demo's world in one page: one source holding a sandbox and a todo list,
 // served by gad/hub.mjs's in-memory hub, and tabs that each have their own
 // store and link to it. upgrade() replaces the hub the way a server upgrade
 // does: a new hub on the same source takes new connections while the old one

@@ -1,10 +1,10 @@
-// Kind 'sandbox', shared by the page and the hub (was public/model/dot/Sandbox.mjs).
+// Kind 'sandbox', shared by the page and the hub.
 import {Doc} from '../../../gad/doc.mjs'
 
 export class Sandbox extends Doc {
   static kind = 'sandbox'
 
-  // data.todos holds the todo keys (was the Outgoing EXAMPLE_TODO relation).
+  // data.todos holds the todo keys.
   // this.todos is the todo docs, or undefined while any of them is missing.
   static relations = {todos: {kind: 'todo', many: true}}
 

@@ -1,10 +1,8 @@
-// components/example/todo/der.mjs in the new design, on the built Gad.
-// Copied from the lab's todo-der/der.mjs and changed only where the library is
-// not the lab's: the store is the element's `store` property (one per tab, no
-// global), plain DOM through h() replaces lit-html, and need() and row() are
-// track's. Added for the demos: a local filter doc, each row's state, the
-// acknowledgement of another agent's change, flux, and a failing value drawn
-// in its row's place.
+// <example-todo-der>: a sandbox's todos drawn in their derived groups (long and
+// short names). The store is the element's `store` property, one per tab, and
+// the element draws plain DOM through h(), with need() and row() from track.
+// It also shows a local filter doc, each row's state, the acknowledgement of
+// another agent's change, flux, and a failing value drawn in its row's place.
 import { track, need, row } from '../../gad/track.mjs';
 import { Doc, can_act } from '../../gad/doc.mjs';
 import { h } from '../lib/h.mjs';

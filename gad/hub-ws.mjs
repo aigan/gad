@@ -1,8 +1,8 @@
 // @tt-about transport
 // Binds a Gad hub to a node http server's WebSocket upgrades: each socket is
-// one hub connection, each text frame one JSON message. `stop` is one level of
-// the cascading timeouts (docs/concepts/transport.md): it gives the hub a
-// deadline one second shorter than its own and ends what is left at its own.
+// one hub connection, each text frame one JSON message. `stop` gives the hub a
+// deadline one second shorter than its own, leaves that last second to the
+// sockets' close handshakes, and ends what is left at its own deadline.
 import { upgrade } from './ws.mjs';
 
 /**

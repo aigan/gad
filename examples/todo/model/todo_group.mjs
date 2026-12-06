@@ -1,5 +1,5 @@
-// Kind 'todo_group': what Der was, a doc derived from another, with no source of its own
-// (was public/model/der/Example_Todo_Group.mjs). Its key is '<sandbox>/<long|short>'.
+// Kind 'todo_group': a doc derived from another, with no source of its own. Its key is
+// '<sandbox>/<long|short>'.
 import {Doc} from '../../../gad/doc.mjs'
 
 export class TodoGroup extends Doc {

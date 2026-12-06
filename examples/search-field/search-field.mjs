@@ -1,5 +1,8 @@
 // @tt-about input-list-box
-// A cookbook example: docs/guides/live-search-field.md is its recipe.
+// A cookbook example to copy into an application. `<example-search-field>` wraps a labelled
+// text input and shows a listbox of suggestions under it, chosen with the arrow keys and Enter
+// and closed with Escape. Its source is any function that publishes the options for a text, so
+// it needs no Gad. guide/features/ui-components.html#live-search-field shows it running.
 const DEFAULT_LOAD_FEEDBACK_DELAY = 300;
 const MAX_TIMER_DELAY = 2_147_483_647;
 let nextId = 0;

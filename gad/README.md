@@ -288,8 +288,9 @@ Never edit the copy; the next replacement loses the change.
 - `test-hub.mjs` and `protocol/testhub.py`, a hub a Python test starts and connects a source or a
   reader to (`protocol/README.md`, *Testing against a hub*).
 
-gad's knowledge base under `docs/` (the concepts and the setup guide) is not in any commit and
-does not travel. Read it in a gad working tree.
+The pages for people in gad's repository, the overview and the step-by-step guide under `guide/`
+with their demos under `examples/`, do not travel with the copy. Run `npm run serve` in a gad
+checkout to read them beside their running demos.
 
 ## Layout
 

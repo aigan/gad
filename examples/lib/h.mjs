@@ -1,6 +1,6 @@
-// The demos' renderer: builds an element from a tag, props and children, in
-// place of the lit-html the lab's example used (gad and the examples load no lit, and track
-// takes whatever renderer a draw calls). A prop `on<event>` adds a listener; a
+// The demos' renderer: builds an element from a tag, props and children with
+// plain DOM, so gad and the examples load no renderer library. track takes
+// whatever renderer a draw calls. A prop `on<event>` adds a listener; a
 // prop the element has as a property (checked, disabled, type, value) is set as
 // one; anything else is an attribute. null, undefined and false are left out.
 
