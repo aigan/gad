@@ -4,6 +4,9 @@
 *.changes.log
 /.tt-quality
 
+# spells the old app's name to search for it (docs decision 0004)
+/test/banned-words.test.mjs
+
 # ai stuff
 /.codex
 AGENTS.md
