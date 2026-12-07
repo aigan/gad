@@ -1,6 +1,6 @@
 {
   "name": "@aigan/gad",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Gad: reactive client-server state management on @liquefy/reactive. Plain ES modules with no build step; the package carries the engine beside gad/ as reactive/.",
   "keywords": [
     "reactive",
