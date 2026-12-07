@@ -40,6 +40,7 @@
   "scripts": {
     "test": "node --test --test-concurrency=4 --test-timeout=5000 \"test/**/*.test.mjs\"",
     "test:py": "python3 -m unittest discover -s test -p 'test_*.py'",
+    "test:all": "npm test && npm run test:py && npm run smoke && npm run smoke:track && npm run smoke:ws && npm run smoke:cache && npm run smoke:demos && npm run smoke:devtools && npm run smoke:guide",
     "check:export": "node tools/check-export.mjs",
     "serve": "node tools/serve.mjs",
     "smoke": "node tools/smoke.mjs",
