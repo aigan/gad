@@ -53,6 +53,7 @@
     "measure:list": "node tools/smoke.mjs list-large",
     "measure:large": "node tools/large-collection.mjs",
     "check:pack": "node tools/check-pack.mjs",
+    "prepare": "node tools/pack-cascade.mjs prepare",
     "prepack": "node tools/pack-cascade.mjs copy",
     "postpack": "node tools/pack-cascade.mjs link"
   },
