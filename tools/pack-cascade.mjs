@@ -3,10 +3,13 @@
 // ../cascade/src/cascade.js resolves inside the package in Node, in a bundler
 // and from a CDN. npm skips a symbolic link, so prepack swaps the repository's
 // cascade link for a copy of the package it points at, and postpack puts the
-// link back.
+// link back. An install from git runs neither: npm clones the repository into
+// its cache, installs its dependencies and runs only prepare there, so prepare
+// makes the copy in such a clone and leaves a working tree's link alone.
 //
-//   node tools/pack-cascade.mjs copy   (npm's prepack)
-//   node tools/pack-cascade.mjs link   (npm's postpack)
+//   node tools/pack-cascade.mjs copy      (npm's prepack)
+//   node tools/pack-cascade.mjs link      (npm's postpack)
+//   node tools/pack-cascade.mjs prepare   (npm's prepare)
 //
 // A pack that fails between the two leaves the copy; `link` restores the link.
 import fs from 'node:fs';
@@ -33,7 +36,13 @@ function link() {
   fs.symlinkSync(TARGET, CASCADE);
 }
 
-const modes = { copy, link };
+// npm's clone for an install from git lies under its cache; a working tree does not.
+function prepare() {
+  const cache = process.env.npm_config_cache;
+  if (cache && ROOT.startsWith(path.resolve(cache) + path.sep)) copy();
+}
+
+const modes = { copy, link, prepare };
 const mode = modes[process.argv[2]];
 if (!mode) {
   console.error('usage: node tools/pack-cascade.mjs copy|link');
