@@ -62,7 +62,26 @@ Open `http://127.0.0.1:8765/` ([start page](index.html), [overview](guide/overvi
 
 ## Use Gad in a project
 
-Gad is not published on npm. Export `gad/` from a pinned commit, place `@liquefy/cascade.reactive`
+Install the package, from GitHub until it is on npm:
+
+```sh
+npm install github:aigan/gad
+```
+
+The package holds `gad/` with the engine beside it as `cascade/`, and every import inside it is
+relative, so the same files load in each setup:
+
+- **A bundler or Node** (Vite, webpack, esbuild, Rollup): `import { Doc, Store } from '@aigan/gad/doc.mjs';`
+- **A page with no build step:** serve `node_modules/` and map the name once, or import
+  `/node_modules/@aigan/gad/gad/doc.mjs` by path where the page's policy forbids inline script.
+  Once the package is on npm, a CDN serves the same files, for example
+  `https://cdn.jsdelivr.net/npm/@aigan/gad@0.0.1/gad/doc.mjs`.
+
+  ```html
+  <script type="importmap">{ "imports": { "@aigan/gad/": "/node_modules/@aigan/gad/gad/" } }</script>
+  ```
+
+Or copy instead of installing: export `gad/` from a pinned commit, place `@liquefy/cascade.reactive`
 beside it as `cascade/`, and serve both as `/gad/` and `/cascade/`:
 
 ```sh
@@ -106,3 +125,8 @@ Requires Node 22+ (Node 22.3+ for `check:export` and the Python test hub), Pytho
 | `npm run smoke:guide` | Check all HTML links and run every guide demo in headless Chrome |
 | `npm run smoke` | Run browser smokes (`smoke:track`, `smoke:ws`, `smoke:cache`, `smoke:devtools`, `smoke:demos`) |
 | `npm run check:export` | Verify that committed `gad/` and `protocol/` export and run with `cascade/` |
+| `npm run check:pack` | Verify that the `npm pack` tarball carries `cascade/` and loads by package name |
+
+## License
+
+ISC, see [`LICENSE`](LICENSE). The engine, `@liquefy/cascade.reactive`, is ISC too, and the package carries its licence in `cascade/LICENSE`.

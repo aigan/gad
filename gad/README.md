@@ -1,7 +1,9 @@
 # Gad
 
 Gad is reactive client-server state management on cascade.reactive. This directory is the whole
-library, and a consumer uses it by copying it. It comes from the gad repository, together with
+library, and a consumer installs the package `@aigan/gad` or copies the directory. The package is
+this directory with `cascade/` beside it, and its exports name each module as
+`@aigan/gad/<module>.mjs`. It comes from the gad repository, together with
 `protocol/`, the wire protocol between a page and a hub, and between a hub and its sources. The
 engine is the npm package `@liquefy/cascade.reactive`, which sits beside this directory as
 `cascade/`.
