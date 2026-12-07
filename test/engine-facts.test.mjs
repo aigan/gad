@@ -1,18 +1,18 @@
-// Facts about cascade.reactive, 4.0.0 as package.json pins it, that Gad's design rests on.
+// Facts about @liquefy/reactive, 4.1.2 as package.json pins it, that Gad's design rests on.
 // The oldest come from § 7 of the gux-test finding of 2026-11-12, "a simplified
-// Gad", as revised for the timeless observable() of cascade.reactive 3.0. A
+// Gad", as revised for the timeless observable() of @liquefy/reactive 3.0. A
 // test whose title names a probe, as "(probe P2)", was ported from that lab
 // probe of the finding. A title names a release, as "(3.0)", "(3.0.7)" or
 // "(4.0)", when that release introduced the fact.
 //
 // A version bump of the engine that breaks one of these tests changes what Gad's
 // design can assume, so review the design before you change the test.
-// cascade's own behaviour is its own repository's suite, and Gad's own
+// The engine's own behaviour is its own repository's suite, and Gad's own
 // contracts (the frozen `equals` cutoff, inbound writes, prepared values) are
 // tested where Gad implements them (engine.test.mjs).
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { getWorld } from '../cascade/src/cascade.js';
+import { getWorld } from '../reactive/src/cascade.js';
 
 describe('worlds', () => {
   it('are keyed by name alone, and a read in one world is not tracked by another (probe10)', () => {
@@ -103,6 +103,23 @@ describe('notification', () => {
     assert.equal(runs, 2, 'method is now an own property, which that reader does not observe');
     W.retractRepeater(rep);
   });
+
+  it('reaches the readers of an object\'s inherited getters when a write first gives an inherited method its own value and a later write a different one (4.1)', () => {
+    const W = getWorld({ name: 'facts-quiet-shadow' });
+    class K {
+      constructor() { this.x = 1; }
+      get twice() { return this.x * 2; }
+      method() { return 1; }
+    }
+    const k = W.observable(new K());
+    let runs = 0;
+    const rep = W.repeat(() => { runs++; k.twice; });
+    k.method = K.prototype.method;
+    assert.equal(runs, 1, 'the own value is the inherited one, so nothing a reader sees changed');
+    k.method = () => 2;
+    assert.equal(runs, 2, 'the reader of twice reran, though the key was already an own property');
+    W.retractRepeater(rep);
+  });
 });
 
 describe('the release hook Gad\'s lifetime rests on', () => {
@@ -154,7 +171,7 @@ describe('repeaters', () => {
     assert.equal(w.v, 2);
   });
 
-  it('rerun when they read an observable() property and write it a new value (3.0; cascade\'s README says so)', () => {
+  it('rerun when they read an observable() property and write it a new value (3.0; the engine\'s README says so)', () => {
     const W = getWorld({ name: 'facts-read-write' });
     const w = W.observable({ c: 0 });
     let runs = 0;
@@ -189,7 +206,7 @@ describe('caching', () => {
   });
 });
 
-describe('the names cascade keeps', () => {
+describe('the names the engine keeps', () => {
   it('do not include causality and timelines: a property or a getter of either name reads as its object defines it, and a write reruns its reader (4.0)', () => {
     const W = getWorld({ name: 'facts-free-names' });
     const o = W.observable({ causality: 1, timelines: 2 });
@@ -208,7 +225,7 @@ describe('the names cascade keeps', () => {
     assert.deepEqual([causality, timelines], ['the class\'s causality', 'the class\'s timelines']);
   });
 
-  it('are cascadeMetadataObject and cascadeTimelinesObject: a read of either gives cascade\'s own object, whatever the object holds or its class defines, and a write throws (4.0)', () => {
+  it('are cascadeMetadataObject and cascadeTimelinesObject: a read of either gives the engine\'s own object, whatever the object holds or its class defines, and a write throws (4.0)', () => {
     const W = getWorld({ name: 'facts-kept-names' });
     let getter_runs = 0;
     class K {
@@ -231,9 +248,9 @@ describe('the names cascade keeps', () => {
   });
 });
 
-// Gad asks cascade which keys are observed (Store.release, the teardown of a
+// Gad asks the engine which keys are observed (Store.release, the teardown of a
 // prepared value, stats()) and what a recorder read (reads_of, observed_by).
-describe('what cascade tells Gad about observers (hasObservers, sourcesOf)', () => {
+describe('what the engine tells Gad about observers (hasObservers, sourcesOf)', () => {
   // What `observer` read, as [label, key, kind], with each observable named by `labels`.
   const listed = (W, observer, labels) => W.sourcesOf(observer).map(({ object, key, kind }) => [labels.get(object), key, kind]);
   class K {
@@ -298,7 +315,7 @@ describe('what cascade tells Gad about observers (hasObservers, sourcesOf)', () 
     topic.onRemovedLastObserver = () => { inside_hook.push(W.hasObservers(topic, 'v')); };
     const rep = W.repeat('sole-reader', () => { dep.n; topic.v; }, { independent: true });
     dep.n = 1;
-    assert.deepEqual(inside_hook, [false], 'cascade calls the hook before the reader has read the key again, so Gad asks after the flush');
+    assert.deepEqual(inside_hook, [false], 'the engine calls the hook before the reader has read the key again, so Gad asks after the flush');
     assert.equal(W.hasObservers(topic, 'v'), true);
     W.retractRepeater(rep);
     assert.deepEqual(inside_hook, [false, false]);
@@ -396,7 +413,7 @@ describe('what cascade tells Gad about observers (hasObservers, sourcesOf)', () 
     const key_kind_stored = (fn) => reads_of(fn).reads.map((r) => [r.key, r.kind, r.stored]);
     const k = W.observable(new K());
     assert.deepEqual(key_kind_stored(() => k.twice), [[null, 'prototype', false], ['x', 'property', true]],
-      'cascade gives the inherited getter an entry without its name, beside the stored key the getter read');
+      'the engine gives the inherited getter an entry without its name, beside the stored key the getter read');
     const named_null = W.observable(Object.assign(new K(), { null: 0 }));
     assert.deepEqual(key_kind_stored(() => [named_null.method(), Object.keys(named_null)]),
       [[null, 'prototype', false], ['y', 'property', true], [null, 'keys', false]],
@@ -424,7 +441,7 @@ describe('what cascade tells Gad about observers (hasObservers, sourcesOf)', () 
   });
 });
 
-describe('cascade', () => {
+describe('the engine', () => {
   // track, until, reads_of and detached() dispose recorders and retract
   // repeaters while a draw is recording, with no withoutRecording around it.
   it('calls onRemovedLastObserver without recording, so a disposal inside a recording leaves the caller\'s reads alone (4.0)', async () => {
@@ -441,7 +458,7 @@ describe('cascade', () => {
     }
     const k = W.observable(new Plain());
     const r = W.observable(new Reading());
-    // How often cascade called a hook while `teardown` ran inside an
+    // How often the engine called a hook while `teardown` ran inside an
     // invalidator, what that invalidator observes afterwards, and how often a
     // later write to each object told it.
     const inside = (teardown) => {
@@ -457,11 +474,11 @@ describe('cascade', () => {
     const one_unrecorded_call = { hooks: 1, sources: [], told: 0 };
 
     assert.deepEqual(inside(() => { W.invalidateOnChange(() => k.v, () => {}).dispose(); }), one_unrecorded_call,
-      'cascade: an invalidator disposed inside a recording');
+      'the engine: an invalidator disposed inside a recording');
     assert.deepEqual(inside(() => { W.retractRepeater(W.repeat('facts-inner', () => { k.v; }, { independent: true })); }), one_unrecorded_call,
-      'cascade: an independent repeater retracted inside a recording');
+      'the engine: an independent repeater retracted inside a recording');
     assert.deepEqual(inside(() => { W.invalidateOnChange(() => r.v, () => {}).dispose(); }), one_unrecorded_call,
-      'cascade: a hook that reads its own object and another observable');
+      'the engine: a hook that reads its own object and another observable');
 
     let found = null;
     assert.deepEqual(inside(() => {

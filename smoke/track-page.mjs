@@ -111,7 +111,7 @@ async function wait_and_loading() {
 
 // A list whose cards are views of their own. The list's draw appends the card
 // of a key that arrived and removes the card of a key that left, so a card
-// starts and stops while cascade records the list's draw.
+// starts and stops while the engine records the list's draw.
 async function nested_hosts() {
   const from = subs.length;
   const list_doc = answer('list', { cards: ['a', 'b'] });

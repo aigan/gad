@@ -1,15 +1,15 @@
-// No build step: the browser runs the files of gad/ and of the engine beside it in cascade/
+// No build step: the browser runs the files of gad/ and of the engine beside it in reactive/
 // themselves, fetched one by one. This demo imports nothing. It asks the browser what it fetched
 // for this page, and reads one module back as text to show that it arrives as it was written,
 // comments and all.
 const ROOT = new URL('../../../', import.meta.url).href;
 const GAD = `${ROOT}gad/`;
-const CASCADE = `${ROOT}cascade/`;
+const REACTIVE = `${ROOT}reactive/`;
 
 export default function demo(stage) {
   stage.innerHTML = `
     <p>script elements in this page: <output id="scripts"></output></p>
-    <p>modules fetched from gad/ and cascade/: <output class="value" id="count"></output></p>
+    <p>modules fetched from gad/ and reactive/: <output class="value" id="count"></output></p>
     <ul id="files"></ul>
     <p class="muted">scripts fetched from another origin: <output id="foreign"></output></p>
     <div class="row"><button id="read">Read gad/track.mjs as served</button></div>
@@ -22,7 +22,7 @@ export default function demo(stage) {
 
   // Everything the browser fetched so far, by address. A bundle would be one file here.
   const fetched = performance.getEntriesByType('resource').map((entry) => entry.name);
-  const ours = (url) => (url.startsWith(GAD) && url.endsWith('.mjs')) || (url.startsWith(CASCADE) && url.endsWith('.js'));
+  const ours = (url) => (url.startsWith(GAD) && url.endsWith('.mjs')) || (url.startsWith(REACTIVE) && url.endsWith('.js'));
   const modules = [...new Set(fetched.filter(ours))].sort();
   $('count').textContent = modules.length;
   $('files').append(...modules.map((url) => Object.assign(document.createElement('li'), { textContent: url.slice(ROOT.length) })));
@@ -44,7 +44,7 @@ export async function check(stage, { click, text, texts, until }) {
   saw.lines = Number(text('#lines'));
   saw.first = text('#first');
   const ok = saw.scripts === 'module ../lib/page.mjs' && Number(saw.count) === files.length
-    && ['gad/track.mjs', 'gad/doc.mjs', 'gad/engine.mjs', 'cascade/src/cascade.js'].every((file) => files.includes(file))
+    && ['gad/track.mjs', 'gad/doc.mjs', 'gad/engine.mjs', 'reactive/src/cascade.js'].every((file) => files.includes(file))
     && saw.foreign === '0' && saw.lines > 100 && saw.first.startsWith('// Drawing:');
   return { ok, ...saw };
 }

@@ -1,6 +1,6 @@
 // The link client: a tab's half of the wire protocol (protocol/wire.md) over
 // one connection at a time, a Store's source. It counts the store's holds per
-// doc and subscribes each doc once, applies each `tx` in one cascade
+// doc and subscribes each doc once, applies each `tx` in one engine
 // transaction, resumes what it holds on every new connection, sends again
 // every request a dead connection left open (an action under its own `req`,
 // so it runs once; a `sub` nobody holds any more is ended instead), and
@@ -820,7 +820,7 @@ export class Link {
 
   // ── transactions ─────────────────────────────────────────────────────
 
-  // One `tx` is one cascade transaction: no reader sees part of it. It runs from
+  // One `tx` is one engine transaction: no reader sees part of it. It runs from
   // the transport's message event, never inside a repeater.
   #tx(conn, tx) {
     transaction(() => {

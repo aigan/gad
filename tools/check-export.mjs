@@ -1,7 +1,7 @@
 // The export check: one gad commit, exported with nothing from a working tree,
 // holds a complete gad/ and protocol/ a consumer can copy, and with the engine
-// beside them as cascade/, the package `npm install` put behind the checkout's
-// cascade link, it loads and runs.
+// beside them as reactive/, the package `npm install` put behind the checkout's
+// reactive link, it loads and runs.
 //
 //   node tools/check-export.mjs [commit]      default HEAD; needs `npm install`
 //
@@ -9,7 +9,7 @@
 //    and a reactive round trip on engine.mjs gives the expected values.
 // 2. The copy instructions, both protocol documents and the engine's licence
 //    and package.json travel with it.
-// 3. cascade/ holds @liquefy/cascade.reactive at the version the commit's
+// 3. reactive/ holds @liquefy/reactive at the version the commit's
 //    package-lock.json pins.
 // 4. The Python source library loads from the export as `protocol.source`, the
 //    path a consumer imports it by, and a connection it opens has `welcome` to send.
@@ -28,13 +28,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ENGINE = '@liquefy/cascade.reactive';
+const ENGINE = '@liquefy/reactive';
 
 const PATHS = ['gad', 'protocol'];
 // Directories of gad's repository that the protocol documents name although they do not travel.
 const REPOSITORY = ['guide'];
 const TRAVELS = ['gad/README.md', 'protocol/README.md', 'protocol/wire.md', 'protocol/source.md', 'protocol/replay.py', 'protocol/source.py',
-  'protocol/testhub.py', 'protocol/host.py', 'gad/test-hub.mjs', 'cascade/LICENSE', 'cascade/package.json'];
+  'protocol/testhub.py', 'protocol/host.py', 'gad/test-hub.mjs', 'reactive/LICENSE', 'reactive/package.json'];
 
 function git(repo, ...args) {
   return execFileSync('git', ['-c', `safe.directory=${repo}`, '-C', repo, ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).trim();
@@ -130,15 +130,15 @@ function checkPointers(dir, known = [], repository = []) {
   return problems;
 }
 
-/** Problems with the cascade/ beside the export's gad/, against `lock`, a parsed package-lock.json. */
+/** Problems with the reactive/ beside the export's gad/, against `lock`, a parsed package-lock.json. */
 export function checkEngine(dir, lock) {
-  const file = path.join(dir, 'cascade/package.json');
+  const file = path.join(dir, 'reactive/package.json');
   if (!fs.existsSync(file)) return { problems: [], engine: null };
   const engine = JSON.parse(fs.readFileSync(file, 'utf8'));
   const pinned = lock.packages?.[`node_modules/${ENGINE}`]?.version;
   const problems = [];
-  if (engine.name !== ENGINE) problems.push(`cascade/package.json: names ${engine.name}, not ${ENGINE}`);
-  else if (engine.version !== pinned) problems.push(`cascade/: holds ${ENGINE} ${engine.version}, package-lock.json pins ${pinned ?? 'none'}`);
+  if (engine.name !== ENGINE) problems.push(`reactive/package.json: names ${engine.name}, not ${ENGINE}`);
+  else if (engine.version !== pinned) problems.push(`reactive/: holds ${ENGINE} ${engine.version}, package-lock.json pins ${pinned ?? 'none'}`);
   return { problems, engine };
 }
 
@@ -153,7 +153,7 @@ export function checkFiles(dir, repository = []) {
 
 /**
  * Exports `gad/` and `protocol/` of the checkout `repo` as they are at `commit`,
- * puts the checkout's installed `cascade/` beside them, and checks the export
+ * puts the checkout's installed `reactive/` beside them, and checks the export
  * alone; returns `{commit, engine, problems}`.
  */
 export function checkExport(repo, commit = 'HEAD') {
@@ -162,8 +162,8 @@ export function checkExport(repo, commit = 'HEAD') {
   try {
     const tar = execFileSync('git', ['-c', `safe.directory=${repo}`, '-C', repo, 'archive', '--format=tar', full, ...PATHS], { maxBuffer: 256 * 1024 * 1024 });
     execFileSync('tar', ['-x', '-C', dir], { input: tar });
-    const installed = path.join(repo, 'cascade');
-    if (fs.existsSync(installed)) fs.cpSync(installed, path.join(dir, 'cascade'), { recursive: true, dereference: true });
+    const installed = path.join(repo, 'reactive');
+    if (fs.existsSync(installed)) fs.cpSync(installed, path.join(dir, 'reactive'), { recursive: true, dereference: true });
     const lock = JSON.parse(git(repo, 'show', `${full}:package-lock.json`));
     const { missing, pointers } = checkFiles(dir, repositoryFiles(repo, full));
     const { problems: pinned, engine } = checkEngine(dir, lock);
@@ -176,7 +176,7 @@ export function checkExport(repo, commit = 'HEAD') {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { commit, engine, problems } = checkExport(ROOT, process.argv[2]);
-  console.log(`gad ${commit.slice(0, 7)}: ${PATHS.map((p) => `${p}/`).join(' and ')} exported alone, cascade/ beside them`);
+  console.log(`gad ${commit.slice(0, 7)}: ${PATHS.map((p) => `${p}/`).join(' and ')} exported alone, reactive/ beside them`);
   if (engine) console.log(`engine ${engine.name}@${engine.version} (${engine.license})`);
   for (const p of problems) console.log(`     ${p}`);
   console.log(problems.length ? 'export check FAILED' : 'export check passed');

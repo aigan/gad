@@ -1,4 +1,4 @@
-// gad/ is the unit a consumer copies, with cascade/ beside it. These check what
+// gad/ is the unit a consumer copies, with reactive/ beside it. These check what
 // makes a copy work: it loads the way the nexus's Node gate loads a module, and
 // nothing inside it reaches outside it but the one import of the engine.
 import assert from 'node:assert/strict';
@@ -8,8 +8,8 @@ import { describe, it } from 'node:test';
 import { ROOT, nodeRun } from './support/node-run.mjs';
 
 const GAD = path.join(ROOT, 'gad');
-// The one import that leaves gad/: engine.mjs takes the engine from cascade/ beside it.
-const ENGINE = { file: 'gad/engine.mjs', spec: '../cascade/src/cascade.js' };
+// The one import that leaves gad/: engine.mjs takes the engine from reactive/ beside it.
+const ENGINE = { file: 'gad/engine.mjs', spec: '../reactive/src/cascade.js' };
 // `import … from`, `export … from` (across lines), a bare `import '…'`, and import().
 const SPECIFIER = /^[ \t]*(?:import|export)\b[^'";]*?\bfrom\s*(["'])([^"'\n]+)\1|^[ \t]*import\s*(["'])([^"'\n]+)\3|\bimport\(\s*(["'])([^"'\n]+)\5\s*\)/gm;
 

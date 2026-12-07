@@ -1,4 +1,4 @@
-// The doc: one cascade observable per (kind, key), `observable(new Kind(key))`,
+// The doc: one engine observable per (kind, key), `observable(new Kind(key))`,
 // holding Gad's three versions of its data and the facts its state is derived
 // from, with the kind's computed and prepared values and its relations on the
 // same object. The store makes each doc once, subscribes it while it is
@@ -45,7 +45,7 @@ export const retryable = (error) => error?.class === 'transient';
 
 const EMPTY = Object.freeze({});
 
-// What Gad keeps per observable that no reader may depend on lives in cascade's
+// What Gad keeps per observable that no reader may depend on lives in the engine's
 // untracked record, under the one name `gad`: a property on the observable,
 // Symbol-keyed or not, would rerun its readers, and the record sits beside it.
 // It throws for an object that is not observable.
@@ -400,7 +400,7 @@ export class Doc {
   }
 
   /**
-   * cascade's hook, found through the proxy: the last observer of `key` has
+   * The engine's hook, found through the proxy: the last observer of `key` has
    * gone. `key` is null when it was the last reader of the doc's inherited
    * getters and methods, which needs no check. The hook also fires while a
    * sole reader reruns, so this only queues a check that runs after the draw
@@ -657,7 +657,7 @@ export class Store {
     };
   }
 
-  // The release check: cascade's hook fires while a sole reader reruns too, so
+  // The release check: the engine's hook fires while a sole reader reruns too, so
   // the check waits for the next macrotask, after the shared draw flush.
   check_release(doc) {
     const book = book_of(doc);
@@ -1156,20 +1156,20 @@ export function relations_of(Kind) {
   return Object.freeze(out);
 }
 
-// The two properties a cascade observable answers itself, whatever its class
+// The two properties an engine observable answers itself, whatever its class
 // defines: a read of the doc never gives what a getter of either name computes
 // (test/engine-facts.test.mjs).
-const CASCADE_NAMES = new Set(['cascadeMetadataObject', 'cascadeTimelinesObject']);
+const ENGINE_NAMES = new Set(['cascadeMetadataObject', 'cascadeTimelinesObject']);
 
 // One name is one value: computed, prepared and relation names may not meet,
-// nor shadow what Doc itself defines or take a name cascade keeps.
+// nor shadow what Doc itself defines or take a name the engine keeps.
 function check_names(Kind) {
   const seen = new Map();
   for (const group of ['computed', 'prepared', 'relations']) {
     if (!Object.hasOwn(Kind, group)) continue;
     for (const name of Object.keys(Kind[group])) {
       if (seen.has(name)) throw new TypeError(`${Kind.kind}.${name} is both ${seen.get(name)} and ${group}`);
-      if (CASCADE_NAMES.has(name)) throw new TypeError(`${Kind.kind}.${name} is a name cascade keeps for its own bookkeeping`);
+      if (ENGINE_NAMES.has(name)) throw new TypeError(`${Kind.kind}.${name} is a name the engine keeps for its own bookkeeping`);
       if (name !== 'data' && name in Doc.prototype) throw new TypeError(`${Kind.kind}.${name} shadows Doc's own ${name}`);
       for (const base of base_prototypes) {
         if (base.isPrototypeOf(Kind.prototype) && Object.hasOwn(base, name)) {

@@ -144,16 +144,16 @@ hub does not know which page a tab shows.</p>
 <section class="feature" id="one-url-per-module">
 <h3>One URL per module <span class="status built">built</span></h3>
 <p>Every import inside <code>gad/</code> is a relative path that stays inside <code>gad/</code>, or leads to the engine
-beside it in <code>cascade/</code>. A browser
+beside it in <code>reactive/</code>. A browser
 resolves such a path against the importing module's own URL, so each module has one URL wherever the folder is
 served, and no module is loaded twice under two names. Two copies of one module would mean two reactive worlds,
 and a draw in one would not see a change in the other.</p>
-<p class="api">gad/*.mjs and cascade/src/: relative imports only</p>
+<p class="api">gad/*.mjs and reactive/src/: relative imports only</p>
 <gad-demo src="../../examples/features/routing-and-pages/one-url-per-module.mjs">
   <p><b>Try</b> Read the counts. The demo fetched modules of <code>gad/</code> from this page's server, starting
   with eight that a page imports, and followed their imports.</p>
-  <p><b>Expect</b> <q>not relative: 0</q> and <q>leaving gad/ and cascade/: 0</q>, with ten or more modules listed,
-  each once, <code>gad/engine.mjs</code> and <code>cascade/src/cascade.js</code> among them.</p>
+  <p><b>Expect</b> <q>not relative: 0</q> and <q>leaving gad/ and reactive/: 0</q>, with ten or more modules listed,
+  each once, <code>gad/engine.mjs</code> and <code>reactive/src/cascade.js</code> among them.</p>
 </gad-demo>
 <p>The demo follows imports from the modules a page loads. <code>node --test test/consumer-gate.test.mjs</code>
 checks every module in the folder.</p>

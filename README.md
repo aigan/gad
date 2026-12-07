@@ -1,7 +1,7 @@
 # Gad
 
 Reactive client–server state for web pages that share live data with a server and with each other.
-Plain ES modules, no build step, one dependency ([`@liquefy/cascade.reactive`](https://github.com/erobwen/liquefy)),
+Plain ES modules, no build step, one dependency ([`@liquefy/reactive`](https://github.com/erobwen/liquefy)),
 and no renderer lock-in.
 
 ![A source commit pushed through a hub to two browser tabs: Ann's tab redraws once and settles to normal; Bo's tab marks Milk changed with its previous value while unread Bread has zero redraws](guide/assets/live-sync.svg)
@@ -68,7 +68,7 @@ Install the package, from GitHub until it is on npm:
 npm install github:aigan/gad
 ```
 
-The package holds `gad/` with the engine beside it as `cascade/`, and every import inside it is
+The package holds `gad/` with the engine beside it as `reactive/`, and every import inside it is
 relative, so the same files load in each setup:
 
 - **A bundler or Node** (Vite, webpack, esbuild, Rollup): `import { Doc, Store } from '@aigan/gad/doc.mjs';`
@@ -81,12 +81,12 @@ relative, so the same files load in each setup:
   <script type="importmap">{ "imports": { "@aigan/gad/": "/node_modules/@aigan/gad/gad/" } }</script>
   ```
 
-Or copy instead of installing: export `gad/` from a pinned commit, place `@liquefy/cascade.reactive`
-beside it as `cascade/`, and serve both as `/gad/` and `/cascade/`:
+Or copy instead of installing: export `gad/` from a pinned commit, place `@liquefy/reactive`
+beside it as `reactive/`, and serve both as `/gad/` and `/reactive/`:
 
 ```sh
 git -C <gad> archive <commit> gad | tar -x -C <destination>
-cp -RL <gad>/cascade <destination>/   # after npm install in <gad>
+cp -RL <gad>/reactive <destination>/   # after npm install in <gad>
 ```
 
 - Read [`gad/README.md`](gad/README.md#copying-gad-into-a-consumer) for full copy and update steps,
@@ -107,7 +107,7 @@ against, and a standard-library Python source library (`protocol/source.py`). Se
 
 ## How the parts fit
 
-![Gad architecture: browser tab stack on cascade.reactive over WebSocket wire.md to a Server Hub and over JSON lines source.md to your sources](guide/assets/architecture.svg)
+![Gad architecture: browser tab stack on @liquefy/reactive over WebSocket wire.md to a Server Hub and over JSON lines source.md to your sources](guide/assets/architecture.svg)
 
 The browser and server meet only at the protocol — any hub or source that replays the fixtures in
 `protocol/` works with Gad, and `gad/hub.mjs` also runs in memory for tests and demos.
@@ -124,9 +124,9 @@ Requires Node 22+ (Node 22.3+ for `check:export` and the Python test hub), Pytho
 | `npm run test:py` | Run Python protocol tests (`python3 -m unittest discover -s test -p test_<name>.py`) |
 | `npm run smoke:guide` | Check all HTML links and run every guide demo in headless Chrome |
 | `npm run smoke` | Run browser smokes (`smoke:track`, `smoke:ws`, `smoke:cache`, `smoke:devtools`, `smoke:demos`) |
-| `npm run check:export` | Verify that committed `gad/` and `protocol/` export and run with `cascade/` |
-| `npm run check:pack` | Verify that the `npm pack` tarball carries `cascade/` and loads by package name |
+| `npm run check:export` | Verify that committed `gad/` and `protocol/` export and run with `reactive/` |
+| `npm run check:pack` | Verify that the `npm pack` tarball carries `reactive/` and loads by package name |
 
 ## License
 
-ISC, see [`LICENSE`](LICENSE). The engine, `@liquefy/cascade.reactive`, is ISC too, and the package carries its licence in `cascade/LICENSE`.
+ISC, see [`LICENSE`](LICENSE). The engine, `@liquefy/reactive`, is ISC too, and the package carries its licence in `reactive/LICENSE`.

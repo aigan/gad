@@ -1,10 +1,10 @@
 // The pack check: the tarball `npm pack` makes from this working tree works
-// once installed, and packing leaves the repository's cascade link in place.
+// once installed, and packing leaves the repository's reactive link in place.
 //
 //   node tools/check-pack.mjs      needs `npm install`
 //
 // 1. The tarball holds gad/, protocol/, the licence, and the engine beside gad/
-//    as cascade/ with its own licence and package.json; no __pycache__.
+//    as reactive/ with its own licence and package.json; no __pycache__.
 // 2. Every gad/*.mjs and protocol/replay.mjs loads from the unpacked package by
 //    file URL, and a reactive round trip on engine.mjs gives the expected values.
 // 3. A project with the package in node_modules/ imports every gad/*.mjs by its
@@ -17,7 +17,7 @@ import { checkImports, ROOT } from './check-export.mjs';
 
 const { name } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const REQUIRED = ['package.json', 'LICENSE', 'README.md', 'gad/engine.mjs', 'gad/README.md', 'protocol/wire.md',
-  'protocol/source.py', 'cascade/src/cascade.js', 'cascade/LICENSE', 'cascade/package.json'];
+  'protocol/source.py', 'reactive/src/cascade.js', 'reactive/LICENSE', 'reactive/package.json'];
 
 /** Problems with the packed file list. */
 function checkContents(files) {
@@ -45,7 +45,7 @@ export function checkPack() {
   try {
     const [packed] = JSON.parse(execFileSync('npm', ['pack', '--json', '--pack-destination', tmp], { cwd: ROOT, encoding: 'utf8' }));
     const problems = checkContents(packed.files.map((f) => f.path));
-    if (!fs.lstatSync(path.join(ROOT, 'cascade')).isSymbolicLink()) problems.push('packing left cascade/ a copy, not the link: run node tools/pack-cascade.mjs link');
+    if (!fs.lstatSync(path.join(ROOT, 'reactive')).isSymbolicLink()) problems.push('packing left reactive/ a copy, not the link: run node tools/pack-reactive.mjs link');
 
     const project = path.join(tmp, 'project');
     const installed = path.join(project, 'node_modules', ...name.split('/'));

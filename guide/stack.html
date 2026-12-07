@@ -61,7 +61,7 @@ A dashed box is yours; the others are Gad's.</p>
       <div class="box"><b>Cache</b><span>Optional. Keeps confirmed docs in IndexedDB so a returning page draws at once. <code>gad/cache.mjs</code></span></div>
     </div>
     <div class="layer">
-      <div class="box base"><b>cascade.reactive</b><span>The engine: observable objects, recorded reads, transactions. An npm package kept unchanged beside <code>gad/</code> as <code>cascade/</code>; <code>gad/engine.mjs</code> holds the one world every module shares.</span></div>
+      <div class="box base"><b>@liquefy/reactive</b><span>The engine: observable objects, recorded reads, transactions. An npm package kept unchanged beside <code>gad/</code> as <code>reactive/</code>; <code>gad/engine.mjs</code> holds the one world every module shares.</span></div>
     </div>
   </figure>
 
@@ -139,7 +139,7 @@ window.</p>
 <tr><td>session</td><td>A doc for one device, whose members are a doc for each tab the device has open. Only on a hub given a <code>SessionSource</code>.</td></tr>
 <tr><td>wire protocol</td><td>The messages and rules between a tab and a hub.</td></tr>
 <tr><td>source hop</td><td>The messages and rules between a hub and a source in another process.</td></tr>
-<tr><td>cascade.reactive</td><td>The reactive engine under the page side: it records what a function read and reports when that changes.</td></tr>
+<tr><td>@liquefy/reactive</td><td>The reactive engine under the page side: it records what a function read and reports when that changes.</td></tr>
 </tbody>
 </table>
 

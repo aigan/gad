@@ -42,7 +42,7 @@ are the files a browser loads. A path in the repository is the path in the URL w
 <h2 id="top">The top level</h2>
 <dl class="tree">
   <dt>gad/</dt><dd><span class="copy">Copied.</span> The library, whole. Runs in a page and in Node.</dd>
-  <dt>cascade</dt><dd><span class="copy">Copied.</span> The engine, cascade.reactive: a link to the npm package <code>npm install</code> puts in <code>node_modules/</code>. A consumer copies the package beside its <code>gad/</code>.</dd>
+  <dt>reactive</dt><dd><span class="copy">Copied.</span> The engine, @liquefy/reactive: a link to the npm package <code>npm install</code> puts in <code>node_modules/</code>. A consumer copies the package beside its <code>gad/</code>.</dd>
   <dt>protocol/</dt><dd><span class="copy">Copied.</span> The wire protocol and the source hop: the two references, their fixtures, and the Python side.</dd>
   <dt>guide/</dt><dd><span class="stay">Stays.</span> These pages: the overview, the quickstart, the guide's steps and the feature pages.</dd>
   <dt>examples/</dt><dd><span class="stay">Stays.</span> Code to read and run: the demo modules the pages embed, a TODO app, and a live search field.</dd>
@@ -61,7 +61,7 @@ copied, as long as it is copied whole. The list is in three parts: the page half
 <code>engine.mjs</code> to <code>devtools.mjs</code>; the server half, from <code>hub.mjs</code> to
 <code>test-hub.mjs</code>; and what travels with them.</p>
 <dl class="tree">
-  <dt>engine.mjs</dt><dd>The one cascade.reactive world that every module shares, and a few helpers on top of it.</dd>
+  <dt>engine.mjs</dt><dd>The one @liquefy/reactive world that every module shares, and a few helpers on top of it.</dd>
   <dt>doc.mjs</dt><dd><code>Doc</code> and <code>Store</code>: the doc, its states, computed and prepared values, relations, actions and jobs.</dd>
   <dt>track.mjs</dt><dd><code>track</code>, <code>need</code> and <code>row</code>: tracked draws, waiting for data, and the state written on the host.</dd>
   <dt>collection.mjs</dt><dd><code>Collection</code>: a doc with members, its tagged rows, and the hold that keeps a list still.</dd>
@@ -76,7 +76,6 @@ copied, as long as it is copied whole. The list is in three parts: the page half
   <dt>ws.mjs</dt><dd>WebSocket server framing for Node, written for Gad.</dd>
   <dt>hub-ws.mjs</dt><dd><code>attach</code>: serves a hub on a Node <code>http</code> server's WebSocket upgrades.</dd>
   <dt>test-hub.mjs</dt><dd>A program that starts a hub for a test written in another language.</dd>
-  <dt>cascade/</dt><dd>The cascade.reactive engine, changed only in its file names and import paths, with its <code>LICENSE</code> and a <code>provenance.json</code> that names its version and file hashes.</dd>
   <dt>README.md</dt><dd><a href="../gad/README.md">How to copy Gad into a consumer</a>, and patterns for a page.</dd>
   <dt>app-guide.md</dt><dd><a href="../gad/app-guide.md">A complete first app</a> from the copy: a Node hub, a Python source, a tracked page.</dd>
 </dl>

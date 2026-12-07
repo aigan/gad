@@ -1,6 +1,6 @@
 // Gad's engine contracts (gad/engine.mjs): the frozen `equals` cutoff,
 // inbound and event writes that persist, prepared work as detached
-// repeaters, and `until`. cascade's own behaviour is its own repository's
+// repeaters, and `until`. The engine's own behaviour is its own repository's
 // suite, and the facts Gad rests on are engine-facts.test.mjs.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
