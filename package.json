@@ -1,14 +1,14 @@
 {
   "name": "@aigan/gad",
   "version": "0.0.1",
-  "description": "Gad: reactive client-server state management on cascade.reactive. Plain ES modules with no build step; the package carries the engine beside gad/ as cascade/.",
+  "description": "Gad: reactive client-server state management on @liquefy/reactive. Plain ES modules with no build step; the package carries the engine beside gad/ as reactive/.",
   "keywords": [
     "reactive",
     "state management",
     "live sync",
     "websocket",
     "client-server",
-    "cascade",
+    "liquefy",
     "no build",
     "esm"
   ],
@@ -30,7 +30,7 @@
   },
   "files": [
     "gad",
-    "cascade",
+    "reactive",
     "protocol",
     "!**/__pycache__"
   ],
@@ -54,12 +54,12 @@
     "measure:list": "node tools/smoke.mjs list-large",
     "measure:large": "node tools/large-collection.mjs",
     "check:pack": "node tools/check-pack.mjs",
-    "prepare": "node tools/pack-cascade.mjs prepare",
-    "prepack": "node tools/pack-cascade.mjs copy",
-    "postpack": "node tools/pack-cascade.mjs link"
+    "prepare": "node tools/pack-reactive.mjs prepare",
+    "prepack": "node tools/pack-reactive.mjs copy",
+    "postpack": "node tools/pack-reactive.mjs link"
   },
   "dependencies": {
-    "@liquefy/cascade.reactive": "4.0.0"
+    "@liquefy/reactive": "4.1.2"
   },
   "publishConfig": {
     "access": "public"

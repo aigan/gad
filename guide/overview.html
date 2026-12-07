@@ -111,8 +111,8 @@ has not arrived waits, keeps what it drew, and runs again when the data comes.</
 page that uses it need them too, and puts generated code between the developer and the error.</p>
 <p><strong>What Gad does.</strong> Gad is plain ES modules that a browser and Node load as they are. Its
 <code>package.json</code> lists one dependency, the one thing it builds on: the
-<a href="https://github.com/erobwen/liquefy">cascade.reactive</a> engine, which <code>npm install</code> fetches at an exact
-version and the repository keeps beside the library directory as <code>cascade/</code>, unchanged. You use Gad by copying
+<a href="https://github.com/erobwen/liquefy">@liquefy/reactive</a> engine, which <code>npm install</code> fetches at an exact
+version and the repository keeps beside the library directory as <code>reactive/</code>, unchanged. You use Gad by copying
 the directory <code>gad/</code> into your web tree with the engine beside it; <a href="../gad/README.md">its README</a> says how. Save a file and reload the page.</p>
 <p>Gad has no renderer. A draw sets <code>textContent</code>, builds elements, or calls whatever library you like.</p>
 

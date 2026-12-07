@@ -250,7 +250,7 @@ describe('three facts', () => {
     const s = new Store();
     assert.throws(() => s.register(Twice), { name: 'TypeError', message: 'twice.n is both computed and prepared' });
     assert.throws(() => s.register(Shadow), { name: 'TypeError', message: 'shadow.state shadows Doc\'s own state' });
-    assert.throws(() => s.register(Kept), { name: 'TypeError', message: 'kept.cascadeMetadataObject is a name cascade keeps for its own bookkeeping' });
+    assert.throws(() => s.register(Kept), { name: 'TypeError', message: 'kept.cascadeMetadataObject is a name the engine keeps for its own bookkeeping' });
   });
 
   it('a cached doc shows updating: track has no cached rung', async () => {

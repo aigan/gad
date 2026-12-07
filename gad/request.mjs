@@ -1,5 +1,5 @@
 // Reads that stay requests: an async read whose answer lands on a doc through
-// the store's apply path, as the link's do. cascade has no async, so computed
+// the store's apply path, as the link's do. The engine has no async, so computed
 // values stay synchronous and whatever must wait is a request. A read asked
 // while another read of the same doc is pending goes by one of three modes,
 // `join`, `again` or `latest` (`MODES` below). guide/stack.html shows where a

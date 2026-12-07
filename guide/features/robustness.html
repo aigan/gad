@@ -34,12 +34,12 @@ listed under <a href="#planned">Planned</a>.</p>
 
 <section class="feature" id="engine-and-track-replace-element">
 <h3>One reactive engine and track instead of an element base class <span class="status built">built</span></h3>
-<p>Gad's reactivity is one engine, cascade.reactive, an npm package kept unchanged beside <code>gad/</code> as
-<code>cascade/</code>. Drawing is
+<p>Gad's reactivity is one engine, @liquefy/reactive, an npm package kept unchanged beside <code>gad/</code> as
+<code>reactive/</code>. Drawing is
 <code>track(host, draw)</code>, a function. A custom element extends <code>HTMLElement</code> directly, starts its draw
 in <code>connectedCallback</code> and ends it in <code>disconnectedCallback</code>; there is no base class to inherit
 from and so none whose rules an element can break.</p>
-<p class="api">gad/engine.mjs: world, detached, until, reads_of · cascade/ · gad/track.mjs: track</p>
+<p class="api">gad/engine.mjs: world, detached, until, reads_of · reactive/ · gad/track.mjs: track</p>
 <gad-demo src="../../examples/features/robustness/engine-and-track-replace-element.mjs">
   <p><b>Try</b> Press <em>Rename</em>. Press <em>Remove the element</em>, then <em>Rename</em> again, then <em>Put a
   new one in</em>.</p>

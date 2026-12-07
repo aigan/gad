@@ -1,14 +1,14 @@
-// The engine Gad runs on: one cascade.reactive world that every Gad module
-// shares. cascade is the npm package @liquefy/cascade.reactive, kept beside gad/
-// as cascade/; what Gad adds on top of it lives here and in its sibling
-// modules, never in cascade's files.
+// The engine Gad runs on: one @liquefy/reactive world that every Gad module
+// shares. The engine is the npm package @liquefy/reactive, kept beside gad/
+// as reactive/; what Gad adds on top of it lives here and in its sibling
+// modules, never in the engine's files.
 //
 // Every import under gad/ is relative, and this one is the only one that leaves
-// gad/, so a consumer that copies gad/ whole with cascade/ beside it loads it as
+// gad/, so a consumer that copies gad/ whole with reactive/ beside it loads it as
 // /gad/… in a page or worker and by file URL in node.
 //
 // @tt-about gad-engine
-import { getWorld } from '../cascade/src/cascade.js';
+import { getWorld } from '../reactive/src/cascade.js';
 
 // The guard track installs in development; null lets every write through.
 let write_guard = null;
@@ -16,7 +16,7 @@ let write_guard = null;
 /** The one reactive world: observable, repeat, invalidateOnChange, transaction, … */
 export const world = getWorld({
   name: 'gad',
-  // cascade asks before each write to an observable; a guard may throw to refuse it.
+  // The engine asks before each write to an observable; a guard may throw to refuse it.
   onWriteGlobal: (handler, target, key) => write_guard === null || write_guard(handler, key),
 });
 
@@ -31,10 +31,10 @@ export function guard_writes(fn) {
 
 /**
  * Run `fn` as a repeater apart from the caller's recording: created inside
- * another repeater, it is not retracted when that one reruns. Takes cascade's
+ * another repeater, it is not retracted when that one reruns. Takes the engine's
  * `repeat` arguments, `([name,] fn [, options])`.
  *
- * Returns `{repeater, dispose}`. Call `dispose()` to stop it: a cascade
+ * Returns `{repeater, dispose}`. Call `dispose()` to stop it: an engine
  * repeater's own `dispose()` leaves it running. What it wrote to an
  * `observable()` stays, since those are timeless; whoever ends it deletes that.
  */
@@ -60,7 +60,7 @@ export function detached(...args) {
  */
 export function until(pred) {
   return new Promise((resolve, reject) => {
-    // cascade runs `check` once when what `pred` read changes, and that
+    // The engine runs `check` once when what `pred` read changes, and that
     // invalidator then observes nothing: each check makes its own.
     const check = () => {
       let value, error;
@@ -77,14 +77,14 @@ export function until(pred) {
   });
 }
 
-// cascade's `sourcesOf` lists what a recorder read, and its `hasObservers`
+// The engine's `sourcesOf` lists what a recorder read, and its `hasObservers`
 // tells whether a key is observed; Gad's modules call that on `world`
 // themselves. test/engine-facts.test.mjs pins what both answer.
 
 /**
  * Run `fn` once and say what it read: `{value, error, reads}`, where `reads`
  * lists each `{object, key, kind, stored}` once, `object` being the
- * observable. `kind` and `key` are cascade's: `'property'` with the name read;
+ * observable. `kind` and `key` are the engine's: `'property'` with the name read;
  * `'prototype'` with a null key for every getter and method `fn` reached on
  * the object's prototype, one entry for them all; `'keys'` and `'elements'`
  * with a null key. `stored` is true for a property the object holds itself,
@@ -112,7 +112,7 @@ export function observed_by(recorder) {
 
 /**
  * Internal to Gad's modules. Freeze plain objects and arrays all the way
- * down and return the value. cascade compares deep-frozen content, so writing
+ * down and return the value. The engine compares deep-frozen content, so writing
  * equal content again notifies no reader: that is Gad's `equals`.
  */
 export function deep_freeze(value) {
@@ -121,7 +121,7 @@ export function deep_freeze(value) {
   return Object.freeze(value);
 }
 
-// What cascade compares by content: arrays and plain objects that are not
+// What the engine compares by content: arrays and plain objects that are not
 // observables. An already frozen one is walked too, since its children may not be.
 function is_plain_data(value) {
   if (value === null || typeof value !== 'object' || world.isObservable(value)) return false;

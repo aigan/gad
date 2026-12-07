@@ -1,15 +1,15 @@
 // A library you copy. This demo imports one file of gad/, the engine, and it reacts on its own.
 // Then it reads the source of gad/track.mjs as the browser did and follows every import, to show
 // which files a page that draws needs and that none of them is outside gad/ and the engine
-// beside it in cascade/.
+// beside it in reactive/.
 import { world, detached } from '../../../gad/engine.mjs';
 
 const ROOT = new URL('../../../', import.meta.url);
-const INSIDE = [new URL('gad/', ROOT).href, new URL('cascade/', ROOT).href];
+const INSIDE = [new URL('gad/', ROOT).href, new URL('reactive/', ROOT).href];
 const IMPORT = /^(?:import|export)\s[^'"]*?from\s+['"]([^'"]+)['"]/gm;
 
 // Every file `file` (a path from the repository root) loads, itself included, and every import
-// that is not a relative path or that leads out of gad/ and cascade/.
+// that is not a relative path or that leads out of gad/ and reactive/.
 async function graph(file, seen = new Map(), outside = []) {
   if (seen.has(file)) return { seen, outside };
   seen.set(file, true);
@@ -29,7 +29,7 @@ export default function demo(stage) {
     <p class="value" id="count"></p>
     <div class="row"><button id="add-one">Add one</button><button id="walk">Follow the imports of track.mjs</button></div>
     <p>files: <output id="files">not followed yet</output></p>
-    <p>imports from outside gad/ and cascade/: <output id="outside"></output></p>`;
+    <p>imports from outside gad/ and reactive/: <output id="outside"></output></p>`;
   // The engine alone: an observable object and a reaction that reads it.
   const counter = world.observable({ n: 0 });
   const reaction = detached('show the count', () => { stage.querySelector('#count').textContent = `n = ${counter.n}`; });
@@ -51,10 +51,10 @@ export async function check(stage, { click, text, until }) {
   click('#walk');
   await until(() => text('#outside') !== '', 'the imports followed');
   const files = text('#files').split(', ');
-  // What engine.mjs loads, followed the same way: itself and cascade/, so the count above ran on those alone.
+  // What engine.mjs loads, followed the same way: itself and reactive/, so the count above ran on those alone.
   const engine = [...(await graph('gad/engine.mjs')).seen.keys()];
   const ok = first === 'n = 0' && added === 'n = 1' && text('#outside') === '0'
-    && engine.includes('gad/engine.mjs') && engine.every((file) => file === 'gad/engine.mjs' || file.startsWith('cascade/'))
-    && ['gad/track.mjs', 'gad/engine.mjs', 'gad/doc.mjs', 'cascade/src/cascade.js'].every((file) => files.includes(file));
+    && engine.includes('gad/engine.mjs') && engine.every((file) => file === 'gad/engine.mjs' || file.startsWith('reactive/'))
+    && ['gad/track.mjs', 'gad/engine.mjs', 'gad/doc.mjs', 'reactive/src/cascade.js'].every((file) => files.includes(file));
   return { ok, first, added, files, engine, outside: text('#outside') };
 }

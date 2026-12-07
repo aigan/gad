@@ -54,7 +54,7 @@ afterEach(async () => {
 });
 
 describe('values named causality and timelines', () => {
-  // Before cascade.reactive 4.0 an observable answered these two names with its own bookkeeping,
+  // Before @liquefy/reactive 4.0 an observable answered these two names with its own bookkeeping,
   // so a getter of either name never ran.
   class Note extends Doc {
     static kind = 'note';

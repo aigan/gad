@@ -20,17 +20,17 @@ pin=FULL_COMMIT_SHA
 mkdir first-gad-app
 git -C "$gad" archive "$pin" gad protocol | tar -x -C first-gad-app
 git -C "$gad" rev-parse "$pin^{commit}" > first-gad-app/gad-commit.txt
-engine=$(git -C "$gad" show "$pin:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).dependencies["@liquefy/cascade.reactive"]')
-mkdir first-gad-app/cascade
-npm pack --silent --pack-destination first-gad-app "@liquefy/cascade.reactive@$engine"
-tar -xzf "first-gad-app/liquefy-cascade.reactive-$engine.tgz" -C first-gad-app/cascade --strip-components=1
-rm "first-gad-app/liquefy-cascade.reactive-$engine.tgz"
+engine=$(git -C "$gad" show "$pin:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).dependencies["@liquefy/reactive"]')
+mkdir first-gad-app/reactive
+npm pack --silent --pack-destination first-gad-app "@liquefy/reactive@$engine"
+tar -xzf "first-gad-app/liquefy-reactive-$engine.tgz" -C first-gad-app/reactive --strip-components=1
+rm "first-gad-app/liquefy-reactive-$engine.tgz"
 cd first-gad-app
 ```
 
-`cascade/` is the npm package `@liquefy/cascade.reactive` at the version the pinned commit's
-`package.json` names, with its licence; `gad/engine.mjs` imports it as `../cascade/src/cascade.js`.
-Create the following four files **beside** `gad/`, `protocol/` and `cascade/`. Keep these
+`reactive/` is the npm package `@liquefy/reactive` at the version the pinned commit's
+`package.json` names, with its licence; `gad/engine.mjs` imports it as `../reactive/src/cascade.js`.
+Create the following four files **beside** `gad/`, `protocol/` and `reactive/`. Keep these
 application files and `gad-commit.txt` when replacing the three copied directories for an update. All links in this guide stay in the copy:
 [page protocol](../protocol/wire.md), [source protocol](../protocol/source.md),
 [Python API](../protocol/README.md#a-source-in-python).
@@ -74,7 +74,7 @@ peer.stdin.on('error', () => {}); // child exit below shuts the app down
 const server = http.createServer(async (req, res) => {
   const pathname = new URL(req.url, 'http://local').pathname;
   const file = pathname === '/' ? 'index.html' : pathname === '/page.mjs' ? 'page.mjs'
-    : /^\/(gad\/[\w/-]+\.mjs|cascade\/src\/[\w/-]+\.js)$/.test(pathname) ? pathname.slice(1) : null;
+    : /^\/(gad\/[\w/-]+\.mjs|reactive\/src\/[\w/-]+\.js)$/.test(pathname) ? pathname.slice(1) : null;
   if (!file) { res.writeHead(404).end(); return; }
   try {
     const body = await readFile(new URL(file, import.meta.url));

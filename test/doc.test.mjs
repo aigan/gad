@@ -63,7 +63,7 @@ describe('identity: one observable per (kind, key)', () => {
     assert.equal(Object.getOwnPropertySymbols(world.innerMeta(doc).target).length, 0);
   });
 
-  it("keeps the bookkeeping in cascade's untracked record, whose writes rerun no reader", () => {
+  it("keeps the bookkeeping in the engine's untracked record, whose writes rerun no reader", () => {
     const s = store();
     const doc = s.doc('session', 'k');
     assert.equal(gad_of(doc), world.untrackedMeta(doc).gad);
@@ -91,7 +91,7 @@ describe('identity: one observable per (kind, key)', () => {
         class Kept extends Doc { static kind = 'kept'; static [group] = { [name]: value }; }
         const refusing = new Store();
         assert.throws(() => refusing.register(Kept),
-          { name: 'TypeError', message: `kept.${name} is a name cascade keeps for its own bookkeeping` }, `${group} ${name}`);
+          { name: 'TypeError', message: `kept.${name} is a name the engine keeps for its own bookkeeping` }, `${group} ${name}`);
         assert.equal(refusing.kinds.has('kept'), false, 'a kind refused for a name is not registered');
       }
     }
