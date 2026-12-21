@@ -78,9 +78,10 @@ in that row's place.</p>
 
 <section class="feature" id="loading-indicator-state">
 <h3>Per-component loading state <span class="status partly">built in part</span></h3>
-<p>A host whose draw lacks data keeps what it showed before. Only when the wait has lasted one second does track
-mark it <code>data-gad-state="loading"</code> and <code>aria-busy="true"</code>, so a read that answers quickly
-never flashes an indicator.</p>
+<p>A host whose draw lacks data keeps what it showed before. From its first draw track marks it
+<code>data-gad-state="initiating"</code>, with no <code>aria-busy</code>. Only when the wait has lasted one second
+does track mark it <code>data-gad-state="loading"</code> and <code>aria-busy="true"</code>, so a read that answers
+quickly never flashes an indicator.</p>
 <p>Built so far: the state, the delay and the two attributes, for a stylesheet to turn into whatever indicator
 the page wants.</p>
 <p>Not yet: a spinner or icon component that draws the indicator.</p>
@@ -88,9 +89,10 @@ the page wants.</p>
 <gad-demo src="../../examples/features/ui-components/loading-indicator-state.mjs">
   <p><b>Try</b> Press <em>Open a tab: the source answers at once</em>, then <em>Open a tab: the source takes
   1.6 s</em>, and watch the second tab.</p>
-  <p><b>Expect</b> Tab 1 shows its two todos and <em>data-gad-state seen</em> stays empty. Tab 2 keeps
-  <code>(what the host showed before)</code> with no mark for one second, then turns grey with
-  <code>loading</code> after it, then shows the two todos; it has seen <code>loading (aria-busy true) none</code>.</p>
+  <p><b>Expect</b> Tab 1 shows its two todos and has seen <code>initiating (aria-busy null) none</code>. Tab 2
+  keeps <code>(what the host showed before)</code>, marked <code>initiating</code>, for one second, then turns grey
+  with <code>loading</code> after it, then shows the two todos; it has seen
+  <code>initiating (aria-busy null) loading (aria-busy true) none</code>.</p>
 </gad-demo>
 </section>
 

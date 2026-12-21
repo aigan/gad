@@ -127,8 +127,8 @@ works again when its input does.</p>
 <h3>A host that draws a failing value marks itself <span class="status built">built</span></h3>
 <p><code>track</code> writes <code>data-gad-state="error"</code> on a host whose draw threw, and on a host that drew
 a doc that is missing or unavailable. A stylesheet can show the failure with one rule, and no draw has to set a
-class. <code>error</code> is the highest rung of the attribute's ladder: error, loading, updating, stale, flux,
-locked.</p>
+class. <code>error</code> is the highest rung of the attribute's ladder: error, loading, initiating, updating, stale,
+flux, locked.</p>
 <p class="api">gad/track.mjs: track(host, draw) writes data-gad-state and aria-busy; handle.state, handle.error</p>
 <gad-demo src="../../examples/features/errors/host-error-state.mjs">
   <p><b>Try</b> Press <em>Point box 2 at an item that does not exist</em>, then <em>Mend box 2</em>, then

@@ -22,7 +22,8 @@ export default function demo(stage, { log }) {
   // Evidence only: a line in the log each time Gad changes the state it writes on the host.
   const watch = new MutationObserver(() => {
     const state = host.getAttribute('data-gad-state');
-    log(at(), state ? `data-gad-state="${state}" aria-busy="${host.getAttribute('aria-busy')}"` : 'data-gad-state removed');
+    const busy = host.getAttribute('aria-busy');
+    log(at(), state ? `data-gad-state="${state}"${busy ? ` aria-busy="${busy}"` : ''}` : 'data-gad-state removed');
   });
   watch.observe(host, { attributeFilter: ['data-gad-state'] });
 
@@ -57,11 +58,11 @@ export async function check(stage, { click, text, until, lines }) {
   const host = stage.querySelector('#item');
   const state = () => host.getAttribute('data-gad-state');
   const busy = () => host.getAttribute('aria-busy');
-  // A fast hub: the data is drawn and the host was never marked.
+  // A fast hub: the host is marked initiating at once, the data is drawn and the mark removed; never loading.
   await until(() => text('#item') === '☐ Milk', 'the item drawn from a fast hub');
   const fast = { runs: text('#runs'), lines: lines() };
 
-  // The slow hub: an empty line, about 2 s later the loading state, about 1 s later the item.
+  // The slow hub: an empty line marked initiating, about 2 s later the loading state, about 1 s later the item.
   click('#slow');
   click('#again');
   const start = performance.now();
@@ -74,7 +75,7 @@ export async function check(stage, { click, text, until, lines }) {
   await until(() => lines().at(-1)?.endsWith('data-gad-state removed'), 'the state removed');
   const slow = { drawn, state: state(), busy: busy(), runs: text('#runs'), lines: lines().slice(fast.lines.length) };
 
-  // Unticked and read again: drawn at once, and the log gains the draw and nothing about a state.
+  // Unticked and read again: drawn at once, and the log gains initiating, the draw and the mark removed.
   const before = lines().length;
   click('#slow');
   click('#again');
@@ -83,14 +84,16 @@ export async function check(stage, { click, text, until, lines }) {
   await new Promise((resolve) => setTimeout(resolve, 50)); // a state change would be logged a microtask after it
   Object.assign(reread, { runs: text('#runs'), state: state(), lines: lines().slice(before) });
 
-  const ok = fast.runs === '2' && fast.lines.length === 1 && fast.lines[0].endsWith('drew Milk')
-    && empty.item === '' && empty.state === null && empty.busy === null
+  const drew_at_once = (seen) => seen.length === 3 && seen[0].endsWith('data-gad-state="initiating"')
+    && seen[1].endsWith('drew Milk') && seen[2].endsWith('data-gad-state removed');
+  const ok = fast.runs === '2' && drew_at_once(fast.lines)
+    && empty.item === '' && empty.state === 'initiating' && empty.busy === null
     && loading.after >= 1800 && loading.item === '' && loading.busy === 'true'
     && loading.runs === '1' && loading.printed.includes('loading')
     && slow.drawn >= 800 && slow.state === null && slow.busy === null && slow.runs === '2'
-    && slow.lines.length === 3 && slow.lines[0].endsWith('data-gad-state="loading" aria-busy="true"')
-    && slow.lines[1].endsWith('drew Milk')
+    && slow.lines.length === 4 && slow.lines[0].endsWith('data-gad-state="initiating"')
+    && slow.lines[1].endsWith('data-gad-state="loading" aria-busy="true"') && slow.lines[2].endsWith('drew Milk')
     && reread.empty === '' && reread.runs === '2' && reread.state === null
-    && reread.lines.length === 1 && reread.lines[0].endsWith('drew Milk');
+    && drew_at_once(reread.lines);
   return { ok, fast, empty, loading, slow, reread };
 }

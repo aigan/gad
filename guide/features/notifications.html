@@ -43,12 +43,14 @@ this page, each tab with a store and a link of its own.</p>
 <code>updating</code>, so a stylesheet can show the status of what is on screen without a line of code in the
 draw.</p>
 <p>Built so far: the state, and the host attribute. Its rungs, from lowest to highest, are <code>locked</code>,
-<code>flux</code>, <code>stale</code>, <code>updating</code>, <code>loading</code> and <code>error</code>; the
-highest one any of the host's docs holds is written. <code>missing</code> and <code>unavailable</code> give
+<code>flux</code>, <code>stale</code>, <code>updating</code>, <code>initiating</code>, <code>loading</code> and
+<code>error</code>; the highest one any of the host's docs holds is written. <code>missing</code> and <code>unavailable</code> give
 <code>error</code>, and so does a draw that throws; <code>deleting</code> gives <code>updating</code>;
-<code>stale</code> marks data the doc still holds and its source no longer keeps current.</p>
-<p>Not yet: anything that turns a state into a message. <code>changed</code>, <code>deleted</code>,
-<code>initiating</code> and <code>normal</code> have no rung, so a page that shows them reads
+<code>stale</code> marks data the doc still holds and its source no longer keeps current;
+<code>initiating</code> marks a host from its first draw while a doc it read has no data yet, with no
+<code>aria-busy</code>.</p>
+<p>Not yet: anything that turns a state into a message. <code>changed</code>, <code>deleted</code> and
+<code>normal</code> have no rung, so a page that shows them reads
 <code>doc.state</code> in its draw.</p>
 <p class="api">gad/doc.mjs: doc.state, doc.shown_state, STATES · gad/track.mjs: track (data-gad-state, aria-busy)</p>
 <gad-demo src="../../examples/features/notifications/status-as-doc-state.mjs">

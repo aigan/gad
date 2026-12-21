@@ -115,9 +115,10 @@ second.</p>
 <code>data-gad-state</code>, and sets <code>aria-busy="true"</code> while that is <code>loading</code> or
 <code>updating</code>. A stylesheet can then dim a field that is being saved or mark one that is locked, with no
 code in the element. When the draw read several docs, the element shows the highest rung any of them holds:
-<code>error</code>, <code>loading</code>, <code>updating</code>, <code>stale</code>, <code>flux</code>,
-<code>locked</code>, from high to low.</p>
-<p>Built so far: the attribute with those six rungs, and <code>aria-busy</code>.</p>
+<code>error</code>, <code>loading</code>, <code>initiating</code>, <code>updating</code>, <code>stale</code>,
+<code>flux</code>, <code>locked</code>, from high to low. <code>initiating</code> sets no <code>aria-busy</code> of
+its own.</p>
+<p>Built so far: the attribute with those seven rungs, and <code>aria-busy</code>.</p>
 <p>Not yet: a rung for <code>changed</code> or <code>normal</code>, and any icon. A page that wants to show
 <code>changed</code> reads <code>doc.acknowledged</code> or <code>doc.shown_state</code> in its draw, as the
 collision demo below does.</p>
@@ -135,8 +136,9 @@ collision demo below does.</p>
 <p>The ladder ranks docs against each other. Within one doc the state order decides first: a doc that is in flux
 and has a job is in state <code>flux</code>, so it contributes the <code>flux</code> rung. Press <em>Bo starts
 typing in todo 2</em> and then <em>Ann saves todo 2</em>: the attribute stays <samp>flux</samp> during the save.</p>
-<p>An action's job shows <code>updating</code> at once. The <code>loading</code> rung appears only after a read
-has taken a second, so a quick first read never flashes it.</p>
+<p>An action's job shows <code>updating</code> at once. A first read shows <code>initiating</code> from the first
+draw, and the <code>loading</code> rung appears only after the read has taken a second, so a quick first read
+never flashes it.</p>
 </section>
 
 <section class="feature" id="collision-signals">

@@ -13,6 +13,7 @@ const RULES = `#hook { border: 3px solid transparent; padding: .3rem .6rem; }
 #hook[data-gad-state="flux"]     { border-color: orange; }
 #hook[data-gad-state="stale"]    { border-color: gold; }
 #hook[data-gad-state="updating"] { border-color: steelblue; }
+#hook[data-gad-state="initiating"] { border-style: dotted; border-color: lightgray; }
 #hook[data-gad-state="loading"]  { border-style: dotted; border-color: steelblue; }
 #hook[data-gad-state="error"]    { border-color: crimson; }
 #hook[aria-busy="true"]          { cursor: progress; }`;
@@ -107,11 +108,11 @@ export async function check(stage, { click, type, text, until, lines }) {
   await until(() => now() === '(none)/(none)' && host.textContent === 'Milk, Rye bread', 'the rename answered');
   const t0 = performance.now();
   click('#third');
-  const quiet = new Set();   // what the host showed before loading did: nothing, for a second
+  const quiet = new Set();   // what the host showed before loading did: initiating, for a second, and not busy
   await until(() => { if (now() === 'loading/true') return true; quiet.add(now()); return false; }, 'the third item to give loading');
   const waited = performance.now() - t0;
   await until(() => now() === '(none)/(none)' && host.textContent === 'Milk, Rye bread, Eggs', 'the third item drawn');
   const reported = lines().join();
-  const ok = dashed === 'dashed' && edited === 'double' && draws === before && waited >= 900 && [...quiet].join() === '(none)/(none)' && reported === 'reported: this draw is broken';
+  const ok = dashed === 'dashed' && edited === 'double' && draws === before && waited >= 900 && quiet.has('initiating/(none)') && [...quiet].every((was) => ['(none)/(none)', 'initiating/(none)'].includes(was)) && reported === 'reported: this draw is broken';
   return { ok, dashed, edited, before, draws, waited, quiet: [...quiet], reported, saw };
 }

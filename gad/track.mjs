@@ -17,11 +17,13 @@ export const REASONS_KEPT = 16;
 
 // The `data-gad-state` ladder: a host shows the highest rung any doc it drew holds. From
 // lowest to highest the rungs are locked, flux, stale (held data its source does not keep
-// current, `doc.shown_stale`), updating, loading (the doc state a WAIT shows after the one
-// delay) and error.
-const RUNGS = Object.freeze({ locked: 1, flux: 2, stale: 3, updating: 4, loading: 5, error: 6 });
+// current, `doc.shown_stale`), updating, initiating (a doc with no data yet, from the first
+// draw), loading (the same doc once the one delay has passed) and error. `initiating` and
+// `loading` are one absence of data before and after the delay, so they rank above every rung
+// about data a doc holds.
+const RUNGS = Object.freeze({ locked: 1, flux: 2, stale: 3, updating: 4, initiating: 5, loading: 6, error: 7 });
 const RUNG_OF_STATE = Object.freeze({
-  missing: 'error', unavailable: 'error', loading: 'loading',
+  missing: 'error', unavailable: 'error', loading: 'loading', initiating: 'initiating',
   updating: 'updating', deleting: 'updating', flux: 'flux', locked: 'locked',
 });
 
@@ -229,8 +231,8 @@ function redraw(handle) {
 // draw read. Each doc has a watch of its own, a recorder apart from the draw's,
 // so a state change sets attributes and draws nothing, and costs that one doc's
 // watch however many docs the host shows: a list of members passing the one
-// delay one by one never re-reads the whole list. `loading` shows only once the
-// doc's one delay has passed.
+// delay one by one never re-reads the whole list. A doc with no data shows
+// `initiating` from the first draw, and `loading` once its one delay has passed.
 function show_state(handle) {
   if (!handle.connected) return;
   const docs = new Set(handle.recorder ? observed_by(handle.recorder).filter((o) => o instanceof Doc) : []);
@@ -296,7 +298,15 @@ function write_state(handle) {
   handle.state = rung;
   const host = handle.host;
   if (typeof host.setAttribute !== 'function') return;
-  if (rung) host.setAttribute('data-gad-state', rung); else host.removeAttribute('data-gad-state');
-  if (rung === 'loading' || rung === 'updating') host.setAttribute('aria-busy', 'true');
-  else host.removeAttribute('aria-busy');
+  // `initiating` alone sets no aria-busy: a stylesheet that shows `[aria-busy="true"]` as busy
+  // would then flicker before the one delay. A busy doc beneath it still sets it.
+  const busy = rung === 'loading' || rung === 'updating' || (rung === 'initiating' && handle.counts.updating > 0);
+  set_attribute(host, 'data-gad-state', rung || null);
+  set_attribute(host, 'aria-busy', busy ? 'true' : null);
+}
+
+// Written only when it changes: a state step that keeps the rung is no mutation of the host.
+function set_attribute(host, name, value) {
+  if (typeof host.getAttribute === 'function' && host.getAttribute(name) === value) return;
+  if (value === null) host.removeAttribute(name); else host.setAttribute(name, value);
 }

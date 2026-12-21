@@ -78,7 +78,8 @@ describe('the shared flush', () => {
     const o = world.observable({ n: 0 });
     const bad = stand_in('bad');
     let explode = false;
-    bad.removeAttribute = () => { if (explode) throw new Error('attribute exploded'); };
+    const read = bad.getAttribute;
+    bad.getAttribute = (k) => { if (explode) throw new Error('attribute exploded'); return read(k); };
     const a = track(bad, (h) => { h.out = o.n; });
     const b = track(stand_in('b'), (h) => { h.out = o.n; });
     explode = true;
@@ -251,14 +252,16 @@ describe('WAIT', () => {
     t.disconnect();
   });
 
-  it('shows loading only after the one delay, as data-gad-state and aria-busy', async (ctx) => {
+  it('shows initiating at once and loading only after the one delay, as data-gad-state and aria-busy', async (ctx) => {
     ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     const { s } = store();
     const doc = s.doc('item', 'w3');
     s.set_facts(doc, { subscribed: true });
     const t = track(stand_in(), (h) => { h.out = need(s.doc('item', 'w3').data)[0].v; });
     assert.equal(t.waiting, true);
-    assert.equal(t.host.getAttribute('data-gad-state'), null, 'not before the delay');
+    assert.equal(t.state, 'initiating', 'from the frame the host is created');
+    assert.equal(t.host.getAttribute('data-gad-state'), 'initiating');
+    assert.equal(t.host.getAttribute('aria-busy'), null, 'no aria-busy before the delay');
     ctx.mock.timers.tick(UPDATING_AFTER_MS);
     await flush();
     assert.equal(t.host.getAttribute('data-gad-state'), 'loading');
@@ -298,6 +301,32 @@ describe('data-gad-state', () => {
     assert.equal(t.draws > 1, true);
     t.disconnect();
     await settled();
+  });
+
+  it('shows initiating above updating, with the aria-busy of the busy doc beneath it, and loading after the delay', async (ctx) => {
+    ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const { s } = store();
+    const a = answer(s, s.doc('item', 'i1'), { v: 1 });
+    s.set_facts(a, { deriving: true });
+    const b = s.doc('item', 'i2');
+    s.set_facts(b, { subscribed: true });
+    const t = track(stand_in(), (h) => { h.out = a.data.v + (b.data?.v ?? 0); });
+    const shown = () => [t.host.getAttribute('data-gad-state'), t.host.getAttribute('aria-busy')];
+    assert.deepEqual(shown(), ['initiating', 'true'], 'the updating doc keeps the host busy');
+    ctx.mock.timers.tick(UPDATING_AFTER_MS);
+    await flush();
+    assert.deepEqual(shown(), ['loading', 'true']);
+    const drawn = t.draws;
+    answer(s, b, { v: 2 });
+    await flush();
+    assert.deepEqual(shown(), ['updating', 'true'], 'falls back to the rung the other doc holds');
+    assert.equal(t.host.out, 3);
+    s.set_facts(a, { deriving: false });
+    await flush();
+    assert.deepEqual(shown(), [null, null]);
+    assert.equal(drawn, 1, 'the delay passing drew no content');
+    t.disconnect();
+    ctx.mock.timers.tick(10);
   });
 
   it('shows stale for held data its source cannot keep live, below updating, and nothing once cleared', async () => {
@@ -366,7 +395,7 @@ describe('data-gad-state', () => {
       const drawn = t.draws;
       ctx.mock.timers.tick(UPDATING_AFTER_MS - waiting - 2);
       await flush();
-      assert.equal(t.host.getAttribute('data-gad-state'), null, 'not before the delay');
+      assert.equal(t.host.getAttribute('data-gad-state'), 'initiating', 'not loading before the delay');
       reads = 0;
       for (let i = 0; i < waiting + 2; i++) { ctx.mock.timers.tick(1); await flush(); }
       cost[`${observed}x${waiting}`] = reads;

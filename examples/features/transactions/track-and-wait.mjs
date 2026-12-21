@@ -52,13 +52,13 @@ export async function check(stage, { click, text, until, sleep }) {
   await until(() => see().text === 'Milk, 10 kr', 'Milk drawn', 8000);
   click('Show Bread');
   await sleep(300);
-  const waiting = see();                       // Milk still, and no state yet: the delay has not passed
+  const waiting = see();                       // Milk still, marked initiating: the delay has not passed
   const arrived = await until(() => see().text === 'Bread, 11 kr' && !see().state && see(), 'Bread drawn whole', 8000);
   const loading = states.includes('loading, busy true: Milk, 10 kr');   // marked loading while Milk was still shown
   click('.other');
   await until(() => text('.eggs') === 'Eggs, 13 kr', 'the second host drawing the new price', 8000);
   const after_other = see();
-  const ok = first.text === 'nothing yet' && first.draws === '0' && waiting.text === 'Milk, 10 kr' && waiting.state === ''
+  const ok = first.text === 'nothing yet' && first.draws === '0' && waiting.text === 'Milk, 10 kr' && waiting.state === 'initiating' && waiting.busy === null
     && loading && arrived.draws === '2' && after_other.draws === '2';
   return { ok, first, waiting, states, arrived, after_other };
 }

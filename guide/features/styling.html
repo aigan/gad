@@ -41,8 +41,10 @@ times a second from drawing each change.</p>
 <h3>data-gad-state and aria-busy: the styling hook <span class="status built">built</span></h3>
 <p>A tracked host carries the highest state among the docs its draw read, as the attribute
 <code>data-gad-state</code>. From low to high the values are <code>locked</code>, <code>flux</code>,
-<code>stale</code>, <code>updating</code>, <code>loading</code> and <code>error</code>; a host whose docs are
-all in order has no such attribute. <code>error</code> also shows when the draw itself threw. While the value
+<code>stale</code>, <code>updating</code>, <code>initiating</code>, <code>loading</code> and <code>error</code>;
+a host whose docs are all in order has no such attribute. <code>initiating</code> marks a host from its first
+draw while a doc it read has no data yet, and turns <code>loading</code> once that doc has waited the one
+delay. <code>error</code> also shows when the draw itself threw. While the value
 is <code>loading</code> or <code>updating</code> the host has <code>aria-busy="true"</code> as well, the
 attribute that tells assistive technology an element is being updated.</p>
 <p>Without this, every draw would have to read each doc's state and set a class for it. With it, busy and
@@ -59,7 +61,7 @@ a doc's state changes, without running the draw again.</p>
   <code>error</code> and one reported line under the demo. Unticking steps back down in reverse. The border
   follows the rules in the text box, and an edited rule applies as it is typed. On the slow hub the rename shows
   <code>updating</code> with <em>aria-busy</em> <code>true</code> until the hub answers. The third item shows
-  nothing for the first second and then <code>loading</code>, again with <em>aria-busy</em> <code>true</code>,
+  <code>initiating</code>, with no <em>aria-busy</em>, for the first second and then <code>loading</code>, again with <em>aria-busy</em> <code>true</code>,
   until <code>Eggs</code> is drawn.</p>
 </gad-demo>
 <p>The host draws two items, and the ladder is across them: Milk is locked, Bread is in flux, and the host

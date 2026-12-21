@@ -1,5 +1,6 @@
 // The loading state of one component. Each button opens a new tab whose list has to read its
-// todos first. The host is marked loading only after Gad's one delay, and keeps what it showed.
+// todos first. The host is marked initiating at once and loading only after Gad's one delay, and keeps
+// what it showed.
 import { Doc, UPDATING_AFTER_MS } from '../../../gad/doc.mjs';
 import { track, need } from '../../../gad/track.mjs';
 import { make_world } from '../../lib/world.mjs';
@@ -59,15 +60,15 @@ export async function check(stage, { click, text, texts, until, sleep: pause }) 
   const fast = text(`${tab(1)} output`);
   click('#slow');
   const t0 = performance.now();
-  await pause(300);   // well inside the one delay: nothing is marked yet
+  await pause(300);   // well inside the one delay: marked initiating, not yet loading
   const early = { state: list(2).dataset.gadState ?? '', rows: texts(`${tab(2)} li`) };
   await until(() => list(2).dataset.gadState === 'loading', 'the slow tab marked loading');
   const late = { after_ms: Math.round(performance.now() - t0), busy: list(2).getAttribute('aria-busy'), rows: texts(`${tab(2)} li`) };
   await until(() => texts(`${tab(2)} li`).join('|') === 'Sow beans|Mend the fence' && !list(2).dataset.gadState, 'the slow tab drawn and unmarked');
   const end = { busy: list(2).hasAttribute('aria-busy'), seen: text(`${tab(2)} output`) };
   const kept = '(what the host showed before)';
-  const ok = fast === '' && early.state === '' && early.rows[0] === kept
+  const ok = fast === 'initiating (aria-busy null) none' && early.state === 'initiating' && early.rows[0] === kept
     && late.after_ms >= UPDATING_AFTER_MS - 50 && late.busy === 'true' && late.rows[0] === kept
-    && end.busy === false && end.seen === 'loading (aria-busy true) none';
+    && end.busy === false && end.seen === 'initiating (aria-busy null) loading (aria-busy true) none';
   return { ok, fast, early, late, end };
 }

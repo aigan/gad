@@ -5,9 +5,9 @@
 <title>Gad track</title>
 <!-- track(host, draw) on real custom elements under a strict CSP: a throwing
      host's siblings still draw, disconnect releases and reconnect redraws, a
-     WAIT keeps the DOM and shows loading after the one delay, data-gad-state
-     follows the docs, and a view that adds and removes views in its draw
-     keeps only its own docs. The outcome lands in <body data-smoke> and #result
+     WAIT keeps the DOM and shows initiating at once and loading after the one
+     delay, data-gad-state follows the docs, and a view that adds and removes
+     views in its draw keeps only its own docs. The outcome lands in <body data-smoke> and #result
      (node tools/smoke.mjs track). -->
 <script type="module" src="./track-page.mjs"></script>
 </head>

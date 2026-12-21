@@ -330,14 +330,14 @@ cannot act on something that has left the list.</p>
 <h3>Draw only with data: track and WAIT <span class="status built">built</span></h3>
 <p><code>track(host, draw)</code> runs a draw again when a doc it read changes. A draw that lacks data throws
 <code>WAIT</code>, which <code>need()</code> does for it: what the host showed stays, and the draw runs again
-when the data arrives. A reader never sees a half-filled view; after one second of waiting the host says
-<code>loading</code>.</p>
+when the data arrives. A reader never sees a half-filled view. While it waits the host says <code>initiating</code>, and after one
+second of waiting <code>loading</code>.</p>
 <p class="api">gad/track.mjs: track(host, draw, {pace, name}), WAIT, need, the <code>data-gad-state</code> attribute</p>
 <gad-demo src="../../examples/features/transactions/track-and-wait.mjs">
   <p><b>Try</b> Wait for Milk (the hub is 0.7 s away). Press <em>Show Bread</em> and watch the line. Then press
   <em>The source raises the price of Eggs</em>.</p>
-  <p><b>Expect</b> Milk stays on screen while Bread is on its way; after a second the line is marked
-  <code>loading</code>, and then Bread replaces it whole. Finished draws reads 2. The price of Eggs changes in the
+  <p><b>Expect</b> Milk stays on screen while Bread is on its way, marked <code>initiating</code>; after a second
+  the line is marked <code>loading</code>, and then Bread replaces it whole. Finished draws reads 2. The price of Eggs changes in the
   second host and the count stays 2.</p>
 </gad-demo>
 </section>

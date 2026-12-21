@@ -90,7 +90,7 @@ async function wait_and_loading() {
     this.textContent = d.title;
   });
   el.textContent = 'previous';
-  const before_delay = el.getAttribute('data-gad-state');
+  const before_delay = [el.getAttribute('data-gad-state'), el.getAttribute('aria-busy')];
   await sleep(UPDATING_AFTER_MS + 50);
   const after_delay = [el.getAttribute('data-gad-state'), el.getAttribute('aria-busy'), el.textContent];
   store.set_facts(doc, { live: true });
@@ -103,7 +103,7 @@ async function wait_and_loading() {
   el.remove();
   await settled();
   return {
-    ok: before_delay === null && JSON.stringify(after_delay) === '["loading","true","previous"]'
+    ok: JSON.stringify(before_delay) === '["initiating",null]' && JSON.stringify(after_delay) === '["loading","true","previous"]'
       && JSON.stringify(drawn) === '["arrived",null,null]' && updating === 'updating',
     before_delay, after_delay, drawn, updating,
   };

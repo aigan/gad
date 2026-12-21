@@ -73,8 +73,8 @@ const scenarios = {
     return { ok: out.same && draws.a === 1 && draws.b === 1 && draws.badge === 0, ...out };
   },
 
-  // Loading: on a slow hub the host shows nothing for the one delay, then
-  // data-gad-state=loading with aria-busy, then the data.
+  // Loading: on a slow hub the host shows data-gad-state=initiating, with no
+  // aria-busy, for the one delay, then loading with aria-busy, then the data.
   async loading() {
     const world = make_world();
     const loaded = Promise.withResolvers();
@@ -90,7 +90,7 @@ const scenarios = {
       loaded.resolve();
       await until(() => drawn(el), 'loaded rows');
       const out = { seen, rows: el.querySelectorAll('li').length, state_after: el.getAttribute('data-gad-state') };
-      return { ok: seen[0].state === '|' && seen[1].state === 'loading|true' && seen[1].at >= UPDATING_AFTER_MS && out.rows === 4 && out.state_after === null, ...out };
+      return { ok: seen[0].state === 'initiating|' && seen[1].state === 'loading|true' && seen[1].at >= UPDATING_AFTER_MS && out.rows === 4 && out.state_after === null, ...out };
     } finally {
       loaded.resolve();
       done({ world, a: el });
