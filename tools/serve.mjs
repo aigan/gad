@@ -1,6 +1,7 @@
-// Serves this repository's files under a strict
-// Content-Security-Policy, with `nosniff` and explicit MIME types. Only for the smoke page and local
-// checks; it is not part of what a consumer copies.
+// Serves this repository's files under a strict Content-Security-Policy, with
+// `nosniff` and explicit MIME types, so the smoke pages show that Gad runs
+// under one. Only for the smoke pages and local checks; it is not part of what
+// a consumer copies.
 //
 //   node tools/serve.mjs [port] [address]   then open http://<address>:<port>/
 //                                             (address 127.0.0.1 by default)

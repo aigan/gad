@@ -1,6 +1,6 @@
 // One measured tab (tools/tabs.mjs): mode `ws` holds board b through its
-// own link over a WebSocket, mode `sse` holds an EventSource instead, the
-// depot's transport today and the control. It says when it is ready; then for
+// own link over a WebSocket, mode `sse` holds an EventSource instead,
+// the control. It says when it is ready; then for
 // each commit that reaches it, it records how long the commit took and times
 // one `fetch`, and after the last commit posts what it saw. Nothing waits on a
 // timer, which the browser throttles in a background tab.

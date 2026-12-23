@@ -1,8 +1,8 @@
-// Runs a module the way a test in plain Node may: a fresh `node --input-type=module -e`
-// process imports the module by file URL, with no resolve hook, runs
+// Runs a module the way a consumer's test in plain Node may: a fresh
+// `node --input-type=module -e` process imports the module by file URL, with no resolve hook, runs
 // `prelude` (DOM-free stand-ins for globals the module touches) and an async
 // `body`, and prints the body's return value as JSON. A Gad module that loads
-// here loads in that gate once copied into the consumer.
+// here loads there once copied into the consumer.
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';

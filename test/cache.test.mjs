@@ -63,7 +63,7 @@ test('plan_evict drops nothing under the budget', () => {
 });
 
 test('plan_evict drops the highest tier first, oldest first within it, until under the budget', () => {
-  // The depot's ladder: other boards (tier 2), then the chosen board (1), then the shown tree (0).
+  // A page's ladder: other boards (tier 2), then the chosen board (1), then the shown tree (0).
   const tier = ({ kind, key }) => (kind === 'tree' ? 0 : key === 'chosen' ? 1 : 2);
   const metas = [meta('tree/t', 10, 1), meta('board/chosen', 10, 2), meta('board/old', 10, 3), meta('board/older', 10, 0)];
   assert.deepEqual(plan_evict(metas, 30, tier), ['board/older']);

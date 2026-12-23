@@ -3,7 +3,7 @@
 // DevTools endpoint, each holding its own link over a WebSocket to a hub on
 // this server; while the hub commits every 100 ms, each tab times `fetch`
 // round trips and how long each commit took to reach it. The same run with an
-// EventSource per tab, the depot's transport today, is the control: it should
+// EventSource per tab is the control: it should
 // stall past the browser's six connections per origin.
 //
 //   node tools/tabs.mjs [tabs]   $CHROME names the browser (default: google-chrome);
