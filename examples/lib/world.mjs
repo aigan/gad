@@ -19,9 +19,10 @@ import { in_memory } from './in-memory.mjs';
  * `authorize` names a handler per kind, as a Source takes it; a kind of `docs` or `actions`
  * it leaves out allows every actor, so a demo that is not about refusal need not say so.
  * `sources` are added to the hub beside the world's own (a SessionSource, say), `source` and
- * `hub` are more options for each, and `link` more options for every tab's Link.
+ * `hub` are more options for each, `store` options for every tab's Store, and `link` more options
+ * for every tab's Link.
  */
-export function make_world({ kinds = [], docs = [], actions = {}, authorize = {}, owner = 'demo', sources = [], source: source_opts = {}, hub: hub_opts = {}, link: link_opts = {} } = {}) {
+export function make_world({ kinds = [], docs = [], actions = {}, authorize = {}, owner = 'demo', sources = [], source: source_opts = {}, hub: hub_opts = {}, store: store_opts = {}, link: link_opts = {} } = {}) {
   const open = Object.fromEntries([...docs.map((doc) => doc.kind), ...Object.keys(actions)].map((kind) => [kind, () => true]));
   const source = new Source({ owner, ver_base: 'A', ver_g: 1, docs, actions, authorize: { ...open, ...authorize }, ...source_opts });
   const relations = Object.fromEntries(kinds.map((Kind) => [Kind.kind, relations_of(Kind)]));
@@ -38,8 +39,8 @@ export function make_world({ kinds = [], docs = [], actions = {}, authorize = {}
     /** Every message on every connection takes `ms` from now on: a slow hub. */
     slow(ms) { delay_ms = ms; },
     /** A tab: its own store and link, connected as `actor`, on `device` when one is given. */
-    tab(name, { actor = `user:${name}`, device = null, kinds: own = kinds, start = true, ...more } = {}) {
-      const store = new Store().register(...own);
+    tab(name, { actor = `user:${name}`, device = null, kinds: own = kinds, start = true, store: tab_store = {}, ...more } = {}) {
+      const store = new Store({ ...store_opts, ...tab_store }).register(...own);
       const { transport, conns } = in_memory(() => hub, { actor, device, delay: () => delay_ms });
       const link = new Link({ store, transport, tab: name, retry_ms: 50, ...link_opts, ...more });
       if (start) link.start();

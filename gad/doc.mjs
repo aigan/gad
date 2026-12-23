@@ -31,6 +31,13 @@ export const ACTION_DEADLINE_MS = 30_000;
  */
 export const DOC_CEILING = 10_000;
 
+/**
+ * Default number of unobserved subscriptions a store keeps warm in its idle
+ * subscription cache (LRU eviction; zero timers when `idle_ms` is `null`).
+ * Pass `max_idle: 0` for immediate release after the draw flush.
+ */
+export const IDLE_SUBS = 64;
+
 /** The classes of a doc's `error`. Only `transient` is retried. */
 export const ERROR_CLASSES = Object.freeze(['not_found', 'denied', 'transient', 'internal']);
 
@@ -528,10 +535,22 @@ function waits(doc) {
  * the source while it is observed and applies what the source sends.
  */
 export class Store {
-  constructor({ agent = null, source = null, ceiling = DOC_CEILING } = {}) {
+  constructor({ agent = null, source = null, ceiling = DOC_CEILING, max_idle = IDLE_SUBS, idle_ms = null } = {}) {
+    if (typeof max_idle !== 'number' || Number.isNaN(max_idle) || max_idle < 0) {
+      throw new RangeError('max_idle must be a non-negative number');
+    }
+    if (idle_ms !== null && (typeof idle_ms !== 'number' || Number.isNaN(idle_ms) || idle_ms < 0)) {
+      throw new RangeError('idle_ms must be null or a non-negative number');
+    }
     /** How many docs the store holds before `stats()` and the console warn: settable. */
     this.ceiling = ceiling;
     this.warned = null;
+    /** Maximum unobserved subscriptions kept warm in the LRU subscription cache (`0` releases immediately). */
+    this.max_idle = max_idle;
+    /** Optional idle timeout in ms before an unobserved cached subscription is unsubscribed (`null` = no timer). */
+    this.idle_ms = idle_ms;
+    /** Unobserved subscriptions held warm, oldest first (doc → timer | null). */
+    this.idle = new Map();
     /** This browser's agent: a change whose `by` differs is another agent's. */
     this.agent = agent;
     /** Where docs are subscribed: `{sub(doc), unsub(doc)}`, the link in the end. */
@@ -629,10 +648,16 @@ export class Store {
     console.warn(`gad store: ${ceiling_warning(this.docs.size, this.ceiling, counts)}`);
   }
 
-  /** First access: subscribe a doc the source does not hold yet, then check it after the flush. */
+  /** First access: subscribe a doc the source does not hold yet, or reclaim an idle cached one. */
   watched(doc) {
     const book = book_of(doc);
-    if (book.local || book.held || doc.constructor.derived || by_request(doc)) return;
+    if (book.local || doc.constructor.derived || by_request(doc)) return;
+    if (this.idle.has(doc)) {
+      this.#cancel_idle(doc);
+      this.check_release(doc);
+      return;
+    }
+    if (book.held) return;
     book.held = true;
     // Apart from the reader's recording: what the source reads to subscribe (the link reads the
     // doc's data, gone and version for a resume) would rerun the reader at the doc's first change.
@@ -674,19 +699,71 @@ export class Store {
   }
 
   /**
-   * Unwatched: release `doc` when nothing observes its `doc_db`. It keeps its
-   * data with `cached` set, so a returning reader paints at once and shows
-   * `updating` until the source confirms it. A doc observed again is
-   * subscribed again.
+   * Unwatched: when nothing observes `doc_db`, park `doc` in the idle
+   * subscription cache (staying subscribed and `live`) or evict it immediately
+   * when caching is disabled (`max_idle === 0` or `idle_ms === 0`) or a
+   * collection view holds it. Eviction sends `unsub` and marks held data
+   * `cached`. A doc observed again is reclaimed or subscribed again.
    */
   release(doc) {
     const book = book_of(doc);
     if (book.local || doc.constructor.derived || by_request(doc)) return;
     if (world.hasObservers(doc, 'doc_db')) {
+      this.#cancel_idle(doc);
       if (!book.held) { book.held = true; this.source?.sub(doc); }
       return;
     }
     if (!book.held) return;
+    if (book.views > 0 || this.max_idle === 0 || this.idle_ms === 0) {
+      this.#evict(doc);
+      return;
+    }
+    this.#park_idle(doc);
+  }
+
+  /** Evict one unobserved doc from the subscription cache now, sending `unsub` and marking held data `cached`. */
+  evict(doc) {
+    if (!doc) return false;
+    const book = book_of(doc);
+    if (!book || book.local || doc.constructor.derived || by_request(doc)) return false;
+    if (world.hasObservers(doc, 'doc_db')) { this.#cancel_idle(doc); return false; }
+    if (!book.held) { this.#cancel_idle(doc); return false; }
+    this.#evict(doc);
+    return true;
+  }
+
+  /** Evict every doc currently in the idle subscription cache; returns how many were evicted. */
+  evict_idle() {
+    let n = 0;
+    for (const doc of [...this.idle.keys()]) if (this.evict(doc)) n++;
+    return n;
+  }
+
+  #cancel_idle(doc) {
+    if (!this.idle.has(doc)) return;
+    const timer = this.idle.get(doc);
+    if (timer !== null) clearTimeout(timer);
+    this.idle.delete(doc);
+  }
+
+  #park_idle(doc) {
+    this.#cancel_idle(doc);
+    let timer = null;
+    if (this.idle_ms !== null && Number.isFinite(this.idle_ms)) {
+      timer = setTimeout(() => this.evict(doc), this.idle_ms);
+      timer.unref?.();
+    }
+    this.idle.set(doc, timer);
+    while (this.idle.size > this.max_idle) {
+      const oldest = this.idle.keys().next().value;
+      this.#evict(oldest);
+    }
+  }
+
+  #evict(doc) {
+    this.#cancel_idle(doc);
+    const book = book_of(doc);
+    if (!book?.held) return;
     book.held = false;
     this.source?.unsub(doc);
     if (!book.views) this.#released(doc);
@@ -1028,13 +1105,15 @@ export class Store {
   stats() {
     const kinds = {};
     let observed = 0;
+    let idle = 0;
     for (const doc of this.docs.values()) {
       const { kind, state, stale } = world.withoutRecording(() => ({ kind: doc.kind, state: doc.state, stale: doc.stale }));
-      const entry = kinds[kind] ??= { docs: 0, observed: 0, stale: 0, states: {} };
+      const entry = kinds[kind] ??= { docs: 0, observed: 0, idle: 0, stale: 0, states: {} };
       entry.docs++;
       entry.states[state] = (entry.states[state] ?? 0) + 1;
       if (stale) entry.stale++;
       if (world.hasObservers(doc, 'doc_db')) { entry.observed++; observed++; }
+      if (this.idle.has(doc)) { entry.idle++; idle++; }
     }
     const hits = Object.fromEntries([...this.hits].sort((a, b) => b[1] - a[1]));
     const computed = {};
@@ -1045,7 +1124,7 @@ export class Store {
     for (const [name, counts] of prepared_counts) {
       if (this.kinds.get(name.slice(0, name.indexOf('.'))) !== undefined) prepared[name] = { ...counts };
     }
-    const out = { docs: this.docs.size, ceiling: this.ceiling, locals: this.locals, observed, kinds, hits, computed, prepared, pending_checks: this.pending_checks };
+    const out = { docs: this.docs.size, ceiling: this.ceiling, locals: this.locals, observed, idle, max_idle: this.max_idle, kinds, hits, computed, prepared, pending_checks: this.pending_checks };
     if (out.docs > this.ceiling) {
       out.warning = ceiling_warning(out.docs, this.ceiling, Object.fromEntries(Object.entries(kinds).map(([kind, entry]) => [kind, entry.docs])));
     }

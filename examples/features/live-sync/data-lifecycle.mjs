@@ -16,7 +16,9 @@ export default function demo(stage, { log }) {
     <p class="muted">the hub subscribes for this tab: <output id="subs"></output><br>
       the store holds <output id="docs"></output> docs, <output id="observed"></output> read by a draw<br>
       Bread in the store: <output id="bread"></output></p>`;
-  const world = make_world({ kinds: [Item], docs: [
+  // `max_idle: 0` disables the default idle subscription cache so closing the detail shows
+  // immediate `unsub` and versioned resume.
+  const world = make_world({ kinds: [Item], store: { max_idle: 0 }, docs: [
     { kind: 'item', key: 'i1', data: { name: 'Milk' } },
     { kind: 'item', key: 'i2', data: { name: 'Bread', note: 'Rye, sliced' } },
   ] });

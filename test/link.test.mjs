@@ -12,6 +12,8 @@ import { Doc, Store } from '../gad/doc.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { world } from '../gad/engine.mjs';
 import { Link, RETRIES, backoff, on_wake } from '../gad/link.mjs';
+import { track, settled } from '../gad/track.mjs';
+import { stand_in } from './support/host.mjs';
 import { scripted, until } from './support/link.mjs';
 
 const canon = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x)
@@ -1314,5 +1316,77 @@ describe('the link holds a stream by its offset', () => {
     t.conn().deliver({ type: 'ready', id: resume.id, version: { ver_base: 'A', ver_g: 1 }, unchanged: true });
     assert.deepEqual(t.link.resync, ['log/l'], 'still owed');
     assert.equal(t.conn().sent.at(-1).type, 'sub', 'and asked for again');
+  });
+});
+
+describe('idle cached subscriptions on reconnect and handover', () => {
+  it('drops idle cached docs when a connection closes so reconnect only resumes actively observed docs', async () => {
+    const { link, store, conns, conn, welcome, tx } = setup();
+    const ha = track(stand_in('a'), () => store.doc('board', 'a').data);
+    const hb = track(stand_in('b'), () => store.doc('board', 'b').data);
+    const idle_doc = store.peek('board', 'b');
+    tx(1, [
+      { kind: 'board', key: 'a', data: { n: 1 } },
+      { kind: 'board', key: 'b', data: { n: 2 } },
+    ]);
+    conn().deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } });
+    conn().deliver({ type: 'ready', id: 2, version: { ver_base: 'A', ver_g: 1 } });
+    hb.disconnect();
+    await settled();
+    assert.deepEqual([store.idle.size, idle_doc.live, idle_doc.cached], [1, true, false]);
+
+    conns[0].close({ code: 1006 });
+    assert.deepEqual([store.idle.size, idle_doc.subscribed, idle_doc.live, idle_doc.cached, idle_doc.handover], [0, false, false, true, false]);
+    assert.deepEqual(link.resync, ['board/a']);
+    await until(() => conns.length === 2, 'reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.key]), [['sub', 'a']], 'only observed doc resumed; no sub or unsub for idle doc');
+    ha.disconnect();
+    await settled();
+  });
+
+  it('drops idle cached docs on offline handover before sending resumes on the new connection', async () => {
+    const { store, conns, conn, welcome, tx } = setup();
+    const ha = track(stand_in('a'), () => store.doc('board', 'a').data);
+    const hb = track(stand_in('b'), () => store.doc('board', 'b').data);
+    const idle_doc = store.peek('board', 'b');
+    tx(1, [
+      { kind: 'board', key: 'a', data: { n: 1 } },
+      { kind: 'board', key: 'b', data: { n: 2 } },
+    ]);
+    conn().deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } });
+    conn().deliver({ type: 'ready', id: 2, version: { ver_base: 'A', ver_g: 1 } });
+    hb.disconnect();
+    await settled();
+    assert.equal(store.idle.size, 1);
+
+    conns[0].deliver({ type: 'offline' });
+    await until(() => conns.length === 2, 'handover connection');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.key]), [['sub', 'a']], 'handover resumes only observed docs, sends no unsub for idle docs');
+    assert.deepEqual([store.idle.size, idle_doc.subscribed, idle_doc.live, idle_doc.cached, idle_doc.handover], [0, false, false, true, false]);
+
+    // Closing the old offline connection leaves the dropped idle doc non-handover and sends nothing on conn 1.
+    conns[0].close({ code: 1001 });
+    assert.equal(idle_doc.handover, false);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.key]), [['sub', 'a']]);
+    ha.disconnect();
+    await settled();
+  });
+
+  it('drops an unsent backlog sub if its doc went idle before welcome', async () => {
+    const { transport, conns } = scripted();
+    const store = new Store().register(kind('board'));
+    const link = new Link({ store, transport, tab: 't', retry_ms: 0 }).start();
+    links.push(link);
+    const ha = track(stand_in('a'), () => store.doc('board', 'a').data);
+    store.doc('board', 'b'); // unobserved: moves to idle after flush
+    await settled();
+    assert.equal(store.idle.size, 1);
+    conns[0].deliver({ type: 'welcome', ver_base: 'H', build: 'b1', actor: 'ann' });
+    assert.deepEqual(conns[0].sent.map((m) => [m.type, m.key]), [['sub', 'a']], 'idle backlog sub dropped without sending sub or unsub');
+    assert.equal(store.idle.size, 0);
+    ha.disconnect();
+    await settled();
   });
 });

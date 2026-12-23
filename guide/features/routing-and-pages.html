@@ -49,38 +49,42 @@ A draw reads all three the way it reads any doc, and runs again when one of them
 </section>
 
 <section class="feature" id="active-holds-hidden-reads">
-<h3>A hidden view's reads wait until it is shown <span class="status partly">built in part</span></h3>
-<p><code>active(shown)</code> gives a host a hold on its reads. A read asked through a hidden hold is owed and
-returns at once; <code>show()</code> then reads each owed doc once, with the strongest mode that was asked.
-Without it, every panel of a page loads its data at the start, whether anyone looks at it or not.</p>
-<p>Built so far: the hold on reads made through <code>request</code>, with <code>hide()</code>,
-<code>show()</code> and the count <code>owed</code>.</p>
-<p>Not yet: a hidden host is still drawn. Gad holds its reads and does not skip its draws.</p>
-<p class="api">gad/request.mjs: active(shown) → {shown, owed, hide(), show(), owe(reader, doc, mode)}, request(kind, load).read(doc, {mode, active})</p>
+<h3>An inactive view neither draws nor reads until it is shown <span class="status built">built</span></h3>
+<p><code>active(shown = false, {parent})</code> gives a host an explicit active handle, separate from DOM
+<code>hidden</code>, shared by <code>track</code> and <code>request</code>. Handles default to inactive and may
+chain under a parent handle so one container controls its subtree. While inactive, a host wired with
+<code>track(host, draw, {active})</code> neither draws nor subscribes, keeping its last-drawn DOM while
+incoming updates still reach the store, and any <code>request</code> read asked through it is owed and returns
+at once; <code>show()</code> wakes the host, runs each owed read once with the strongest mode asked, and settles
+once owed and wake-up reads have landed.</p>
+<p class="api">gad/request.mjs: active(shown = false, {parent}) → {shown, owed, hide(), show(), on_change(fn), dispose()}, request(kind, load).read(doc, {mode, active}) · gad/track.mjs: track(host, draw, {active}), active</p>
 <gad-demo src="../../examples/features/routing-and-pages/active-holds-hidden-reads.mjs">
   <p><b>Try</b> Press <em>Refresh both</em> twice, a second apart, and read both panels. Then press <em>Show panel
   b</em>.</p>
-  <p><b>Expect</b> Panel a goes from <q>loads: 1</q> to <q>loads: 3</q>. Panel b stays at <q>loads: 0 · owed: 1</q>
-  and <q>nothing read yet</q>: three reads were asked for it and one doc is owed. After <em>Show panel b</em> it
-  reads <q>loads: 1 · owed: 0</q> and <q>report b, load 1</q>.</p>
+  <p><b>Expect</b> Panel b starts at <q>loads: 0 · owed: 0</q> and <q>not drawn yet</q>. Panel a goes from
+  <q>loads: 1</q> to <q>loads: 3</q>, while panel b goes to <q>loads: 0 · owed: 1</q> and stays <q>not drawn
+  yet</q>: two refreshes were asked for it and one doc is owed. After <em>Show panel b</em> it reads
+  <q>loads: 1 · owed: 0</q> and <q>report b, load 1</q>.</p>
 </gad-demo>
 </section>
 
 <section class="feature" id="tab-panels-state-side">
-<h3>Tab panels: hidden panels stay drawn but silent <span class="status partly">built in part</span></h3>
-<p>Gad has no tab element, but the state side of tabs is there. A hidden panel keeps drawing from the docs it
-holds while its reads wait, and <code>show()</code> returns a promise that settles when the owed reads have
-landed. A page can wait for that promise before it swaps the panels, so the reader never sees an empty one.</p>
-<p>Built so far: the held reads and the promise of <code>show()</code>.</p>
+<h3>Tab panels: inactive panels pause and reveal when ready <span class="status partly">built in part</span></h3>
+<p>Gad has no tab element, but the state side of tabs is there. Because <code>active</code> is separate from DOM
+<code>hidden</code>, an inactive panel pauses both its draws and its reads while hidden, and choosing it calls
+<code>await next.hold.show()</code> while the panel is still visually hidden: the draw wakes, starts its reads,
+and <code>show()</code> settles once owed and wake-up reads have landed, so the page swaps <code>hidden</code>
+only when the new panel is filled.</p>
+<p>Built so far: draw gating, held reads, parent chaining, and the promise of <code>show()</code>.</p>
 <p>Not yet: a tab bar element, and a reveal that stops waiting after a set time.</p>
-<p class="api">gad/request.mjs: active(shown).hide(), .show() · gad/track.mjs: track</p>
+<p class="api">gad/request.mjs: active(shown, {parent}).hide(), .show() · gad/track.mjs: track(host, draw, {active}), active</p>
 <gad-demo src="../../examples/features/routing-and-pages/tab-panels-state-side.mjs">
   <p><b>Try</b> Press <em>Tick the clock</em>, then <em>Archive</em>. When Archive shows, press <em>New mail:
   refresh both</em>, wait a second, and press <em>Inbox</em>.</p>
-  <p><b>Expect</b> The tick adds a draw to Archive while it is hidden, and its loads stay 0. After
+  <p><b>Expect</b> The tick redraws Inbox and leaves Archive at 0 draws and 0 loads while inactive. After
   <em>Archive</em> the line reads <q>Inbox, until Archive has its data</q> and the Inbox panel stays; then Archive
-  appears already filled, with 1 load. The refresh loads Archive a second time and leaves Inbox at 1 load. Going
-  back to Inbox loads it once more, and it appears as <q>load 2</q>.</p>
+  appears already filled with <q>clock 1</q> and 1 load. The refresh loads Archive a second time and leaves Inbox
+  at 1 load. Going back to Inbox loads it once more, and it appears as <q>load 2</q>.</p>
 </gad-demo>
 </section>
 

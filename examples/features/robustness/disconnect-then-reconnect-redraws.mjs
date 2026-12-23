@@ -13,7 +13,8 @@ export default function demo(stage, { log }) {
     <p class="muted">docs this store has a reader for: <output id="observed"></output> · draws: <output id="draws"></output></p>
     <div class="row"><button id="remove">Remove the line</button><button id="rename">The source renames the todo</button>
       <button id="add">Add it back</button></div>`;
-  const world = make_world({ kinds: [Todo], docs: [{ kind: 'todo', key: 't1', data: { name: 'Sow carrots' } }] });
+  // `max_idle: 0` releases immediately on disconnect so the log shows `unsub` and reconnect `sub`.
+  const world = make_world({ kinds: [Todo], store: { max_idle: 0 }, docs: [{ kind: 'todo', key: 't1', data: { name: 'Sow carrots' } }] });
   const ann = world.tab('ann', { start: false });
   // Log each sub and unsub on its way out; nothing is changed or held back.
   const open = ann.link.transport;

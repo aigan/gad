@@ -17,7 +17,8 @@ export default function demo(stage) {
     <ul id="list"></ul>
     <div class="row"><button id="close">Close the list</button><button id="open">Open the list</button><button id="ask">Ask stats()</button></div>
     <table><tbody id="stats"></tbody></table>`;
-  const world = make_world({ kinds: [Book], docs: ['Dune', 'The Hobbit', 'A Wizard of Earthsea'].map((title, i) => ({ kind: 'statbook', key: KEYS[i], data: { title } })) });
+  // `max_idle: 0` releases immediately when the list closes so `stats()` shows the released `updating` state.
+  const world = make_world({ kinds: [Book], store: { max_idle: 0 }, docs: ['Dune', 'The Hobbit', 'A Wizard of Earthsea'].map((title, i) => ({ kind: 'statbook', key: KEYS[i], data: { title } })) });
   const { store } = world.tab('ann');
 
   const list = stage.querySelector('#list');

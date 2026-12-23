@@ -19,7 +19,9 @@ import { Hub, Source } from '../gad/hub.mjs';
 import { RemoteSource, decode, encode } from '../gad/hub-source.mjs';
 import { attach } from '../gad/hub-ws.mjs';
 import { Link, websocket_transport } from '../gad/link.mjs';
+import { track, active, settled } from '../gad/track.mjs';
 import { replay } from '../protocol/replay.mjs';
+import { stand_in } from './support/host.mjs';
 import { listen } from './support/ws.mjs';
 import { in_memory, until, within } from './support/link.mjs';
 
@@ -281,7 +283,7 @@ function lists_world(members, { cards = [], jobs = [], hub: hub_options = {} } =
  * `conns` are the hub's connections. A message `lost(msg, conn)` accepts is
  * sent and never reaches the hub.
  */
-function list_tab(w, { lost = () => false, ...options } = {}) {
+function list_tab(w, { lost = () => false, store: store_opts = { max_idle: 0 }, ...options } = {}) {
   const { transport, conns } = in_memory(w.hub);
   const steps = [];
   let opened = 0;
@@ -294,7 +296,7 @@ function list_tab(w, { lost = () => false, ...options } = {}) {
     });
     return { send: (msg) => { steps.push({ from: 'client', msg, conn }); if (!lost(msg, conn)) t.send(msg); }, close: () => t.close() };
   };
-  const store = new Store().register(Card, Job, Cards, Jobs);
+  const store = new Store(store_opts).register(Card, Job, Cards, Jobs);
   const link = new Link({ store, transport: recorded, retry_ms: 1, ...options });
   links.push(link);
   link.start();
@@ -943,6 +945,8 @@ describe('a request slower than the silence limit, through Store, Link and Hub',
     assert.equal(t.replayed().violation, null);
     page.dispose();
     other.dispose();
+    // Drain mocked release checks before mock timers reset so global `checks_pending()` stays balanced.
+    ctx.mock.timers.tick(0);
   });
 
   it('closes the connection and sends the sub again when the hub says nothing inside the silence limit, and still draws the doc', async () => {
@@ -1576,5 +1580,55 @@ describe('a relayed list change that names a member its hub must ask for', () =>
     assert.deepEqual(got.map((m) => (m.type === 'tx' ? `tx ${m.changes.map((c) => c.key).join(',')}` : m.type)), ['tx board,j1', 'result']);
     const [list, member] = got[0].changes;
     assert.deepEqual([list.members, list.by, member.pushed, member.data], [[{ kind: 'job', key: 'j1' }], 'user:ann', true, { n: 1 }]);
+  });
+});
+
+describe('inactive hosts and Store subscription cache through Link and Hub', () => {
+  it('keeps an inactive host\'s subscription warm through quiet updates and drops it on reconnect', async () => {
+    const w = lists_world([], { cards: [card('a', 1)], jobs: [job('j1', 10)] });
+    const t = list_tab(w, { store: {} });
+    const stay_active = active(true);
+    const panel_active = active();
+    const keep = track(stand_in('keep'), (h) => { h.out = t.store.doc('card', 'a').data?.n ?? null; }, { active: stay_active });
+    const panel = track(stand_in('panel'), (h) => { h.out = t.store.doc('job', 'j1').data?.n ?? null; }, { active: panel_active });
+    try {
+      await until(() => keep.host.out === 1, 'active card drawn');
+      await settled();
+      assert.deepEqual([panel.draws, t.sent('sub')], [0, ['card/a']], 'inactive panel draws and subscribes nothing');
+
+      await panel_active.show();
+      await until(() => panel.host.out === 10, 'shown panel drawn');
+      assert.deepEqual(t.sent('sub'), ['card/a', 'job/j1']);
+
+      // Hide the panel: draws stop, subscription stays warm, hub commits update doc_db quietly.
+      panel_active.hide();
+      await settled();
+      assert.deepEqual(t.sent('unsub'), [], 'default cache keeps idle subscription warm');
+      const draws_before = panel.draws;
+      w.depot.commit([{ kind: 'job', key: 'j1', data: { n: 20 } }]);
+      await until(() => t.store.peek('job', 'j1').data?.n === 20, 'quiet update landed in store');
+      await settled();
+      assert.deepEqual([panel.draws, panel.host.out], [draws_before, 10], 'no redraw while inactive');
+
+      // Show again: draws updated value with no second sub.
+      await panel_active.show();
+      await settled();
+      assert.deepEqual([panel.host.out, t.sent('sub')], [20, ['card/a', 'job/j1']]);
+
+      // Hide again and reconnect: idle job/j1 is dropped, only active card/a is resumed.
+      panel_active.hide();
+      await settled();
+      assert.equal(t.store.idle.size, 1);
+      await reconnect(w, t, () => {});
+      assert.deepEqual(t.sent('sub', 2), ['card/a'], 'reconnect resumes only actively observed docs');
+      assert.deepEqual(t.sent('unsub', 2), [], 'no spurious unsub on new connection');
+      const j1 = t.store.peek('job', 'j1');
+      assert.deepEqual([j1.live, j1.cached, t.store.idle.size], [false, true, 0]);
+      assert.equal(t.replayed().violation, null);
+    } finally {
+      keep.disconnect();
+      panel.disconnect();
+      await settled();
+    }
   });
 });

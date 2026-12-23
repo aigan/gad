@@ -1,6 +1,7 @@
 // The state side of tab panels, with plain buttons as the tab strip. Each panel has an active()
-// hold. Leaving a panel hides its hold; choosing one waits for show(), which settles when the
-// reads that panel owed have landed, and only then swaps the panels.
+// handle gating both track draws and request reads. Leaving a panel hides its handle; choosing
+// one activates its handle while it is still visually hidden, awaits show() until its owed and
+// wake-up reads have landed, and only then swaps DOM `hidden`.
 import { Doc, Store } from '../../../gad/doc.mjs';
 import { track } from '../../../gad/track.mjs';
 import { request, active } from '../../../gad/request.mjs';
@@ -32,14 +33,14 @@ export default function demo(stage) {
     const host = $(name);
     const hold = active(i === 0);
     let draws = 0;
-    // A hidden panel is drawn like any other: only its reads wait.
+    // An inactive panel neither draws nor starts reads; show() wakes it while still hidden.
     const view = track(host, () => {
       const folder = store.doc('panel_folder', name);
       folders.read(folder, { active: hold });
       host.textContent = `${folder.data?.text ?? 'not read yet'} · clock ${clock.data.ticks}`;
       $(`draws-${name}`).textContent = ++draws;
       $(`loads-${name}`).textContent = loads[name];
-    });
+    }, { active: hold });
     return { name, host, hold, view };
   });
   let current = panels[0];
@@ -70,7 +71,7 @@ export async function check(stage, { click, text, until, sleep }) {
   await until(() => text('#Inbox') === 'Inbox: 3 letters (load 1) · clock 0', 'the inbox read');
   const start = { ...archive(), text: stage.querySelector('#Archive').textContent };
   click('#clock');
-  await until(() => stage.querySelector('#Archive').textContent === 'not read yet · clock 1', 'the hidden panel drawn');
+  await until(() => text('#Inbox') === 'Inbox: 3 letters (load 1) · clock 1', 'the shown panel drawn');
   const ticked = archive();
   click('Archive');
   const waiting = { showing: text('#showing'), hidden: hidden() };
@@ -83,7 +84,7 @@ export async function check(stage, { click, text, until, sleep }) {
   click('Inbox');
   await until(() => text('#showing') === 'Inbox', 'the swap back');
   const back = text('#Inbox');
-  const ok = start.text === 'not read yet · clock 0' && start.loads === '0' && ticked.draws === start.draws + 1 && ticked.loads === '0'
+  const ok = start.draws === 0 && start.loads === '0' && ticked.draws === 0 && ticked.loads === '0'
     && waiting.showing === 'Inbox, until Archive has its data' && waiting.hidden === 'false/true'
     && swapped.hidden === 'true/false' && swapped.archive === 'Archive: 3 letters (load 1) · clock 1' && swapped.loads === '1'
     && held === '1' && back === 'Inbox: 3 letters (load 2) · clock 1';

@@ -6,14 +6,18 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { world, observed_by } from '../gad/engine.mjs';
 import { Doc, Store, UPDATING_AFTER_MS } from '../gad/doc.mjs';
-import { track, WAIT, need, row, settled, configure, REASONS_KEPT } from '../gad/track.mjs';
+import { track, active, WAIT, need, row, settled, configure, REASONS_KEPT } from '../gad/track.mjs';
 import { stand_in } from './support/host.mjs';
 
 class Item extends Doc { static kind = 'item'; }
 
-function store() {
+function store(options = {}) {
   const log = [];
-  const s = new Store({ source: { sub(d) { log.push(`sub ${d.id}`); }, unsub(d) { log.push(`unsub ${d.id}`); } } }).register(Item);
+  const s = new Store({
+    max_idle: 0,
+    ...options,
+    source: { sub(d) { log.push(`sub ${d.id}`); }, unsub(d) { log.push(`unsub ${d.id}`); } },
+  }).register(Item);
   s.net.link = 'up';
   return { s, log };
 }
@@ -520,15 +524,124 @@ describe('request_update and the reasons', () => {
   });
 });
 
-describe('hidden hosts', () => {
-  it('keep drawing: a hidden panel is drawn but silent', async () => {
+describe('active hosts', () => {
+  it('do not draw or subscribe while inactive, and draw on show()', async () => {
+    const { s, log } = store({ max_idle: 64 });
+    const panel = active();
+    const host = stand_in('panel');
+    const t = track(host, (h) => { h.out = s.doc('item', 'a1').data?.title ?? 'empty'; }, { active: panel });
+    await settled();
+    assert.deepEqual([t.connected, t.active, t.draws, log], [true, false, 0, []]);
+    assert.equal(host.out, undefined);
+
+    answer(s, s.peek('item', 'a1'), { title: 'first' });
+    await panel.show();
+    await settled();
+    assert.deepEqual([t.active, t.draws, host.out, log], [true, 1, 'first', ['sub item#a1']]);
+    t.disconnect();
+    await settled();
+  });
+
+  it('pause draws and data-gad-state on hide() while default Store keeps subscriptions warm', async () => {
+    const log = [];
+    const s = new Store({ source: { sub(d) { log.push(`sub ${d.id}`); }, unsub(d) { log.push(`unsub ${d.id}`); } } }).register(Item);
+    s.net.link = 'up';
+    const doc = answer(s, s.peek('item', 'a2'), { title: 'v1' });
+    const panel = active(true);
+    const host = stand_in('panel');
+    const t = track(host, (h) => { h.out = s.doc('item', 'a2').data.title; }, { active: panel });
+    await settled();
+    assert.deepEqual([t.draws, host.out, log], [1, 'v1', ['sub item#a2']]);
+
+    panel.hide();
+    await settled();
+    assert.deepEqual([t.connected, t.active, world.hasObservers(doc, 'doc_db')], [true, false, false]);
+    assert.deepEqual([doc.subscribed, doc.live, doc.cached, log], [true, true, false, ['sub item#a2']], 'subscription stays warm in Store cache');
+
+    // Incoming updates land quietly in doc_db without drawing or mutating data-gad-state.
+    s.apply(doc, { data: { title: 'v2' } });
+    s.set_facts(doc, { deriving: true });
+    await settled();
+    assert.deepEqual([t.draws, host.out, host.getAttribute('data-gad-state')], [1, 'v1', null]);
+    assert.equal(doc.data.title, 'v2');
+
+    // Reactivating draws once from current doc_db with no second sub and restores data-gad-state.
+    await panel.show();
+    await settled();
+    assert.deepEqual([t.draws, host.out, host.getAttribute('data-gad-state'), log], [2, 'v2', 'updating', ['sub item#a2']]);
+    assert.equal(t.reasons.at(-1), 'active');
+    t.disconnect();
+    await settled();
+  });
+
+  it('keep active separate from DOM host.hidden', async () => {
     const o = world.observable({ n: 0 });
-    const host = stand_in();
-    host.hidden = true;
-    const t = track(host, (h) => { h.out = o.n; });
+    const bare_host = stand_in('bare');
+    bare_host.hidden = true;
+    const bare = track(bare_host, (h) => { h.out = o.n; });
+
+    // Waiting-on-ready dialog / staged reveal: active while visually hidden.
+    const dialog = active(true);
+    const dialog_host = stand_in('dialog');
+    dialog_host.hidden = true;
+    const gated = track(dialog_host, (h) => { h.out = o.n; }, { active: dialog });
+
     o.n = 1;
     await flush();
-    assert.equal(host.out, 1);
+    assert.deepEqual([bare_host.out, dialog_host.out], [1, 1], 'DOM hidden alone never pauses track');
+
+    // Explicit hide() pauses even when DOM hidden is false.
+    dialog_host.hidden = false;
+    dialog.hide();
+    o.n = 2;
+    await flush();
+    assert.deepEqual([bare_host.out, dialog_host.out], [2, 1]);
+
+    bare.disconnect();
+    gated.disconnect();
+  });
+
+  it('chains under a parent handle, ignores request_update while inactive, and detaches on disconnect', async () => {
+    const o = world.observable({ n: 0 });
+    const repo = active();
+    const pane = active(true, { parent: repo });
+    const host = stand_in('pane');
+    const t = track(host, (h) => { h.out = o.n; }, { active: pane });
+    t.request_update('ping');
+    await flush();
+    assert.deepEqual([t.draws, t.reasons.at(-1)], [0, 'ping']);
+
+    await repo.show();
+    assert.deepEqual([t.active, t.draws, host.out], [true, 1, 0]);
+    o.n = 1;
+    await flush();
+    assert.deepEqual([t.draws, host.out], [2, 1]);
+
+    repo.hide();
+    o.n = 2;
+    await flush();
+    assert.deepEqual([t.active, t.draws, host.out], [false, 2, 1]);
+
+    t.disconnect();
+    await repo.show();
+    assert.deepEqual([t.connected, t.active, t.draws, host.out], [false, false, 2, 1]);
+    pane.dispose();
+  });
+
+  it('pauses cleanly if a draw hides its own active handle', async () => {
+    const o = world.observable({ n: 0 });
+    const panel = active(true);
+    const host = stand_in('self-hide');
+    const t = track(host, (h) => {
+      h.out = o.n;
+      if (o.n === 1) panel.hide();
+    }, { active: panel });
+    o.n = 1;
+    await flush();
+    assert.deepEqual([t.active, t.draws, host.out], [false, 2, 1]);
+    o.n = 2;
+    await flush();
+    assert.deepEqual([t.draws, host.out], [2, 1], 'no leaked recorder after self-hide');
     t.disconnect();
   });
 });

@@ -8,7 +8,7 @@ import { world, detached } from '../gad/engine.mjs';
 import { Doc, Store } from '../gad/doc.mjs';
 import { Hub, Source } from '../gad/hub.mjs';
 import { Link } from '../gad/link.mjs';
-import { track, settled, configure } from '../gad/track.mjs';
+import { track, active, settled, configure } from '../gad/track.mjs';
 import { in_memory, until } from './support/link.mjs';
 import { stand_in } from './support/host.mjs';
 
@@ -19,10 +19,10 @@ import { stand_in } from './support/host.mjs';
  * docs the hub subscribes for the page's connection, and `wanted()` the docs
  * the store holds on the link, both sorted.
  */
-function page(kinds, docs) {
+function page(kinds, docs, { store: store_opts = { max_idle: 0 } } = {}) {
   const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs });
   const hub = new Hub({ ver_base: 'H1', sources: [source], auto: true });
-  const store = new Store().register(...kinds);
+  const store = new Store(store_opts).register(...kinds);
   const { transport, conns } = in_memory(() => hub);
   const messages = [];
   const recorded = (handlers) => {
@@ -32,7 +32,7 @@ function page(kinds, docs) {
   const link = new Link({ store, transport: recorded, retry_ms: 1 });
   link.start();
   return {
-    source, store, link,
+    source, hub, store, link, conns,
     sent: (type) => messages.filter((m) => m.type === type).map((m) => `${m.kind}/${m.key}`),
     hub_subs: () => [...conns[0].subs].sort(),
     wanted: () => [...link.wants.keys()].sort(),
@@ -297,5 +297,54 @@ describe('explain and data-gad-state through the link', () => {
       p.link.stop();
     }
     assert.deepEqual(p.wanted(), [], 'every host gone, nothing is wanted');
+  });
+});
+
+describe('inactive hosts and warm subscription cache', () => {
+  class Repo extends Doc { static kind = 'repo'; }
+
+  it('starts inactive without subscribing, keeps hidden panels warm through commits, and drops idle subs on reconnect', async () => {
+    const p = page([Repo], [
+      { kind: 'repo', key: 'alpha', data: { rev: 1 } },
+      { kind: 'repo', key: 'beta', data: { rev: 10 } },
+    ], { store: {} });
+    const alpha = active(true);
+    const beta = active();
+    const ha = track(stand_in('alpha'), (h) => { h.out = p.store.doc('repo', 'alpha').data?.rev ?? null; }, { active: alpha });
+    const hb = track(stand_in('beta'), (h) => { h.out = p.store.doc('repo', 'beta').data?.rev ?? null; }, { active: beta });
+    try {
+      await until(() => ha.host.out === 1, 'active repo drawn');
+      await settled();
+      assert.deepEqual([hb.draws, p.wanted()], [0, ['repo/alpha']], 'inactive repo panel never subscribes');
+
+      await beta.show();
+      await until(() => hb.host.out === 10, 'beta drawn on show');
+      assert.deepEqual(p.wanted(), ['repo/alpha', 'repo/beta']);
+
+      beta.hide();
+      await settled();
+      assert.deepEqual(p.wanted(), ['repo/alpha', 'repo/beta'], 'beta stays warm in default cache');
+      const beta_draws = hb.draws;
+      p.source.commit([{ kind: 'repo', key: 'beta', data: { rev: 11 } }]);
+      await until(() => p.store.peek('repo', 'beta').data?.rev === 11, 'beta updated quietly');
+      await settled();
+      assert.deepEqual([hb.draws, hb.host.out], [beta_draws, 10], 'beta stayed paused');
+
+      await beta.show();
+      await settled();
+      assert.deepEqual([hb.host.out, p.sent('sub')], [11, ['repo/alpha', 'repo/beta']], 're-showing beta draws 11 without re-subscribing');
+
+      beta.hide();
+      await settled();
+      for (const c of [...p.hub.conns]) p.hub.close(c, { code: 1006 });
+      await until(() => p.conns.length === 2 && p.link.current?.welcomed && p.link.open.size === 0, 'reconnected');
+      assert.deepEqual(p.wanted(), ['repo/alpha'], 'reconnect drops idle beta');
+      assert.deepEqual([p.store.peek('repo', 'beta').live, p.store.peek('repo', 'beta').cached], [false, true]);
+    } finally {
+      ha.disconnect();
+      hb.disconnect();
+      await settled();
+      p.link.stop();
+    }
   });
 });

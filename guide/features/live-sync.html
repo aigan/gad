@@ -88,15 +88,19 @@ which runs <code>smoke/cache.html</code> against a served hub in a browser, acro
 </section>
 
 <section class="feature" id="data-lifecycle">
-<h3>Release of unused data <span class="status partly">built in part</span></h3>
-<p>A doc that no draw reads any more is released after the draw flush: the store gives up its subscription and
-keeps the data, marked <code>cached</code>. A draw that returns paints from the kept data at once, and the link
-resumes the doc by its version. Without this a long-lived page would stay subscribed to everything it ever
-showed.</p>
-<p>Built so far: release in the tab, subscriptions counted per doc, a warning when a store passes its ceiling of
-10 000 docs, and a local cache that evicts by size.</p>
+<h3>Subscription cache and release of unused data <span class="status partly">built in part</span></h3>
+<p>When the last draw reading a doc stops or pauses, <code>Store</code> keeps up to <code>IDLE_SUBS</code> (64)
+unobserved subscriptions warm in an LRU subscription cache (with an optional <code>idle_ms</code> timeout), so
+switching back to a hidden panel repaints immediately from up-to-date data with no round trip. Once a doc is
+evicted — by the LRU cap, <code>idle_ms</code>, <code>max_idle: 0</code>, <code>evict()</code> /
+<code>evict_idle()</code>, or a reconnect or handover — the store sends <code>unsub</code> and keeps the data,
+marked <code>cached</code>; a returning draw paints from it at once and the link resumes it by version. The demo
+below configures <code>max_idle: 0</code> so closing Bread shows immediate release and versioned resume.</p>
+<p>Built so far: configurable LRU and optional idle-timeout subscription cache in the store, immediate release
+with <code>max_idle: 0</code>, idle-cache eviction on reconnect and handover, subscriptions counted per doc, a
+warning when a store passes its ceiling of 10 000 docs, and a local cache that evicts by size.</p>
 <p>Not yet: a hub that drops a subscription the tab may renew, and a limit counted in docs.</p>
-<p class="api">gad/doc.mjs: Store.release, Store.check_release, Store.stats, DOC_CEILING · gad/link.mjs: Link.wants · gad/cache.mjs: plan_evict, MAX_BYTES</p>
+<p class="api">gad/doc.mjs: Store({max_idle, idle_ms}), IDLE_SUBS, Store.release, Store.evict, Store.evict_idle, Store.stats, DOC_CEILING · gad/link.mjs: Link.wants · gad/cache.mjs: plan_evict, MAX_BYTES</p>
 <gad-demo src="../../examples/features/live-sync/data-lifecycle.mjs">
   <p><b>Try</b> Press <em>Open the detail of Bread</em>, then <em>Close the detail of Bread</em>, then open it
   again.</p>

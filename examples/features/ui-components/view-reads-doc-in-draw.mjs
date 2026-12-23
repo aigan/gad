@@ -14,7 +14,8 @@ export default function demo(stage) {
     </div>
     <p class="muted">ann's draws: <output id="draws">0</output> · ann's tab subscribes: <output id="subs"></output></p>
     <div class="row"><button id="rename">Bo renames it</button><button id="toggle">Remove ann's view</button></div>`;
-  const world = make_world({ kinds: [Todo], docs: [{ kind: 'todo', key: 't1', data: { name: 'Buy milk' } }] });
+  // `max_idle: 0` disables the default idle subscription cache so removing ann's view releases immediately.
+  const world = make_world({ kinds: [Todo], store: { max_idle: 0 }, docs: [{ kind: 'todo', key: 't1', data: { name: 'Buy milk' } }] });
   const ann = world.tab('ann');
   const bo = world.tab('bo');
   const subs = () => { stage.querySelector('#subs').textContent = [...ann.link.wants.keys()].join(', ') || 'nothing'; };

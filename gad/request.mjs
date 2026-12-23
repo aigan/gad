@@ -121,7 +121,9 @@ export function request(kind, load, { mode = 'join', deadline = READ_DEADLINE_MS
       check_doc(doc);
       check_mode(asked);
       if (host !== undefined && !host.shown) return host.owe(reader, doc, asked);
-      return start(doc, asked);
+      const landing = start(doc, asked);
+      host?.track_read?.(landing);
+      return landing;
     },
 
     /** Settles once the pending read of `doc` and its follow-ups have landed; at once when none is pending. */
@@ -242,29 +244,84 @@ function classify(thrown) {
 const STRENGTH = { join: 0, again: 1, latest: 2 };
 
 /**
- * A host's hold on its reads: while it is hidden (`shown` false), a read asked
- * through it is owed and returns at once. `show()` reads each owed doc once,
- * with the strongest mode asked (latest, again, join), and returns a promise
- * of their landing. It never stops a draw: a
- * hidden host is drawn as ever, and only its reads wait.
+ * A host's explicit active state, separate from DOM `hidden`, shared by
+ * `request` and `track`. Defaults to `false` (inactive until shown) and may
+ * chain under a `parent` handle so one container controls its whole subtree.
+ * While inactive (`shown` false), reads asked through it are owed and return
+ * at once; `show()` activates attached hosts, runs each owed read once with
+ * the strongest mode asked (latest, again, join), and resolves once owed and
+ * activation-triggered reads have landed. `dispose()` detaches from `parent`.
  */
-export function active(shown = true) {
-  const owed = new Map(); // doc → {reader, mode}
+export function active(shown = false, { parent } = {}) {
+  let own = Boolean(shown);
+  const owed = new Map();      // doc → {reader, mode}
+  const listeners = new Set(); // (shown, collect) => void
+  let collecting = null;       // Promise[] while activating, to await draw-triggered reads
+  let disposed = false;
+
+  const effective = () => own && (!parent || parent.shown);
+  let current = effective();
+
+  const activate = (collect) => {
+    const reads = collect ?? [];
+    collecting = reads;
+    try {
+      for (const [doc, { reader, mode }] of owed) reads.push(reader.read(doc, { mode }));
+      owed.clear();
+      for (const listener of [...listeners]) listener(true, reads);
+    } finally {
+      collecting = null;
+    }
+    return reads;
+  };
+
+  const sync = (collect) => {
+    const next = effective();
+    if (next === current) return [];
+    current = next;
+    if (next) return activate(collect);
+    for (const listener of [...listeners]) listener(false, null);
+    return [];
+  };
+
+  const unsub_parent = parent?.on_change?.((_parent_shown, collect) => {
+    if (!disposed) sync(collect);
+  }) ?? null;
+
   const host = {
-    get shown() { return shown; },
+    get shown() { return effective(); },
     /** How many docs have a read owed. */
     get owed() { return owed.size; },
-    hide() { shown = false; },
+    hide() {
+      own = false;
+      sync(null);
+    },
     show() {
-      shown = true;
-      const reads = [...owed].map(([doc, { reader, mode }]) => reader.read(doc, { mode }));
-      owed.clear();
-      return Promise.all(reads).then(() => undefined);
+      own = true;
+      const reads = sync(null);
+      return reads.length ? Promise.all(reads).then(() => undefined) : Promise.resolve();
     },
     owe(reader, doc, mode) {
       const held = owed.get(doc);
       if (held === undefined || STRENGTH[mode] >= STRENGTH[held.mode]) owed.set(doc, { reader, mode });
       return Promise.resolve();
+    },
+    /** Registers a listener called with `(shown, collect)` on effective state transitions. */
+    on_change(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    /** Records a read started during activation so `show()` awaits its landing. */
+    track_read(promise) {
+      collecting?.push(promise);
+    },
+    /** Detaches this handle from its parent and drops its listeners. */
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      unsub_parent?.();
+      listeners.clear();
+      owed.clear();
     },
   };
   return host;

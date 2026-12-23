@@ -1,5 +1,6 @@
-// Holding reads while hidden. A panel's reads go through active(): while the panel is hidden, a
-// read is owed instead of made, and showing it makes each owed read once.
+// Pausing draws and holding reads while inactive. One active() handle gates both track and
+// request: while inactive, draws pause and reads are owed instead of made, and show() wakes
+// the draw and makes each owed read once.
 import { Doc, Store } from '../../../gad/doc.mjs';
 import { track } from '../../../gad/track.mjs';
 import { request, active } from '../../../gad/request.mjs';
@@ -21,12 +22,12 @@ export default function demo(stage) {
   const quote = store.doc('panel_quote', 'today');
   const panel = active(true);   // shown from the start
 
-  // The draw goes on while the panel is hidden. Only its reads wait.
+  // The same handle pauses both the draw and the request reads.
   const host = stage.querySelector('#quote');
   const view = track(host, () => {
     quotes.read(quote, { active: panel });   // a join: asked on every draw, loaded once
     if (quote.data) host.textContent = `answer from load ${quote.data.load}`;
-  });
+  }, { active: panel });
 
   const status = () => {
     stage.querySelector('#shown').textContent = panel.shown ? 'shown' : 'hidden';

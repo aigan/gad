@@ -17,7 +17,8 @@ export default function demo(stage, { log }) {
     <div class="row"><input aria-label="New name" value="Oat milk"> <button id="rename">Ann renames it</button></div>
     <div class="row"><button id="open">Bo opens another view</button> <button id="close">Bo closes a view</button></div>
     <div class="tabs">${panel('ann')}${panel('bo')}</div>`;
-  const world = make_world({ kinds: [Item], docs: [{ kind: 'item', key: 'i1', data: { name: 'Milk' } }] });
+  // `max_idle: 0` releases immediately when the last view closes so the demo shows the `unsub`.
+  const world = make_world({ kinds: [Item], store: { max_idle: 0 }, docs: [{ kind: 'item', key: 'i1', data: { name: 'Milk' } }] });
 
   // Each tab counts the sub, unsub and tx messages on its own wire.
   const tab = (name) => tap(world.tab(name, { start: false }), (dir, msg) => {

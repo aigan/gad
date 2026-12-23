@@ -162,7 +162,7 @@ describe('a host that draws hosts', () => {
       ],
     });
     const hub = new Hub({ ver_base: 'H1', sources: [source], auto: true });
-    const s = new Store().register(Column, Card, Person);
+    const s = new Store({ max_idle: 0 }).register(Column, Card, Person);
     const link = new Link({ store: s, transport: in_memory(() => hub).transport, retry_ms: 1 });
     link.start();
     const wanted = () => [...link.wants.keys()].sort();

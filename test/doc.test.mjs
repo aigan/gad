@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { detached, reads_of, world } from '../gad/engine.mjs';
-import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING, can_act, gad_of } from '../gad/doc.mjs';
+import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING, IDLE_SUBS, can_act, gad_of } from '../gad/doc.mjs';
 import { track, settled } from '../gad/track.mjs';
 
 const { repeat, isObservable } = world;
@@ -642,7 +642,9 @@ describe('explain and stats', () => {
     assert.equal(out.docs, 2);
     assert.equal(out.locals, 1);
     assert.equal(out.observed, 1);
-    assert.deepEqual(out.kinds.session, { docs: 2, observed: 1, stale: 1, states: { normal: 1, initiating: 1 } });
+    assert.equal(out.idle, 0);
+    assert.equal(out.max_idle, IDLE_SUBS);
+    assert.deepEqual(out.kinds.session, { docs: 2, observed: 1, idle: 0, stale: 1, states: { normal: 1, initiating: 1 } });
     assert.deepEqual(out.hits, { 'session#a': 2, 'session#b': 1 });
     assert.ok(out.computed['session.label'].reads >= 2);
     assert.equal(out.computed['pane.tab'].errors, 0);
@@ -714,13 +716,13 @@ class Count extends Doc {
   static computed = { data() { const j = this.store.doc('job', this.key).data; return j && Object.freeze({ n: 1 }); } };
 }
 
-function lifetime_store() {
+function lifetime_store(options = {}) {
   const log = [];
   const source = {
     sub(doc) { log.push(`sub ${doc.id}`); },
     unsub(doc) { log.push(`unsub ${doc.id}`); },
   };
-  const s = new Store({ source }).register(Job, Branch, Step, Count, Pane);
+  const s = new Store({ max_idle: 0, ...options, source }).register(Job, Branch, Step, Count, Pane);
   s.net.link = 'up';
   return { s, log };
 }
@@ -1087,3 +1089,128 @@ for (const [via, reader, settle] of [
     });
   });
 }
+
+describe('subscription cache', () => {
+  const cache_store = (options = {}) => {
+    const log = [];
+    const source = {
+      sub(doc) { log.push(`sub ${doc.id}`); },
+      unsub(doc) { log.push(`unsub ${doc.id}`); },
+    };
+    const s = new Store({ ...options, source }).register(Job, Branch);
+    s.net.link = 'up';
+    return { s, log };
+  };
+
+  it('defaults to IDLE_SUBS, keeps unobserved docs live and warm, and reclaims without re-subscribing', async () => {
+    assert.equal(IDLE_SUBS, 64);
+    const { s, log } = cache_store();
+    assert.deepEqual([s.max_idle, s.idle_ms], [IDLE_SUBS, null]);
+    const job = answer(s, s.doc('job', 'c1'), { v: 1 });
+    const inv = world.invalidateOnChange(() => job.data.v, () => {});
+    await settled();
+    assert.deepEqual([log, s.stats().idle, s.stats().kinds.job.idle], [['sub job#c1'], 0, 0]);
+
+    inv.dispose();
+    await settled();
+    assert.deepEqual(log, ['sub job#c1'], 'no unsub when parked in default cache');
+    assert.deepEqual([job.subscribed, job.live, job.cached], [true, true, false]);
+    assert.deepEqual([s.stats().idle, s.stats().kinds.job.idle], [1, 1]);
+
+    // Incoming updates apply quietly to the cached live doc.
+    s.apply(job, { data: { v: 2 } });
+    assert.equal(job.data.v, 2);
+
+    // Re-reading reclaims the idle doc without a second sub.
+    let seen;
+    const inv2 = world.invalidateOnChange(() => { seen = s.doc('job', 'c1').data.v; }, () => {});
+    await settled();
+    assert.deepEqual([seen, log, s.stats().idle], [2, ['sub job#c1'], 0]);
+    inv2.dispose();
+    await settled();
+  });
+
+  it('evicts oldest idle docs first (LRU) and refreshes recency on re-read', async () => {
+    const { s, log } = cache_store({ max_idle: 2 });
+    const a = answer(s, s.doc('job', 'a'), { v: 1 });
+    await settled();
+    const b = answer(s, s.doc('job', 'b'), { v: 1 });
+    await settled();
+    assert.deepEqual(log, ['sub job#a', 'sub job#b']);
+    assert.equal(s.stats().idle, 2);
+
+    // Re-read a so b becomes oldest.
+    s.doc('job', 'a');
+    await settled();
+    assert.deepEqual(log, ['sub job#a', 'sub job#b'], 're-read reclaims and re-parks without unsub/sub');
+
+    const c = answer(s, s.doc('job', 'c'), { v: 1 });
+    await settled();
+    assert.deepEqual(log, ['sub job#a', 'sub job#b', 'sub job#c', 'unsub job#b'], 'oldest (b) evicted');
+    assert.deepEqual([b.subscribed, b.live, b.cached], [false, false, true]);
+    assert.deepEqual([a.live, c.live, s.stats().idle], [true, true, 2]);
+  });
+
+  it('evicts on idle_ms timeout, cancels the timer on re-read, and does not hold settled()', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { s, log } = cache_store({ idle_ms: 500 });
+    const a = answer(s, s.doc('job', 't1'), { v: 1 });
+    const b = answer(s, s.doc('job', 't2'), { v: 1 });
+    // Release check macrotask runs at tick(0).
+    t.mock.timers.tick(0);
+    assert.deepEqual([log, s.pending_checks, s.stats().idle], [['sub job#t1', 'sub job#t2'], 0, 2]);
+
+    // Re-observing a cancels its idle timer.
+    t.mock.timers.tick(300);
+    const inv = world.invalidateOnChange(() => s.doc('job', 't1').data.v, () => {});
+    t.mock.timers.tick(0);
+    t.mock.timers.tick(250);
+    assert.deepEqual(log, ['sub job#t1', 'sub job#t2', 'unsub job#t2'], 't2 timed out; observed t1 did not');
+    assert.deepEqual([a.live, b.live, b.cached, s.stats().idle], [true, false, true, 0]);
+    inv.dispose();
+    t.mock.timers.tick(0);
+    t.mock.timers.tick(500);
+    assert.deepEqual(log.at(-1), 'unsub job#t1');
+  });
+
+  it('settled() resolves without waiting for idle_ms', async () => {
+    const { s, log } = cache_store({ idle_ms: 60_000 });
+    answer(s, s.doc('job', 'long'), { v: 1 });
+    await settled();
+    assert.deepEqual([log, s.stats().idle], [['sub job#long'], 1]);
+    assert.equal(s.evict_idle(), 1);
+    assert.deepEqual(log, ['sub job#long', 'unsub job#long']);
+  });
+
+  it('evicts immediately with max_idle: 0 or idle_ms: 0, supports evict()/evict_idle(), and validates options', async () => {
+    const { s: s0, log: l0 } = cache_store({ max_idle: 0 });
+    answer(s0, s0.doc('job', 'z0'), { v: 1 });
+    await settled();
+    assert.deepEqual(l0, ['sub job#z0', 'unsub job#z0']);
+
+    const { s: s_ms0, log: l_ms0 } = cache_store({ idle_ms: 0 });
+    answer(s_ms0, s_ms0.doc('job', 'z1'), { v: 1 });
+    await settled();
+    assert.deepEqual(l_ms0, ['sub job#z1', 'unsub job#z1']);
+
+    const { s, log } = cache_store();
+    const kept = answer(s, s.doc('job', 'k'), { v: 1 });
+    const idle1 = answer(s, s.doc('job', 'i1'), { v: 1 });
+    const idle2 = answer(s, s.doc('job', 'i2'), { v: 1 });
+    const inv = world.invalidateOnChange(() => kept.data.v, () => {});
+    await settled();
+    assert.equal(s.evict(kept), false, 'observed doc is not evicted');
+    assert.equal(s.evict(idle1), true);
+    assert.equal(s.evict(idle1), false, 'already evicted');
+    assert.equal(s.evict_idle(), 1);
+    assert.deepEqual([kept.live, idle1.cached, idle2.cached, s.stats().idle], [true, true, true, 0]);
+    assert.deepEqual(log.slice(3), ['unsub job#i1', 'unsub job#i2']);
+    inv.dispose();
+    await settled();
+
+    assert.throws(() => new Store({ max_idle: -1 }), RangeError);
+    assert.throws(() => new Store({ max_idle: Number.NaN }), RangeError);
+    assert.throws(() => new Store({ idle_ms: -5 }), RangeError);
+    assert.throws(() => new Store({ idle_ms: Number.NaN }), RangeError);
+  });
+});

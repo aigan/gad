@@ -422,6 +422,9 @@ export class Link {
     }
     this.#net('up');
     if (conn !== this.current) return;
+    // Drop unused cached subscriptions before resuming so a reconnect or handover does not
+    // resubscribe idle docs.
+    this.#drop_idle();
     // The subs go first: a resume of each held doc that is on no working connection, and the subs
     // that waited, each with the unsubs of its doc that waited ahead of it. Then presence, then the
     // other requests that waited, in their order.
@@ -520,6 +523,9 @@ export class Link {
       entry.conn = null;
       resend.push(entry);
     }
+    // Unused cached subscriptions are dropped when their connection closes so reconnects resume
+    // only actively observed docs.
+    this.#drop_idle();
     const owed = []; // the ids this close leaves with a resume owed
     transaction(() => {
       for (const id of conn.subs) {
@@ -531,7 +537,7 @@ export class Link {
         // the doc holds its shown state for the one delay (`UPDATING_AFTER_MS` in gad/doc.mjs). The facts and
         // the gate change now either way.
         // What the source was deriving this connection will not say: `deriving` ends with it.
-        if (m.doc.data !== undefined) this.store.set_facts(m.doc, { cached: true, live: false, deriving: false, handover: conn.offline });
+        if (m.doc.data !== undefined) this.store.set_facts(m.doc, { cached: true, live: false, deriving: false, handover: conn.offline && Boolean(this.wants.get(id)) });
         else this.store.set_facts(m.doc, { live: false, deriving: false });
       }
     });
@@ -944,6 +950,28 @@ export class Link {
       this.#released(doc);
     }, this.push_grace_ms);
     m.grace.unref?.();
+  }
+
+  // Drops idle cached subscriptions that no live connection feeds so reconnects and handovers do
+  // not resume unused docs or send spurious unsubs for unsent backlog subs.
+  #drop_idle() {
+    if (!this.store.idle?.size) return;
+    for (const doc of [...this.store.idle.keys()]) {
+      const id = id_of(doc);
+      if (this.#subscribed_live(id)) continue;
+      const m = this.meta.get(id);
+      if (m) {
+        m.resync = false;
+        if (m.sub && (!m.sub.conn || m.sub.conn.offline)) {
+          const i = this.backlog.indexOf(m.sub);
+          if (i !== -1) this.backlog.splice(i, 1);
+          const timer = this.waiting.get(m.sub);
+          if (timer !== undefined) { clearTimeout(timer); this.waiting.delete(m.sub); }
+          m.sub = null;
+        }
+      }
+      this.store.evict(doc);
+    }
   }
 
   // The facts of a doc no hold asks for and the hub no longer feeds this tab, as those of a doc

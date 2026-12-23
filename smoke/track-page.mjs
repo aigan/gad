@@ -2,7 +2,7 @@
 // on a DOM-free stand-in). Each scenario returns {ok, ...what it saw}.
 import { world } from '../gad/engine.mjs';
 import { Doc, Store, UPDATING_AFTER_MS } from '../gad/doc.mjs';
-import { track, need, settled, configure } from '../gad/track.mjs';
+import { track, active, need, settled, configure } from '../gad/track.mjs';
 
 const errors = [];
 configure({ development: true, report: (error, handle) => errors.push(`${handle?.name}: ${error.message}`) });
@@ -12,17 +12,18 @@ configure({ development: true, report: (error, handle) => errors.push(`${handle?
 class GadView extends HTMLElement {
   connectedCallback() {
     if (this.handle) this.handle.connect();
-    else this.handle = track(this, this.draw, { name: this.id });
+    else this.handle = track(this, this.draw, { name: this.id, active: this.active_gate ?? null });
   }
   disconnectedCallback() { this.handle.disconnect(); }
 }
 customElements.define('gad-view', GadView);
 
 const stage = document.getElementById('stage');
-function view(id, draw, parent = stage) {
+function view(id, draw, parent = stage, { active_gate = null } = {}) {
   const el = document.createElement('gad-view');
   el.id = id;
   el.draw = draw;
+  el.active_gate = active_gate;
   parent.append(el);
   return el;
 }
@@ -30,7 +31,7 @@ function view(id, draw, parent = stage) {
 class Item extends Doc { static kind = 'item'; }
 
 const subs = [];
-const store = new Store({ source: { sub(d) { subs.push(`sub ${d.id}`); }, unsub(d) { subs.push(`unsub ${d.id}`); } } }).register(Item);
+const store = new Store({ max_idle: 0, source: { sub(d) { subs.push(`sub ${d.id}`); }, unsub(d) { subs.push(`unsub ${d.id}`); } } }).register(Item);
 store.net.link = 'up';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -163,8 +164,58 @@ async function nested_hosts() {
   }
 }
 
+async function active_host() {
+  const cache_subs = [];
+  const warm = new Store({ source: { sub(d) { cache_subs.push(`sub ${d.id}`); }, unsub(d) { cache_subs.push(`unsub ${d.id}`); } } }).register(Item);
+  warm.net.link = 'up';
+  const doc = warm.peek('item', 'act');
+  warm.set_facts(doc, { subscribed: true, live: true });
+  warm.apply(doc, { data: { title: 'A' } });
+
+  const gate = active();
+  const el = view('active-panel', function () { this.textContent = warm.doc('item', 'act').data.title; }, stage, { active_gate: gate });
+  try {
+    await settled();
+    const initial = { draws: el.handle.draws, text: el.textContent, subs: [...cache_subs] };
+
+    await gate.show();
+    await settled();
+    const shown = { draws: el.handle.draws, text: el.textContent, subs: [...cache_subs] };
+
+    // DOM hidden alone does not pause an active host.
+    el.hidden = true;
+    warm.apply(doc, { data: { title: 'A2' } });
+    await settled();
+    const while_dom_hidden = { draws: el.handle.draws, text: el.textContent };
+
+    // Explicit hide pauses draws while keeping the subscription warm in Store's default cache.
+    gate.hide();
+    await settled();
+    warm.apply(doc, { data: { title: 'B' } });
+    await settled();
+    const while_inactive = { draws: el.handle.draws, text: el.textContent, live: doc.live, cached: doc.cached, subs: [...cache_subs] };
+
+    el.hidden = false;
+    await gate.show();
+    await settled();
+    const resumed = { draws: el.handle.draws, text: el.textContent, subs: [...cache_subs] };
+
+    return {
+      ok: JSON.stringify(initial) === '{"draws":0,"text":"","subs":[]}'
+        && JSON.stringify(shown) === '{"draws":1,"text":"A","subs":["sub item#act"]}'
+        && JSON.stringify(while_dom_hidden) === '{"draws":2,"text":"A2"}'
+        && JSON.stringify(while_inactive) === '{"draws":2,"text":"A2","live":true,"cached":false,"subs":["sub item#act"]}'
+        && JSON.stringify(resumed) === '{"draws":3,"text":"B","subs":["sub item#act"]}',
+      initial, shown, while_dom_hidden, while_inactive, resumed,
+    };
+  } finally {
+    el.remove();
+    await settled();
+  }
+}
+
 const result = {};
-for (const [name, run] of Object.entries({ siblings, reconnect, wait_and_loading, nested_hosts })) {
+for (const [name, run] of Object.entries({ siblings, reconnect, wait_and_loading, nested_hosts, active_host })) {
   try { result[name] = await run(); } catch (e) { result[name] = { ok: false, error: String(e?.stack ?? e) }; }
 }
 result.reported = errors;

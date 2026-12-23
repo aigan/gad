@@ -8,6 +8,7 @@
 // @tt-about track
 import { world, observed_by, guard_writes } from './engine.mjs';
 import { Doc, checks_pending } from './doc.mjs';
+export { active } from './request.mjs';
 
 /** Thrown by a draw that lacks data: what was drawn stays, and nothing is reported. */
 export const WAIT = Object.freeze({ toString: () => 'WAIT' });
@@ -57,42 +58,66 @@ function refuse_draw_writes(handler, key) {
 /**
  * Draw `host` with `draw.call(host, host)` now, and again after anything it
  * read changes. `pace` is a number of ms to throttle redraws to, or `'frame'`
- * for once per display refresh. Returns the host's handle:
- * `connect()`, `disconnect()`, `request_update(reason)`, `draws`, `error`,
- * `state` (its `data-gad-state`, or `''`), `waiting` and `reasons`. While a
- * draw runs, `error` is null and `waiting` false: they describe that attempt,
- * and after it how it finished. A WAIT keeps the error of what stays drawn.
+ * for once per display refresh. `active` is an optional `active()` handle that
+ * gates draws and state watches independently of DOM `hidden`: while inactive,
+ * the host neither draws nor watches docs (keeping its last-drawn DOM) and
+ * redraws from current state when shown. Returns the host's handle:
+ * `connect()`, `disconnect()`, `request_update(reason)`, `active`, `draws`,
+ * `error`, `state` (its `data-gad-state`, or `''`), `waiting` and `reasons`.
+ * While a draw runs, `error` is null and `waiting` false: they describe that
+ * attempt, and after it how it finished. A WAIT keeps the error of what stays
+ * drawn.
  */
-export function track(host, draw, { pace = 0, name } = {}) {
+export function track(host, draw, { pace = 0, name, active: gate = null } = {}) {
   const handle = {
-    host, draw, pace,
+    host, draw, pace, gate,
     name: name ?? host.localName ?? host.constructor?.name ?? 'host',
     connected: false, draws: 0, error: null, waiting: false, state: '',
     reasons: [], recorder: null, watches: new Map(), dirty: new Set(), counts: {},
-    last_draw: -Infinity, timer: null,
+    last_draw: -Infinity, timer: null, unsub_active: null,
+    get active() { return is_active(handle); },
     connect() {
       if (handle.connected) return handle;
       handle.connected = true;
-      note(handle, 'connect');
-      redraw_now(handle);
+      if (gate !== null) {
+        handle.unsub_active = gate.on_change((shown) => {
+          if (!handle.connected) return;
+          if (shown) { note(handle, 'active'); redraw_now(handle); }
+          else pause(handle);
+        });
+      }
+      if (is_active(handle)) {
+        note(handle, 'connect');
+        redraw_now(handle);
+      }
       return handle;
     },
     disconnect() {
       if (!handle.connected) return;
       handle.connected = false;
-      queued.delete(handle);
-      restate.delete(handle);
-      if (handle.timer !== null) { clear_pace(handle); }
-      handle.recorder?.dispose();
-      handle.recorder = null;
-      unwatch_all(handle);
+      handle.unsub_active?.();
+      handle.unsub_active = null;
+      pause(handle);
     },
     request_update(reason = 'request') {
       note(handle, reason);
-      if (handle.connected) queue(handle);
+      if (is_active(handle)) queue(handle);
     },
   };
   return handle.connect();
+}
+
+function is_active(handle) {
+  return handle.connected && (handle.gate === null || handle.gate.shown);
+}
+
+function pause(handle) {
+  queued.delete(handle);
+  restate.delete(handle);
+  if (handle.timer !== null) clear_pace(handle);
+  handle.recorder?.dispose();
+  handle.recorder = null;
+  unwatch_all(handle);
 }
 
 /** The values given, or WAIT when any is `undefined`: every one is read first, so all are asked for. */
@@ -134,7 +159,7 @@ function report(error, handle) {
 
 // A change: the host is drawn in the shared flush, at its pace.
 function changed(handle) {
-  if (!handle.connected) return;
+  if (!is_active(handle)) return;
   note(handle, 'change');
   if (!handle.pace) { queue(handle); return; }
   if (handle.timer !== null) return;
@@ -197,7 +222,7 @@ function redraw_now(handle) {
 // that escaped would leave the reads made so far subscribed and the callback
 // leaked. Returns the errors to report.
 function redraw(handle) {
-  if (!handle.connected) return [];
+  if (!is_active(handle)) return [];
   const errors = [];
   handle.recorder?.dispose();
   handle.draws++;
@@ -223,6 +248,7 @@ function redraw(handle) {
   } finally {
     current = outer;
   }
+  if (!is_active(handle)) { pause(handle); return errors; }
   show_state(handle);
   return errors;
 }
@@ -234,7 +260,7 @@ function redraw(handle) {
 // delay one by one never re-reads the whole list. A doc with no data shows
 // `initiating` from the first draw, and `loading` once its one delay has passed.
 function show_state(handle) {
-  if (!handle.connected) return;
+  if (!is_active(handle)) return;
   const docs = new Set(handle.recorder ? observed_by(handle.recorder).filter((o) => o instanceof Doc) : []);
   for (const doc of [...handle.watches.keys()]) if (!docs.has(doc)) unwatch(handle, doc);
   for (const doc of docs) if (!handle.watches.has(doc) || handle.dirty.has(doc)) watch(handle, doc);
@@ -244,7 +270,7 @@ function show_state(handle) {
 
 // After a state change: re-watch only the docs whose state changed.
 function restate_dirty(handle) {
-  if (!handle.connected) return;
+  if (!is_active(handle)) return;
   for (const doc of handle.dirty) if (handle.watches.has(doc)) watch(handle, doc);
   handle.dirty.clear();
   write_state(handle);
@@ -263,7 +289,7 @@ function watch(handle, doc) {
       if (doc.shown_stale) rungs.push('stale');
     } catch (error) { failed = error; }
   }, () => {
-    if (!handle.connected || handle.watches.get(doc)?.recorder !== recorder) return;
+    if (!is_active(handle) || handle.watches.get(doc)?.recorder !== recorder) return;
     handle.dirty.add(doc);
     restate.add(handle);
     schedule();

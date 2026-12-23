@@ -139,7 +139,7 @@ describe('membership', () => {
   it('holds the list and every member for a reader of row ids or of member_docs alone', async () => {
     const log = [];
     const source = { sub: (doc) => log.push(`sub ${doc.id}`), unsub: (doc) => log.push(`unsub ${doc.id}`) };
-    const s = new Store({ agent: 'me', source }).register(Card, Cards);
+    const s = new Store({ agent: 'me', source, max_idle: 0 }).register(Card, Cards);
     const flushed = () => new Promise((r) => setTimeout(r, 5)); // the release checks run after the flush
     let ids;
     const reader = drawing(() => { ids = s.doc('cards', 'all').combined()?.rows.map((r) => r.id); });
@@ -572,7 +572,7 @@ describe('membership rows', () => {
   it('holds the list alone: no member is subscribed for its reader', async () => {
     const log = [];
     const source = { sub: (doc) => log.push(`sub ${doc.id}`), unsub: (doc) => log.push(`unsub ${doc.id}`) };
-    const s = new Store({ agent: 'me', source }).register(Card, Cards);
+    const s = new Store({ agent: 'me', source, max_idle: 0 }).register(Card, Cards);
     const flushed = () => new Promise((r) => setTimeout(r, 5));
     let ids;
     const reader = drawing(() => { ids = s.doc('cards', 'all').membership()?.rows.map((r) => r.id); });
