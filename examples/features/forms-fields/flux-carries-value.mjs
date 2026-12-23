@@ -1,5 +1,5 @@
 // The value being typed is held by the source, not by the tab that typed it. link.flux sends
-// {field, value}; every reader of the doc gets doc.flux, also a tab that opens later.
+// {field, value}; every other tab reading the doc gets doc.flux, also one that opens later.
 import { Doc } from '../../../gad/doc.mjs';
 import { track, need } from '../../../gad/track.mjs';
 import { make_world } from '../../lib/world.mjs';
@@ -62,7 +62,7 @@ export async function check(stage, { click, type, text, until }) {
   click('#open');
   await until(() => text('#cy .name') === 'Milk', "cy's first read");
   const later = { cy_typing: text('#cy .typing'), cy_state: state('cy'), bo_typing: text('#bo .typing'), ann: text('#ann .view') };
-  const ok = typing.bo_name === 'Milk' && typing.bo_state === 'flux' && typing.ann_name === 'Milk' && typing.ann_state === 'flux' && typing.ann_typing === 'user:ann is typing: Oat mi'
+  const ok = typing.bo_name === 'Milk' && typing.bo_state === 'flux' && typing.ann_name === 'Milk' && typing.ann_state === '' && typing.ann_typing === ''
     && later.cy_typing === 'user:ann is typing: Oat milk' && later.cy_state === 'flux'
     && later.bo_typing === 'user:ann is typing: Oat milk' && later.ann === '(closed)';
   return { ok, typing, later };

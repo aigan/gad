@@ -1,5 +1,5 @@
 // Presence: who has a doc open (doc.viewers) and which field someone is about to change
-// (doc.flux). A tab says so through its link; the hub tells every reader of that doc.
+// (doc.flux). A tab says so through its link; the hub tells every other tab that reads the doc.
 import { Doc } from '../../../gad/doc.mjs';
 import { track, need } from '../../../gad/track.mjs';
 import { make_world } from '../../lib/world.mjs';

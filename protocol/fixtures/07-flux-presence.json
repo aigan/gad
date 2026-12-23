@@ -1,6 +1,6 @@
 {
   "name": "07-flux-presence",
-  "about": "flux and unflux are answered by result; presence is one-way; the hub sends flux and viewers back as doc fields in a tx.",
+  "about": "flux and unflux are answered by result; presence is one-way; the hub sends flux and viewers as doc fields in a tx, and a connection's own flux is not sent to it.",
   "steps": [
     {
       "event": "connect"
@@ -87,12 +87,7 @@
           {
             "kind": "board",
             "key": "b1",
-            "flux": {
-              "name": {
-                "by": "user:ann",
-                "value": "Ma"
-              }
-            },
+            "flux": null,
             "viewers": [
               "user:ann",
               "user:bo"

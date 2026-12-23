@@ -930,10 +930,15 @@ export class Hub {
       try {
         if (!source) throw new Refusal('not_found', `no ${kind} ${key}`);
         const sent = source.flux(kind, key, msg.field, msg.type === 'flux' ? msg.value : undefined, conn.actor);
-        if (msg.type === 'flux') this.fluxers.set(`${id}\n${msg.field}`, conn); else this.fluxers.delete(`${id}\n${msg.field}`);
+        const mark = `${id}\n${msg.field}`;
+        const before = this.fluxers.get(mark);
+        if (msg.type === 'flux') this.fluxers.set(mark, conn); else this.fluxers.delete(mark);
+        const moved = msg.type === 'flux' && before && before !== conn;
         // A source in another process answers when its owner has: the request stays open until then.
-        if (typeof sent?.then === 'function') return sent.then(() => answer(), (e) => answer(error_of(e)));
-        source.commit_pending();
+        const remote = typeof sent?.then === 'function';
+        if (!remote) source.commit_pending();
+        if (moved) this.#reflux(source, kind, key, [before, conn]);
+        if (remote) return sent.then(() => answer(), (e) => answer(error_of(e)));
         return answer();
       } catch (e) { return answer(error_of(e)); }
     }
@@ -1214,10 +1219,28 @@ export class Hub {
       if (!changes.length) continue;
       const tx = { type: 'tx', owner: s.owner, ver_base: s.ver_base, ver_g: s.ver_g, changes };
       this.#tell(conn, s);
+      tx.changes = changes.map((c) => this.#others_flux(conn, c));
       this.#sent(conn, tx);
       conn.deliver(tx);
       for (const c of changes) if (c.append?.more) this.#send_parts(conn, id_of(c.kind, c.key));
     }
+  }
+
+  // A connection is told of the flux marks others sent, never of its own.
+  #others_flux(conn, c) {
+    if (!c.flux) return c;
+    const id = id_of(c.kind, c.key);
+    const others = Object.entries(c.flux).filter(([field]) => this.fluxers.get(`${id}\n${field}`) !== conn);
+    return { ...c, flux: others.length ? Object.fromEntries(others) : null };
+  }
+
+  // A mark that changed hands may be the same mark, which commits nothing: the two connections
+  // it moved between are told what each now sees.
+  #reflux(source, kind, key, connections) {
+    const d = source.docs.get(id_of(kind, key));
+    if (!d) return;
+    const changes = [{ kind, key, flux: d.fields.flux ?? null }];
+    this.relay(source, { type: 'tx', owner: source.owner, ver_base: source.ver_base, ver_g: source.ver_g, changes }, connections);
   }
 
   #sent(conn, tx) {

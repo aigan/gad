@@ -170,7 +170,7 @@ in <code>doc_old</code>.</p>
 <p><code>doc.viewers</code> lists the actors who have a doc open, and <code>doc.flux</code> holds, per field, who
 is about to change it and to what: <code>{field: {by, value}}</code>. A tab announces itself with
 <code>link.viewed(doc)</code> and <code>link.leaving(doc)</code>, and an edit in progress with
-<code>link.flux(doc, field, value)</code> and <code>link.unflux(doc, field)</code>; the hub tells every tab that
+<code>link.flux(doc, field, value)</code> and <code>link.unflux(doc, field)</code>; the hub tells every other tab that
 reads the doc. A reader then sees that someone is typing before the save arrives.</p>
 <p>Built so far: both facts, the four calls, and the <code>flux</code> state and rung. The
 <a href="../../examples/todo/index.html">todo example</a> draws flux.</p>

@@ -86,7 +86,7 @@ The doc holds both versions: <code>data</code> is the new one and <code>doc_old<
 accepted, so a page can mark the row or show the difference. <code>doc.acknowledge()</code> accepts the new version.
 The reader's own actions never show as <code>changed</code>.</p>
 <p>Before a change there is <code>flux</code>: a tab can say that its user is about to change a field, and every
-tab that reads the doc sees who and what, before anything is saved.</p>
+other tab that reads the doc sees who and what, before anything is saved.</p>
 
 <h2 id="lists">Lists that hold still</h2>
 <p><strong>The problem.</strong> In a live list, a row that arrives or leaves moves every row below it. The reader

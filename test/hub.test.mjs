@@ -912,7 +912,7 @@ describe('presence, flux and restarts', () => {
     await hub.flush();
     assert.deepEqual(conn.take()[0].changes, [{ kind: 'board', key: 'b', viewers: ['bo'] }]);
     const [tx, result] = await ask({ type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' });
-    assert.deepEqual(tx.changes, [{ kind: 'board', key: 'b', flux: { name: { by: 'ann', value: 'Ma' } } }]);
+    assert.deepEqual(tx.changes, [{ kind: 'board', key: 'b', flux: null }]);
     assert.deepEqual(result, { type: 'result', id: 2 });
     // A transport's close comes outside any hub pass: the other tab is told after `leaving_ms`.
     bo.close();
@@ -920,6 +920,41 @@ describe('presence, flux and restarts', () => {
     await new Promise((r) => setTimeout(r, 40));
     assert.deepEqual(conn.take()[0].changes, [{ kind: 'board', key: 'b', viewers: null }]);
     assert.equal(source.ver_g, 4);
+  });
+
+  it('keep a connection\'s own flux from it and give it to the same user\'s other tab and to others', async () => {
+    const { hub, conn, ask } = setup({ docs: [board('b', {})] });
+    const sub = { id: 1, type: 'sub', kind: 'board', key: 'b' };
+    const mark = { type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' };
+    const marks = (c) => c.take().flatMap((m) => (m.type === 'tx' ? m.changes.map((ch) => ch.flux) : []));
+    const [second, bo] = ['ann', 'bo'].map((actor) => hub.connect({ actor }));
+    await ask(sub);
+    second.receive(sub);
+    bo.receive(sub);
+    await hub.flush();
+    second.take();
+    bo.take();
+    const seen = { name: { by: 'ann', value: 'Ma' } };
+    assert.deepEqual((await ask(mark))[0].changes[0].flux, null);
+    assert.deepEqual(marks(second), [seen]);
+    assert.deepEqual(marks(bo), [seen]);
+
+    // The same user's same mark from the other tab changes nothing in the doc, only who sees it.
+    second.receive({ ...mark, id: 2 });
+    await hub.flush();
+    assert.deepEqual(marks(conn), [seen]);
+    assert.deepEqual(marks(second), [null]);
+    assert.deepEqual(marks(bo), []);
+
+    // A reconnecting tab subscribes before it sends its mark again.
+    second.close();
+    const again = hub.connect({ actor: 'ann' });
+    again.receive(sub);
+    await hub.flush();
+    assert.deepEqual(marks(again), [seen]);
+    again.receive({ ...mark, id: 2 });
+    await hub.flush();
+    assert.deepEqual(marks(again), [null]);
   });
 
   it('let a tab that reconnects and views again within leaving_ms change no doc\'s viewers', async () => {

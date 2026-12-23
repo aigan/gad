@@ -17,7 +17,7 @@ function editor(tab, panel) {
     const typing = item().flux.name;       // {by, value} while someone edits the name
     $('.name').textContent = data.name;    // data is what the source has: staging never changes it
     $('.staged').textContent = staged ? `staged here: ${staged.name}` : '';
-    $('.typing').textContent = typing && typing.by !== tab.actor ? `being edited by ${typing.by}: ${typing.value}` : '';
+    $('.typing').textContent = typing ? `being edited by ${typing.by}: ${typing.value}` : '';
     $('.was').textContent = item().acknowledged ? '' : `was ${item().doc_old.name}`;
     $('.ack').hidden = item().acknowledged;
     $('.save').disabled = $('.cancel').disabled = !staged;
@@ -26,7 +26,7 @@ function editor(tab, panel) {
     if ($('input').value !== shown) $('input').value = shown;
   });
 
-  // Each keystroke: keep the edit in doc_new, and tell the doc's other readers about it.
+  // Each keystroke: keep the edit in doc_new, and tell the other tabs about it.
   $('input').oninput = () => {
     item().stage({ name: $('input').value });
     tab.link.flux(item(), 'name', $('input').value);
@@ -92,7 +92,7 @@ export async function check(stage, { click, type, text, until }) {
 
   const ok = typing.bo_name === 'Milk' && typing.bo_staged === 'staged here: Oat milk' && typing.bo_typing === ''
     && typing.ann_name === 'Milk' && typing.ann_staged === '' && typing.ann_was === '' && typing.ann_field === 'Milk'
-    && typing.ann_state === 'flux' && typing.bo_state === 'flux'
+    && typing.ann_state === 'flux' && typing.bo_state === ''
     && saved.bo_name === 'Oat milk' && saved.bo_staged === '' && saved.bo_was === '' && saved.ann_typing === ''
     && saved.ann_was === 'was Milk' && saved.ann_field === 'Oat milk'
     && cancelled.bo_name === 'Oat milk' && cancelled.bo_staged === '' && cancelled.bo_field === 'Oat milk'

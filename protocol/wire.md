@@ -116,8 +116,9 @@ connection's unanswered ids are its **jobs**; the tab and the hub count them the
   against, or `null` when the tab holds none. When the doc has changed since that version,
   its owner refuses the method (rule 11). A method whose `params.dry_run` is `true` changes
   nothing and may be sent again.
-- `flux` says another field change is about to come from this actor and keeps `value`; `unflux`
-  takes it back. A flux stands until its `unflux` or until one delay (1 s) after its connection
+- `flux` says another field change is about to come from this connection's tab and keeps `value`;
+  `unflux` takes it back. The hub tells every other connection that holds the doc, the same
+  actor's other tabs among them, and never the one that sent it. A flux stands until its `unflux` or until one delay (1 s) after its connection
   closes, unless the tab sends it again first (rule 22).
 - `sub.offset` is `{stream, end}`: the stream the tab holds of the doc and the offset after its
   last item (rule 19). It comes only with `version`, in a resume of a doc the tab holds a stream
@@ -165,7 +166,8 @@ replaces its previous value in full:
 - `members: [{kind, key}, …]` — on a collection, pointers to its member docs, in order. It is
   always a list, `[]` for an empty collection, and carries nothing of a member: a member's data
   and version come in the member's own change (rule 6);
-- `flux: {field: {by, value}}` — fields other actors are about to change; `null` clears it;
+- `flux: {field: {by, value}}` — fields other connections are about to change, `by` naming each
+  one's actor; the receiving connection's own marks are left out; `null` clears it;
 - `viewers: [actor, …]` — who else is looking at the doc, from presence; `null` clears it;
 - `lock: {why}` — the source or a gate locked the doc; `null` clears it;
 - `not_live: {why}` — the source says it cannot keep the doc live; `null` clears it;

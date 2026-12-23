@@ -170,11 +170,11 @@ page decides whether to ask for an acknowledgement first.</p>
 
 <section class="feature" id="flux-carries-value">
 <h3>An in-progress value held by the source <span class="status partly">built in part</span></h3>
-<p><code>link.flux(doc, field, value)</code> tells every reader of a doc that this tab's actor is about to change a
-field, and with what. The source keeps <code>{by, value}</code> for the field and sends it with the doc, so each tab
+<p><code>link.flux(doc, field, value)</code> tells every other tab reading a doc that this tab's actor is about to change a
+field, and with what. The source keeps <code>{by, value}</code> for the field and sends it with the doc, so each other tab
 reads it as <code>doc.flux[field]</code> and the doc's state is <code>flux</code>. A tab that opens later gets the
 mark with its first read. <code>link.unflux(doc, field)</code> takes it back.</p>
-<p>Built so far: the source holds the in-progress value and every reader is sent it.</p>
+<p>Built so far: the source holds the in-progress value and every other tab reading the doc is sent it.</p>
 <p>Not yet: giving it back to the person who typed it. An unsaved edit does not survive leaving the page, and the
 client cache keeps confirmed docs only. Gad also does not take a mark back when the tab that set it goes away: the
 code that calls <code>flux</code> calls <code>unflux</code>.</p>
@@ -182,9 +182,9 @@ code that calls <code>flux</code> calls <code>unflux</code>.</p>
 <gad-demo src="../../examples/features/forms-fields/flux-carries-value.mjs">
   <p><b>Try</b> Type in the field and press <em>Ann stops editing</em>. Type again, press <em>Ann's tab closes</em>,
   then <em>Cy opens the page</em>.</p>
-  <p><b>Expect</b> While ann types, both tabs keep the name <samp>Milk</samp> and add
-  <samp>user:ann is typing:</samp> with her text; the rows end with the word <samp>flux</samp>. Stopping removes
-  the mark from both. After ann's tab closes, bo still shows her second text, and cy's new tab shows it too.</p>
+  <p><b>Expect</b> While ann types, both tabs keep the name <samp>Milk</samp>; bo's adds
+  <samp>user:ann is typing:</samp> with her text and its row ends with the word <samp>flux</samp>. Stopping removes
+  the mark. After ann's tab closes, bo still shows her second text, and cy's new tab shows it too.</p>
 </gad-demo>
 </section>
 

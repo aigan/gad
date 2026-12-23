@@ -1,6 +1,6 @@
 // An editing-in-progress mark on a list. While ann types a new item, her tab tells the list's
 // other readers with link.flux; bo's tab reads the mark from list.flux. The mark is on the list
-// doc, so every reader of the list gets it, and it changes no member.
+// doc, so every other reader of the list gets it, and it changes no member.
 import { Doc } from '../../../gad/doc.mjs';
 import { Collection } from '../../../gad/collection.mjs';
 import { track } from '../../../gad/track.mjs';
