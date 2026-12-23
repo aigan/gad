@@ -56,7 +56,7 @@ describe('identity: one observable per (kind, key)', () => {
     const doc = store().doc('session', 'k');
     const fields = Object.keys(world.innerMeta(doc).target);
     assert.deepEqual(fields.filter((f) => /[A-Z]/.test(f)), []);
-    for (const f of ['doc_db', 'doc_old', 'old_version', 'doc_new', 'acknowledged', 'version', 'live', 'cached', 'reading', 'error', 'jobs', 'flux', 'viewers', 'lock', 'gone']) {
+    for (const f of ['doc_db', 'doc_old', 'old_version', 'doc_new', 'acknowledged', 'version', 'live', 'cached', 'error', 'jobs', 'flux', 'viewers', 'lock', 'gone']) {
       assert.ok(fields.includes(f), f);
     }
     assert.ok(!fields.includes('store'));
@@ -319,7 +319,7 @@ describe('state: the first row of § 4 that holds wins', () => {
     s.apply(doc, { data: { title: 'A' }, version: v(1) });
     const seen = [doc.state];
     s.apply(doc, { data: { title: 'B' }, version: v(2), by: 'other' }); seen.push(doc.state);
-    s.set_facts(doc, { reading: true }); seen.push(doc.state);
+    s.set_facts(doc, { deriving: true }); seen.push(doc.state);
     s.set_facts(doc, { flux: { title: { by: 'other', value: 'C' } } }); seen.push(doc.state);
     s.set_facts(doc, { lock: { why: 'closing' } }); seen.push(doc.state);
     s.set_facts(doc, { jobs: { a1: { kind: 'delete', label: 'close' } } }); seen.push(doc.state);
@@ -348,8 +348,8 @@ describe('state: the first row of § 4 that holds wins', () => {
     assert.equal(doc.state, 'unavailable', 'an update job ranks below unavailable');
   });
 
-  it('updating holds for an update job, a read, cached data and a source deriving', () => {
-    for (const facts of [{ jobs: { a: { kind: 'update' } } }, { reading: true }, { deriving: true }]) {
+  it('updating holds for an update job, cached data and a source deriving', () => {
+    for (const facts of [{ jobs: { a: { kind: 'update' } } }, { deriving: true }]) {
       const s = store();
       const doc = live(s, s.doc('session', 'k'));
       s.apply(doc, { data: { title: 'A' } });
@@ -448,7 +448,7 @@ describe('state: the first row of § 4 that holds wins', () => {
 });
 
 describe('the one delay: display apart from the facts', () => {
-  it('shows a read and a load only after UPDATING_AFTER_MS, while the facts change at once', (t) => {
+  it('shows a load only after UPDATING_AFTER_MS, while the facts change at once', (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const s = store();
     s.net.link = 'up';
@@ -464,15 +464,7 @@ describe('the one delay: display apart from the facts', () => {
     s.apply(doc, { data: { title: 'A' } });
     s.set_facts(doc, { live: true });
     assert.equal(doc.waited, false, 'the load ended');
-    s.set_facts(doc, { reading: true });
-    assert.equal(doc.reading, true, 'the fact gating reads is set at once');
-    assert.equal(doc.state, 'updating');
     assert.equal(doc.shown_state, 'normal');
-    t.mock.timers.tick(UPDATING_AFTER_MS);
-    assert.equal(doc.shown_state, 'updating');
-    s.set_facts(doc, { reading: false });
-    assert.equal(doc.shown_state, 'normal');
-    assert.equal(doc.waited, false);
     world.retractRepeater(reader);
     t.mock.timers.runAll(); // the release check, which a reset would drop: settled() counts it
   });
@@ -569,18 +561,19 @@ describe('the one delay: display apart from the facts', () => {
     t.mock.timers.runAll();
   });
 
-  it('a read that ends before the delay never shows, and a reader is told only when the shown state changes', (t) => {
+  it('a load that ends before the delay never shows, and a reader is told only when the shown state changes', (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const s = store();
-    const doc = live(s, s.doc('session', 'k'));
-    s.apply(doc, { data: { title: 'A' } });
+    s.net.link = 'up';
+    const doc = s.doc('session', 'k');
     const shown = [];
-    const reader = repeat(() => shown.push(doc.shown_state));
-    s.set_facts(doc, { reading: true });
+    const reader = repeat(() => { doc.data; shown.push(doc.shown_state); });
+    s.set_facts(doc, { subscribed: true });
     t.mock.timers.tick(UPDATING_AFTER_MS / 2);
-    s.set_facts(doc, { reading: false });
+    s.apply(doc, { data: { title: 'A' } });
+    s.set_facts(doc, { live: true });
     t.mock.timers.tick(UPDATING_AFTER_MS);
-    assert.deepEqual([...new Set(shown)], ['normal']);
+    assert.deepEqual([...new Set(shown)], ['initiating', 'normal']);
     world.retractRepeater(reader);
     t.mock.timers.runAll();
   });

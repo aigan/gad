@@ -12,7 +12,7 @@ import { Trace, traced, frame, within } from './trace.mjs';
 
 const { observable, transaction, untrackedMeta } = world;
 
-/** How long a read or a load runs before it shows: the one delay. */
+/** How long a load runs before it shows: the one delay. */
 export const UPDATING_AFTER_MS = 1000;
 
 /** The doc states in precedence order: a doc's `state` is the first of them that holds. */
@@ -190,7 +190,6 @@ export class Doc {
     // `cached` because a hub that said it was stopping closed the doc's connection: the one
     // `cached` whose busy mark waits for the delay. False again once the doc is confirmed.
     this.handover = false;
-    this.reading = false;
     this.waited = false;
     this.deriving = false;
     this.error = null;
@@ -275,8 +274,8 @@ export class Doc {
   get state() { return derive_state(this, false); }
 
   /**
-   * The state to show: `state`, except that a read (`reading`) and a load
-   * show only once they have run `UPDATING_AFTER_MS`. Jobs, `cached` and a
+   * The state to show: `state`, except that a load shows only once it has run
+   * `UPDATING_AFTER_MS`. Jobs, `cached` and a
    * source's `deriving` show at once, but for a `cached` that an announced
    * hub restart left (`handover`), which waits the same delay: a restart
    * shorter than it shows nothing. Gating reads the facts, never this.
@@ -497,22 +496,6 @@ function label_read({ object, key }) {
   return world.withoutRecording(() => (object instanceof Doc ? `${object.id}.${key}` : `(observable).${key}`));
 }
 
-// The kinds a request feeds rather than the link (gad/request.mjs): their docs
-// are never subscribed or released, and the link's state does not gate them.
-const request_kinds = new Map();
-
-/**
- * Internal to Gad's modules. Mark kind `name` as fed by requests, read through
- * `reader` (gad/request.mjs) when an action asks for its next version: a kind
- * is fed by requests or by the link, never both.
- */
-export function fed_by_request(name, reader) {
-  request_kinds.set(name, reader);
-}
-
-/** Whether `doc`'s kind is fed by requests (`fed_by_request`). */
-export const by_request = (doc) => request_kinds.has(doc.constructor.kind);
-
 // Raised while a developer's view reads (`inspect`): a read then loads and starts nothing.
 let inspecting = 0;
 
@@ -530,8 +513,8 @@ function has_no_source(doc) {
   return book_of(doc)?.local === true || doc.constructor.derived;
 }
 
-// The order of `STATES`. `delay` hides a read-sense `updating`, the `updating` of an announced handover and a
-// `loading` that have not waited yet: loading then shows as initiating, the others as the row below.
+// The order of `STATES`. `delay` hides the `updating` of an announced handover and a `loading` that have not
+// waited yet: loading then shows as initiating, the other as the row below.
 function derive_state(doc, delay) {
   const error = doc.error;
   if (error && error.class === 'not_found') return 'missing';
@@ -544,10 +527,6 @@ function derive_state(doc, delay) {
   const sourceless = has_no_source(doc);
   if (doc.data === undefined) {
     if (sourceless) return delay ? 'initiating' : 'loading';
-    if (by_request(doc)) {
-      if (error && error.from !== 'action') return 'unavailable';
-      return doc.reading && !delay ? 'loading' : 'initiating';
-    }
     const link = doc.store?.net.link;
     if ((error && error.from !== 'action') || link === 'down' || doc.not_live) return 'unavailable';
     if (!doc.subscribed || link !== 'up') return 'initiating';
@@ -555,17 +534,17 @@ function derive_state(doc, delay) {
   }
   if (doc.lock_reason) return 'locked';
   if (Object.keys(doc.flux).length) return 'flux';
-  if (update_job || (doc.cached && !(doc.handover && delay)) || doc.deriving || (doc.reading && !delay)) return 'updating';
+  if (update_job || (doc.cached && !(doc.handover && delay)) || doc.deriving) return 'updating';
   if (!doc.acknowledged && doc.doc_old !== undefined && !world.sameAsPreviousDeep(doc.doc_old, doc.doc_db)) return 'changed';
   // A collection's membership: the list it accepted against the current one.
   if (!doc.acknowledged && doc.old_members !== undefined && !world.sameAsPreviousDeep(doc.old_members, doc.members)) return 'changed';
   return 'normal';
 }
 
-// Whether a doc is waiting on a read, a load or the hub that comes after an announced stop,
-// which is what the delay times.
+// Whether a doc is waiting on a load or the hub that comes after an announced stop, which is
+// what the delay times.
 function waits(doc) {
-  if (doc.reading || (doc.cached && doc.handover)) return true;
+  if (doc.cached && doc.handover) return true;
   return doc.doc_db === undefined && doc.subscribed && !doc.gone && !doc.error;
 }
 
@@ -731,7 +710,7 @@ export class Store {
   watched(doc) {
     const book = book_of(doc);
     if (in_use(doc, book)) return;
-    if (book.local || doc.constructor.derived || by_request(doc)) return;
+    if (book.local || doc.constructor.derived) return;
     if (this.idle.has(doc)) {
       this.#cancel_idle(doc);
       this.check_release(doc);
@@ -748,7 +727,7 @@ export class Store {
   /** A collection view keeps its ranges live until disposed, even between draws. */
   watch_collection(doc, { push_members = true } = {}) {
     const book = book_of(doc);
-    if (book.local || doc.constructor.derived || by_request(doc)) return () => {};
+    if (book.local || doc.constructor.derived) return () => {};
     const options = { push_members };
     this.trace?.hold(doc);
     this.source?.sub(doc, options);
@@ -788,7 +767,7 @@ export class Store {
    */
   release(doc) {
     const book = book_of(doc);
-    if (book.local || doc.constructor.derived || by_request(doc)) return;
+    if (book.local || doc.constructor.derived) return;
     if (world.hasObservers(doc, 'doc_db')) {
       this.#cancel_idle(doc);
       if (!book.held) { book.held = true; this.trace?.hold(doc); this.source?.sub(doc); }
@@ -806,7 +785,7 @@ export class Store {
   evict(doc) {
     if (!doc) return false;
     const book = book_of(doc);
-    if (!book || book.local || doc.constructor.derived || by_request(doc)) return false;
+    if (!book || book.local || doc.constructor.derived) return false;
     if (world.hasObservers(doc, 'doc_db')) { this.#cancel_idle(doc); return false; }
     if (!book.held) { this.#cancel_idle(doc); return false; }
     this.#evict(doc);
@@ -1030,8 +1009,8 @@ export class Store {
   }
 
   /**
-   * Write facts about `doc` the source, the link or a request learned:
-   * `cached`, `handover`, `live`, `subscribed`, `reading`, `deriving`, `error`, `lock`, `not_live`,
+   * Write facts about `doc` the source or the link learned:
+   * `cached`, `handover`, `live`, `subscribed`, `deriving`, `error`, `lock`, `not_live`,
    * `flux`, `viewers`, `jobs`, `held`, `tentative`. Plain data is deep-frozen. The one place that
    * times the delay.
    */
@@ -1187,13 +1166,8 @@ export class Store {
     ).finally(() => clearTimeout(timer));
   }
 
-  // Ask for the doc's next version: a request-fed kind through its own
-  // request, as the latest read; otherwise the source's `read`, when it has one.
-  read_again(doc) {
-    const reader = request_kinds.get(doc.constructor.kind);
-    if (reader !== undefined) reader.read(doc, { mode: 'latest' });
-    else this.source.read?.(doc);
-  }
+  // Ask for the doc's next version, through the source's `read` when it has one.
+  read_again(doc) { this.source.read?.(doc); }
 
   /**
    * What the store holds, as the yardstick: docs by kind with their states,
@@ -1241,7 +1215,7 @@ function ceiling_warning(docs, ceiling, counts) {
   return `${docs} docs, past the ceiling of ${ceiling}: ${top.map(([kind, n]) => `${kind} ${n}`).join(', ')}`;
 }
 
-const FACTS = new Set(['cached', 'handover', 'live', 'subscribed', 'reading', 'deriving', 'error', 'lock', 'not_live', 'unreachable', 'flux', 'viewers', 'jobs', 'held', 'tentative']);
+const FACTS = new Set(['cached', 'handover', 'live', 'subscribed', 'deriving', 'error', 'lock', 'not_live', 'unreachable', 'flux', 'viewers', 'jobs', 'held', 'tentative']);
 
 // Call `fn`, turning a synchronous throw into a rejection.
 function call(fn) {

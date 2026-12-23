@@ -11,7 +11,7 @@ class Note extends Doc { static kind = 'note'; }
 
 // Every module of gad/, by name.
 const MODULES = ['cache', 'collection', 'devtools', 'doc', 'engine', 'hub', 'hub-session', 'hub-source', 'hub-ws',
-  'link', 'request', 'session', 'test-hub', 'track', 'ws'];
+  'link', 'session', 'test-hub', 'track', 'ws'];
 
 export default function demo(stage) {
   stage.innerHTML = `
@@ -65,6 +65,6 @@ export async function check(stage, { click, text, until }) {
   await until(() => text('#loads') !== 'loading', 'every module imported');
   const loads = { loads: text('#loads'), refused: text('#refused') };
   const ok = first.where === 'a browser tab' && first.hub === 'H1'
-    && loads.loads === '14 of 15' && loads.refused === 'gad/test-hub.mjs';
+    && loads.loads === '13 of 14' && loads.refused === 'gad/test-hub.mjs';
   return { ok, first, after: text('#note'), ...loads };
 }

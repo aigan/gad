@@ -9,7 +9,6 @@ import assert from 'node:assert/strict';
 import { describe, it, afterEach } from 'node:test';
 import { world, detached } from '../gad/engine.mjs';
 import { Doc, Store, ACTION_DEADLINE_MS, gad_error, can_act } from '../gad/doc.mjs';
-import { request } from '../gad/request.mjs';
 
 class Session extends Doc { static kind = 'session'; }
 class Paid extends Doc { static kind = 'paid'; get kind_lock() { return this.data?.paid ? 'already paid' : ''; } }
@@ -305,27 +304,6 @@ describe('interim settling', () => {
     assert.deepEqual(src.reads, []);
   });
 
-  it('clears a request-fed doc on its latest read after the answer', async () => {
-    const { s, src } = setup();
-    const answers = [];
-    const notes = request('note', () => new Promise((resolve) => answers.push(resolve)));
-    const doc = s.doc('note', 'n1');
-    notes.read(doc);
-    await drain();
-    answers[0]({ text: 'a' });
-    await drain();
-    const done = doc.action('edit', { text: 'b' });
-    await drain();
-    src.calls[0].resolve({ versions: [{ owner: 'r', ver_base: 1, ver_g: 2 }] });
-    await drain();
-    assert.equal(answers.length, 2, 'the request reads again');
-    assert.equal(jobs(doc).length, 1);
-    answers[1]({ text: 'b' });
-    await done;
-    assert.equal(jobs(doc).length, 0);
-    assert.equal(read(() => doc.data.text), 'b');
-  });
-
   it('keeps an unanswered action as a late job at its deadline, and settles it on the answer', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     const { s, src } = setup();
@@ -542,7 +520,7 @@ describe('can_act', () => {
     const { s } = setup();
     const doc = live(s, 'session', 'reconnect');
     s.net.link = 'connecting';
-    s.set_facts(doc, { deriving: true, reading: true });
+    s.set_facts(doc, { deriving: true });
     assert.equal(read(() => doc.state), 'updating');
     assert.equal(can_act(doc), '');
   });

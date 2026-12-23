@@ -279,26 +279,6 @@ answer and no data. A page with many docs open recovers from a short network los
 </gad-demo>
 </section>
 
-<section class="feature" id="client-cancel">
-<h3>Cancel a superseded request <span class="status partly">built in part</span></h3>
-<p>A doc fed by a <code>request</code> in mode <code>latest</code> starts each read at once and aborts the one
-before it, so a search field shows the answer to what was typed last, never an older answer that arrived later.
-An older load that answers all the same changes nothing: its answer is dropped.</p>
-<p>Built so far: cancelling in the tab. A <code>latest</code> read aborts the older read's
-<code>signal</code>, <code>reader.cancel(doc)</code> drops a pending read, and <code>Link.method</code> takes an
-<code>AbortSignal</code> that makes its caller stop waiting.</p>
-<p>Not yet: telling the hub. There is no cancel message on the wire, so work a source has started runs to its
-end.</p>
-<p class="api">gad/request.mjs: request(kind, load, {mode: 'latest'}), reader.read, reader.cancel · gad/link.mjs: Link.method(doc, name, params, {signal}) · protocol/wire.md rule 9</p>
-<gad-demo src="../../examples/features/live-sync/client-cancel.mjs">
-  <p><b>Try</b> Type <kbd>a</kbd>, <kbd>p</kbd>, <kbd>r</kbd> quickly. The loader takes longer for a shorter term,
-  so the answers come back in reverse order, and this loader returns its answer even after it was aborted.</p>
-  <p><b>Expect</b> <em>reads started</em> 3, <em>aborted</em> 2, <em>landed</em> 1, and the line reads
-  <em>"apr": apricot</em>. A moment later the two older loads return <em>ap</em> and <em>a</em>:
-  <em>late answers ignored</em> reaches 2 and the line still reads <em>"apr": apricot</em>.</p>
-</gad-demo>
-</section>
-
 <h2>Where the hub runs</h2>
 
 <section class="feature" id="separate-data-host">

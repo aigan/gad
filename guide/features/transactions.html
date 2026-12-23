@@ -372,53 +372,13 @@ change of what it reads, and its readers are redrawn only when its result differ
 </gad-demo>
 </section>
 
-<section class="feature" id="request">
-<h3>Requests for values that must wait <span class="status built">built</span></h3>
-<p>Computed values never wait. Anything that must, such as a fetch, is a request: a load whose answer is written
-into a doc the same way a change from the hub is, with a failure written to <code>doc.error</code>, a deadline
-per attempt and retries for a <code>transient</code> failure. Three modes say what a second ask does:
-<code>join</code> shares the pending read, <code>again</code> reads once more, and <code>latest</code> replaces
-the pending read (the next demo).</p>
-<p class="api">gad/request.mjs: request(kind, load, {mode, deadline, retries, wait}), MODES, read, landed, cancel, wake</p>
-<gad-demo src="../../examples/features/transactions/request.mjs">
-  <p><b>Try</b> Press <em>Ask 20 times (join)</em>, twice. Press <em>Ask again</em>. Tick <em>Loads fail</em>,
-  press <em>Ask again</em> and wait for the error; then untick it and press <em>Ask again</em> once more.</p>
-  <p><b>Expect</b> Twenty asks start one load, and twenty more start none. <em>Ask again</em> starts load 2. With
-  loads failing, one try and one retry bring the count to 4, the error reads <code>transient: the server is
-  busy</code> and the answer of load 2 stays on screen. The last press shows the answer of load 5 and clears the
-  error.</p>
-</gad-demo>
-</section>
-
-<section class="feature" id="stale-result-guard">
-<h3>A slow old answer never overwrites a newer one <span class="status built">built</span></h3>
-<p>Every attempt of a request has a number, and only the newest may write. In mode <code>latest</code> a new read
-starts at once; when the older attempt answers late its answer is dropped, and whoever waited on the older read is
-answered by the newer one. This is what a search field needs: the result on screen belongs to the last thing
-typed.</p>
-<p class="api">gad/request.mjs: request(kind, load, {mode: 'latest'}), read(doc, {mode})</p>
-<gad-demo src="../../examples/features/transactions/stale-result-guard.mjs">
-  <p><b>Try</b> Press <em>Search "a"</em> and, within a second, <em>Search "ab"</em>.</p>
-  <p><b>Expect</b> The result reads <code>"ab": abacus, able</code>. The log shows both callers answered while the
-  doc holds "ab", then the load for "a" answering a second later; the result does not change.</p>
-</gad-demo>
-</section>
-
 <section class="feature" id="cancel-signal">
 <h3>Cancel a pending wait <span class="status partly">built in part</span></h3>
-<p>A pending read can be cancelled: <code>request.cancel(doc)</code> aborts the load's signal, lets go of whoever
-waited, keeps the doc's data and leaves the next ask free to read again. A method sent through the link can be
-given an <code>AbortSignal</code> that ends the caller's wait.</p>
+<p>A method sent through the link can be given an <code>AbortSignal</code> that ends the caller's wait.</p>
 <p>Built so far: ending the wait in the tab.</p>
 <p>Not yet: stopping the work. The wire has no message that takes a method back and a source's action is given no
 signal, so an action already sent still runs.</p>
-<p class="api">gad/request.mjs: cancel(doc) · gad/link.mjs: Link.method(doc, name, params, {version, signal})</p>
-<gad-demo src="../../examples/features/transactions/cancel-signal.mjs">
-  <p><b>Try</b> Press <em>Load the report</em> and at once <em>Cancel</em>. Then press <em>Load the report</em>
-  again and wait.</p>
-  <p><b>Expect</b> Cancel sets <em>reading</em> to no; the log shows load 1's signal aborted and the caller's wait
-  ended with nothing in the doc. The second press starts load 2, and its report is the one shown.</p>
-</gad-demo>
+<p class="api">gad/link.mjs: Link.method(doc, name, params, {version, signal})</p>
 <gad-demo src="../../examples/features/transactions/cancel-signal-action.mjs">
   <p><b>Try</b> Press <em>Send "add 1"</em> and at once <em>Abort the wait</em>.</p>
   <p><b>Expect</b> The caller reads <code>rejected, transient: aborted</code> while the counter still shows 0.
@@ -430,9 +390,8 @@ signal, so an action already sent still runs.</p>
 <h3>Knowing when everything has settled <span class="status built">built</span></h3>
 <p>Every reaction to a change is synchronous and draws run on the next flush, so "done" has an exact moment.
 <code>until(pred)</code> resolves when a predicate over reactive data holds, and checks it only when what it read
-changes. <code>settled()</code> resolves once every queued draw has run, and a request's <code>landed(doc)</code> resolves when its read is in (the request
-demo above logs it). A test or a script waits on the condition and never on a timer.</p>
-<p class="api">gad/engine.mjs: until · gad/track.mjs: settled · gad/request.mjs: landed(doc)</p>
+changes. <code>settled()</code> resolves once every queued draw has run. A test or a script waits on the condition and never on a timer.</p>
+<p class="api">gad/engine.mjs: until · gad/track.mjs: settled</p>
 <gad-demo src="../../examples/features/transactions/settle-detection.mjs">
   <p><b>Try</b> Press <em>Wait until it is done</em>, wait a moment, then press <em>The source ticks it</em>.
   Then press <em>Rename it, then await settled()</em>.</p>

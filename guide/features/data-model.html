@@ -167,18 +167,19 @@ do not share state by accident.</p>
 
 <section class="feature" id="resource-origin">
 <h3>One way to read a doc, whatever feeds it <span class="status partly">built in part</span></h3>
-<p>A doc reads the same whether the link feeds it, a request feeds it, or nothing outside the page feeds it at all,
-as with local and derived docs. A draw written for one works for the others. A doc restored from the local cache
+<p>A doc reads the same whether its source already has it, its source has to get it first, or nothing outside the page
+feeds it at all, as with local and derived docs. A draw written for one works for the others. A doc restored from the local cache
 also reads the same and is marked <code>cached</code> until the hub confirms it.</p>
-<p>Built so far: the page side, for docs fed by the link, by a request, by the cache, and for docs with no
-source.</p>
-<p>Not part of Gad: where a hub's sources get their data. That is the application's code.</p>
-<p class="api">gad/link.mjs: Link · gad/request.mjs: request(kind, load, options) · gad/cache.mjs: Cache.open · gad/doc.mjs: Store.local, Doc.derived, Doc.cached, fresh(doc)</p>
+<p>Built so far: the page side, for docs fed by the link, by the cache, and for docs with no source.
+On the hub's side, a source's <code>load</code> runs when a doc is subscribed, and the subscription is answered
+once it has ended. A slow one shows as <code>loading</code>.</p>
+<p>Not part of Gad: where a source gets its data. That is the application's code.</p>
+<p class="api">gad/link.mjs: Link · gad/hub.mjs: Source({load}) · gad/cache.mjs: Cache.open · gad/doc.mjs: Store.local, Doc.derived, Doc.cached, fresh(doc)</p>
 <gad-demo src="../../examples/features/data-model/resource-origin.mjs">
   <p><b>Try</b> Press the three buttons in turn.</p>
   <p><b>Expect</b> Four rows, drawn by one function. <em>The source commits</em> changes the first row and the
-  last, which is derived from it. <em>Ask the loader again</em> changes the second to <code>answer 2 of the
-  loader</code>. <em>The page changes its own doc</em> changes the third.</p>
+  last, which is derived from it. <em>The quote changes</em> changes the second, which its source got when
+  the page first drew it. <em>The page changes its own doc</em> changes the third.</p>
 </gad-demo>
 <p>The demo leaves the cache out. <a href="../16-cache.html">Guide step 16</a> restores docs from it.</p>
 </section>

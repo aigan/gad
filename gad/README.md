@@ -54,17 +54,8 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) link
   most one connection and sends each refused request once.
 - `on_wake` holds everything but a request a stopping hub refused during a drain, which is sent
   on the next connection's `welcome`.
-- A request-fed kind retries a `transient` read on its own: `request(kind, load, {wait})` takes
-  the same kind of `wait`, asked with `what: 'read'`, and `wake()` from `/gad/request.mjs` makes
-  every waiting read now. Its `on_wake` holds every read; call both wakes on the same events.
 - Never use `retry_ms` to switch retries off. `welcome_ms`, `silence_ms` and `ack_min_ms` are
   the protocol's deadlines for an open connection, not retries; no policy changes them.
-
-If a read's load calls `Doc.action()`, observe `can_act(sourceDoc)` in the view and start the
-read once it returns an empty reason. Under wire rule 21, the hub clears the source's
-`unreachable` fact after bringing its held docs up to date. If the action was already refused
-and the read settled, use `reader.read(doc, {mode: 'again'})` when the source doc can act.
-`join` keeps a settled outcome, and the request module's `wake()` only runs pending retries.
 
 ### A hub that restarts in place
 
@@ -139,6 +130,41 @@ first, and reading it sends nothing and asks no source:
 - `upstream` says that a `RemoteSource` counts the connection among the doc's readers.
 
 A version the hub remembers after an `unsub` is no demand, and neither are a flux mark or presence.
+
+## A doc its source has to get first
+
+A page only ever reads docs. Data that has to be fetched, from another service or by running
+something, is fetched by the source that owns the doc, when a tab subscribes it: `load` returns a
+promise, and the hub answers the `sub` once it settles.
+
+```js
+const getting = new Map();                       // one fetch per key, however many tabs ask at once
+const get = (key) => {
+  if (!getting.has(key)) getting.set(key, fetch_quote(key)
+    .then((data) => { source.commit([{ kind: 'quote', key, data }]); })
+    .finally(() => getting.delete(key)));
+  return getting.get(key);
+};
+const source = new Source({
+  owner: 'quotes', ver_base: build, kinds: ['quote'],
+  load: ({ kind, key }) => (source.docs.has(`${kind}/${key}`) ? undefined : get(key)),
+});
+```
+
+- `load` runs for every `sub`, so it returns nothing for a doc the source already holds.
+- While it runs the doc is `initiating`, and `loading` after a second. A `Refusal` it throws gives
+  the doc's error its class: `not_found` shows as `missing` and the others as `unavailable`. The
+  link tries a `transient` one again. Any other error is `internal`.
+- After `not_found` the request stands: commit the doc later and every tab that asked gets it. After
+  the other classes it does not, and the page asks again when it next subscribes the doc.
+- A doc is the same for everyone who reads it. If the answer depends on who asks, put the actor in
+  the key, and refuse the others in `load`, which is given the `actor`.
+- The hub sets no deadline on a load. Give the fetch one, and throw `new Refusal('transient', why)`
+  when it passes.
+- To fetch again, commit the new value: every tab that has the doc gets it. A *Refresh* button is an
+  action on the doc.
+- A source that keeps sampling asks `hub.demand(kind, key)` first and stops when it is empty: nobody
+  has the doc, or waits for it, any longer.
 
 ## What a page subscribes, and why
 
@@ -335,8 +361,8 @@ checkout to read them beside their running demos.
 ## Layout
 
 - `engine.mjs` holds the one engine world every module shares. `doc.mjs`, `track.mjs`,
-  `request.mjs`, `collection.mjs` and `link.mjs` run in a page and in Node; `cache.mjs` needs a
-  browser's IndexedDB.
+  `collection.mjs` and `link.mjs` run in a page and in Node; `cache.mjs` needs a browser's
+  IndexedDB.
 - `trace.mjs` keeps the subscription trace of a store made with `trace: true`.
 - `devtools.mjs` is for a page to import while developing: it registers a Chrome DevTools
   formatter, so `console.log(doc)` shows `kind#key`, the doc's state and a table of what it holds

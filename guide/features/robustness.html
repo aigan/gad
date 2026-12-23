@@ -123,8 +123,8 @@ one change draws it once.</p>
 <h3>A view draws when connected and waits for no login <span class="status built">built</span></h3>
 <p>A tracked host draws the moment it is tracked. While its data is missing it draws the doc's own state,
 <code>initiating</code> and then <code>loading</code>, and it is drawn again when the data arrives. No draw waits for
-a session, and a read that never answers ends at its deadline, as shown <a href="#settled-and-read-deadline">below</a>.</p>
-<p class="api">gad/track.mjs: track · gad/doc.mjs: STATES · gad/request.mjs: READ_DEADLINE_MS</p>
+a session.</p>
+<p class="api">gad/track.mjs: track · gad/doc.mjs: STATES</p>
 <gad-demo src="../../examples/features/robustness/no-session-wait.mjs">
   <p><b>Try</b> Read the line before pressing anything, then press <em>Start the link</em>.</p>
   <p><b>Expect</b> Before the link is started the line already shows <code>(initiating)</code> and <code>store.agent</code>
@@ -167,8 +167,8 @@ it cannot mark the host: <code>null</code> is how the handle says that there is 
 <section class="feature" id="failure-reported-once">
 <h3>A failure is reported once <span class="status built">built</span></h3>
 <p>A failed draw is reported once, with its handle, through the one report callback. Nothing reports the same failure
-a second time later. A failed read is not reported at all: it lands on its doc as the doc's error, as shown
-<a href="#request-ordering-and-error-classes">below</a>.</p>
+a second time later. A doc that could not be loaded is not reported at all: the failure lands on the doc as
+its error, as shown under <a href="reactive-state.html#classified-errors">classified failures</a>.</p>
 <p class="api">gad/track.mjs: configure({report(error, handle)}) · gad/doc.mjs: Doc.error</p>
 <gad-demo src="../../examples/features/robustness/failure-reported-once.mjs">
   <p><b>Try</b> Press <em>Break the draw</em>, then <em>Change a doc the host does not read</em>, and wait a moment.
@@ -211,39 +211,6 @@ can be switched off.</p>
 </section>
 
 <h2>Nothing waits for ever</h2>
-
-<section class="feature" id="settled-and-read-deadline">
-<h3>settled() and a deadline on every read <span class="status built">built</span></h3>
-<p><code>settled()</code> resolves once no host waits to be drawn and every release check has run, which is what a
-test or a script awaits in place of a promise per element. A read made through <code>request</code> has a deadline,
-30 seconds by default: an attempt that has not answered by then fails as <code>transient</code>, is tried again as
-often as <code>retries</code> says, and then the error lands on the doc.</p>
-<p class="api">gad/track.mjs: settled(), handle.draws · gad/request.mjs: READ_DEADLINE_MS, request(kind, load, {deadline, retries, wait})</p>
-<gad-demo src="../../examples/features/robustness/settled-and-read-deadline.mjs">
-  <p><b>Try</b> Press <em>Read the report</em> and wait a little over two seconds; its load never answers and its
-  deadline is one second. Then press <em>Change the title and await settled()</em>.</p>
-  <p><b>Expect</b> Attempts goes to 2. The line then shows <code>transient: no answer in 1 s</code>, the states drawn
-  read <code>initiating → loading → unavailable</code> and the host is marked <code>error</code>. For the title, the
-  page read before <code>settled()</code> is still <code>Monday</code> and after it <code>Tuesday</code>.</p>
-</gad-demo>
-</section>
-
-<section class="feature" id="request-ordering-and-error-classes">
-<h3>Reads are numbered, superseded reads write nothing, failures have a class <span class="status built">built</span></h3>
-<p>Each read attempt of a doc has a number, and an attempt writes nothing once a newer one has started, so a slow
-answer cannot overwrite a newer one. A read that fails lands on its doc as an error of one of four classes:
-<code>not_found</code>, <code>denied</code>, <code>transient</code> or <code>internal</code>. Only
-<code>transient</code> is tried again, and a throw without a class is <code>internal</code>.</p>
-<p class="api">gad/request.mjs: request (modes join, again, latest) · gad/doc.mjs: ERROR_CLASSES, gad_error, retryable, Doc.error</p>
-<gad-demo src="../../examples/features/robustness/request-ordering-and-error-classes.mjs">
-  <p><b>Try</b> Press each of the four failures. Then press <em>Two reads; the older one answers last</em> and wait
-  for both lines in the log.</p>
-  <p><b>Expect</b> <code>doc.error</code> shows the class each load threw, and <code>internal: the load has a
-  bug</code> for the plain Error. The load ran once for each, and twice for <code>transient</code>. After the two
-  reads the doc shows <code>newer answer</code>, the error is gone, and <code>older answer</code> was never drawn
-  although its load answered last.</p>
-</gad-demo>
-</section>
 
 <section class="feature" id="unknown-action-settles">
 <h3>A call nobody answers still settles <span class="status built">built</span></h3>

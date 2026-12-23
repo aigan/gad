@@ -4,7 +4,7 @@
 const ROOT = new URL('../../../', import.meta.url);
 const GAD = new URL('gad/', ROOT);
 const INSIDE = [GAD.href, new URL('reactive/', ROOT).href];
-const START = ['track.mjs', 'link.mjs', 'request.mjs', 'cache.mjs', 'session.mjs', 'devtools.mjs', 'hub.mjs', 'hub-session.mjs'];
+const START = ['track.mjs', 'link.mjs', 'cache.mjs', 'session.mjs', 'devtools.mjs', 'hub.mjs', 'hub-session.mjs'];
 // A specifier is the quoted path after `from`, or after a bare `import`, on a line that starts with import or export.
 const SPECIFIER = /^[ \t]*(?:import|export)\b[^'";]*?\bfrom\s*["']([^"'\n]+)["']|^[ \t]*import\s*["']([^"'\n]+)["']/gm;
 

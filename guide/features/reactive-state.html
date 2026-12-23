@@ -211,17 +211,17 @@ list of changes to animate.</p>
 
 <section class="feature" id="classified-errors">
 <h3>Classified failures: not_found, denied, transient, internal <span class="status built">built</span></h3>
-<p>Every failure has one of four classes. A doc that could not be read holds <code>error</code> as
+<p>Every failure has one of four classes. A doc that could not be got holds <code>error</code> as
 <code>{class, why}</code>, and its state follows: <code>missing</code> for <code>not_found</code>,
 <code>unavailable</code> for the others while it has no data. Only <code>transient</code> is tried again, so a
-page never retries what cannot succeed. A hub-side action refuses with the same classes, by throwing a
-<code>Refusal</code>.</p>
-<p class="api">gad/doc.mjs: ERROR_CLASSES, gad_error(class, why), retryable(error), Doc.error · gad/request.mjs: request(kind, load, {retries, wait}) · gad/hub.mjs: Refusal · gad/link.mjs: RETRIES</p>
+page never retries what cannot succeed. A source says which it is by throwing a <code>Refusal</code>, from its
+<code>load</code> as from an action; any other error is <code>internal</code>.</p>
+<p class="api">gad/doc.mjs: ERROR_CLASSES, gad_error(class, why), retryable(error), Doc.error · gad/hub.mjs: Source({load}), Refusal · gad/link.mjs: RETRIES</p>
 <gad-demo src="../../examples/features/reactive-state/classified-errors.mjs">
-  <p><b>Try</b> Press <em>Read the four reports</em>.</p>
+  <p><b>Try</b> Press <em>Show the four reports</em>.</p>
   <p><b>Expect</b> <em>nope</em> ends <em>missing · not_found</em>, <em>secret</em> ends <em>unavailable ·
-  denied: not yours</em> and <em>broken</em> ends <em>unavailable · internal: division by zero</em>, each read 1
-  time. <em>flaky</em> ends <em>normal · the report · read 3 times</em>.</p>
+  denied: not yours</em> and <em>broken</em> ends <em>unavailable · internal: division by zero</em>, each loaded
+  1 time. <em>flaky</em> ends <em>normal · the report · loaded 3 times</em>.</p>
 </gad-demo>
 </section>
 
@@ -308,8 +308,8 @@ works without the rest.</p>
 <p>Built so far: the whole folder as one copy beside the engine, with
 <code>node --test test/consumer-gate.test.mjs</code> checking that no other import leaves it.</p>
 <p>Not yet: taking one module without the rest. <code>track</code>, <code>collection</code>,
-<code>request</code>, <code>cache</code> and <code>link</code> each import <code>doc.mjs</code>.</p>
-<p class="api">gad/engine.mjs, gad/doc.mjs, gad/track.mjs, gad/collection.mjs, gad/request.mjs, gad/cache.mjs, gad/link.mjs, gad/hub.mjs · reactive/ (the engine, an npm package kept unchanged)</p>
+<code>cache</code> and <code>link</code> each import <code>doc.mjs</code>.</p>
+<p class="api">gad/engine.mjs, gad/doc.mjs, gad/track.mjs, gad/collection.mjs, gad/cache.mjs, gad/link.mjs, gad/hub.mjs · reactive/ (the engine, an npm package kept unchanged)</p>
 <gad-demo src="../../examples/features/reactive-state/standalone-library.mjs">
   <p><b>Try</b> Press <em>Add one</em>, then <em>Follow the imports of track.mjs</em>.</p>
   <p><b>Expect</b> The count goes from <em>n = 0</em> to <em>n = 1</em>, with only <code>engine.mjs</code>

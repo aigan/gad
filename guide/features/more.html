@@ -138,28 +138,6 @@ The <a href="#inbound-change-notification">planned rule</a> is that such a notif
 only causes a read of the source of truth, so a forged notification can cost a read and nothing else. The
 page's side of that read is built.</p>
 
-<section class="feature" id="coalesced-reread">
-<h3>One follow-up read however often it is asked <span class="status built">built</span></h3>
-<p><code>request(kind, load)</code> makes a reader for docs that get their data from an async function of the
-page. A read asked in mode <code>again</code> while another read of the same doc is out is not started; one
-follow-up read is made when the pending one lands, however many times it was asked. A burst of notifications
-that arrives while one read is out therefore costs two reads: the one the first notification started, and
-one follow-up. The follow-up begins after every notification of the burst, so it has the latest value.</p>
-<p class="api">gad/request.mjs: request(kind, load, {mode: 'again'}), reader.read(doc, {mode}), MODES</p>
-
-<gad-demo src="../../examples/features/more/coalesced-reread.mjs">
-  <p><b>Try</b> Wait for the price 100, then press the button six times within a second, which is how long a
-  read takes here. When <em>a read is out</em> says <em>no</em>, press it once more.</p>
-  <p><b>Expect</b> <em>reads</em> is 1 once the page has drawn 100. The first press starts a read at once:
-  <em>reads</em> says 2. The other five start none. A second after the first press the page shows 101, the
-  price when that read began, and <em>reads</em> says 3. It stops there: a second later the price on the page
-  is 106, the same as at the source of truth, with <em>notifications</em> at 6. The single press afterwards
-  makes one read: <em>reads</em> says 4 and the price is 107.</p>
-</gad-demo>
-<p><a href="search.html#latest-read-for-search">Search</a> shows the mode <code>latest</code>, which drops the
-older answer instead.</p>
-</section>
-
 <h2 id="restart-and-tab-identity">Restart and tab identity</h2>
 <p>Gad ships no server process. It ships the hub as a class, and the hub's part of a restart: it stops by
 finishing what it owes, and a tab's link moves to the next hub by itself. The process around the hub, which

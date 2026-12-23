@@ -140,23 +140,6 @@ rename.</p>
 </gad-demo>
 </section>
 
-<section class="feature" id="latest-request-wins">
-<h3>Search answers never arrive out of order <span class="status built">built</span></h3>
-<p>A search box asks again on every keystroke, and a slow answer for old text can land after a quick answer for
-new text. <code>request()</code> reads a doc through a function of yours; asked in mode <code>latest</code>, it
-starts the new read at once, aborts the older one and ignores its late answer, so the doc only ever holds the
-answer to the newest text.</p>
-<p class="api">gad/request.mjs: request(kind, load, {mode}), reader.read(doc, {mode: 'latest'}), MODES</p>
-<gad-demo src="../../examples/features/ui-components/latest-request-wins.mjs">
-  <p><b>Try</b> Type <em>b</em>, <em>u</em>, <em>r</em> quickly. Then untick <em>mode 'latest'</em> and type
-  <em>c</em>.</p>
-  <p><b>Expect</b> Three reads start and two are aborted. The result line goes straight to
-  <code>"bur"</code>: <code>Bury the hatchet</code>, and the log shows the answers for <code>b</code> and
-  <code>bu</code> arriving later and being ignored. In mode <code>join</code> the fourth keystroke starts no read:
-  the count stays at 3 and the line still shows the results for <code>"bur"</code>.</p>
-</gad-demo>
-</section>
-
 <section class="feature" id="live-search-field">
 <h3>Live search field, a cookbook example <span class="status built">built</span></h3>
 <p><code>&lt;example-search-field&gt;</code> wraps a labelled text input and adds a listbox of suggestions under

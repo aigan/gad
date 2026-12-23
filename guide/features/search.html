@@ -35,31 +35,24 @@ in a browser.</p>
 
 <h2>Built</h2>
 
-<section class="feature" id="latest-read-for-search">
-<h3>A read that drops the older answer <span class="status built">built</span></h3>
-<p>A doc can get its data from an async function of the page, a <code>fetch</code> for example, instead of
-from the hub: <code>request(kind, load)</code> makes the reader of such a kind. When a read is asked while an
-older one of the same doc is still out, the mode decides what happens. <code>latest</code> starts the new read
-at once and ignores the older answer when it comes, so the results for an earlier query never replace the
-results for the current one. <code>again</code> lets the older read land and then reads once more, and
-<code>join</code>, the default, waits for the read that is out and reads nothing once the doc has answered.</p>
-<p>Without this, a page that searches on every keystroke shows whichever answer came back last, and a broad
-query often answers after a narrow one.</p>
-<p class="api">gad/request.mjs: request(kind, load, {mode}), MODES ('join', 'again', 'latest'),
-reader.read(doc, {mode}), reader.cancel(doc)</p>
+<section class="feature" id="answer-per-text">
+<h3>Each search text has its own answer <span class="status built">built</span></h3>
+<p>The text is part of the doc's key: the page draws <code>store.doc('answer', text)</code>, where <code>text</code>
+is what the box says. A new text is another doc, which the draw subscribes by reading it, and the source does the
+search in its <code>load</code>. A slow answer to an earlier text lands on that text's own doc, so it can never
+replace the answer to what the box says now.</p>
+<p>The page asks for nothing and cancels nothing. An answer already here shows at once when its text is typed
+again, and it is kept up to date for as long as it is subscribed, which is until ten minutes after it was last
+used.</p>
+<p class="api">gad/doc.mjs: Store.doc(kind, key) · gad/hub.mjs: Source({load}), Source.commit</p>
 
-<gad-demo src="../../examples/features/search/latest-read-for-search.mjs">
-  <p><b>Try</b> Type <kbd>m</kbd>, <kbd>i</kbd>, <kbd>l</kbd> into the box with a short pause between the
-  letters. Then choose the read mode <em>again</em> and type the same three letters, the last two quickly.</p>
-  <p><b>Expect</b> With <em>latest</em>, <em>answers drawn</em> says only <code>mil</code> and the words are
-  <code>milk millet</code>; the log says the answer for "mil" was kept, and then that the answers for "mi" and
-  "m" came back and were dropped. With
-  <em>again</em>, <em>answers drawn</em> says <code>m → mil</code>: the answer for "m" was shown under a box
-  that already said "mil".</p>
+<gad-demo src="../../examples/features/search/answer-per-text.mjs">
+  <p><b>Try</b> Type <kbd>m</kbd>, <kbd>i</kbd>, <kbd>l</kbd> into the box, and wait for three lines in the log. Then
+  delete the last two letters, and press <em>Add "mustard"</em>.</p>
+  <p><b>Expect</b> <em>answers drawn</em> says only <code>mil</code>, although the log shows the answers for "mi" and
+  "m" coming after it. Back at <code>m</code> the words show at once and <em>searches</em> stays at 3.
+  <em>Add "mustard"</em> adds the word to the list on the page.</p>
 </gad-demo>
-<p>The load is given a <code>signal</code> that aborts when a newer read took over. This demo's load ignores it
-and answers anyway, which is why the log can show the late answers; a load that passes the signal to
-<code>fetch</code> stops the older request as well.</p>
 </section>
 
 <section class="feature" id="collection-as-result-list">
