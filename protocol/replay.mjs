@@ -264,7 +264,7 @@ function request(m, c, msg) {
   const held = m.docs[id]?.stream;
   const mark = msg.offset && held && held.id === msg.offset.stream && held.end === msg.offset.end
     ? { stream: held.id, end: held.end, count: held.items.length } : null;
-  m.open.set(msg.id, { type: msg.type, doc: id, conn: c, version: msg.version ?? null, acked: false, sent: [], gone: false, mark });
+  m.open.set(msg.id, { type: msg.type, doc: id, conn: c, version: msg.version ?? null, acked: false, sent: [], gone: false, unread: false, mark });
 }
 
 function answer(m, c, msg) {
@@ -337,16 +337,18 @@ function answered(m, c, msg) {
     // Rule 19: a tab that was told more of the stream follows holds less than its source.
     if (d.stream?.more) fail('unchanged_mismatch', `unchanged answers a resume of ${o.doc}, whose stream the tab holds only part of`);
   } else {
-    if (!o.sent.length && !o.gone) fail('ready_before_data', `ready for ${o.doc} came before any tx on its connection carrying it`);
+    // A change that only says `not_live` answers for a doc its source cannot read (rule 5).
+    if (!o.sent.length && !o.gone && !o.unread) fail('ready_before_data', `ready for ${o.doc} came before any tx on its connection carrying it`);
     // Rule 5: the version of the tx that answered the sub. A live tx may have passed it, so any whole-doc version counts.
-    if ('version' in msg ? !o.sent.some((v) => same_version(v, msg.version)) : !o.gone) {
-      fail('ready_version', `ready for ${o.doc} names a version a tx on its connection carried it whole at, and none only after gone`);
+    if ('version' in msg ? !o.sent.some((v) => same_version(v, msg.version)) : !o.gone && !o.unread) {
+      fail('ready_version', `ready for ${o.doc} names a version a tx on its connection carried it whole at, and none only after gone or not_live alone`);
     }
     // Rule 20: the ready follows the last part of the doc's stream.
     if (s.more.has(o.doc)) fail('ready_before_end', `ready for ${o.doc} came while more of its stream was to follow`);
   }
   if (!d.gone) s.subs.add(o.doc);
-  d.cached = false;
+  // A `ready` with no version confirms no data.
+  if (msg.version) d.cached = false;
   d.error = null;
   m.resync.delete(o.doc);
 }
@@ -373,9 +375,12 @@ function apply_tx(m, c, tx) {
   m.owners[tx.owner] = tx.ver_base;
   for (const ch of tx.changes) {
     const id = doc_id(ch.kind, ch.key);
+    const bodyless = !('data' in ch) && !('patch' in ch) && !ch.gone;
     for (const o of open.values()) {
-      if (o.type !== 'sub' || o.doc !== id || o.conn !== c || !('data' in ch || ch.gone)) continue;
-      if (ch.gone) o.gone = true; else o.sent.push({ ver_base: tx.ver_base, ver_g: tx.ver_g });
+      if (o.type !== 'sub' || o.doc !== id || o.conn !== c) continue;
+      if (ch.gone) o.gone = true;
+      else if ('data' in ch) o.sent.push({ ver_base: tx.ver_base, ver_g: tx.ver_g });
+      else if (bodyless && ch.not_live) o.unread = true;
     }
     const d = (docs[id] ??= new_doc());
     // Rule 20: what this connection last said of the doc's stream, whether or not the change applies.
@@ -420,7 +425,13 @@ function apply_tx(m, c, tx) {
     // Rule 2: a change with no body names no version it builds on, so it applies only to a doc held current.
     // One held at no version, cached, or owed a resume keeps the version it holds, which the doc whole moves
     // on; only an append that continues its stream is added (rule 19).
-    if (!('data' in ch) && !('patch' in ch) && !ch.gone && (!d.version || d.cached || resync.has(id))) {
+    if (bodyless && (!d.version || d.cached || resync.has(id))) {
+      // A `not_live` that is set says of the source that it cannot read the doc, and names no version either.
+      if (ch.not_live) {
+        d.not_live = ch.not_live;
+        d.owner = tx.owner;
+        d.unreachable = unreachable(m, tx.owner);
+      }
       if (continues) extend();
       continue;
     }

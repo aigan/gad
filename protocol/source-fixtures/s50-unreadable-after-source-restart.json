@@ -1,0 +1,214 @@
+{
+  "name": "s50-unreadable-after-source-restart",
+  "about": "The source starts again and cannot read a doc the hub holds. It answers the resume with not_live alone; the hub drops the data of the earlier start, and a tab that comes now is sent none.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-a",
+        "build": "s1",
+        "actor": "hub",
+        "proto": 1,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 1,
+        "build": "h1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "cols": 3
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "event": "close"
+    },
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-b",
+        "build": "s1",
+        "actor": "hub",
+        "proto": 1,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 1,
+        "build": "h1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "board",
+        "key": "b1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-b",
+        "ver_g": 1,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "not_live": {
+              "why": "its source is away"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "alive"
+      }
+    }
+  ],
+  "expect": {
+    "proto": 1,
+    "actor": "hub",
+    "open": [],
+    "resend": [],
+    "resync": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "cols": 3
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "cached": true,
+        "not_live": {
+          "why": "its source is away"
+        }
+      }
+    }
+  },
+  "tabs": {
+    "actors": {
+      "1": "user:ann",
+      "2": "user:ann"
+    },
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "tab": 1,
+          "id": 1,
+          "kind": "board",
+          "key": "b1"
+        }
+      ],
+      "13": [
+        {
+          "op": "sub",
+          "tab": 2,
+          "id": 1,
+          "kind": "board",
+          "key": "b1"
+        }
+      ]
+    },
+    "sent": {
+      "2": [
+        {
+          "type": "tx",
+          "owner": "router:r1",
+          "ver_base": "r1-b",
+          "ver_g": 1,
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b1",
+              "not_live": {
+                "why": "its source is away"
+              },
+              "flux": null,
+              "viewers": null,
+              "lock": null
+            }
+          ]
+        },
+        {
+          "type": "ready",
+          "id": 1
+        }
+      ]
+    }
+  }
+}

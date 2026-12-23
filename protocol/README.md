@@ -51,7 +51,8 @@ prevents an update from removing them.
 
 A router written in Python imports `source.py` and writes no protocol code. The library needs
 Python 3.11 or later and nothing outside the standard library. gad drives every fixture in
-`source-fixtures/` that a source can be driven through, all except `s28`, through the library.
+`source-fixtures/` that a source can be driven through, all except `s28`, `s49` and `s50`, through the library.
+The library has no way to make a doc it cannot read (`source.md`, *A doc a source cannot read*).
 
 It uses `replay.py`, so copy this directory whole. Put the directory that holds your copy on the
 import path and import `protocol.source`:

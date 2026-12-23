@@ -1092,7 +1092,7 @@ class Source:
         """Sends one request of its own under its next id (source rule 20)."""
         i = self.next_id
         self.next_id += 1
-        self.asked[i] = {'msg': entry['msg'], 'conn': c, 'doc': doc, 'acked': False, 'seen': False, 'stale': False,
+        self.asked[i] = {'msg': entry['msg'], 'conn': c, 'doc': doc, 'acked': False, 'seen': False, 'unread': False, 'stale': False,
                          'on_result': entry.get('on_result'), 'n': entry.get('n', 0)}
         c.mine.add(i)
         c._send({**entry['msg'], 'id': i})
@@ -1195,7 +1195,7 @@ class Source:
                 if not replay.same_version(msg.get('version'), sent) or (current and not replay.same_version(
                         held and held['version'], sent)):
                     replay.fail('unchanged_mismatch', f'unchanged answers a resume of exactly the version held, for {i[0]} {i[1]}')
-            elif not o['seen']:
+            elif not o['seen'] and not o['unread']:
                 replay.fail('ready_before_data', f'ready for {i[0]} {i[1]} came before any tx on its connection carrying it')
         if kind == 'method' and 'versions' not in msg and 'error' not in msg:
             replay.fail('shape', 'a method result lists versions, empty when nothing changed')  # wire rule 10
@@ -1233,7 +1233,8 @@ class Source:
                 if d['owner'] and d['version']:
                     # Rule 4 on this connection starts from what its answers confirm, an unchanged one too.
                     c.read_owners.setdefault(d['owner'], d['version']['ver_base'])
-                d['cached'] = False
+                if 'version' in msg:
+                    d['cached'] = False  # a ready with no version confirms no data
                 d['error'] = None
                 if msg.get('unchanged'):
                     self.behind.discard(i)
@@ -1270,10 +1271,12 @@ class Source:
             if i not in c.read_subs and i not in c.read_standing and not released:
                 replay.fail('unsubscribed_change', f"tx changes {ch['kind']} {ch['key']}, which this source has not subscribed here")
             whole = 'data' in ch or ch.get('gone') is True
-            if whole:
+            # A change that only says `not_live` is its source saying it cannot read the doc (wire rule 5).
+            unread = not whole and 'patch' not in ch and bool(ch.get('not_live'))
+            if whole or unread:
                 for p in self.asked.values():
                     if p['doc'] == i and p['conn'] is c and p['msg']['type'] == 'sub':
-                        p['seen'] = True
+                        p['seen' if whole else 'unread'] = True
             # Applied only for a subscription the current holds have on this connection: what a released one
             # still feeds is for nobody, also when the doc is read again elsewhere.
             if i not in self.reading or not (i in c.read_standing or (i in c.read_subs and not released)):
@@ -1299,6 +1302,14 @@ class Source:
             if not whole:
                 # A patch or a change of fields builds on what is held. With nothing held, or a tx known lost,
                 # only the doc whole brings it on.
+                if unread and (not ver or i in self.behind or ver['ver_base'] != vb):
+                    # It applies to a doc not held current too, and names no version.
+                    if d is None:
+                        d = self.read_docs[i] = _read_doc()
+                    d['not_live'] = ch['not_live']
+                    d['owner'] = owner
+                    changed.append(i)
+                    continue
                 if not ver or i in self.behind:
                     continue
                 if 'patch' in ch:

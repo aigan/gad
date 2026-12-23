@@ -534,7 +534,8 @@ function derive_state(doc, delay) {
   }
   if (doc.lock_reason) return 'locked';
   if (Object.keys(doc.flux).length) return 'flux';
-  if (update_job || (doc.cached && !(doc.handover && delay)) || doc.deriving) return 'updating';
+  // A `cached` doc its source cannot keep live has nothing on its way.
+  if (update_job || (doc.cached && !doc.not_live && !(doc.handover && delay)) || doc.deriving) return 'updating';
   if (!doc.acknowledged && doc.doc_old !== undefined && !world.sameAsPreviousDeep(doc.doc_old, doc.doc_db)) return 'changed';
   // A collection's membership: the list it accepted against the current one.
   if (!doc.acknowledged && doc.old_members !== undefined && !world.sameAsPreviousDeep(doc.old_members, doc.members)) return 'changed';

@@ -1,0 +1,167 @@
+{
+  "name": "s49-unreadable-then-read",
+  "about": "The source cannot read a doc and answers its sub with a change that only says not_live, then a ready without a version. The hub holds no data of it and answers its tab the same way. The source reads it and sends it whole.",
+  "hop": "source",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "r1-b",
+        "build": "s1",
+        "actor": "hub",
+        "proto": 1,
+        "owner": "router:r1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "hello",
+        "proto": 1,
+        "build": "h1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-b",
+        "ver_g": 1,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "not_live": {
+              "why": "its source is away"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-b",
+        "ver_g": 2,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "cols": 3
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "proto": 1,
+    "actor": "hub",
+    "open": [],
+    "resend": [],
+    "resync": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "cols": 3
+        },
+        "version": {
+          "ver_base": "r1-b",
+          "ver_g": 2
+        },
+        "cached": false,
+        "not_live": null,
+        "owner": "router:r1"
+      }
+    }
+  },
+  "tabs": {
+    "actors": {
+      "1": "user:ann"
+    },
+    "events": {
+      "3": [
+        {
+          "op": "sub",
+          "tab": 1,
+          "id": 1,
+          "kind": "board",
+          "key": "b1"
+        }
+      ]
+    },
+    "sent": {
+      "1": [
+        {
+          "type": "tx",
+          "owner": "router:r1",
+          "ver_base": "r1-b",
+          "ver_g": 1,
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b1",
+              "not_live": {
+                "why": "its source is away"
+              },
+              "flux": null,
+              "viewers": null,
+              "lock": null
+            }
+          ]
+        },
+        {
+          "type": "ready",
+          "id": 1
+        },
+        {
+          "type": "tx",
+          "owner": "router:r1",
+          "ver_base": "r1-b",
+          "ver_g": 2,
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b1",
+              "data": {
+                "cols": 3
+              },
+              "flux": null,
+              "viewers": null,
+              "lock": null,
+              "not_live": null
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

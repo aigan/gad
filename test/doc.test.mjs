@@ -412,6 +412,16 @@ describe('state: the first row of § 4 that holds wins', () => {
     assert.equal(doc.stale_reason, 'internal');
   });
 
+  it('cached data its source cannot keep live is stale and not updating', () => {
+    const s = store();
+    const doc = s.doc('session', 'k');
+    s.apply(doc, { data: { title: 'A' }, cached: true });
+    s.set_facts(doc, { not_live: { why: 'its source is away' } });
+    assert.deepEqual([doc.state, doc.stale_reason, doc.data], ['normal', 'its source is away', { title: 'A' }]);
+    s.set_facts(doc, { not_live: null });
+    assert.equal(doc.state, 'updating');
+  });
+
   it('held data whose owner the hub cannot reach is stale with the hub\'s why, ahead of the source\'s own word', () => {
     const s = store();
     const doc = live(s, s.doc('session', 'k'));

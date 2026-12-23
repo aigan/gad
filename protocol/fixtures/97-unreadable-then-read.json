@@ -1,0 +1,230 @@
+{
+  "name": "97-unreadable-then-read",
+  "about": "The owner reads the docs it answered as unreadable and sends them whole. The resumed one and the fresh one take the data and drop the reason.",
+  "start": {
+    "cache": [
+      {
+        "kind": "card",
+        "key": "a",
+        "owner": "router:r1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        },
+        "data": {
+          "n": 7
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-2",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "card",
+        "key": "a",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-b",
+        "ver_g": 1,
+        "changes": [
+          {
+            "kind": "card",
+            "key": "a",
+            "not_live": {
+              "why": "its source is away"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "card",
+        "key": "b"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-b",
+        "ver_g": 1,
+        "changes": [
+          {
+            "kind": "card",
+            "key": "b",
+            "not_live": {
+              "why": "its source is away"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-b",
+        "ver_g": 2,
+        "changes": [
+          {
+            "kind": "card",
+            "key": "a",
+            "data": {
+              "n": 8
+            },
+            "not_live": null,
+            "flux": null,
+            "viewers": null,
+            "lock": null
+          },
+          {
+            "kind": "card",
+            "key": "b",
+            "data": {
+              "n": 1
+            },
+            "not_live": null,
+            "flux": null,
+            "viewers": null,
+            "lock": null
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "docs": {
+      "card/a": {
+        "data": {
+          "n": 8
+        },
+        "version": {
+          "ver_base": "r1-b",
+          "ver_g": 2
+        },
+        "cached": false,
+        "not_live": null
+      },
+      "card/b": {
+        "data": {
+          "n": 1
+        },
+        "version": {
+          "ver_base": "r1-b",
+          "ver_g": 2
+        },
+        "cached": false,
+        "not_live": null
+      }
+    },
+    "open": [],
+    "resync": []
+  },
+  "hub": {
+    "ver_base": "hub-2",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-b",
+        "ver_g": 1,
+        "kinds": [
+          "card"
+        ],
+        "docs": [
+          {
+            "kind": "card",
+            "key": "a",
+            "not_live": {
+              "why": "its source is away"
+            }
+          },
+          {
+            "kind": "card",
+            "key": "b",
+            "not_live": {
+              "why": "its source is away"
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "8": [
+        {
+          "op": "commit",
+          "owner": "router:r1",
+          "changes": [
+            {
+              "kind": "card",
+              "key": "a",
+              "data": {
+                "n": 8
+              },
+              "not_live": null
+            },
+            {
+              "kind": "card",
+              "key": "b",
+              "data": {
+                "n": 1
+              },
+              "not_live": null
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

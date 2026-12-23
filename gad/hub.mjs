@@ -286,12 +286,14 @@ export class Source {
       c.gone = true;
     } else {
       if (('append' in ch || 'stream' in ch) && 'patch' in ch) throw new Error(`${this.owner} appends to ${id} beside a patch`);
+      if (!('data' in ch) && d?.data === undefined && ('patch' in ch || 'append' in ch || 'stream' in ch)) throw new Error(`${this.owner} changes ${id}, which has no data, by patch or stream`);
       if (!d) {
-        if (!('data' in ch)) throw new Error(`${this.owner} changes ${id}, which it does not have, without data`);
+        if (!('data' in ch) && !ch.not_live) throw new Error(`${this.owner} changes ${id}, which it does not have, without data or not_live`);
         d = { kind: ch.kind, key: ch.key, data: undefined, members: null, fields: {}, ver_g: g, data_g: g, stream: null };
         created.push({ kind: ch.kind, id });
       } else if (d === undo.get(id).rec) d = { ...d, fields: { ...d.fields } };
       this.docs.set(id, d);
+      const unread = d.data === undefined && !!undo.get(id).rec; // made earlier without data
       if ('data' in ch) c.data = d.data = freeze(ch.data);
       else if ('patch' in ch) {
         c.patch = freeze(ch.patch);
@@ -312,6 +314,8 @@ export class Source {
       }
       if ('members' in ch) c.members = d.members = freeze(ch.members);
       for (const f of DOC_FIELDS) if (f in ch) c[f] = d.fields[f] = freeze(ch[f]);
+      // The first data of a doc made without any goes whole: a reader told only its `not_live` holds no field.
+      if (unread && 'data' in ch) for (const f of DOC_FIELDS) c[f] = d.fields[f] ?? null;
       // Deriving is no kept field: the doc is deriving while its last change said so.
       d.deriving = ch.deriving === true;
       if (d.deriving) c.deriving = true;
@@ -374,7 +378,7 @@ export class Source {
   restart(ver_base) {
     this.ver_base = ver_base;
     this.ver_g = 0;
-    const all = [...this.docs.values()].map((d) => ({ kind: d.kind, key: d.key, data: d.data,
+    const all = [...this.docs.values()].map((d) => ({ kind: d.kind, key: d.key, ...(d.data === undefined ? {} : { data: d.data }),
       ...(d.members ? { members: d.members } : {}), ...d.fields }));
     const version = this.commit(all);
     for (const r of this.reserved.values()) for (const hub of this.hubs) hub.tentative(this, r);
@@ -434,6 +438,7 @@ export class Source {
   async #run(name, kind, key, params, actor, version, client) {
     const doc = this.view(kind, key);
     if (!doc) throw new Refusal('not_found', `no ${kind} ${key}`);
+    if (doc.data === undefined) throw new Refusal('transient', this.docs.get(id_of(kind, key)).fields.not_live?.why ?? 'not read');
     if (version && (version.ver_base !== this.ver_base || version.ver_g < this.docs.get(id_of(kind, key)).data_g)) throw new Refusal('denied', 'stale version');
     // Deny by default: only `true` from the kind's own handler lets the action run.
     const handler = Object.hasOwn(this.authorize, kind) ? this.authorize[kind] : undefined;
@@ -1083,7 +1088,8 @@ export class Hub {
     const parts = conn.parts.get(id);
     if (parts) waits.push(parts);
     // It names the version this answer sent the doc whole at.
-    const ready = { type: 'ready', id: msg.id, version: at, ...(unchanged ? { unchanged: true } : {}) };
+    // A doc sent with no data names none: the answer confirms nothing the tab holds.
+    const ready = { type: 'ready', id: msg.id, ...(d.data === undefined ? {} : { version: at }), ...(unchanged ? { unchanged: true } : {}) };
     if (!waits.length) return this.#answer(conn, ready);
     return Promise.allSettled(waits).then(() => { if (!conn.closed) this.#answer(conn, ready); });
   }
@@ -1115,6 +1121,8 @@ export class Hub {
     if (version.ver_base !== source.ver_base || version.ver_g > source.ver_g || version.ver_g < d.ver_g) return false;
     // Nor for a doc its source is reading again: the tab dropped `deriving` with its connection.
     if (d.deriving) return false;
+    // Nor for a doc with no data: its source cannot read it, so it confirms nothing.
+    if (d.data === undefined) return false;
     // Nor for a stream the tab holds less of than its source has (rule 19).
     if (d.stream && conn.streams.get(id_of(d.kind, d.key))?.end !== stream_end(d.stream)) return false;
     const h = conn.held.get(id_of(d.kind, d.key));
@@ -1190,7 +1198,8 @@ export class Hub {
       if (waits && !d && typeof asked?.then === 'function') waits.push(asked);
     }
     if (!d) return;
-    const c = { kind, key, data: d.data };
+    // One its source cannot read goes with its fields and no body.
+    const c = { kind, key, ...(d.data === undefined ? {} : { data: d.data }) };
     if (d.members) c.members = d.members;
     this.#with_fields(c, d);
     this.#with_stream(conn, c, d);

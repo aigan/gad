@@ -347,7 +347,7 @@ export class RemoteSource {
         const d = this.docs.get(id);
         // A doc no reader wants any more was dropped, not removed: nothing is relayed of it.
         if (!d && !this.reqs.has(id)) { changes.delete(id); continue; }
-        const c = d ? { kind: ch.kind, key: ch.key, data: d.data, ...(d.members ? { members: d.members } : {}), ...d.fields,
+        const c = d ? { kind: ch.kind, key: ch.key, ...(d.data === undefined ? {} : { data: d.data }), ...(d.members ? { members: d.members } : {}), ...d.fields,
           ...(d.deriving ? { deriving: true } : {}) } : { kind: ch.kind, key: ch.key, gone: true };
         if ('by' in ch) c.by = ch.by;
         changes.set(id, c);
@@ -514,6 +514,8 @@ export class RemoteSource {
       c.reader = this.hub.connect({ actor: this.actor, reader: this, send: (msg) => this.#write(c, msg),
         on_close: (code, why) => this.#end(c, 'shape', why) });
     }
+    // A doc with no data has no version to resume by: it is asked for anew.
+    for (const [id, d] of this.docs) if (d.data === undefined) this.docs.delete(id);
     const subs = [];
     const again = (id, r) => {
       // One made while no connection was up is already waiting to be sent.
@@ -666,7 +668,19 @@ export class RemoteSource {
       if (r.state === 'none') r.state = 'held';
       return true;
     }
+    // The source cannot read the doc: a `not_live` with no body, for a doc not held or held from an
+    // earlier run of the source, whose data is dropped (source.md, A doc a source cannot read).
+    if (ch.not_live && (!d || !same_run)) {
+      this.docs.set(id, { kind: ch.kind, key: ch.key, data: undefined, members: null, fields: { not_live: ch.not_live },
+        ver_base: tx.ver_base, ver_g: tx.ver_g, stream: null, deriving: false });
+      if (r.state === 'none') r.state = 'held';
+      return true;
+    }
     if (!same_run || resuming || tx.ver_g <= d.ver_g) return false;
+    if ('patch' in ch && d.data === undefined) {
+      this.#resume(id, r);
+      return false;
+    }
     if ('patch' in ch) {
       if (ch.base !== d.ver_g) {
         this.#resume(id, r);

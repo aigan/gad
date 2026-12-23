@@ -756,7 +756,9 @@ export class Link {
         m.resync = false;
         if (!doc.gone) conn.subs.add(id_of(doc));
         conn.asked.add(id_of(doc));
-        const facts = { subscribed: !doc.gone, live: !doc.gone, cached: false };
+        const facts = { subscribed: !doc.gone, live: !doc.gone };
+        // A `ready` with no version confirms no data: the doc is gone, or its source cannot read it.
+        if (msg.version) facts.cached = false;
         if (doc.error && doc.error.from !== 'action') facts.error = null;
         this.store.set_facts(doc, facts);
       });
@@ -903,8 +905,15 @@ export class Link {
     // Rule 2: a change with no body names no version it builds on, so it applies only to a doc held
     // current. One held at no version, cached, or owed a resume keeps its version, which the doc whole
     // moves on: else the answer at that version would be dropped and stale data confirmed as current.
-    // Only an append that continues its stream is added (rule 19).
+    // Only an append that continues its stream is added (rule 19), and a `not_live` that is set, which
+    // says of the source that it cannot read the doc and names no version either.
     if (!('data' in ch) && !('patch' in ch) && !ch.gone && (!held || doc.cached || m.resync)) {
+      if (ch.not_live) {
+        m.owner = tx.owner;
+        this.#mark(m);
+        // Nothing is on its way, so a handover ends here.
+        this.store.set_facts(doc, { not_live: ch.not_live, handover: false });
+      }
       if (continues) { this.store.apply(doc, append()); this.on_doc(doc); }
       return;
     }

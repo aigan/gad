@@ -102,7 +102,7 @@ connection's unanswered ids are its **jobs**; the tab and the hub count them the
 
 | Message | Answered by |
 |---|---|
-| `{type: "sub", id, kind, key, version?, offset?, push_members?}` | `tx` carrying the doc, then `ready {id, version}`; or `ready {id, version, unchanged: true}`; or, for a resume of a doc its source no longer has, a `gone` `tx`, then `ready {id}`; or `nosub {id, error}` |
+| `{type: "sub", id, kind, key, version?, offset?, push_members?}` | `tx` carrying the doc, then `ready {id, version}`; or `ready {id, version, unchanged: true}`; or, for a resume of a doc its source no longer has, a `gone` `tx`, then `ready {id}`; or, for a doc its source cannot read, a `tx` that only says `not_live`, then `ready {id}`; or `nosub {id, error}` |
 | `{type: "unsub", id, kind, key}` | `ready {id}` |
 | `{type: "method", id, req, name, kind, key, params, version}` | `ack {id}` at once, then `result {id, result?, versions}` or `result {id, error}` |
 | `{type: "flux", id, kind, key, field, value}` | `result {id}` |
@@ -130,7 +130,7 @@ connection's unanswered ids are its **jobs**; the tab and the hub count them the
 |---|---|
 | `{type: "welcome", ver_base, build, actor, session?, tab?}` | The first message on every connection. `ver_base` is the hub's own; the tab reloads if the received `build` differs from its own. A hub that keeps session docs names the connection's two, both or neither: `session` is the key of the `session` doc of the tab's device, and `tab` the key of the `tab` doc of this connection |
 | `{type: "tx", owner, ver_base, ver_g, changes}` | One owner's transaction. The tab applies all its changes at once, in one engine `transaction` |
-| `{type: "ready", id, version?, unchanged?}` | Answers `sub` (with `version`, except after `gone`: rule 7) and `unsub` (without) |
+| `{type: "ready", id, version?, unchanged?}` | Answers `sub` (with `version`, except after `gone` (rule 7) or for a doc the source cannot read (rule 5)) and `unsub` (without) |
 | `{type: "nosub", id, error}` | Answers a `sub` the hub cannot serve. After `not_found` the hub keeps the request (rule 8) |
 | `{type: "ack", id}` | The hub has received `method` `id`. The request stays open until its `result` arrives |
 | `{type: "working", id}` | The hub is still serving request `id`, sent every 20 s while it is open (rule 18). The request stays open until its answer arrives |
@@ -170,7 +170,8 @@ replaces its previous value in full:
   one's actor; the receiving connection's own marks are left out; `null` clears it;
 - `viewers: [actor, …]` — who else is looking at the doc, from presence; `null` clears it;
 - `lock: {why}` — the source or a gate locked the doc; `null` clears it;
-- `not_live: {why}` — the source says it cannot keep the doc live; `null` clears it;
+- `not_live: {why}` — the source says it cannot keep the doc live; `null` clears it. A change with
+  no body that sets it is also how a source says it cannot read the doc at all (rule 5);
 
   A tab updates `flux`, `viewers`, `lock` or `not_live` only when a change includes that field, so a `data` change that carries
   no `lock` leaves a locked doc locked, and `lock: null` unlocks it. A doc the hub sends whole
@@ -240,7 +241,8 @@ replaces its previous value in full:
    A change with no body — no `data`, `patch` or `gone` — names no version it builds on, so it
    applies only to a doc the tab holds current: one it holds a version of, that is not `cached`
    (rules 4, 14, 15), and for which it has no resume pending (rules 3, 19). For any other doc it is dropped,
-   apart from an `append` that continues the held stream (rule 19), and the doc keeps the version
+   apart from an `append` that continues the held stream (rule 19) and a `not_live` that is not
+   `null`, which says of the source that it cannot read the doc and confirms no data. The doc keeps the version
    it holds until the doc whole or `gone` arrives. Otherwise a tab that lost a `tx` would take a
    later change of fields, hold its version, and drop as equal the whole doc answering its
    resume at that version: stale data confirmed as current.
@@ -270,6 +272,14 @@ replaces its previous value in full:
    `tx` on its connection carrying the doc, as `data` or `gone`, is an error
    (`ready_before_data`). A collection's `ready` confirms that the tab has received the
    membership list. It does not confirm receipt of any member doc.
+
+   **A doc its source cannot read** is answered without data, also after the source or the hub
+   started again: a `tx` with the change `{kind, key, not_live: {why}}`, no body, then
+   `ready {id}` with no `version`. It answers a `sub` with or without `version`. The tab sets
+   `not_live` and nothing else: held data stays shown, `cached` if it was, at the version held;
+   a doc the tab holds no data of has none. It is not `gone`, and not an empty `data`, which
+   replaces what the tab holds. The connection subscribes the doc, and once the source reads it,
+   sends it whole, with `not_live: null`.
 6. A collection's `members` is a list of pointers. The answer for the list
    does not confirm any member's data, version or resume. Each member has its own change and
    its own resume answer.
@@ -336,7 +346,8 @@ replaces its previous value in full:
      `offset` the resume carried, and no others, when that offset is a place in the stream its
      source has (rule 19);
    - a `tx` with `{kind, key, gone: true}`, then `ready {id}` with no `version`
-     (`ready_version` when it carries one).
+     (`ready_version` when it carries one);
+   - for a doc its source cannot read, the answer rule 5 gives.
 
    `unchanged` answers for the doc alone. A collection's `unchanged` confirms that its membership list has not changed.
    It does not confirm any member: each member has its own resume, since versions of different owners

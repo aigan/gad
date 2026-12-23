@@ -170,6 +170,14 @@ Use the messages defined in `wire.md`, with the changes below.
     the next connection is opened, and what happens while no successor answers, are decisions for the consumer
     (*Scope*), subject to rule 13.
 
+### A doc a source cannot read
+
+A source that cannot read a doc answers its `sub`, a resume too, as `wire.md` rule 5 says: a `tx`
+whose change only sets `not_live`, then `ready {id}` with no `version`. When the hub holds data of
+that doc from an earlier start of the source, it drops it: the data is no longer the source's word.
+The hub then holds no data, answers its tabs' `sub`s the same way, and asks for the doc without a
+`version` on the next connection. A tab that holds the doc keeps what it holds.
+
 ### What the hub tells its tabs
 
 27. **A hub says when it cannot reach a source** (`wire.md`, rule 21). This rule adds no message

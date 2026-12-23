@@ -185,6 +185,33 @@ describe('links on the in-memory hub', () => {
     assert.equal(t.link.resent.length, 1, 'the one request the old connection left open');
   });
 
+  it('keeps what a tab read when the hub starts again and cannot read the doc, until it can', async () => {
+    const why = { why: 'its source is away' };
+    const make = (ver_base, docs) => {
+      const source = new Source({ owner: 'r1', ver_base, ver_g: 1, kinds: ['board'], docs });
+      return { source, hub: new Hub({ ver_base: `H-${ver_base}`, sources: [source], auto: true }) };
+    };
+    let now = make('A', [{ kind: 'board', key: 'b', data: { n: 1 } }]);
+    const t = tab(in_memory(() => now.hub).transport);
+    await until(() => live(t.b), 'read');
+    const old = now.hub;
+    now = make('B', [{ kind: 'board', key: 'b', not_live: why }, { kind: 'board', key: 'c', not_live: why }]);
+    for (const c of [...old.conns]) old.close(c, { code: 1006 });
+    await until(() => t.b.not_live && t.b.live, 'the resume answered');
+    const c = t.store.peek('board', 'c');
+    t.link.sub(c);
+    await until(() => c.not_live && c.live, 'the fresh sub answered');
+    assert.deepEqual([t.b.data, t.b.cached, t.b.version.ver_base, t.b.stale_reason, t.b.state], [{ n: 1 }, true, 'A', why.why, 'normal']);
+    assert.deepEqual([c.data, c.state], [undefined, 'unavailable']);
+    now.source.commit([{ kind: 'board', key: 'b', data: {}, not_live: null }, { kind: 'board', key: 'c', data: { n: 2 }, not_live: null }]);
+    await until(() => live(t.b) && live(c), 'read again');
+    assert.deepEqual([t.b.data, t.b.not_live, t.b.stale, c.data, c.not_live, c.state], [{}, null, false, { n: 2 }, null, 'normal'],
+      'a real empty payload replaces what was held');
+    now.source.commit([{ kind: 'board', key: 'b', gone: true }]);
+    await until(() => t.b.gone, 'gone');
+    assert.equal(t.b.state, 'deleted');
+  });
+
   it('resends an action still in transit when the hub stops, and it runs once on the new hub', async () => {
     let runs = 0;
     const w = world_of({ actions: { board: { set(params, tx) { runs++; tx.set(this, params); return 'set'; } } } });

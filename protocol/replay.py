@@ -431,7 +431,7 @@ def new_model(key, conns, rules, strict):
         if offset and held and held['id'] == offset['stream'] and held['end'] == offset['end']:
             mark = {'stream': held['id'], 'end': held['end'], 'count': len(held['items'])}
         open_[msg['id']] = {'type': msg['type'], 'doc': doc_id(msg['kind'], msg['key']), 'conn': c,
-                            'version': msg.get('version'), 'acked': False, 'sent': [], 'gone': False, 'mark': mark}
+                            'version': msg.get('version'), 'acked': False, 'sent': [], 'gone': False, 'unread': False, 'mark': mark}
 
     def answer(c, msg):
         o = open_.get(msg['id'])
@@ -516,18 +516,21 @@ def new_model(key, conns, rules, strict):
             if (d['stream'] or {}).get('more'):
                 fail('unchanged_mismatch', f"unchanged answers a resume of {o['doc']}, whose stream the tab holds only part of")
         else:
-            if not o['sent'] and not o['gone']:
+            # A change that only says `not_live` answers for a doc its source cannot read (rule 5).
+            if not o['sent'] and not o['gone'] and not o['unread']:
                 fail('ready_before_data', f"ready for {o['doc']} came before any tx on its connection carrying it")
             # Rule 5: the version of the tx that answered the sub. A live tx may have passed it, so any whole-doc version counts.
-            if (not any(same_version(v, msg['version']) for v in o['sent'])) if 'version' in msg else (not o['gone']):
+            if (not any(same_version(v, msg['version']) for v in o['sent'])) if 'version' in msg else (not o['gone'] and not o['unread']):
                 fail('ready_version', f"ready for {o['doc']} names a version a tx on its connection carried it whole at, "
-                                      'and none only after gone')
+                                      'and none only after gone or not_live alone')
             # Rule 20: the ready follows the last part of the doc's stream.
             if o['doc'] in part.more:
                 fail('ready_before_end', f"ready for {o['doc']} came while more of its stream was to follow")
         if not d['gone']:
             part.subs.add(o['doc'])
-        d['cached'] = False
+        # A `ready` with no version confirms no data.
+        if 'version' in msg:
+            d['cached'] = False
         d['error'] = None
         resync.discard(o['doc'])
 
@@ -543,13 +546,16 @@ def new_model(key, conns, rules, strict):
         owners[owner] = vb
         for ch in tx['changes']:
             i = doc_id(ch['kind'], ch['key'])
+            bodyless = 'data' not in ch and 'patch' not in ch and not ch.get('gone')
             for o in open_.values():
-                if o['type'] != 'sub' or o['doc'] != i or o['conn'] is not c or not ('data' in ch or ch.get('gone')):
+                if o['type'] != 'sub' or o['doc'] != i or o['conn'] is not c:
                     continue
                 if ch.get('gone'):
                     o['gone'] = True
-                else:
+                elif 'data' in ch:
                     o['sent'].append({'ver_base': vb, 'ver_g': g})
+                elif bodyless and ch.get('not_live'):
+                    o['unread'] = True
             d = docs.setdefault(i, new_doc())
             # Rule 20: what this connection last said of the doc's stream, whether or not the change applies.
             a = ch.get('append')
@@ -607,7 +613,12 @@ def new_model(key, conns, rules, strict):
             # Rule 2: a change with no body names no version it builds on, so it applies only to a doc held current.
             # One held at no version, cached, or owed a resume keeps the version it holds, which the doc whole moves
             # on; only an append that continues its stream is added (rule 19).
-            if 'data' not in ch and 'patch' not in ch and not ch.get('gone') and (not ver or d['cached'] or i in resync):
+            if bodyless and (not ver or d['cached'] or i in resync):
+                # A `not_live` that is set says of the source that it cannot read the doc, and names no version either.
+                if ch.get('not_live'):
+                    d['not_live'] = ch['not_live']
+                    d['owner'] = owner
+                    d['unreachable'] = unreachable(owner)
                 if continues:
                     extend()
                 continue

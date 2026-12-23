@@ -1,0 +1,171 @@
+{
+  "name": "96-unreadable-after-hub-restart",
+  "about": "The hub started again and its owner cannot read two docs. A resume and a fresh sub are each answered by a change that only says not_live, then a ready without a version (rule 5). The resumed doc keeps its data and version and stays cached; the other has neither.",
+  "start": {
+    "cache": [
+      {
+        "kind": "card",
+        "key": "a",
+        "owner": "router:r1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        },
+        "data": {
+          "n": 7
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-2",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "card",
+        "key": "a",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-b",
+        "ver_g": 1,
+        "changes": [
+          {
+            "kind": "card",
+            "key": "a",
+            "not_live": {
+              "why": "its source is away"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "card",
+        "key": "b"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-b",
+        "ver_g": 1,
+        "changes": [
+          {
+            "kind": "card",
+            "key": "b",
+            "not_live": {
+              "why": "its source is away"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2
+      }
+    }
+  ],
+  "expect": {
+    "docs": {
+      "card/a": {
+        "data": {
+          "n": 7
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 7
+        },
+        "cached": true,
+        "not_live": {
+          "why": "its source is away"
+        },
+        "owner": "router:r1"
+      },
+      "card/b": {
+        "data": null,
+        "version": null,
+        "cached": false,
+        "not_live": {
+          "why": "its source is away"
+        }
+      }
+    },
+    "open": [],
+    "resync": []
+  },
+  "hub": {
+    "ver_base": "hub-2",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-b",
+        "ver_g": 1,
+        "kinds": [
+          "card"
+        ],
+        "docs": [
+          {
+            "kind": "card",
+            "key": "a",
+            "not_live": {
+              "why": "its source is away"
+            }
+          },
+          {
+            "kind": "card",
+            "key": "b",
+            "not_live": {
+              "why": "its source is away"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

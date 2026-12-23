@@ -18,7 +18,9 @@ from protocol import replay, source  # noqa: E402
 
 # A refused fixture no one source can be driven through: its violation is the hub's, toward a successor
 # that cannot see the connection its predecessor left open (source rule 18).
-NO_SOURCE = {'s28-violation-hello-before-close'}
+# And `s49` and `s50`: the library has no way to make a doc it cannot read.
+NO_SOURCE = {'s28-violation-hello-before-close', 's49-unreadable-then-read',
+             's50-unreadable-after-source-restart'}
 # Refused at a client step, and not by a violation at the source: the source ended the connection it
 # said offline on when nothing was open there, so the hub's late sub reaches nothing.
 ENDED_BEFORE = {'s23-violation-send-on-offline'}
@@ -215,13 +217,13 @@ class SourceFixtures(unittest.TestCase):
     """protocol/source.md, Fixtures: a source passes when, driven by `source.events` and fed the client
     steps, it sends each connection the fixture's server messages, in an order the rules allow."""
 
-    def test_every_fixture_has_a_source_section_but_the_one_no_source_can_be_driven_through(self):
+    def test_every_fixture_has_a_source_section_but_those_no_source_can_be_driven_through(self):
         self.assertGreater(len(FIXTURES), 40)
         self.assertEqual({f['name'] for f in FIXTURES if not f.get('source')}, NO_SOURCE)
 
     def test_every_accepted_fixture(self):
         # @tt-exercises protocol/source.py
-        accepted = [f for f in FIXTURES if not f['expect'].get('violation')]
+        accepted = [f for f in FIXTURES if f.get('source') and not f['expect'].get('violation')]
         self.assertGreater(len(accepted), 25)
         for f in accepted:
             with self.subTest(f['name']):
@@ -1693,6 +1695,17 @@ class Reading(unittest.TestCase):
         hub.say({'type': 'ready', 'id': 2, 'version': at(10)})
         hub.say(depot(11, {'patch': {'tries': 3}, 'base': 10}))
         self.assertEqual((read.doc['data'], read.doc['lock'], hub.code(), hub.take()), ({'tries': 3}, {'why': 'gate'}, None, []))
+
+    def test_an_owner_that_cannot_read_a_doc_it_reads_leaves_what_it_holds_unconfirmed(self):
+        src, hub, read = reading()
+        hub.conn.end()
+        again = Hub(src)
+        sub = again.take()[0]
+        again.say({'type': 'tx', 'owner': 'depot', 'ver_base': 'd2', 'ver_g': 1,
+                   'changes': [{**J1, 'not_live': {'why': 'away'}}]})
+        again.say({'type': 'ready', 'id': sub['id']})
+        self.assertEqual((again.code(), read.doc['data'], read.doc['version'], read.doc['cached'], read.doc['not_live']),
+                         (None, {'tries': 0}, at(7), True, {'why': 'away'}))
 
     def test_a_resume_answered_unchanged_lets_later_patches_apply_again(self):
         src, hub, read = reading()
