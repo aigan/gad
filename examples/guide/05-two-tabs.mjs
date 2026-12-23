@@ -29,7 +29,7 @@ export default function demo(stage) {
       <section class="tab" id="ann"><h4>ann</h4><p class="i1">${VIEW}</p><p class="muted">subscribed: <output class="subs"></output></p></section>
       <section class="tab" id="bo"><h4>bo</h4><p class="i1">${VIEW}</p><p class="i2" hidden>${VIEW}</p><p class="muted">subscribed: <output class="subs"></output></p></section>
     </div>`;
-  // `max_idle: 0` disables the default idle subscription cache so closing Bread shows immediate release.
+  // `max_idle: 0` keeps no unused subscription, so closing Bread shows immediate release.
   const world = make_world({ kinds: [Item], store: { max_idle: 0 }, docs: [
     { kind: 'item', key: 'i1', data: { name: 'Milk', done: false } },
     { kind: 'item', key: 'i2', data: { name: 'Bread', done: false } },

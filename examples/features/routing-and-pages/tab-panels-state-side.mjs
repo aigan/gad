@@ -1,92 +1,94 @@
-// The state side of tab panels, with plain buttons as the tab strip. Each panel has an active()
-// handle gating both track draws and request reads. Leaving a panel hides its handle; choosing
-// one activates its handle while it is still visually hidden, awaits show() until its owed and
-// wake-up reads have landed, and only then swaps DOM `hidden`.
-import { Doc, Store } from '../../../gad/doc.mjs';
+// The state side of tab panels, with plain buttons as the tab strip. A panel is active when the
+// tabs say so, and a letter inside it asks its panel. Choosing a tab makes its panel active while
+// it is still visually hidden; the page swaps DOM `hidden` once the panel has its data.
+import { Doc } from '../../../gad/doc.mjs';
+import { world, until } from '../../../gad/engine.mjs';
 import { track } from '../../../gad/track.mjs';
-import { request, active } from '../../../gad/request.mjs';
+import { make_world } from '../../lib/world.mjs';
 
 class Folder extends Doc { static kind = 'panel_folder'; }
 class Clock extends Doc { static kind = 'panel_clock'; }
 const NAMES = ['Inbox', 'Archive'];
-const loads = {};
-// Each folder's data takes 400 ms to load.
-const folders = request(Folder, async (key) => {
-  loads[key] += 1;
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  return { text: `${key}: 3 letters (load ${loads[key]})` };
-});
 
 export default function demo(stage) {
   stage.innerHTML = `
     <div class="row">${NAMES.map((name) => `<button class="strip">${name}</button>`).join('')}
       <span class="muted">showing: <output id="showing">Inbox</output></span></div>
-    ${NAMES.map((name, i) => `<section class="tab" id="${name}" ${i ? 'hidden' : ''}></section>`).join('')}
-    <p class="muted">${NAMES.map((name) => `${name}: <output id="draws-${name}">0</output> draws, <output id="loads-${name}">0</output> loads`).join(' · ')}</p>
-    <div class="row"><button id="clock">Tick the clock</button><button id="mail">New mail: refresh both</button></div>`;
+    ${NAMES.map((name, i) => `<section class="tab" id="${name}" ${i ? 'hidden' : ''}><p class="folder"></p><p class="clock"></p></section>`).join('')}
+    <p class="muted">draws of the clock in ${NAMES.map((name) => `${name}: <output id="draws-${name}">0</output>`).join(' · ')}</p>
+    <div class="row"><button id="tick">Tick the clock</button><button id="mail">New mail in both</button></div>`;
   const $ = (id) => stage.querySelector(`#${id}`);
-  const showing = $('showing');
-  const store = new Store().register(Folder, Clock);
-  const clock = store.local('panel_clock', 'c', { ticks: 0 });
-  const panels = NAMES.map((name, i) => {
-    loads[name] = 0;
-    const host = $(name);
-    const hold = active(i === 0);
+  const page = make_world({ kinds: [Folder, Clock], docs: [
+    { kind: 'panel_clock', key: 'c', data: { ticks: 0 } },
+    ...NAMES.map((key) => ({ kind: 'panel_folder', key, data: { letters: 3 } })),
+  ] });
+  page.slow(150); // so that the wait for a new panel's data shows
+  const { store } = page.tab('ann');
+  const tabs = world.observable({ current: 'Inbox' });
+  const folder = (name) => store.doc('panel_folder', name);
+
+  const views = NAMES.flatMap((name) => {
+    const panel = { get active() { return tabs.current === name; } };
+    const clock = { get active() { return panel.active; } }; // inside the panel, with a draw of its own
     let draws = 0;
-    // An inactive panel neither draws nor starts reads; show() wakes it while still hidden.
-    const view = track(host, () => {
-      const folder = store.doc('panel_folder', name);
-      folders.read(folder, { active: hold });
-      host.textContent = `${folder.data?.text ?? 'not read yet'} · clock ${clock.data.ticks}`;
-      $(`draws-${name}`).textContent = ++draws;
-      $(`loads-${name}`).textContent = loads[name];
-    }, { active: hold });
-    return { name, host, hold, view };
+    return [
+      track(stage.querySelector(`#${name} .folder`), (host) => {
+        if (!panel.active) return;
+        host.textContent = `${name}: ${folder(name).data?.letters ?? '…'} letters`;
+      }),
+      track(stage.querySelector(`#${name} .clock`), (host) => {
+        if (!clock.active) return;
+        host.textContent = `clock ${store.doc('panel_clock', 'c').data?.ticks ?? '…'}`;
+        $(`draws-${name}`).textContent = ++draws;
+      }),
+    ];
   });
-  let current = panels[0];
 
-  async function choose(next) {
-    if (next === current) return;
-    current.hold.hide();
-    showing.textContent = `${current.name}, until ${next.name} has its data`;
-    await next.hold.show(); // reads what the panel owes; settles when it has landed
-    current.host.hidden = true;
-    next.host.hidden = false;
-    current = next;
-    showing.textContent = next.name;
+  let shown = 'Inbox';
+  async function choose(name) {
+    tabs.current = name; // the panel draws from here on, still hidden
+    $('showing').textContent = `${shown}, until ${name} has its data`;
+    await until(() => tabs.current !== name || folder(name).data !== undefined);
+    if (tabs.current !== name) return; // another tab was chosen meanwhile
+    $(shown).hidden = true;
+    $(name).hidden = false;
+    shown = name;
+    $('showing').textContent = name;
   }
-  stage.querySelectorAll('.strip').forEach((button, i) => { button.onclick = () => choose(panels[i]); });
-  $('clock').onclick = () => store.apply(clock, { data: { ticks: clock.data.ticks + 1 } });
+  stage.querySelectorAll('.strip').forEach((button, i) => { button.onclick = () => choose(NAMES[i]); });
+  let ticks = 0;
+  let letters = 3;
+  $('tick').onclick = () => page.source.commit([{ kind: 'panel_clock', key: 'c', data: { ticks: ++ticks } }]);
   $('mail').onclick = () => {
-    for (const { name, hold } of panels) folders.read(store.doc('panel_folder', name), { mode: 'again', active: hold });
+    letters += 1;
+    page.source.commit(NAMES.map((key) => ({ kind: 'panel_folder', key, data: { letters } })));
   };
-
-  // A read still pending is cancelled, so that it cannot count a load in the next run.
-  return () => { for (const { name, view } of panels) { folders.cancel(store.doc('panel_folder', name)); view.disconnect(); } };
+  return () => { for (const view of views) view.disconnect(); page.stop(); };
 }
 
 export async function check(stage, { click, text, until, sleep }) {
-  const archive = () => ({ draws: Number(text('#draws-Archive')), loads: text('#loads-Archive') });
+  const body = (name) => stage.querySelector(`#${name}`).textContent;
   const hidden = () => `${stage.querySelector('#Inbox').hidden}/${stage.querySelector('#Archive').hidden}`;
-  await until(() => text('#Inbox') === 'Inbox: 3 letters (load 1) · clock 0', 'the inbox read');
-  const start = { ...archive(), text: stage.querySelector('#Archive').textContent };
-  click('#clock');
-  await until(() => text('#Inbox') === 'Inbox: 3 letters (load 1) · clock 1', 'the shown panel drawn');
-  const ticked = archive();
+  await until(() => body('Inbox') === 'Inbox: 3 lettersclock 0', 'the inbox drawn');
+  click('#tick');
+  await until(() => body('Inbox') === 'Inbox: 3 lettersclock 1', 'the shown panel drawn again');
+  const ticked = { archive: body('Archive'), draws: text('#draws-Archive') };
   click('Archive');
   const waiting = { showing: text('#showing'), hidden: hidden() };
   await until(() => text('#showing') === 'Archive', 'the swap');
-  const swapped = { hidden: hidden(), archive: text('#Archive'), loads: text('#loads-Archive') };
+  const swapped = { hidden: hidden(), archive: body('Archive') };
+  const inbox_draws = text('#draws-Inbox');
+  click('#tick');
   click('#mail');
-  await until(() => text('#Archive') === 'Archive: 3 letters (load 2) · clock 1', 'the shown panel refreshed');
-  await sleep(500); // long enough for the hidden inbox to have loaded, had its read not been held
-  const held = text('#loads-Inbox');
+  await until(() => body('Archive') === 'Archive: 4 lettersclock 2', 'the shown panel drawn from the source');
+  await sleep(50); // long enough for the hidden inbox to have drawn, had the changes run it
+  const kept = { inbox: body('Inbox'), same_draws: text('#draws-Inbox') === inbox_draws };
   click('Inbox');
   await until(() => text('#showing') === 'Inbox', 'the swap back');
-  const back = text('#Inbox');
-  const ok = start.draws === 0 && start.loads === '0' && ticked.draws === 0 && ticked.loads === '0'
+  await until(() => body('Inbox') === 'Inbox: 4 lettersclock 2', 'current values, with nothing asked for');
+  const ok = ticked.archive === '' && ticked.draws === '0'
     && waiting.showing === 'Inbox, until Archive has its data' && waiting.hidden === 'false/true'
-    && swapped.hidden === 'true/false' && swapped.archive === 'Archive: 3 letters (load 1) · clock 1' && swapped.loads === '1'
-    && held === '1' && back === 'Inbox: 3 letters (load 2) · clock 1';
-  return { ok, start, ticked, waiting, swapped, held, back };
+    && swapped.hidden === 'true/false' && swapped.archive.startsWith('Archive: 3 letters')
+    && kept.inbox === 'Inbox: 3 lettersclock 1' && kept.same_draws;
+  return { ok, ticked, waiting, swapped, kept };
 }

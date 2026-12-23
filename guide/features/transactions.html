@@ -379,7 +379,7 @@ into a doc the same way a change from the hub is, with a failure written to <cod
 per attempt and retries for a <code>transient</code> failure. Three modes say what a second ask does:
 <code>join</code> shares the pending read, <code>again</code> reads once more, and <code>latest</code> replaces
 the pending read (the next demo).</p>
-<p class="api">gad/request.mjs: request(kind, load, {mode, deadline, retries, wait}), MODES, read, landed, cancel, active, wake</p>
+<p class="api">gad/request.mjs: request(kind, load, {mode, deadline, retries, wait}), MODES, read, landed, cancel, wake</p>
 <gad-demo src="../../examples/features/transactions/request.mjs">
   <p><b>Try</b> Press <em>Ask 20 times (join)</em>, twice. Press <em>Ask again</em>. Tick <em>Loads fail</em>,
   press <em>Ask again</em> and wait for the error; then untick it and press <em>Ask again</em> once more.</p>

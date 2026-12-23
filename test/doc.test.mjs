@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { detached, reads_of, world } from '../gad/engine.mjs';
-import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING, IDLE_SUBS, can_act, gad_of } from '../gad/doc.mjs';
+import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING, IDLE_MS, can_act, gad_of } from '../gad/doc.mjs';
 import { track, settled } from '../gad/track.mjs';
 
 const { repeat, isObservable } = world;
@@ -643,7 +643,7 @@ describe('explain and stats', () => {
     assert.equal(out.locals, 1);
     assert.equal(out.observed, 1);
     assert.equal(out.idle, 0);
-    assert.equal(out.max_idle, IDLE_SUBS);
+    assert.equal(out.max_idle, Infinity);
     assert.deepEqual(out.kinds.session, { docs: 2, observed: 1, idle: 0, stale: 1, states: { normal: 1, initiating: 1 } });
     assert.deepEqual(out.hits, { 'session#a': 2, 'session#b': 1 });
     assert.ok(out.computed['session.label'].reads >= 2);
@@ -1102,10 +1102,9 @@ describe('subscription cache', () => {
     return { s, log };
   };
 
-  it('defaults to IDLE_SUBS, keeps unobserved docs live and warm, and reclaims without re-subscribing', async () => {
-    assert.equal(IDLE_SUBS, 64);
+  it('keeps unobserved docs live and warm, and reclaims without re-subscribing', async () => {
     const { s, log } = cache_store();
-    assert.deepEqual([s.max_idle, s.idle_ms], [IDLE_SUBS, null]);
+    assert.deepEqual([s.max_idle, s.idle_ms], [Infinity, IDLE_MS]);
     const job = answer(s, s.doc('job', 'c1'), { v: 1 });
     const inv = world.invalidateOnChange(() => job.data.v, () => {});
     await settled();
@@ -1152,7 +1151,7 @@ describe('subscription cache', () => {
   });
 
   it('evicts on idle_ms timeout, cancels the timer on re-read, and does not hold settled()', async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     const { s, log } = cache_store({ idle_ms: 500 });
     const a = answer(s, s.doc('job', 't1'), { v: 1 });
     const b = answer(s, s.doc('job', 't2'), { v: 1 });
@@ -1171,6 +1170,24 @@ describe('subscription cache', () => {
     t.mock.timers.tick(0);
     t.mock.timers.tick(500);
     assert.deepEqual(log.at(-1), 'unsub job#t1');
+  });
+
+  it('keeps every doc of a panel left and shown again within the time, and releases each once after it', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const { s, log } = cache_store();
+    const keys = Array.from({ length: 1000 }, (_, i) => `p${i}`);
+    const show = () => world.invalidateOnChange(() => { for (const key of keys) s.doc('job', key).data; }, () => {});
+    const leave = (panel) => { panel.dispose(); t.mock.timers.tick(0); };
+    leave(show());
+    t.mock.timers.tick(IDLE_MS - 1);
+    const again = show();
+    t.mock.timers.tick(IDLE_MS);
+    assert.equal(log.length, 1000, 'one sub each and nothing more');
+    leave(again);
+    t.mock.timers.tick(IDLE_MS - 1);
+    assert.equal(log.length, 1000, 'the time starts over when the panel is left again');
+    t.mock.timers.tick(1);
+    assert.deepEqual([log.length, new Set(log.slice(1000)).size, s.stats().idle], [2000, 1000, 0]);
   });
 
   it('settled() resolves without waiting for idle_ms', async () => {

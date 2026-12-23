@@ -7,7 +7,7 @@
 // guide/04-waiting-for-data.html show them running.
 //
 // @tt-about gad-doc
-import { world, deep_freeze, reads_of, detached } from './engine.mjs';
+import { world, deep_freeze, reads_of, detached, recording } from './engine.mjs';
 import { Trace, traced, frame, within } from './trace.mjs';
 
 const { observable, transaction, untrackedMeta } = world;
@@ -33,11 +33,11 @@ export const ACTION_DEADLINE_MS = 30_000;
 export const DOC_CEILING = 10_000;
 
 /**
- * Default number of unobserved subscriptions a store keeps warm in its idle
- * subscription cache (LRU eviction; zero timers when `idle_ms` is `null`).
- * Pass `max_idle: 0` for immediate release after the draw flush.
+ * How long a store keeps the subscription of a doc nothing uses any more (ms),
+ * counted from when its last observer went. `idle_ms: 0` releases it after the
+ * draw flush.
  */
-export const IDLE_SUBS = 64;
+export const IDLE_MS = 10 * 60_000;
 
 /** The classes of a doc's `error`. Only `transient` is retried. */
 export const ERROR_CLASSES = Object.freeze(['not_found', 'denied', 'transient', 'internal']);
@@ -64,6 +64,14 @@ export const gad_of = (object) => (untrackedMeta(object).gad ??= {});
 const book_of = (doc) => {
   const record = untrackedMeta(doc).gad;
   return record?.store === undefined ? undefined : record;
+};
+// Whether the doc is subscribed and not among the unused ones: a read of it has nothing to do.
+const in_use = (doc, book) => book.held && !book.store.idle.has(doc);
+// A draw or a computed value reads `doc`: it is subscribed when it is not already.
+const read_in_use = (doc) => {
+  if (!recording() || inspecting) return;
+  const book = book_of(doc); // not `doc.store`, which is recorded and costs a read of its own
+  if (book !== undefined && !in_use(doc, book)) book.store.watched(doc);
 };
 // `queue` chains the doc's queued actions (`save()`, `{queue: true}`), each sent once the
 // queued one before it settled; an action without `queue` is sent at once;
@@ -214,8 +222,16 @@ export class Doc {
   /** `kind#key`, as provenance and repeater names write it. */
   get id() { return `${this.kind}#${this.key}`; }
 
-  /** The latest version the source sent, deep-frozen: what is shown as data. */
-  get data() { return this.doc_db; }
+  /**
+   * The latest version the source sent, deep-frozen: what is shown as data.
+   * Reading it in a draw or a computed value subscribes the doc, as reading its
+   * state does, however the reader came by it: a doc kept in a variable may
+   * have been released since.
+   */
+  get data() {
+    read_in_use(this);
+    return this.doc_db;
+  }
 
   /** A reason this doc's kind locks it, or `''`. A kind overrides it. */
   get kind_lock() { return ''; }
@@ -558,7 +574,7 @@ function waits(doc) {
  * the source while it is observed and applies what the source sends.
  */
 export class Store {
-  constructor({ agent = null, source = null, ceiling = DOC_CEILING, max_idle = IDLE_SUBS, idle_ms = null, trace = false } = {}) {
+  constructor({ agent = null, source = null, ceiling = DOC_CEILING, max_idle = Infinity, idle_ms = IDLE_MS, trace = false } = {}) {
     if (typeof max_idle !== 'number' || Number.isNaN(max_idle) || max_idle < 0) {
       throw new RangeError('max_idle must be a non-negative number');
     }
@@ -568,12 +584,13 @@ export class Store {
     /** How many docs the store holds before `stats()` and the console warn: settable. */
     this.ceiling = ceiling;
     this.warned = null;
-    /** Maximum unobserved subscriptions kept warm in the LRU subscription cache (`0` releases immediately). */
+    /** The most unused subscriptions to keep, the one unused longest going first: no limit unless a page sets one. */
     this.max_idle = max_idle;
-    /** Optional idle timeout in ms before an unobserved cached subscription is unsubscribed (`null` = no timer). */
+    /** How long an unused subscription is kept, in ms (`0` releases it after the flush, `null` never does). */
     this.idle_ms = idle_ms;
-    /** Unobserved subscriptions held warm, oldest first (doc → timer | null). */
+    /** Docs still subscribed that nothing uses, each with when it was last used, the longest unused first. */
     this.idle = new Map();
+    this.idle_timer = null; // one for them all, set for the first of them
     /** This browser's agent: a change whose `by` differs is another agent's. */
     this.agent = agent;
     /** Where docs are subscribed: `{sub(doc), unsub(doc)}`, the link in the end. */
@@ -710,16 +727,16 @@ export class Store {
     console.warn(`gad store: ${ceiling_warning(this.docs.size, this.ceiling, counts)}`);
   }
 
-  /** First access: subscribe a doc the source does not hold yet, or reclaim an idle cached one. */
+  /** A doc is being read: subscribe it when the source does not hold it, or take it back from the unused ones. */
   watched(doc) {
     const book = book_of(doc);
+    if (in_use(doc, book)) return;
     if (book.local || doc.constructor.derived || by_request(doc)) return;
     if (this.idle.has(doc)) {
       this.#cancel_idle(doc);
       this.check_release(doc);
       return;
     }
-    if (book.held) return;
     book.held = true;
     this.trace?.hold(doc);
     // Apart from the reader's recording: what the source reads to subscribe (the link reads the
@@ -763,11 +780,11 @@ export class Store {
   }
 
   /**
-   * Unwatched: when nothing observes `doc_db`, park `doc` in the idle
-   * subscription cache (staying subscribed and `live`) or evict it immediately
-   * when caching is disabled (`max_idle === 0` or `idle_ms === 0`) or a
-   * collection view holds it. Eviction sends `unsub` and marks held data
-   * `cached`. A doc observed again is reclaimed or subscribed again.
+   * Unwatched: when nothing observes `doc_db`, keep `doc` subscribed and `live`
+   * among the unused ones for `idle_ms`, or evict it at once when nothing is
+   * kept (`max_idle === 0` or `idle_ms === 0`) or a collection view holds it.
+   * Eviction sends `unsub` and marks held data `cached`. A doc observed again
+   * is taken back or subscribed again.
    */
   release(doc) {
     const book = book_of(doc);
@@ -785,7 +802,7 @@ export class Store {
     this.#park_idle(doc);
   }
 
-  /** Evict one unobserved doc from the subscription cache now, sending `unsub` and marking held data `cached`. */
+  /** Evict one unobserved doc now, sending `unsub` and marking held data `cached`. */
   evict(doc) {
     if (!doc) return false;
     const book = book_of(doc);
@@ -796,7 +813,7 @@ export class Store {
     return true;
   }
 
-  /** Evict every doc currently in the idle subscription cache; returns how many were evicted. */
+  /** Evict every unused doc now; returns how many were evicted. */
   evict_idle() {
     let n = 0;
     for (const doc of [...this.idle.keys()]) if (this.evict(doc)) n++;
@@ -804,24 +821,37 @@ export class Store {
   }
 
   #cancel_idle(doc) {
-    if (!this.idle.has(doc)) return;
-    const timer = this.idle.get(doc);
-    if (timer !== null) clearTimeout(timer);
     this.idle.delete(doc);
+    if (this.idle.size === 0) this.#stop_idle_timer();
   }
 
   #park_idle(doc) {
     this.#cancel_idle(doc);
-    let timer = null;
-    if (this.idle_ms !== null && Number.isFinite(this.idle_ms)) {
-      timer = setTimeout(() => this.evict(doc), this.idle_ms);
-      timer.unref?.();
-    }
-    this.idle.set(doc, timer);
-    while (this.idle.size > this.max_idle) {
-      const oldest = this.idle.keys().next().value;
-      this.#evict(oldest);
-    }
+    this.idle.set(doc, Date.now());
+    while (this.idle.size > this.max_idle) this.evict(this.idle.keys().next().value);
+    this.#time_idle();
+  }
+
+  // Waits for the doc unused longest. A doc used again only leaves `idle`, so the timer may come
+  // early for the next one, and then waits again.
+  #time_idle() {
+    if (this.idle_timer !== null || this.idle.size === 0 || !Number.isFinite(this.idle_ms ?? Infinity)) return;
+    const [used] = this.idle.values();
+    this.idle_timer = setTimeout(() => {
+      this.idle_timer = null;
+      for (const [doc, last_used] of this.idle) {
+        if (Date.now() - last_used < this.idle_ms) break;
+        this.evict(doc);
+      }
+      this.#time_idle();
+    }, Math.max(0, used + this.idle_ms - Date.now()));
+    this.idle_timer.unref?.();
+  }
+
+  #stop_idle_timer() {
+    if (this.idle_timer === null) return;
+    clearTimeout(this.idle_timer);
+    this.idle_timer = null;
   }
 
   #evict(doc) {

@@ -2,7 +2,7 @@
 // on a DOM-free stand-in). Each scenario returns {ok, ...what it saw}.
 import { world } from '../gad/engine.mjs';
 import { Doc, Store, UPDATING_AFTER_MS } from '../gad/doc.mjs';
-import { track, active, need, settled, configure } from '../gad/track.mjs';
+import { track, need, settled, configure } from '../gad/track.mjs';
 
 const errors = [];
 configure({ development: true, report: (error, handle) => errors.push(`${handle?.name}: ${error.message}`) });
@@ -12,18 +12,17 @@ configure({ development: true, report: (error, handle) => errors.push(`${handle?
 class GadView extends HTMLElement {
   connectedCallback() {
     if (this.handle) this.handle.connect();
-    else this.handle = track(this, this.draw, { name: this.id, active: this.active_gate ?? null });
+    else this.handle = track(this, this.draw, { name: this.id });
   }
   disconnectedCallback() { this.handle.disconnect(); }
 }
 customElements.define('gad-view', GadView);
 
 const stage = document.getElementById('stage');
-function view(id, draw, parent = stage, { active_gate = null } = {}) {
+function view(id, draw, parent = stage) {
   const el = document.createElement('gad-view');
   el.id = id;
   el.draw = draw;
-  el.active_gate = active_gate;
   parent.append(el);
   return el;
 }
@@ -172,13 +171,13 @@ async function active_host() {
   warm.set_facts(doc, { subscribed: true, live: true });
   warm.apply(doc, { data: { title: 'A' } });
 
-  const gate = active();
-  const el = view('active-panel', function () { this.textContent = warm.doc('item', 'act').data.title; }, stage, { active_gate: gate });
+  const tabs = world.observable({ shown: false });
+  const el = view('active-panel', function () { if (!tabs.shown) return; this.textContent = warm.doc('item', 'act').data.title; });
   try {
     await settled();
     const initial = { draws: el.handle.draws, text: el.textContent, subs: [...cache_subs] };
 
-    await gate.show();
+    tabs.shown = true;
     await settled();
     const shown = { draws: el.handle.draws, text: el.textContent, subs: [...cache_subs] };
 
@@ -188,24 +187,24 @@ async function active_host() {
     await settled();
     const while_dom_hidden = { draws: el.handle.draws, text: el.textContent };
 
-    // Explicit hide pauses draws while keeping the subscription warm in Store's default cache.
-    gate.hide();
+    // A draw that returns early stops following its doc, which stays subscribed.
+    tabs.shown = false;
     await settled();
     warm.apply(doc, { data: { title: 'B' } });
     await settled();
     const while_inactive = { draws: el.handle.draws, text: el.textContent, live: doc.live, cached: doc.cached, subs: [...cache_subs] };
 
     el.hidden = false;
-    await gate.show();
+    tabs.shown = true;
     await settled();
     const resumed = { draws: el.handle.draws, text: el.textContent, subs: [...cache_subs] };
 
     return {
-      ok: JSON.stringify(initial) === '{"draws":0,"text":"","subs":[]}'
-        && JSON.stringify(shown) === '{"draws":1,"text":"A","subs":["sub item#act"]}'
-        && JSON.stringify(while_dom_hidden) === '{"draws":2,"text":"A2"}'
-        && JSON.stringify(while_inactive) === '{"draws":2,"text":"A2","live":true,"cached":false,"subs":["sub item#act"]}'
-        && JSON.stringify(resumed) === '{"draws":3,"text":"B","subs":["sub item#act"]}',
+      ok: JSON.stringify(initial) === '{"draws":1,"text":"","subs":[]}'
+        && JSON.stringify(shown) === '{"draws":2,"text":"A","subs":["sub item#act"]}'
+        && JSON.stringify(while_dom_hidden) === '{"draws":3,"text":"A2"}'
+        && JSON.stringify(while_inactive) === '{"draws":4,"text":"A2","live":true,"cached":false,"subs":["sub item#act"]}'
+        && JSON.stringify(resumed) === '{"draws":5,"text":"B","subs":["sub item#act"]}',
       initial, shown, while_dom_hidden, while_inactive, resumed,
     };
   } finally {

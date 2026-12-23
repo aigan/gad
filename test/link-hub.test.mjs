@@ -19,7 +19,7 @@ import { Hub, Source } from '../gad/hub.mjs';
 import { RemoteSource, decode, encode } from '../gad/hub-source.mjs';
 import { attach } from '../gad/hub-ws.mjs';
 import { Link, websocket_transport } from '../gad/link.mjs';
-import { track, active, settled } from '../gad/track.mjs';
+import { track, settled } from '../gad/track.mjs';
 import { replay } from '../protocol/replay.mjs';
 import { stand_in } from './support/host.mjs';
 import { listen } from './support/ws.mjs';
@@ -1439,13 +1439,13 @@ describe('a collection relayed through a RemoteSource, read by combined()', () =
   const measured = process.env.GAD_MEASURE_LARGE === '1';
   const N = measured ? 1000 : 16;
   const wait_ms = measured ? 20_000 : 450;
-  // A job about the size of the depot board's: a title, a state and a few fields.
+  // A job about the size of one on a real board: a title, a state and a few fields.
   const job = (i, n = 1) => ({ title: `job ${i} of the board, with a title of a usual length`, state: 'ended', n,
     started: '2026-11-17T12:00:00Z', ended: '2026-11-17T12:05:00Z', repo: 'example/app', branch: `feature-${i % 37}` });
   const keys = (n, from = 0) => Array.from({ length: n }, (_, i) => ({ kind: 'job', key: `j${i + from}` }));
 
-  // A hub over one owner in another process that answers each `sub` with its `tx` and `ready`, as
-  // the owner does, and a tab on Store and Link that draws the board's rows. `missing` lists keys the
+  // A hub over one owner in another process that answers each `sub` with its `tx` and `ready`,
+  // and a tab on Store and Link that draws the board's rows. `missing` lists keys the
   // owner answers `not_found`. Counts what crosses the tab's connection, in each direction.
   function relayed({ missing = [] } = {}) {
     const remote = new RemoteSource({ kinds: ['jobs', 'job'] });
@@ -1600,25 +1600,24 @@ describe('a relayed list change that names a member its hub must ask for', () =>
   });
 });
 
-describe('inactive hosts and Store subscription cache through Link and Hub', () => {
+describe('inactive hosts and unused subscriptions through Link and Hub', () => {
   it('keeps an inactive host\'s subscription warm through quiet updates and drops it on reconnect', async () => {
     const w = lists_world([], { cards: [card('a', 1)], jobs: [job('j1', 10)] });
     const t = list_tab(w, { store: {} });
-    const stay_active = active(true);
-    const panel_active = active();
-    const keep = track(stand_in('keep'), (h) => { h.out = t.store.doc('card', 'a').data?.n ?? null; }, { active: stay_active });
-    const panel = track(stand_in('panel'), (h) => { h.out = t.store.doc('job', 'j1').data?.n ?? null; }, { active: panel_active });
+    const shown = world.observable({ panel: false });
+    const keep = track(stand_in('keep'), (h) => { h.out = t.store.doc('card', 'a').data?.n ?? null; });
+    const panel = track(stand_in('panel'), (h) => { if (!shown.panel) return; h.out = t.store.doc('job', 'j1').data?.n ?? null; });
     try {
       await until(() => keep.host.out === 1, 'active card drawn');
       await settled();
-      assert.deepEqual([panel.draws, t.sent('sub')], [0, ['card/a']], 'inactive panel draws and subscribes nothing');
+      assert.deepEqual([panel.draws, t.sent('sub')], [1, ['card/a']], 'inactive panel draws and subscribes nothing');
 
-      await panel_active.show();
+      shown.panel = true;
       await until(() => panel.host.out === 10, 'shown panel drawn');
       assert.deepEqual(t.sent('sub'), ['card/a', 'job/j1']);
 
       // Hide the panel: draws stop, subscription stays warm, hub commits update doc_db quietly.
-      panel_active.hide();
+      shown.panel = false;
       await settled();
       assert.deepEqual(t.sent('unsub'), [], 'default cache keeps idle subscription warm');
       const draws_before = panel.draws;
@@ -1628,12 +1627,12 @@ describe('inactive hosts and Store subscription cache through Link and Hub', () 
       assert.deepEqual([panel.draws, panel.host.out], [draws_before, 10], 'no redraw while inactive');
 
       // Show again: draws updated value with no second sub.
-      await panel_active.show();
+      shown.panel = true;
       await settled();
       assert.deepEqual([panel.host.out, t.sent('sub')], [20, ['card/a', 'job/j1']]);
 
       // Hide again and reconnect: idle job/j1 is dropped, only active card/a is resumed.
-      panel_active.hide();
+      shown.panel = false;
       await settled();
       assert.equal(t.store.idle.size, 1);
       await reconnect(w, t, () => {});

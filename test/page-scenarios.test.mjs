@@ -8,7 +8,7 @@ import { world, detached } from '../gad/engine.mjs';
 import { Doc, Store } from '../gad/doc.mjs';
 import { Hub, Source } from '../gad/hub.mjs';
 import { Link } from '../gad/link.mjs';
-import { track, active, settled, configure } from '../gad/track.mjs';
+import { track, settled, configure } from '../gad/track.mjs';
 import { in_memory, until } from './support/link.mjs';
 import { stand_in } from './support/host.mjs';
 
@@ -300,7 +300,7 @@ describe('explain and data-gad-state through the link', () => {
   });
 });
 
-describe('inactive hosts and warm subscription cache', () => {
+describe('inactive hosts and unused subscriptions', () => {
   class Repo extends Doc { static kind = 'repo'; }
 
   it('starts inactive without subscribing, keeps hidden panels warm through commits, and drops idle subs on reconnect', async () => {
@@ -308,20 +308,19 @@ describe('inactive hosts and warm subscription cache', () => {
       { kind: 'repo', key: 'alpha', data: { rev: 1 } },
       { kind: 'repo', key: 'beta', data: { rev: 10 } },
     ], { store: {} });
-    const alpha = active(true);
-    const beta = active();
-    const ha = track(stand_in('alpha'), (h) => { h.out = p.store.doc('repo', 'alpha').data?.rev ?? null; }, { active: alpha });
-    const hb = track(stand_in('beta'), (h) => { h.out = p.store.doc('repo', 'beta').data?.rev ?? null; }, { active: beta });
+    const shown = world.observable({ beta: false });
+    const ha = track(stand_in('alpha'), (h) => { h.out = p.store.doc('repo', 'alpha').data?.rev ?? null; });
+    const hb = track(stand_in('beta'), (h) => { if (!shown.beta) return; h.out = p.store.doc('repo', 'beta').data?.rev ?? null; });
     try {
       await until(() => ha.host.out === 1, 'active repo drawn');
       await settled();
-      assert.deepEqual([hb.draws, p.wanted()], [0, ['repo/alpha']], 'inactive repo panel never subscribes');
+      assert.deepEqual([hb.draws, p.wanted()], [1, ['repo/alpha']], 'inactive repo panel never subscribes');
 
-      await beta.show();
+      shown.beta = true;
       await until(() => hb.host.out === 10, 'beta drawn on show');
       assert.deepEqual(p.wanted(), ['repo/alpha', 'repo/beta']);
 
-      beta.hide();
+      shown.beta = false;
       await settled();
       assert.deepEqual(p.wanted(), ['repo/alpha', 'repo/beta'], 'beta stays warm in default cache');
       const beta_draws = hb.draws;
@@ -330,11 +329,11 @@ describe('inactive hosts and warm subscription cache', () => {
       await settled();
       assert.deepEqual([hb.draws, hb.host.out], [beta_draws, 10], 'beta stayed paused');
 
-      await beta.show();
+      shown.beta = true;
       await settled();
       assert.deepEqual([hb.host.out, p.sent('sub')], [11, ['repo/alpha', 'repo/beta']], 're-showing beta draws 11 without re-subscribing');
 
-      beta.hide();
+      shown.beta = false;
       await settled();
       for (const c of [...p.hub.conns]) p.hub.close(c, { code: 1006 });
       await until(() => p.conns.length === 2 && p.link.current?.welcomed && p.link.open.size === 0, 'reconnected');

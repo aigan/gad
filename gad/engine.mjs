@@ -30,6 +30,13 @@ export function guard_writes(fn) {
 }
 
 /**
+ * Internal to Gad's modules. Whether what runs now is being recorded, as a draw
+ * or a computed value is. The engine documents no such question;
+ * test/engine-facts.test.mjs pins the field that answers it.
+ */
+export const recording = () => world.state.inActiveRecording;
+
+/**
  * Run `fn` as a repeater apart from the caller's recording: created inside
  * another repeater, it is not retracted when that one reruns. Takes the engine's
  * `repeat` arguments, `([name,] fn [, options])`.

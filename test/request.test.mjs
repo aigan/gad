@@ -1,12 +1,12 @@
 // Reads that stay requests (gad/request.mjs): the three read modes, deadline,
-// abort, stale completion, retry with backoff or at the host's `wake`, `active` holding a hidden
-// host's reads, and the state a request-fed doc shows. Every load here is a
-// deferred the test answers, so each async step is controlled.
+// abort, stale completion, retry with backoff or at the host's `wake`, and the
+// state a request-fed doc shows. Every load here is a deferred the test
+// answers, so each async step is controlled.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { world } from '../gad/engine.mjs';
 import { Doc, Store, UPDATING_AFTER_MS } from '../gad/doc.mjs';
-import { request, active, wake, backoff, on_wake, MODES, READ_DEADLINE_MS, RETRY_MS } from '../gad/request.mjs';
+import { request, wake, backoff, on_wake, MODES, READ_DEADLINE_MS, RETRY_MS } from '../gad/request.mjs';
 import { track, settled, configure } from '../gad/track.mjs';
 
 class Quota extends Doc {
@@ -392,155 +392,6 @@ describe('a request-fed doc', () => {
     } finally {
       configure({ development: false });
     }
-  });
-});
-
-describe('active', () => {
-  it('defaults to inactive (shown === false)', () => {
-    assert.equal(active().shown, false);
-    assert.equal(active(false).shown, false);
-    assert.equal(active(true).shown, true);
-  });
-
-  it('holds reads while hidden and runs each owed doc once, with the strongest mode, when shown', async () => {
-    const { s } = store();
-    const { load, calls } = loader();
-    const board = request(Board, load);
-    const panel = active(true);
-    const a = s.doc('board', 'a');
-    const b = s.doc('board', 'b');
-    const first = board.read(a, { active: panel });
-    await drain();
-    calls[0].resolve({ n: 'a0' });
-    await first;
-    panel.hide();
-    await board.read(a, { active: panel });
-    await board.read(a, { active: panel, mode: 'again' });
-    await board.read(a, { active: panel }); // a weaker ask keeps the stronger mode
-    await board.read(b, { active: panel });
-    await drain();
-    assert.equal(calls.length, 1, 'nothing read while hidden');
-    assert.equal(panel.owed, 2);
-    const shown = panel.show();
-    await drain();
-    assert.equal(calls.length, 3, 'the answered doc is read again: its owed mode is again, not join');
-    assert.equal(panel.owed, 0);
-    calls[1].resolve({ n: 'a1' });
-    calls[2].resolve({ n: 'b' });
-    await shown;
-    assert.equal(a.data.n, 'a1');
-    assert.equal(b.data.n, 'b');
-    await board.read(a, { active: panel });
-    assert.equal(calls.length, 3, 'shown: a join of an answered doc reads nothing');
-  });
-
-  it('pauses a track host wired to it, leaves a bare track host alone, and show() awaits wake-up draw reads', async () => {
-    const { s } = store();
-    const { load, calls } = loader();
-    const board = request(Board, load);
-    const panel = active(true);
-    const doc = s.doc('board', 'b');
-    const second = s.doc('board', 'c');
-    const read = board.read(doc, { active: panel });
-    await drain();
-    calls[0].resolve({ rev: 1 });
-    await read;
-    const bare_drawn = [];
-    const gated_drawn = [];
-    let read_second = false;
-    const bare = track({ localName: 'x', setAttribute() {}, removeAttribute() {} }, () => bare_drawn.push(doc.data.rev));
-    const gated = track({ localName: 'y', setAttribute() {}, removeAttribute() {} }, () => {
-      if (read_second) board.read(second, { active: panel });
-      gated_drawn.push([doc.data.rev, second.data?.rev ?? null]);
-    }, { active: panel });
-    await settled();
-    panel.hide();
-    s.apply(doc, { data: { rev: 2 } }); // a change pushed while hidden
-    await settled();
-    assert.deepEqual(bare_drawn, [1, 2], 'a bare track host without { active } keeps drawing');
-    assert.deepEqual(gated_drawn, [[1, null]], 'a gated track host pauses while hidden');
-    await board.read(doc, { active: panel, mode: 'again' });
-    await drain();
-    assert.equal(calls.length, 1, 'its read is held');
-
-    read_second = true;
-    let settled_show = false;
-    const showing = panel.show().then(() => { settled_show = true; });
-    await drain();
-    assert.equal(calls.length, 3, 'show() runs both the owed read and the read started by the waking draw');
-    assert.equal(settled_show, false);
-    calls[1].resolve({ rev: 3 });
-    await drain();
-    assert.equal(settled_show, false, 'still waiting on the draw-triggered read');
-    calls[2].resolve({ rev: 10 });
-    await showing;
-    await settled();
-    assert.equal(settled_show, true);
-    assert.deepEqual(gated_drawn.at(-1), [3, 10]);
-    bare.disconnect();
-    gated.disconnect();
-  });
-
-  it('chains under a parent handle, awaits child wake-up reads, and detaches on dispose()', async () => {
-    const { s } = store();
-    const { load, calls } = loader();
-    const board = request(Board, load);
-    const repo = active();
-    const tab = active(true, { parent: repo });
-    const other = active(false, { parent: repo });
-    const doc_a = s.doc('board', 'p1');
-    const doc_b = s.doc('board', 'p2');
-    assert.deepEqual([repo.shown, tab.shown, other.shown], [false, false, false]);
-
-    const seen_a = [];
-    const seen_b = [];
-    const ha = track({ localName: 'a', setAttribute() {}, removeAttribute() {} }, () => {
-      board.read(doc_a, { active: tab });
-      seen_a.push(doc_a.data?.v ?? null);
-    }, { active: tab });
-    const hb = track({ localName: 'b', setAttribute() {}, removeAttribute() {} }, () => {
-      board.read(doc_b, { active: other });
-      seen_b.push(doc_b.data?.v ?? null);
-    }, { active: other });
-    await settled();
-    assert.deepEqual([seen_a, seen_b, calls.length], [[], [], 0], 'inactive parent blocks active child');
-
-    // Calling show() on a child while parent is hidden records intent without waking yet.
-    await other.show();
-    assert.deepEqual([other.shown, seen_b, calls.length], [false, [], 0]);
-    other.hide();
-
-    // Showing the parent wakes only the child whose own state is true and awaits its read.
-    let done = false;
-    const waking = repo.show().then(() => { done = true; });
-    await drain();
-    assert.deepEqual([repo.shown, tab.shown, other.shown], [true, true, false]);
-    assert.equal(calls.length, 1);
-    assert.equal(done, false);
-    calls[0].resolve({ v: 'loaded' });
-    await waking;
-    await settled();
-    assert.equal(done, true);
-    assert.deepEqual(seen_a, [null, 'loaded']);
-    assert.deepEqual(seen_b, []);
-
-    // Hiding the parent pauses the child too.
-    repo.hide();
-    assert.equal(tab.shown, false);
-    assert.equal(ha.active, false);
-    s.apply(doc_a, { data: { v: 'quiet' } });
-    await settled();
-    assert.deepEqual(seen_a, [null, 'loaded'], 'child stays paused while parent is hidden');
-
-    // dispose() detaches the child from the parent.
-    tab.dispose();
-    await repo.show();
-    await settled();
-    assert.deepEqual(seen_a, [null, 'loaded'], 'disposed child no longer wakes with parent');
-
-    other.dispose();
-    ha.disconnect();
-    hb.disconnect();
   });
 });
 

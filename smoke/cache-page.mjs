@@ -114,7 +114,8 @@ async function removal() {
   const c2 = t.store.peek('card', 'c2');
   await until(() => live(t.docs.l) && live(c2), 'the list and its members');
   await commit({ changes: [{ kind: 'list', key: 'l', members: [{ kind: 'card', key: 'c1' }] }] });
-  await until(() => t.docs.l.members.length === 1 && !c2.live, 'the removal and the release of c2');
+  await until(() => t.docs.l.members.length === 1 && t.store.idle.has(c2), 'the removal, and c2 unused');
+  t.store.evict_idle(); // what the store does itself once c2 has been unused for its `idle_ms`
   await t.cache.flush();
   const ids = await ids_in();
   t.close();

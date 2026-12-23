@@ -504,6 +504,19 @@ describe('the engine', () => {
     assert.ok(await found);
   });
 
+  it('says in state.inActiveRecording whether a read is recorded now (what subscribes a doc on read)', () => {
+    const W = getWorld({ name: 'facts-recording' });
+    const seen = [W.state.inActiveRecording];
+    const invalidator = W.invalidateOnChange(() => {
+      seen.push(W.state.inActiveRecording);
+      W.withoutRecording(() => seen.push(W.state.inActiveRecording));
+      seen.push(W.state.inActiveRecording);
+    }, () => {});
+    seen.push(W.state.inActiveRecording);
+    assert.deepEqual(seen, [false, true, false, true, false]);
+    invalidator.dispose();
+  });
+
   it('asks onWriteGlobal before each write, with the writer\'s context in state.context (the draw-write guard)', () => {
     const contexts = [];
     let refuse = false;

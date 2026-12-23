@@ -9,7 +9,6 @@
 import { world, observed_by, guard_writes, invalidation_of } from './engine.mjs';
 import { Doc, checks_pending, prepared_cause } from './doc.mjs';
 import { traced, within } from './trace.mjs';
-export { active } from './request.mjs';
 
 /** Thrown by a draw that lacks data: what was drawn stays, and nothing is reported. */
 export const WAIT = Object.freeze({ toString: () => 'WAIT' });
@@ -65,66 +64,51 @@ function name_of(object) {
 /**
  * Draw `host` with `draw.call(host, host)` now, and again after anything it
  * read changes. `pace` is a number of ms to throttle redraws to, or `'frame'`
- * for once per display refresh. `active` is an optional `active()` handle that
- * gates draws and state watches independently of DOM `hidden`: while inactive,
- * the host neither draws nor watches docs (keeping its last-drawn DOM) and
- * redraws from current state when shown. Returns the host's handle:
- * `connect()`, `disconnect()`, `request_update(reason)`, `active`, `draws`,
- * `error`, `state` (its `data-gad-state`, or `''`), `waiting`, `reasons` and
- * `causes`. With `diagnostics` configured, `causes` holds for each newest reason
- * `{reason, draw}`, `draw` being the number of the draw it leads to, and for a
- * `change` also `{from, field}`: the doc written (`kind#key`, or
+ * for once per display refresh. A host that has nothing to do while nobody sees
+ * it returns early: `if (!this.active) return;` first in the draw, `active`
+ * being whatever condition the page writes. That draw read only the condition,
+ * so only the condition runs it again; what it drew before stays, and it
+ * unsubscribes nothing itself. A host inside it has a draw of its own, and so
+ * needs the check too. Returns the host's handle: `connect()`, `disconnect()`,
+ * `request_update(reason)`, `draws`, `error`, `state` (its `data-gad-state`, or
+ * `''`), `waiting`, `reasons` and `causes`. With `diagnostics` configured,
+ * `causes` holds for each newest reason `{reason, draw}`, `draw` being the
+ * number of the draw it leads to, and for a `change` also `{from, field}`: the doc written (`kind#key`, or
  * `'(observable)'`) and the engine's name of the key. It names the first write
  * that woke the host; later ones before the draw are not recorded.
  * While a draw runs, `error` is null and `waiting` false: they describe that
  * attempt, and after it how it finished. A WAIT keeps the error of what stays
  * drawn.
  */
-export function track(host, draw, { pace = 0, name, active: gate = null } = {}) {
+export function track(host, draw, { pace = 0, name } = {}) {
   const handle = {
-    host, draw, pace, gate,
+    host, draw, pace,
     name: name ?? host.localName ?? host.constructor?.name ?? 'host',
     connected: false, draws: 0, error: null, waiting: false, state: '',
     pending_cause: null, run_cause: null, // for a traced store: of the next draw and of the last
     reasons: [], causes: [], recorder: null, watches: new Map(), dirty: new Set(), counts: {},
-    last_draw: -Infinity, timer: null, unsub_active: null,
-    get active() { return is_active(handle); },
+    last_draw: -Infinity, timer: null,
     connect() {
       if (handle.connected) return handle;
       handle.connected = true;
-      if (gate !== null) {
-        handle.unsub_active = gate.on_change((shown) => {
-          if (!handle.connected) return;
-          if (shown) { note(handle, 'active'); redraw_now(handle); }
-          else pause(handle);
-        });
-      }
-      if (is_active(handle)) {
-        note(handle, 'connect');
-        redraw_now(handle);
-      }
+      note(handle, 'connect');
+      redraw_now(handle);
       return handle;
     },
     disconnect() {
       if (!handle.connected) return;
       handle.connected = false;
-      handle.unsub_active?.();
-      handle.unsub_active = null;
-      pause(handle);
+      stop(handle);
     },
     request_update(reason = 'request') {
       note(handle, reason);
-      if (is_active(handle)) queue(handle);
+      if (handle.connected) queue(handle);
     },
   };
   return handle.connect();
 }
 
-function is_active(handle) {
-  return handle.connected && (handle.gate === null || handle.gate.shown);
-}
-
-function pause(handle) {
+function stop(handle) {
   queued.delete(handle);
   restate.delete(handle);
   if (handle.timer !== null) clear_pace(handle);
@@ -180,7 +164,7 @@ function report(error, handle) {
 
 // A change: the host is drawn in the shared flush, at its pace.
 function changed(handle, recorder) {
-  if (!is_active(handle)) return;
+  if (!handle.connected) return;
   const cause = options.diagnostics || traced ? cause_of(recorder) : undefined;
   note(handle, 'change', cause, traced ? followed_cause(recorder, cause) : cause);
   if (!handle.pace) { queue(handle); return; }
@@ -257,7 +241,7 @@ function redraw_now(handle) {
 // that escaped would leave the reads made so far subscribed and the callback
 // leaked. Returns the errors to report.
 function redraw(handle) {
-  if (!is_active(handle)) return [];
+  if (!handle.connected) return [];
   const errors = [];
   handle.recorder?.dispose();
   handle.draws++;
@@ -289,7 +273,7 @@ function redraw(handle) {
   } finally {
     current = outer;
   }
-  if (!is_active(handle)) { pause(handle); return errors; }
+  if (!handle.connected) { stop(handle); return errors; }
   show_state(handle);
   return errors;
 }
@@ -301,7 +285,7 @@ function redraw(handle) {
 // delay one by one never re-reads the whole list. A doc with no data shows
 // `initiating` from the first draw, and `loading` once its one delay has passed.
 function show_state(handle) {
-  if (!is_active(handle)) return;
+  if (!handle.connected) return;
   const docs = new Set(handle.recorder ? observed_by(handle.recorder).filter((o) => o instanceof Doc) : []);
   // A doc the draw reached by a reference it held, not through the store, is read here.
   if (traced) for (const doc of docs) doc.store?.trace?.read(doc, { path: [handle.name], cause: handle.run_cause, handle });
@@ -313,7 +297,7 @@ function show_state(handle) {
 
 // After a state change: re-watch only the docs whose state changed.
 function restate_dirty(handle) {
-  if (!is_active(handle)) return;
+  if (!handle.connected) return;
   for (const doc of handle.dirty) if (handle.watches.has(doc)) watch(handle, doc);
   handle.dirty.clear();
   write_state(handle);
@@ -332,7 +316,7 @@ function watch(handle, doc) {
       if (doc.shown_stale) rungs.push('stale');
     } catch (error) { failed = error; }
   }, () => {
-    if (!is_active(handle) || handle.watches.get(doc)?.recorder !== recorder) return;
+    if (!handle.connected || handle.watches.get(doc)?.recorder !== recorder) return;
     handle.dirty.add(doc);
     restate.add(handle);
     schedule();

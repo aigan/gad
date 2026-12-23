@@ -38,7 +38,7 @@ a first app built on the same calls.</p>
 <p>A host is drawn again when a doc its draw read changes, and only then. Nothing declares the dependency: a
 computed value, a prepared value and a relation record what they read, and so does the draw that reads them.
 Without this, every change needs code that knows which parts of the page show it.</p>
-<p class="api">gad/track.mjs: track(host, draw, {pace, name, active}) · gad/engine.mjs: world · gad/doc.mjs: static computed, static prepared, static relations</p>
+<p class="api">gad/track.mjs: track(host, draw, {pace, name}) · gad/engine.mjs: world · gad/doc.mjs: static computed, static prepared, static relations</p>
 <gad-demo src="../../examples/features/reactive-state/dependency-tracking.mjs">
   <p><b>Try</b> Press <em>The source renames todo A</em>, then <em>The source ticks todo B</em>.</p>
   <p><b>Expect</b> Both cards start at one draw. The rename takes card A to two draws and leaves card B at one;
@@ -55,7 +55,7 @@ was drawn before stays, and the draw runs again when the data arrives.</p>
 the handle <code>track</code> returns.</p>
 <p>Not part of Gad: a base class for components, a property system, or an asynchronous step before the first
 draw. A page that wants one brings its own.</p>
-<p class="api">gad/track.mjs: track, active, need(...values), WAIT, row(fn, on_error), handle {connect, disconnect, request_update, active, draws, error, waiting, state, reasons}</p>
+<p class="api">gad/track.mjs: track, need(...values), WAIT, row(fn, on_error), handle {connect, disconnect, request_update, draws, error, waiting, state, reasons}</p>
 <gad-demo src="../../examples/features/reactive-state/track-any-host.mjs">
   <p><b>Try</b> Wait for <em>Buy milk</em>, then press <em>Show the other todo</em>.</p>
   <p><b>Expect</b> The <code>div</code> says <em>nothing drawn yet</em> until the first todo arrives. After the
@@ -264,18 +264,22 @@ called.</p>
 </gad-demo>
 </section>
 
-<section class="feature" id="active-hidden-reads">
-<h3>Pause draws and hold reads while inactive <span class="status built">built</span></h3>
-<p>A panel nobody sees should neither fetch nor redraw. <code>active(shown = false, {parent})</code> makes an
-explicit active handle, separate from DOM <code>hidden</code>, shared by <code>track</code> and
-<code>request</code>: while inactive, draws pause (keeping the host's last-drawn DOM while incoming updates still
-land in the store) and reads asked through it are owed instead of made; <code>show()</code> wakes the draw and
-makes each owed read once, however often it was asked.</p>
-<p class="api">gad/request.mjs: active(shown = false, {parent}) → {shown, owed, hide(), show(), on_change(fn), dispose()}, request(kind, load, {mode}) · gad/track.mjs: track(host, draw, {active}), active</p>
-<gad-demo src="../../examples/features/reactive-state/active-hidden-reads.mjs">
-  <p><b>Try</b> Press <em>Hide the panel</em>, press <em>Refresh</em> five times, then <em>Show the panel</em>.</p>
-  <p><b>Expect</b> While hidden the line stays <em>answer from load 1</em> and <em>reads owed</em> says 1.
-  Showing the panel gives <em>answer from load 2</em>, not 6, and <em>reads owed</em> says 0.</p>
+<section class="feature" id="inactive-returns-early">
+<h3>An inactive draw returns early <span class="status built">built</span></h3>
+<p>A panel nobody sees should not redraw. Its draw first asks whether it is active and returns when it is not:
+<code>if (!panel.active) return;</code>. A draw depends on what its last run read, and that run read the condition
+alone, so a change to any of the panel's docs no longer runs it. When the condition changes, the draw runs, reads
+its docs again and shows their current values. What it drew before stays meanwhile.</p>
+<p>The condition is any code of the page's own that reads reactive state. Nothing is unsubscribed by hand: the
+docs have no reader left, and the store releases them once they have been unused for ten minutes (<a
+href="live-sync.html#data-lifecycle">subscriptions of unused data</a>).</p>
+<p class="api">gad/track.mjs: track(host, draw) · gad/engine.mjs: world.observable</p>
+<gad-demo src="../../examples/features/reactive-state/inactive-returns-early.mjs">
+  <p><b>Try</b> Press <em>Hide or show the panel</em>, then <em>The source changes all three</em> twice, then
+  <em>Hide or show the panel</em> again.</p>
+  <p><b>Expect</b> Hiding costs one draw, the one that returns early. The changes add no draw, and the panel still
+  says <em>ink 1, oil 1, tin 1</em> with 3 subscribed. Showing it adds one draw and gives <em>ink 3, oil 3, tin
+  3</em>.</p>
 </gad-demo>
 </section>
 

@@ -26,7 +26,7 @@ export default function demo(stage, { log }) {
     { kind: 'item', key: 'i2', data: { name: 'Bread' } },
   ] });
   // A tab made by hand, so its transport can be wrapped: every message passes through the log.
-  // `max_idle: 0` disables the idle subscription cache so hiding shows the three `unsub` messages.
+  // `max_idle: 0` keeps no unused subscription, so hiding shows the three `unsub` messages.
   const store = new Store({ max_idle: 0 }).register(List, Item);
   const { transport } = in_memory(world.hub, { actor: 'user:ann' });
   const logged = ({ on_message, on_close }) => {

@@ -154,8 +154,8 @@ const started = store.subscriptions().filter((e) => e.sent !== null && e.path?.[
   `after` is the doc whose arrival led to it, and `round` counts the dependent rounds.
 - `origin` is `'pushed'` for a doc the hub sent before this tab asked. `path` and `read` stay `null`
   while nothing has read it.
-- `readers` lists who holds the doc now, and `holds` what else keeps it: a collection view, the idle
-  cache or the grace of a pushed doc.
+- `readers` lists who holds the doc now, and `holds` what else keeps it: a collection view, the time an
+  unused doc is kept or the grace of a pushed doc.
 
 `print_subscriptions(store.subscriptions())` from `devtools.mjs` prints the entries in the console:
 a collapsed group for each host, in it each doc under the one whose arrival led to it, then the docs
@@ -239,10 +239,10 @@ it working.
   handle by key. Its draw calls `track()` for a card that arrived and `disconnect()` on the
   handle of one that left; a card that is an element does both from `connectedCallback` and
   `disconnectedCallback`. Each host records what its own draw read: a card's doc redraws that
-  card alone, and when the last card reading a doc leaves, the doc is released while the docs
-  the other hosts read stay subscribed. Never wrap the `track()` call in
-  `world.withoutRecording`: the engine pauses every recording inside it, so the card's draw
-  records nothing and never runs again.
+  card alone, and when the last card reading a doc leaves, the doc is released once it has been
+  unused for ten minutes, while the docs the other hosts read stay subscribed. Never wrap the
+  `track()` call in `world.withoutRecording`: the engine pauses every recording inside it, so the
+  card's draw records nothing and never runs again.
 - **A large collection.** A list of a thousand members whose data arrives one answer at a time
   draws either way without holding the page:
   - *Member hosts.* The list host reads `member_docs` and draws a host per member, kept by key,
