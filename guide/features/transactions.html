@@ -445,9 +445,8 @@ demo above logs it). A test or a script waits on the condition and never on a ti
 
 <h2 id="planned">Planned</h2>
 <ul class="planned">
-  <li><strong>Write checked against the values it was based on.</strong> Sending the staged <code>doc_new</code>
-  together with the version it was made on, so the check is tied to what the person edited; today the check is the
-  doc's version alone.</li>
+  <li><strong>Write checked against the values it was based on.</strong> A check of the fields the person edited;
+  today <code>save()</code> is checked against the version the tab accepted, for the doc as a whole.</li>
   <li><strong>Generator-driven async computed.</strong> A computed value written as a generator that can wait
   between reads, kept only as a fallback for a case a request cannot express.</li>
   <li><strong>Form and input-group roll-up.</strong> A form's altered and savable state, and an input group's one

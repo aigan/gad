@@ -1,5 +1,5 @@
 // A form has no save path of its own. Typing stages a working copy on the doc; save() sends
-// that copy as the params of the doc's `set` action, with the version it was based on. The
+// the staged fields as the params of the doc's `set` action, with the version the tab accepted. The
 // source commits it as one transaction, which is what both tabs then draw.
 import { Doc } from '../../../gad/doc.mjs';
 import { track, need } from '../../../gad/track.mjs';
@@ -60,6 +60,6 @@ export async function check(stage, { click, type, text, until, lines }) {
   saw.log = lines();
   const ok = saw.staged === 'ann Sow carrots, staged "Sow beans" (not saved); bo Sow carrots' && saw.log_before === 0
     && saw.saved === 'ann Sow beans, staged nothing; bo Sow beans'
-    && saw.log.join(' | ') === 'ann sends method set todo/t1, version A 1, params {"name":"Sow beans","done":false} | ann receives tx demo 2: todo/t1';
+    && saw.log.join(' | ') === 'ann sends method set todo/t1, version A 1, params {"name":"Sow beans"} | ann receives tx demo 2: todo/t1';
   return { ok, ...saw };
 }

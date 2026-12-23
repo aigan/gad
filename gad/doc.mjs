@@ -274,11 +274,13 @@ export class Doc {
     transaction(() => { this.acknowledged = true; });
   }
 
-  /** Stage a local change in `doc_new`, merged over what is staged or shown; never shown as data. */
+  /**
+   * Stage a local change in `doc_new`, merged over what is already staged; never
+   * shown as data. It holds only the staged fields, so a save writes no other.
+   */
   stage(patch) {
     transaction(() => {
-      const base = this.doc_new ?? this.doc_db ?? EMPTY;
-      this.doc_new = Object.freeze({ ...base, ...deep_freeze(patch) });
+      this.doc_new = Object.freeze({ ...this.doc_new, ...deep_freeze(patch) });
     });
   }
 
@@ -291,7 +293,7 @@ export class Doc {
    * Ask the source to run action `name` with `params`, as a job on this doc:
    * `{kind, label, deadline}`, kind `delete` for the action `delete`, else
    * `update`. The job shows at once, and the action carries the doc's version
-   * as it is when sent. It resolves with the
+   * as it is when sent (`save()` carries the accepted one). It resolves with the
    * answer's `result` once settled, and rejects with the action's error. A
    * `params.dry_run` is no job: sent at once, its body is its caller's alone.
    * `options.via(doc, name, params, {version, signal})` sends this one action
@@ -316,7 +318,8 @@ export class Doc {
   /**
    * Send the staged `doc_new` as action `name`'s params. `doc_new` stays
    * staged, never shown, until the job settles; then it is dropped if nothing
-   * was staged since, and kept on a failure for a retry.
+   * was staged since, and kept on a failure for a retry. It carries the version
+   * the tab accepted: `old_version` while the doc is unacknowledged.
    */
   save(name = 'set', options = {}) {
     const staged = this.doc_new;
@@ -1043,7 +1046,8 @@ export class Store {
       late = true;
       write_job(doc, id, { ...job, deadline: due, late: true });
     }, deadline);
-    const version = world.withoutRecording(() => doc.version);
+    // A staged change carries the accepted version, so the source refuses it over an unseen one.
+    const version = world.withoutRecording(() => (staged !== undefined && !doc.acknowledged ? doc.old_version : doc.version));
     call(() => (via ? via(doc, name, params, { version }) : this.source.method(doc, name, params, { version }))).then((answer) => {
       if (settled) return;
       answered = true;

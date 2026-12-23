@@ -121,6 +121,23 @@ describe('doc.action records a job at once', () => {
     assert.equal(read(() => doc.data.title), 'new');
   });
 
+  it('stages only the edited fields, and saves with the version the tab accepted', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'e', { a: 0, b: 0 });
+    doc.stage({ a: 1 });
+    s.apply(doc, { data: { a: 0, b: 5 }, version: { ver_base: 1, ver_g: 2 }, by: 'other' });
+    doc.save().catch(() => {});
+    await drain();
+    assert.deepEqual(src.calls[0].params, { a: 1 });
+    assert.deepEqual(src.calls[0].version, { ver_base: 1, ver_g: 1 });
+    src.calls[0].reject({ class: 'denied', why: 'stale version' });
+    await drain();
+    doc.acknowledge();
+    doc.save();
+    await drain();
+    assert.deepEqual(src.calls[1].version, { ver_base: 1, ver_g: 2 });
+  });
+
   it('keeps doc_new after a failed save, for a retry', async () => {
     const { s, src } = setup();
     const doc = live(s, 'session', 'd', { title: 'old' });

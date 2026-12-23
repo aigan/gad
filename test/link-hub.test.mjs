@@ -58,6 +58,23 @@ function world_of({ docs = [{ kind: 'board', key: 'b', data: { n: 0 } }], action
 const live = (doc) => doc.live && !doc.cached && doc.data !== undefined;
 const n_is = (doc, n) => () => doc.data?.n === n && live(doc);
 
+describe('a staged save beside another tab’s edit', () => {
+  it('is refused until the change is acknowledged, and then writes only the staged field', async () => {
+    const w = world_of({ docs: [{ kind: 'board', key: 'b', data: { a: 0, b: 0 } }] });
+    const ann = tab(in_memory(w.hub).transport);
+    const bo = tab(in_memory(w.hub, { actor: 'user:bo' }).transport);
+    await until(() => live(ann.b) && live(bo.b), 'both tabs');
+    ann.b.stage({ a: 1 });
+    await bo.b.action('set', { b: 5 });
+    await until(() => ann.b.data.b === 5, 'bo’s change');
+    await assert.rejects(ann.b.save(), (e) => e.class === 'denied' && e.why === 'stale version');
+    assert.deepEqual([w.source.view('board', 'b').data, ann.b.doc_new], [{ a: 0, b: 5 }, { a: 1 }]);
+    ann.b.acknowledge();
+    await ann.b.save();
+    assert.deepEqual(w.source.view('board', 'b').data, { a: 1, b: 5 });
+  });
+});
+
 describe('member delivery on a collection request that still stands', () => {
   for (const state of ['missing', 'gone']) for (const eager of [true, false]) {
     it(`switches from ${eager ? 'eager to collection-only' : 'collection-only to eager'} while the page is ${state}`, async () => {

@@ -224,17 +224,18 @@ it is listed on that doc alone.</p>
 version, it answers <code>denied</code> with the reason <code>stale version</code> and changes nothing, so the
 second of two crossing saves does not silently overwrite the first. A refused <code>save()</code> keeps your
 staged change in <code>doc_new</code>; the other writer's version is on the doc by then, with the one you accepted
-in <code>doc_old</code>, and the same draft can be sent again.</p>
+in <code>doc_old</code>. After <code>doc.acknowledge()</code> the same draft can be sent again.</p>
 <p>Built so far: the refusal and the kept draft.</p>
 <p>Not yet: a merge of the two versions, or a place where refused writes collect.</p>
 <p class="api">gad/hub.mjs: Source (version check of an action: Refusal('denied', 'stale version')) · gad/doc.mjs: Doc.stage(), Doc.save(), doc.doc_new, doc.doc_old, doc.version</p>
 <gad-demo src="../../examples/features/notifications/stale-write-refusal.mjs">
   <p><b>Try</b> Type a different name in each tab and tick <em>Slow hub</em>. Press bo's <em>Save</em>, then
   ann's <em>Save</em> before bo's name appears in her tab, which takes three seconds. When her tab has answered,
-  press her <em>Save</em> again.</p>
+  press her <em>Accept</em> and then her <em>Save</em>.</p>
   <p><b>Expect</b> Bo's tab says <code>save: saved</code>. Ann's says <code>save: denied: stale version</code>:
   her tab shows bo's name with <em>changed by someone else; was Buy milk</em>, and her own name is still in her
-  field and under <code>staged</code>. Her second Save says <code>saved</code> and both tabs show her name.</p>
+  field and under <code>staged</code>. After <em>Accept</em>, her second Save says <code>saved</code> and both tabs
+  show her name.</p>
 </gad-demo>
 </section>
 

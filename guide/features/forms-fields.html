@@ -27,7 +27,7 @@
 edit collides with someone else's. It has no form, field or input element yet.</p>
 
 <p>A doc keeps three versions of its content. <code>doc.data</code> is what the source has.
-<code>doc.doc_new</code> is a <strong>staged</strong> working copy that only this tab sees, and
+<code>doc.doc_new</code> holds the fields this tab has <strong>staged</strong>, which only it sees, and
 <code>doc.doc_old</code> is the version that was shown before a change; after someone else's change it stays at
 the version this tab last accepted until the tab acknowledges. A page stages what the user types, saves the staged
 copy as an action, and reads the doc's <strong>state</strong> to show whether it is being saved, edited by someone
@@ -42,11 +42,12 @@ listed under <a href="#planned">Planned</a>.</p>
 
 <section class="feature" id="stage-and-save">
 <h3>Stage and save from code <span class="status built">built</span></h3>
-<p><code>doc.stage(patch)</code> merges an edit into the working copy <code>doc.doc_new</code>, and
+<p><code>doc.stage(patch)</code> merges an edit into <code>doc.doc_new</code>, which holds the edited fields only, and
 <code>doc.data</code> stays what the source has. A field therefore has somewhere to keep half-typed text without
 sending an action for each keystroke, and without showing unsaved text as if it were saved.
-<code>doc.save()</code> sends the staged copy as the action <code>set</code> and returns a promise that resolves
-once the doc shows the change.</p>
+<code>doc.save()</code> sends the staged fields as the action <code>set</code> and returns a promise that resolves
+once the doc shows the change. It carries the version the tab accepted, so after someone else's change the source
+refuses it until the tab calls <code>doc.acknowledge()</code>.</p>
 <p>A save that is refused keeps the staged copy, so the user can try again without retyping. A save always waits
 for the doc's earlier queued actions, so a second save pressed before the first is answered goes out with the
 version the first one produced.</p>

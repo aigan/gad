@@ -328,7 +328,7 @@ marked so; the page lock stops every action and leaves the docs' states alone.</
 <section class="feature" id="form-save-is-the-docs-own">
 <h3>A form save is the doc's own action <span class="status built">built</span></h3>
 <p>An edit is staged on the doc as a working copy, which is never shown as the doc's data. <code>save()</code> sends
-that copy as the params of an action, <code>set</code> by default, with the version the doc had, and the source commits
+that copy as the params of an action, <code>set</code> by default, with the version the tab accepted, and the source commits
 what the action changes as one transaction. There is no second save path that could disagree with the first.</p>
 <p class="api">gad/doc.mjs: Doc.stage, Doc.unstage, Doc.save(name = 'set') · gad/hub.mjs: Source.run · <a href="../../protocol/wire.md">protocol/wire.md</a> rule 10</p>
 <gad-demo src="../../examples/features/robustness/form-save-is-the-docs-own.mjs">

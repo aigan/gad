@@ -24,9 +24,9 @@ export default function demo(stage) {
     const [data] = need(todo().data);
     const staged = todo().doc_new;
     $('#shown').textContent = `${data.name} (${data.note})`;
-    // The fields show the staged copy while there is one, and the doc's data otherwise.
+    // A field shows its staged value while there is one, and the doc's data otherwise.
     for (const field of ['name', 'note']) {
-      const value = (staged ?? data)[field];
+      const value = { ...data, ...staged }[field];
       if ($(`#${field}`).value !== value) $(`#${field}`).value = value;
     }
     // can_act gives '' or the reason no action may run on the doc now. It knows nothing of
