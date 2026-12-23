@@ -426,6 +426,20 @@ describe('what the engine tells Gad about observers (hasObservers, sourcesOf)', 
     assert.deepEqual(failed.reads.map((r) => r.key), ['a']);
   });
 
+  it('invalidation_of names the observable and key that invalidated a recorder (track\'s causes)', async () => {
+    const { world: W, invalidation_of } = await import('../gad/engine.mjs');
+    const o = W.observable({ a: 1 });
+    const cause = (read, write) => {
+      let own, seen;
+      W.invalidateOnChange((recorder) => { own = recorder; read(); }, () => { seen = invalidation_of(own); });
+      write();
+      return [seen.object === o, seen.key];
+    };
+    assert.deepEqual(cause(() => o.a, () => { o.a = 2; }), [true, 'a']);
+    assert.deepEqual(cause(() => Object.keys(o), () => { o.b = 1; }), [true, 'b']);
+    assert.deepEqual(cause(() => o.a, () => W.transaction(() => { o.a = 3; })), [true, 'a'], 'postponed');
+  });
+
   it('observed_by gives each observable an invalidator or a repeater read, once, in order (track\'s data-gad-state)', async () => {
     const { world: W, observed_by } = await import('../gad/engine.mjs');
     const o = W.observable({ a: 1, b: 2 });

@@ -6,7 +6,7 @@
 // guide/01-doc-and-draw.html shows it running.
 //
 // @tt-about track
-import { world, observed_by, guard_writes } from './engine.mjs';
+import { world, observed_by, guard_writes, invalidation_of } from './engine.mjs';
 import { Doc, checks_pending } from './doc.mjs';
 export { active } from './request.mjs';
 
@@ -28,7 +28,7 @@ const RUNG_OF_STATE = Object.freeze({
   updating: 'updating', deleting: 'updating', flux: 'flux', locked: 'locked',
 });
 
-const options = { development: false, report: (error) => console.error(error) };
+const options = { development: false, diagnostics: false, report: (error) => console.error(error) };
 
 const queued = new Set();          // handles to redraw in the next flush
 const restate = new Set();         // handles whose data-gad-state to recompute
@@ -38,11 +38,13 @@ const drawing = new WeakSet();     // the draws' own recorders, for the guard
 let current = null;                // the handle drawing now, for row()
 
 /**
- * Set `development` (a write to an observable from a draw throws) and
- * `report(error, handle)`, which hears every draw error and row error.
+ * Set `development` (a write to an observable from a draw throws),
+ * `diagnostics` (every handle records `causes`) and `report(error, handle)`,
+ * which hears every draw error and row error.
  */
-export function configure({ development, report } = {}) {
+export function configure({ development, diagnostics, report } = {}) {
   if (report !== undefined) options.report = report;
+  if (diagnostics !== undefined) options.diagnostics = diagnostics;
   if (development !== undefined) {
     options.development = development;
     guard_writes(development ? refuse_draw_writes : null);
@@ -51,8 +53,12 @@ export function configure({ development, report } = {}) {
 
 function refuse_draw_writes(handler, key) {
   if (!drawing.has(world.state.context)) return true;
-  const name = handler.proxy instanceof Doc ? world.withoutRecording(() => handler.proxy.id) : '(observable)';
-  throw new Error(`a draw wrote ${name}.${String(key)}: draws are free of side effects`);
+  throw new Error(`a draw wrote ${name_of(handler.proxy)}.${String(key)}: draws are free of side effects`);
+}
+
+// A doc's id, read without recording: the caller may stand in a writer's or a draw's recording.
+function name_of(object) {
+  return object instanceof Doc ? world.withoutRecording(() => object.id) : '(observable)';
 }
 
 /**
@@ -63,7 +69,12 @@ function refuse_draw_writes(handler, key) {
  * the host neither draws nor watches docs (keeping its last-drawn DOM) and
  * redraws from current state when shown. Returns the host's handle:
  * `connect()`, `disconnect()`, `request_update(reason)`, `active`, `draws`,
- * `error`, `state` (its `data-gad-state`, or `''`), `waiting` and `reasons`.
+ * `error`, `state` (its `data-gad-state`, or `''`), `waiting`, `reasons` and
+ * `causes`. With `diagnostics` configured, `causes` holds for each newest reason
+ * `{reason, draw}`, `draw` being the number of the draw it leads to, and for a
+ * `change` also `{from, field}`: the doc written (`kind#key`, or
+ * `'(observable)'`) and the engine's name of the key. It names the first write
+ * that woke the host; later ones before the draw are not recorded.
  * While a draw runs, `error` is null and `waiting` false: they describe that
  * attempt, and after it how it finished. A WAIT keeps the error of what stays
  * drawn.
@@ -73,7 +84,7 @@ export function track(host, draw, { pace = 0, name, active: gate = null } = {}) 
     host, draw, pace, gate,
     name: name ?? host.localName ?? host.constructor?.name ?? 'host',
     connected: false, draws: 0, error: null, waiting: false, state: '',
-    reasons: [], recorder: null, watches: new Map(), dirty: new Set(), counts: {},
+    reasons: [], causes: [], recorder: null, watches: new Map(), dirty: new Set(), counts: {},
     last_draw: -Infinity, timer: null, unsub_active: null,
     get active() { return is_active(handle); },
     connect() {
@@ -148,9 +159,14 @@ export async function settled() {
   }
 }
 
-function note(handle, reason) {
-  handle.reasons.push(reason);
-  if (handle.reasons.length > REASONS_KEPT) handle.reasons.shift();
+function note(handle, reason, detail) {
+  keep(handle.reasons, reason);
+  if (options.diagnostics) keep(handle.causes, { reason, draw: handle.draws + 1, ...detail });
+}
+
+function keep(list, entry) {
+  list.push(entry);
+  if (list.length > REASONS_KEPT) list.shift();
 }
 
 function report(error, handle) {
@@ -158,9 +174,9 @@ function report(error, handle) {
 }
 
 // A change: the host is drawn in the shared flush, at its pace.
-function changed(handle) {
+function changed(handle, recorder) {
   if (!is_active(handle)) return;
-  note(handle, 'change');
+  note(handle, 'change', options.diagnostics ? cause_of(recorder) : undefined);
   if (!handle.pace) { queue(handle); return; }
   if (handle.timer !== null) return;
   paced++;
@@ -171,6 +187,11 @@ function changed(handle) {
   } else {
     handle.timer = { timeout: setTimeout(run, Math.max(0, handle.last_draw + handle.pace - Date.now())) };
   }
+}
+
+function cause_of(recorder) {
+  const { object, key } = invalidation_of(recorder);
+  return { from: name_of(object), field: String(key) };
 }
 
 function clear_pace(handle) {
@@ -230,7 +251,9 @@ function redraw(handle) {
   const outer = current;
   current = handle;
   try {
+    let own;
     handle.recorder = world.invalidateOnChange(`draw ${handle.name}`, (recorder) => {
+      own = recorder;
       drawing.add(recorder);
       // While the draw runs, the handle describes this attempt: no error, not waiting. A WAIT
       // keeps what was drawn, so it keeps the error of the draw that left it.
@@ -244,7 +267,7 @@ function redraw(handle) {
         handle.error = error;
         errors.push([error, handle]);
       }
-    }, () => changed(handle));
+    }, () => changed(handle, own));
   } finally {
     current = outer;
   }

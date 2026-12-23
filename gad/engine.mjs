@@ -111,6 +111,16 @@ export function observed_by(recorder) {
 }
 
 /**
+ * Internal to Gad's modules. What invalidated `recorder`: `{object, key}`, the
+ * observable written and the key the engine names for it. Read it in the
+ * invalidator's callback. The engine documents neither field;
+ * test/engine-facts.test.mjs pins both.
+ */
+export function invalidation_of(recorder) {
+  return { object: recorder.invalidatedByObject, key: recorder.invalidatedByKey };
+}
+
+/**
  * Internal to Gad's modules. Freeze plain objects and arrays all the way
  * down and return the value. The engine compares deep-frozen content, so writing
  * equal content again notifies no reader: that is Gad's `equals`.

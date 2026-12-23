@@ -49,20 +49,20 @@ problem happens.</p>
 </section>
 
 <section class="feature" id="draw-reasons">
-<h3>Why did this host draw? <span class="status partly">built in part</span></h3>
+<h3>Why did this host draw? <span class="status built">built</span></h3>
 <p>The handle <code>track</code> returns keeps the reason of each draw, newest last: <code>connect</code>,
 <code>change</code>, or the word given to <code>request_update</code>. Beside them it has the draw count, the last
 draw's error, whether the draw waits for data, and the host's state. A host that draws too often shows it here
 before anyone opens a profiler.</p>
-<p>Built so far: the newest 16 reasons, with <code>draws</code>, <code>error</code>, <code>waiting</code> and
-<code>state</code>.</p>
-<p>Not yet: a reason says that something the draw read changed, not which doc or which field.</p>
-<p class="api">gad/track.mjs: track() handle: reasons, draws, error, waiting, state, request_update(reason); REASONS_KEPT</p>
+<p>With <code>configure({diagnostics: true})</code>, <code>handle.causes</code> adds for each reason the number of
+the draw it led to, and for a <code>change</code> the doc and field that woke the host. A doc's data is its field
+<code>doc_db</code>. Only the first write before a draw is named.</p>
+<p class="api">gad/track.mjs: configure({diagnostics}); track() handle: reasons, causes, draws, error, waiting, state, request_update(reason); REASONS_KEPT</p>
 <gad-demo src="../../examples/features/developer-tooling/draw-reasons.mjs">
   <p><b>Try</b> Press <em>Change the data</em>, <em>request_update('resize')</em>, then <em>Disconnect and
   connect</em>. Then press <em>Change the data</em> sixteen more times.</p>
   <p><b>Expect</b> After the first three the reasons read <code>connect, change, resize, connect</code> and the
-  draw count is 4. After twenty draws the list still holds 16 reasons: the oldest have left.</p>
+  draw count is 4, and the newest change in the causes reads <code>draw 2: counter#c.doc_db</code>. After twenty draws the list still holds 16 reasons: the oldest have left.</p>
 </gad-demo>
 </section>
 

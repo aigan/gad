@@ -524,6 +524,73 @@ describe('request_update and the reasons', () => {
   });
 });
 
+describe('draw causes', () => {
+  afterEach(() => configure({ diagnostics: false }));
+
+  it('name the doc and field that woke a deferred draw, of two docs the host reads', async () => {
+    configure({ diagnostics: true });
+    const { s } = store();
+    const a = answer(s, s.doc('item', 'a'), { title: 'a' });
+    const b = answer(s, s.doc('item', 'b'), { title: 'b' });
+    const t = track(stand_in(), (h) => { h.out = a.data.title + b.data.title; }, { pace: 1 });
+    await settled();
+    s.apply(b, { data: { title: 'B' } });
+    assert.equal(t.draws, 1, 'the draw waits for its slot');
+    await settled();
+    assert.deepEqual(t.causes, [
+      { reason: 'connect', draw: 1 },
+      { reason: 'change', draw: 2, from: 'item#b', field: 'doc_db' },
+    ]);
+    t.disconnect();
+    await settled();
+  });
+
+  it('cover requests and other observables, within the reasons bound', async () => {
+    configure({ diagnostics: true });
+    const o = world.observable({ n: 0 });
+    const t = track(stand_in(), (h) => { h.out = o.n; });
+    t.request_update('resize');
+    await flush();
+    o.n = 1;
+    await flush();
+    assert.deepEqual(t.causes.slice(1), [
+      { reason: 'resize', draw: 2 },
+      { reason: 'change', draw: 3, from: '(observable)', field: 'n' },
+    ]);
+    for (let i = 0; i < REASONS_KEPT; i++) t.request_update(`r${i}`);
+    assert.deepEqual(t.causes.map((c) => c.reason), t.reasons);
+    t.disconnect();
+  });
+
+  it('leave draws and dependencies unchanged, the writer\'s too, and are not recorded when off', async () => {
+    const run = async (diagnostics) => {
+      configure({ diagnostics });
+      const { s } = store();
+      const doc = answer(s, s.doc('item', 'w'), { title: 'v1' });
+      const trigger = world.observable({ title: 'v1' });
+      const t = track(stand_in(), (h) => { h.out = doc.data.title; });
+      const writer = world.repeat(() => { const { title } = trigger; doc.doc_db = Object.freeze({ title }); });
+      trigger.title = 'v2';
+      await settled();
+      const seen = {
+        draws: t.draws,
+        drawn: observed_by(t.recorder),
+        written: world.sourcesOf(writer).map((r) => r.key),
+        causes: t.causes.length,
+      };
+      world.retractRepeater(writer);
+      t.disconnect();
+      await settled();
+      return seen;
+    };
+    const off = await run(false);
+    const on = await run(true);
+    assert.deepEqual([off.causes, on.causes], [0, 2]);
+    assert.deepEqual([on.draws, on.written, on.drawn.length], [off.draws, off.written, off.drawn.length]);
+    assert.equal(on.draws, 2);
+  });
+});
+
 describe('active hosts', () => {
   it('do not draw or subscribe while inactive, and draw on show()', async () => {
     const { s, log } = store({ max_idle: 64 });
