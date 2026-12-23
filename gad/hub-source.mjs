@@ -179,6 +179,11 @@ export class RemoteSource {
     if (readers?.delete(client) && !readers.size) this.#drop(id);
   }
 
+  /** Whether a connection is counted among a doc's readers. */
+  wanted_by(kind, key, client) {
+    return this.wants.get(id_of(kind, key))?.has(client) ?? false;
+  }
+
   /** Everything a closed connection read. */
   release(client) {
     this.#kept.delete(client);

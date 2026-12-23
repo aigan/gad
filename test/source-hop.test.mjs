@@ -232,6 +232,71 @@ function world({ actor = null, others = [], ...opts } = {}) {
 
 const tab_sub = (conn, id, key, extra = {}) => { conn.receive({ type: 'sub', id, kind: 'board', key, ...extra }); conn.hub.flush(); };
 
+describe('the hub says which connections want a doc', () => {
+  it('names each holder and why, drops the released and the closed, and changes nothing by being asked', async () => {
+    const w = world({ actor: 'hub' });
+    w.open();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    const b = w.hub.connect({ actor: 'user:bob' });
+    w.take();
+    a.take();
+    b.take();
+    const state = () => [[...w.hub.conns].map((c) => [[...c.subs], [...c.asked], [...c.missing_pushes.keys()]]),
+      [...w.remote.wants].map(([id, readers]) => [id, readers.size])];
+    const demand = (key) => {
+      const before = state();
+      const holders = w.hub.demand('board', key);
+      assert.deepEqual(state(), before);
+      assert.deepEqual([w.sent, a.out, b.out], [[], [], []]);
+      return holders;
+    };
+    const holder = (conn, fields) => ({ connection: conn.serial, actor: conn.actor, session: null, tab: null, reader: null,
+      request: null, subscribed: false, push_pending: false, upstream: true, ...fields });
+
+    tab_sub(a, 1, 'b1');
+    w.take();
+    assert.deepEqual(demand('b1'), [holder(a, { request: 'pending' })]);
+
+    // b reads a list whose member the owner has not sent yet: the hub holds it for b's push.
+    tab_sub(b, 1, 'list');
+    w.take();
+    w.feed(w.doc('list', { name: 'All' }, 4, { members: [{ kind: 'board', key: 'b1' }] }));
+    w.feed({ type: 'ready', id: w.remote.requests.find((e) => e.body.key === 'list').id, version: { ver_base: 'r1-a', ver_g: 4 } });
+    await tick();
+    w.take();
+    b.take();
+    const pushed_pending = holder(b, { push_pending: true });
+    assert.deepEqual(demand('b1'), [holder(a, { request: 'pending' }), pushed_pending]);
+
+    w.feed(w.doc('b1', { name: 'Main' }, 5));
+    w.feed({ type: 'ready', id: w.remote.requests.find((e) => e.body.key === 'b1').id, version: { ver_base: 'r1-a', ver_g: 5 } });
+    await tick();
+    w.take();
+    a.take();
+    b.take();
+    const asked = holder(a, { request: 'standing', subscribed: true });
+    const pushed = holder(b, { subscribed: true });
+    assert.deepEqual(demand('b1'), [asked, pushed]);
+    w.hub.demand('board', 'b1')[0].actor = 'someone else';
+    assert.equal(a.actor, 'user:ann');
+
+    a.receive({ type: 'unsub', id: 2, kind: 'board', key: 'b1' });
+    w.hub.flush();
+    a.take();
+    assert.deepEqual(demand('b1'), [pushed]);
+    b.close();
+    w.take();
+    assert.deepEqual(demand('b1'), []);
+  });
+
+  it('labels a reading source by its owner', () => {
+    const w = world({ actor: 'hub' });
+    w.open();
+    w.feed({ type: 'sub', id: 1, kind: 'tree', key: 't1' });
+    assert.deepEqual(w.hub.demand('tree', 't1').map((h) => [h.reader, h.actor, h.request]), [['router:r1', 'hub', 'standing']]);
+  });
+});
+
 describe('one upstream subscription per doc', () => {
   it('sends one sub for two tabs and a reading source, and one unsub after the last of them', async () => {
     // r2 reads a doc of r1 through the hub, beside two tabs.

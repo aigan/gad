@@ -125,6 +125,21 @@ has drained. Give a transport of your own the same two hooks in `hub.connect`: `
 `buffered()` returning the bytes it holds unsent. A connection given no `buffered` is never closed
 for it.
 
+## Which connections want a doc
+
+`hub.demand(kind, key)` answers who accounts for a doc now, for an operator who sees more
+subscriptions than expected. It returns one plain object per connection that wants the doc, oldest
+first, and reading it sends nothing and asks no source:
+
+- `connection` tells two connections of one actor apart. `actor`, `session` and `tab` name a tab,
+  and `reader` the owner of a source that reads through the hub, else `null`.
+- `request` is `'pending'` while a `sub` is unanswered, `'standing'` once the connection asked and
+  has not sent `unsub`, else `null`. `subscribed` with no request is a doc the hub pushed.
+- `push_pending` is a doc another doc names that its source has yet to send.
+- `upstream` says that a `RemoteSource` counts the connection among the doc's readers.
+
+A version the hub remembers after an `unsub` is no demand, and neither are a flux mark or presence.
+
 ## An action sent by another path
 
 `doc.action(name, params)` sends the action as a method over the link. A page whose hub still

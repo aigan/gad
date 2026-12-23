@@ -476,6 +476,8 @@ class Connection {
     this.without_members = new Set(); // explicit subscriptions whose members the hub should leave to the reader
     this.missing_pushes = new Map(); // doc id → upstream owner asked for a push that has not arrived
     this.jobs = new Set(); // ids received and not yet answered
+    this.open_subs = new Map(); // id of a `sub` in `jobs` → the doc id it names
+    this.serial = 0; // tells two connections of one actor apart in `Hub.demand`
     this.working = new Map(); // job id → the timer that says `working` for it until its answer (wire rule 18)
     this.turns = new Map(); // order class + doc id → the last message of that class still being served
     this.viewing = new Map(); // doc id → count of viewed without leaving
@@ -559,6 +561,8 @@ class Connection {
  * doc another doc names, and `unwant(kind, key, client)` that it stopped
  * reading one. `release(client)` ends everything of a closed connection, and
  * the optional `joined(client)` is told of each new one before its `welcome`.
+ * The optional `wanted_by(kind, key, client)` tells `demand` whether the source
+ * counts a connection among a doc's readers.
  */
 export class Hub {
   constructor({ ver_base, build = 'dev', sources = [], relations = {}, auto = false, working_ms = WORKING_MS,
@@ -567,6 +571,7 @@ export class Hub {
     Object.assign(this, { ver_base, build, relations, auto, working_ms, part_bytes, part_items, max_buffered, leaving_ms });
     this.sources = [];
     this.ids = 0; // the last id of a request this hub sent a source: one count for the hub process (source rule 13)
+    this.connected = 0; // the last `serial` given to a connection
     for (const s of sources) this.add(s);
     this.conns = new Set();
     this.fluxers = new Map(); // `${doc id}\n${field}` → the connection whose flux on that field stands
@@ -617,6 +622,32 @@ export class Hub {
   next_id() { return ++this.ids; }
 
   /**
+   * Who accounts for a doc now, one fresh object per open connection that does,
+   * oldest first: `{connection, actor, session, tab, reader, request,
+   * subscribed, push_pending, upstream}`. `reader` is the `owner` of the source
+   * whose own reads the connection carries, else `null`. `request` is
+   * `'pending'` while a `sub` is unanswered, `'standing'` once the tab asked and
+   * has not sent `unsub`, else `null`: `subscribed` with no request is a push.
+   * `push_pending` is a doc another names that its source has yet to send, and
+   * `upstream` that a source counts the connection among the doc's readers. It
+   * reads only: nothing is sent, and no source is asked.
+   */
+  demand(kind, key) {
+    const id = id_of(kind, key);
+    const holders = [];
+    for (const conn of this.conns) {
+      const request = [...conn.open_subs.values()].includes(id) ? 'pending' : conn.asked.has(id) ? 'standing' : null;
+      const subscribed = conn.subs.has(id);
+      const push_pending = conn.missing_pushes.has(id);
+      const upstream = this.sources.some((s) => s.wanted_by?.(kind, key, conn) === true);
+      if (!request && !subscribed && !push_pending && !upstream) continue;
+      const { serial: connection, actor, session, tab } = conn;
+      holders.push({ connection, actor, session, tab, reader: conn.reader?.owner ?? null, request, subscribed, push_pending, upstream });
+    }
+    return holders;
+  }
+
+  /**
    * Opens a connection for `actor`; its first message is `welcome`. `drained()`,
    * when given, resolves once the transport has room again: the hub waits for
    * it between the parts of a stream. `buffered()`, when given, returns the
@@ -637,6 +668,7 @@ export class Hub {
     const conn = new Connection(this, actor, send, on_close, drained, buffered);
     conn.reader = reader;
     conn.device = device;
+    conn.serial = ++this.connected;
     this.conns.add(conn);
     // Before the welcome: the connection has no sub yet, so what a source commits here is not sent on it.
     for (const s of this.sources) s.joined?.(conn);
@@ -662,6 +694,7 @@ export class Hub {
     if (REQUESTS.has(msg.type)) {
       if (conn.jobs.has(msg.id)) return this.close(conn, { code: 1008, why: `id ${msg.id} is already open` });
       conn.jobs.add(msg.id);
+      if (msg.type === 'sub') conn.open_subs.set(msg.id, id_of(msg.kind, msg.key));
       // Wire rule 9: a method is acked on receipt; its result follows.
       if (msg.type === 'method') conn.deliver({ type: 'ack', id: msg.id });
       this.#working(conn, msg.id);
@@ -816,6 +849,7 @@ export class Hub {
     conn.abandoned = [...conn.jobs];
     for (const id of conn.jobs) this.#worked(conn, id);
     conn.jobs.clear();
+    conn.open_subs.clear();
     // Its presence and flux end one delay after the close (`#left`): a tab that reconnects within it
     // says `viewed` and its standing flux again (gad/link.mjs), and no other tab sees a change.
     const fluxed = [...this.fluxers].filter(([, c]) => c === conn).map(([f]) => f);
@@ -880,6 +914,7 @@ export class Hub {
   #answer(conn, msg) {
     if (conn.closed) return;
     if (!conn.jobs.delete(msg.id)) throw new Error(`id ${msg.id} answered twice or never asked`);
+    conn.open_subs.delete(msg.id);
     this.#worked(conn, msg.id);
     conn.deliver(msg);
   }
