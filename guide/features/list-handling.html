@@ -566,8 +566,8 @@ what it holds, and each doc says that it is not live.</p>
   list that changed while its tab was away would show the difference as rows that wait; today a resumed doc
   arrives as current, as the last demo shows.</li>
   <li id="flux-from-list-input"><strong>List inputs send and end the mark by themselves.</strong> An input would
-  send the editing mark while the reader types, lock on another person's mark, and end it on submit or when the
-  page closes; today the page calls <code>flux</code> and <code>unflux</code>.</li>
+  send the editing mark while the reader types, lock on another person's mark, and end it on submit; today the page
+  calls <code>flux</code> and <code>unflux</code>. The hub already ends the mark of a page that closes.</li>
   <li id="list-component-planned"><strong>The stable list component.</strong> A list element that connects the
   hold to the pointer and the focus and announces the updates that wait.</li>
   <li id="frozen-column-widths"><strong>Column widths frozen during interaction.</strong> Table columns would

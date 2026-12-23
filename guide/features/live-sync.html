@@ -185,8 +185,8 @@ given and refuses by throwing.</p>
 change (<code>flux</code>, <code>unflux</code>). The source keeps both and publishes them as the doc's
 <code>viewers</code> and <code>flux</code> fields, so another tab can show that someone is editing before the edit
 is saved. A doc with a field in flux has the state <code>flux</code>.</p>
-<p>The link sends its presence again on every new connection, and the hub takes back the presence of a connection
-that closed. The demo does not show that part; <code>node --test test/link.test.mjs test/hub.test.mjs</code>
+<p>The link sends its presence and standing flux again on every new connection, and the hub takes back those of a
+connection that closed, one second after the close. The demo does not show that part; <code>node --test test/link.test.mjs test/hub.test.mjs</code>
 covers it.</p>
 <p class="api">gad/link.mjs: Link.viewed, Link.leaving, Link.flux, Link.unflux · gad/hub.mjs: Source.presence, Source.flux · doc fields viewers and flux · state flux in STATES (gad/doc.mjs)</p>
 <gad-demo src="../../examples/features/live-sync/presence-and-flux.mjs">

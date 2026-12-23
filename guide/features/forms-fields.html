@@ -173,18 +173,19 @@ page decides whether to ask for an acknowledgement first.</p>
 <p><code>link.flux(doc, field, value)</code> tells every other tab reading a doc that this tab's actor is about to change a
 field, and with what. The source keeps <code>{by, value}</code> for the field and sends it with the doc, so each other tab
 reads it as <code>doc.flux[field]</code> and the doc's state is <code>flux</code>. A tab that opens later gets the
-mark with its first read. <code>link.unflux(doc, field)</code> takes it back.</p>
+mark with its first read. <code>link.unflux(doc, field)</code> takes it back. When the tab that set it closes, the hub
+ends the mark a second after the connection closes, unless the tab comes back and sends it again.</p>
 <p>Built so far: the source holds the in-progress value and every other tab reading the doc is sent it.</p>
 <p>Not yet: giving it back to the person who typed it. An unsaved edit does not survive leaving the page, and the
-client cache keeps confirmed docs only. Gad also does not take a mark back when the tab that set it goes away: the
-code that calls <code>flux</code> calls <code>unflux</code>.</p>
+client cache keeps confirmed docs only.</p>
 <p class="api">gad/link.mjs: Link.flux(doc, field, value), Link.unflux(doc, field) · gad/hub.mjs: Source.flux, Source.fluxes · gad/doc.mjs: doc.flux</p>
 <gad-demo src="../../examples/features/forms-fields/flux-carries-value.mjs">
   <p><b>Try</b> Type in the field and press <em>Ann stops editing</em>. Type again, press <em>Ann's tab closes</em>,
-  then <em>Cy opens the page</em>.</p>
+  wait a second, then press <em>Cy opens the page</em>.</p>
   <p><b>Expect</b> While ann types, both tabs keep the name <samp>Milk</samp>; bo's adds
   <samp>user:ann is typing:</samp> with her text and its row ends with the word <samp>flux</samp>. Stopping removes
-  the mark. After ann's tab closes, bo still shows her second text, and cy's new tab shows it too.</p>
+  the mark. After ann's tab closes, bo shows her second text for one more second and then drops it, and cy's new tab
+  shows no mark.</p>
 </gad-demo>
 </section>
 

@@ -33,7 +33,7 @@ export default function demo(stage) {
   // Each keystroke replaces the mark. Nothing is staged or saved in this demo: data stays "Milk".
   $('#field').oninput = () => ann.link.flux(todo(), 'name', $('#field').value);
   $('#stop').onclick = () => ann.link.unflux(todo(), 'name');
-  // A closing tab stops its link. The mark is not taken back for it.
+  // A closing tab stops its link. The hub ends its mark one delay (a second) later.
   $('#close').onclick = () => {
     views[0].disconnect(); ann.link.stop();
     $('#ann .view').textContent = '(closed)';
@@ -59,11 +59,12 @@ export async function check(stage, { click, type, text, until }) {
   type('#field', 'Oat milk');
   await until(() => text('#bo .typing') === 'user:ann is typing: Oat milk', 'the second mark');
   click('#close');
+  await until(() => text('#bo .typing') === '' && state('bo') === '', 'the closed tab\'s mark ended');
   click('#open');
   await until(() => text('#cy .name') === 'Milk', "cy's first read");
-  const later = { cy_typing: text('#cy .typing'), cy_state: state('cy'), bo_typing: text('#bo .typing'), ann: text('#ann .view') };
+  const later = { cy_typing: text('#cy .typing'), cy_state: state('cy'), bo_typing: text('#bo .typing'), bo_state: state('bo'), ann: text('#ann .view') };
   const ok = typing.bo_name === 'Milk' && typing.bo_state === 'flux' && typing.ann_name === 'Milk' && typing.ann_state === '' && typing.ann_typing === ''
-    && later.cy_typing === 'user:ann is typing: Oat milk' && later.cy_state === 'flux'
-    && later.bo_typing === 'user:ann is typing: Oat milk' && later.ann === '(closed)';
+    && later.cy_typing === '' && later.cy_state === ''
+    && later.bo_typing === '' && later.bo_state === '' && later.ann === '(closed)';
   return { ok, typing, later };
 }
