@@ -8,7 +8,7 @@
 //
 //   node tools/tabs.mjs [tabs]   $CHROME names the browser (default: google-chrome);
 //                                  $TABS_FLAGS adds Chrome flags, space-separated
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -60,8 +60,24 @@ async function run(mode) {
   const origin = `http://127.0.0.1:${server.address().port}`;
   const tmp = os.tmpdir().length > 60 && fs.existsSync('/tmp') ? '/tmp' : os.tmpdir();
   const profile = fs.mkdtempSync(path.join(tmp, 'gad-tabs-'));
-  const child = execFile(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-    '--remote-debugging-port=0', ...(process.env.TABS_FLAGS ? process.env.TABS_FLAGS.split(' ') : []), `--user-data-dir=${profile}`, 'about:blank'], { env: { ...process.env, TMPDIR: tmp } }, () => {});
+  // A throwaway headless profile has no credentials to fetch from the desktop keyring, and Chrome
+  // asks for no page while it waits for one.
+  const child = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--password-store=basic',
+    '--remote-debugging-port=0', ...(process.env.TABS_FLAGS ? process.env.TABS_FLAGS.split(' ') : []), `--user-data-dir=${profile}`, 'about:blank'], { env: { ...process.env, TMPDIR: tmp }, stdio: 'ignore' });
+  const exited = new Promise((r) => { child.once('exit', r); child.once('error', r); });
+  const close_browser = async () => {
+    child.kill();
+    await exited;
+    await sleep(300); // Chrome's other processes outlive the main one briefly
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  };
+  // A signal that stops Node runs no `finally`. Re-raised with no listener left, it ends the script.
+  const interrupted = async (signal) => {
+    await close_browser();
+    process.kill(process.pid, signal);
+  };
+  process.once('SIGINT', interrupted);
+  process.once('SIGTERM', interrupted);
   try {
     let port = null;
     for (let i = 0; i < 100 && !port; i++) {
@@ -95,12 +111,12 @@ async function run(mode) {
       visible_tabs: reports.filter((r) => r.visibility === 'visible').length,
     };
   } finally {
-    child.kill();
     for (const s of streams) s.destroy();
     server.closeAllConnections();
     server.close();
-    await sleep(300);
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await close_browser();
+    process.off('SIGINT', interrupted);
+    process.off('SIGTERM', interrupted);
   }
 }
 
