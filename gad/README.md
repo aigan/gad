@@ -157,6 +157,10 @@ const started = store.subscriptions().filter((e) => e.sent !== null && e.path?.[
 - `readers` lists who holds the doc now, and `holds` what else keeps it: a collection view, the idle
   cache or the grace of a pushed doc.
 
+`print_subscriptions(store.subscriptions())` from `devtools.mjs` prints the entries in the console:
+a collapsed group for each host, in it each doc under the one whose arrival led to it, then the docs
+no host read.
+
 A traced store keeps every entry, so turn it on for a test or a diagnosis.
 
 ## An action sent by another path
@@ -336,7 +340,8 @@ checkout to read them beside their running demos.
 - `trace.mjs` keeps the subscription trace of a store made with `trace: true`.
 - `devtools.mjs` is for a page to import while developing: it registers a Chrome DevTools
   formatter, so `console.log(doc)` shows `kind#key`, the doc's state and a table of what it holds
-  once "Custom formatters" is enabled in the DevTools settings. It registers nothing in Node.
+  once "Custom formatters" is enabled in the DevTools settings. It registers no formatter in Node.
+  Its `print_subscriptions` prints the subscription trace as a tree by host.
 - `hub.mjs` is the hub, with an in-memory source for tests and demos. `ws.mjs` and `hub-ws.mjs`
   serve a hub over WebSocket in Node. A hub welcomes every connection with its one `build`. When
   your server names the build per upgrade, give `attach` a `build_of(req)`, sync or async: its

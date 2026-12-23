@@ -7,6 +7,8 @@ import { Doc, Store } from '../gad/doc.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { Link } from '../gad/link.mjs';
 import { track, settled } from '../gad/track.mjs';
+import { reads_of } from '../gad/engine.mjs';
+import { print_subscriptions } from '../gad/devtools.mjs';
 import { stand_in } from './support/host.mjs';
 import { scripted, until } from './support/link.mjs';
 
@@ -101,6 +103,43 @@ describe('the subscription trace', () => {
     assert.ok(read.read !== null);
     await until(() => entry(store, 'badge#unread').released !== null, 'the grace of the unread push');
     assert.equal(entry(store, 'badge#unread').read, null);
+  });
+
+  it('prints a collapsed group for each host, with dependents nested, and reads nothing', async () => {
+    const { store, conn, answer, view } = await page();
+    const release = store.watch_collection(store.peek('list', 'other'));
+    view('app-repo-page', repo_page(store));
+    await answer('repos#r', {});
+    await answer('repo#a', { tree: 't' });
+    await answer('tree#t', {});
+
+    const lines = [];
+    let depth = 0;
+    const write = (text) => lines.push('  '.repeat(depth) + text);
+    const out = {
+      log: write,
+      group: (text) => { write(text); depth++; },
+      groupCollapsed: (text) => { write(`+ ${text}`); depth++; },
+      groupEnd: () => { depth--; },
+    };
+    const state = () => {
+      const { hits, observed, idle, docs } = store.stats();
+      const held = store.subscriptions().map((e) => [e.id, e.readers, e.holds]);
+      return structuredClone({ hits, observed, idle, docs, held, sent: conn.sent });
+    };
+    const before = state();
+    const { reads, error } = reads_of(() => print_subscriptions(store.subscriptions(), out));
+    assert.equal(error, undefined);
+    assert.deepEqual(reads, []);
+    assert.deepEqual(state(), before);
+    assert.deepEqual(lines, [
+      '+ app-repo-page: 3 subscriptions',
+      '  round 1: app-repo-page > repos#r',
+      '    round 2: app-repo-page > repos#r.repo-mount:a > repo#a',
+      '      round 3: app-repo-page > repos#r.repo-mount:a > repo#a.tree > tree#t',
+      'not read: list#other',
+    ]);
+    release();
   });
 
   it('puts a read the draw makes after a prepared value changed down to the doc behind it', async () => {

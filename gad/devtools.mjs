@@ -3,6 +3,8 @@
 // instead of a Proxy's handler and target. A page imports this module; Chrome
 // uses it once "Custom formatters" is enabled in the DevTools settings, which
 // no code can do. guide/features/developer-tooling.html shows it.
+// `print_subscriptions` prints a traced store's subscriptions as a tree by host,
+// through console groups, which need no setting.
 //
 // A formatter only reads: everything here runs inside `inspect`, which records
 // nothing, subscribes no doc and starts no prepared value.
@@ -73,6 +75,72 @@ export const formatter_doc = {
     });
   },
 };
+
+// The host that first read `entry`, or null. A path without a host starts with a
+// doc's `kind#key` or a prepared value's label, and both hold a `#`.
+function host_of(entry) {
+  const first = entry.path?.[0];
+  return first === undefined || first.includes('#') ? null : first;
+}
+
+// The entry among `entries` whose arrival led to `entry`, or undefined. A doc held
+// again after a release has several entries: the last one read before `entry` counts.
+function followed(entries, entry) {
+  if (entry.after === null) return undefined;
+  return entries.findLast((e) => e.id === entry.after && (e.round ?? 0) === entry.round - 1 && !(e.read > entry.read));
+}
+
+function line_of(entry, nested) {
+  const parts = [entry.path ? `round ${entry.round}: ${entry.path.join(' > ')}` : `not read: ${entry.id}`];
+  if (!nested && entry.after !== null) parts.push(`(after ${entry.after})`);
+  if (entry.origin === 'pushed') parts.push('[pushed]');
+  if (entry.released !== null) parts.push('[released]');
+  return parts.join(' ');
+}
+
+// Print `entries`, each under the one of them it followed.
+function print_tree(entries, out) {
+  const roots = [];
+  const dependents = new Map();
+  for (const entry of entries) {
+    const before = followed(entries, entry);
+    if (before === undefined) roots.push(entry);
+    else if (dependents.has(before)) dependents.get(before).push(entry);
+    else dependents.set(before, [entry]);
+  }
+  const print = (entry, nested) => {
+    const under = dependents.get(entry);
+    if (under === undefined) {
+      out.log(line_of(entry, nested));
+      return;
+    }
+    out.group(line_of(entry, nested));
+    for (const dependent of under) print(dependent, true);
+    out.groupEnd();
+  };
+  for (const root of roots) print(root, false);
+}
+
+/**
+ * Print the entries of `store.subscriptions()` as a tree: one collapsed group for
+ * each host that first read a doc, in it each entry under the one it followed,
+ * then the entries no host read. It reads the plain entries only, so it takes no
+ * hold and records nothing.
+ */
+export function print_subscriptions(entries, out = console) {
+  if (entries === undefined) {
+    out.log('no subscription trace: make the store with new Store({trace: true})');
+    return;
+  }
+  const hosts = Map.groupBy(entries, host_of);
+  for (const [host, own] of hosts) {
+    if (host === null) continue;
+    out.groupCollapsed(`${host}: ${own.length} ${own.length === 1 ? 'subscription' : 'subscriptions'}`);
+    print_tree(own, out);
+    out.groupEnd();
+  }
+  print_tree(hosts.get(null) ?? [], out);
+}
 
 // gad/ also runs in Node and in a module worker, where there is no window.
 // Pushed, never assigned: other libraries' formatters stay.

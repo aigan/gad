@@ -59,7 +59,8 @@ the draw it led to, and for a <code>change</code> the doc and field that woke th
 <code>doc_db</code>. Only the first write before a draw is named.</p>
 <p>For the subscriptions behind the draws, make the store with <code>new Store({trace: true})</code>:
 <code>store.subscriptions()</code> names the first reader of each doc, the doc whose arrival led to it and what
-holds it now.</p>
+holds it now. <code>print_subscriptions(store.subscriptions())</code> from <code>gad/devtools.mjs</code> prints
+them in the console, with a collapsed group for each host.</p>
 <p class="api">gad/track.mjs: configure({diagnostics}); track() handle: reasons, causes, draws, error, waiting, state, request_update(reason); REASONS_KEPT</p>
 <gad-demo src="../../examples/features/developer-tooling/draw-reasons.mjs">
   <p><b>Try</b> Press <em>Change the data</em>, <em>request_update('resize')</em>, then <em>Disconnect and
