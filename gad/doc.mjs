@@ -8,6 +8,7 @@
 //
 // @tt-about gad-doc
 import { world, deep_freeze, reads_of, detached } from './engine.mjs';
+import { Trace, traced, frame, within } from './trace.mjs';
 
 const { observable, transaction, untrackedMeta } = world;
 
@@ -345,9 +346,9 @@ export class Doc {
       const label = label_of(this, name);
       const counts = prepared_counts_of(this.kind, name);
       counts.starts++;
-      entry = { handle: null, checking: false, latched: false };
+      entry = { handle: null, checking: false, latched: false, follow: book.store.trace?.follow(label) };
       book.prepared.set(name, entry);
-      entry.handle = detached(label, () => {
+      entry.handle = detached_reader(label, entry, () => {
         counts.runs++;
         let value;
         try { value = deep_freeze(fn.call(doc)); } catch (thrown) {
@@ -355,6 +356,7 @@ export class Doc {
           value = new Failed(with_provenance(thrown, label));
         }
         doc['$' + name] = value;
+        book.store.trace?.changed(doc);
       });
       book.store.check_prepared(this, name);
     }
@@ -378,9 +380,9 @@ export class Doc {
       if (inspecting) return undefined;
       const doc = this;
       const label = label_of(this, name);
-      entry = { handle: null, checking: false, latched: false };
+      entry = { handle: null, checking: false, latched: false, follow: book.store.trace?.follow(label) };
       book.prepared.set(name, entry);
-      entry.handle = detached(label, () => {
+      entry.handle = detached_reader(label, entry, () => {
         if (entry.latched || !doc.live || doc.cached) return;
         let value;
         try { value = fn.call(doc); } catch (thrown) {
@@ -390,6 +392,7 @@ export class Doc {
         if (value === undefined) return;
         entry.latched = true;
         doc['$' + name] = deep_freeze(value);
+        book.store.trace?.changed(doc);
         queueMicrotask(() => stop(entry));
       });
       if (!entry.latched) book.store.check_prepared(this, name);
@@ -435,6 +438,23 @@ export class Doc {
     else { out.error = error; out.provenance = error?.provenance ?? []; }
     return out;
   }
+}
+
+// The repeater of a prepared or latched value, its runs followed when the store traces.
+function detached_reader(label, entry, run) {
+  const { follow } = entry;
+  if (follow === undefined) return detached(label, run);
+  const handle = detached(label, () => {
+    follow.run(run);
+    if (entry.handle) follow.saw(entry.handle.repeater);
+  });
+  follow.saw(handle.repeater);
+  return handle;
+}
+
+/** Internal to Gad's modules. The cause of the last run of prepared or latched value `name` of a traced store's `doc`. */
+export function prepared_cause(doc, name) {
+  return book_of(doc)?.prepared.get(name)?.follow?.cause;
 }
 
 function stop(entry) {
@@ -538,7 +558,7 @@ function waits(doc) {
  * the source while it is observed and applies what the source sends.
  */
 export class Store {
-  constructor({ agent = null, source = null, ceiling = DOC_CEILING, max_idle = IDLE_SUBS, idle_ms = null } = {}) {
+  constructor({ agent = null, source = null, ceiling = DOC_CEILING, max_idle = IDLE_SUBS, idle_ms = null, trace = false } = {}) {
     if (typeof max_idle !== 'number' || Number.isNaN(max_idle) || max_idle < 0) {
       throw new RangeError('max_idle must be a non-negative number');
     }
@@ -573,6 +593,44 @@ export class Store {
     this.docs = new Map();
     this.hits = new Map();
     this.locals = 0;
+    /** The subscription trace (gad/trace.mjs), or null. */
+    this.trace = trace ? new Trace() : null;
+  }
+
+  /**
+   * With `trace: true`, one plain entry for each subscription that lives or
+   * lived since the store was made, oldest first; else `undefined`. An entry is
+   * `{id, origin, path, cause, after, round, read, sent, data, released,
+   * readers, holds}`. `origin` is `'pushed'` when the hub pushed the doc before
+   * this tab sent a `sub`, else `'request'`. `path` names the first reader,
+   * then each prepared value and relation it followed, then the doc:
+   * `['app-repo-page', 'repos#r.mount:a', 'tree#a']`. `cause` is that reader's
+   * run (`{reason, draw?, from?, field?}`), `after` the doc whose change caused
+   * it and `round` one more than that doc's, else 1. `read`, `sent`, `data` and
+   * `released` are ms since the store was made. All of these are `null` for
+   * what has not happened. `readers` lists `{path}` for each host and prepared
+   * value that holds the doc now, `holds` the rest of what keeps it:
+   * `{what, count?}` with `what` `view`, `idle`, `grace`, `link`,
+   * `release-pending` or `observer` (one the trace cannot name). Reading takes
+   * no hold and subscribes nothing.
+   */
+  subscriptions() {
+    return this.trace?.snapshot(this);
+  }
+
+  /** Internal to Gad's modules. What the store itself holds `doc` by. */
+  holds(doc) {
+    const book = book_of(doc);
+    return { views: book.views ?? 0, held: book.held, checking: book.checking };
+  }
+
+  /** Internal to Gad's modules. The repeater and reader path of each followed prepared or latched value. */
+  *prepared_readers() {
+    for (const doc of this.docs.values()) {
+      for (const { handle, follow } of book_of(doc).prepared.values()) {
+        if (handle && follow) yield { repeater: handle.repeater, path: follow.path };
+      }
+    }
   }
 
   /** Register kinds: each `static computed` entry becomes a recording getter on the kind. */
@@ -603,6 +661,7 @@ export class Store {
     this.hits.set(id, (this.hits.get(id) ?? 0) + 1);
     const doc = this.peek(Kind, key);
     this.watched(doc);
+    this.trace?.read(doc);
     return doc;
   }
 
@@ -662,6 +721,7 @@ export class Store {
     }
     if (book.held) return;
     book.held = true;
+    this.trace?.hold(doc);
     // Apart from the reader's recording: what the source reads to subscribe (the link reads the
     // doc's data, gone and version for a resume) would rerun the reader at the doc's first change.
     world.withoutRecording(() => this.source?.sub(doc));
@@ -673,6 +733,7 @@ export class Store {
     const book = book_of(doc);
     if (book.local || doc.constructor.derived || by_request(doc)) return () => {};
     const options = { push_members };
+    this.trace?.hold(doc);
     this.source?.sub(doc, options);
     book.views = (book.views ?? 0) + 1;
     let active = true;
@@ -713,7 +774,7 @@ export class Store {
     if (book.local || doc.constructor.derived || by_request(doc)) return;
     if (world.hasObservers(doc, 'doc_db')) {
       this.#cancel_idle(doc);
-      if (!book.held) { book.held = true; this.source?.sub(doc); }
+      if (!book.held) { book.held = true; this.trace?.hold(doc); this.source?.sub(doc); }
       return;
     }
     if (!book.held) return;
@@ -773,6 +834,7 @@ export class Store {
   }
 
   #released(doc) {
+    this.trace?.released(doc);
     transaction(() => {
       doc.subscribed = false;
       doc.live = false;
@@ -892,6 +954,10 @@ export class Store {
       const answered = book_of(doc)?.answered;
       if (answered?.size) for (const settle of [...answered.values()]) settle();
     });
+    if (this.trace) {
+      this.trace.changed(doc);
+      if (doc_has_data(doc)) this.trace.data(doc);
+    }
     this.time_wait(doc);
   }
 
@@ -945,6 +1011,7 @@ export class Store {
         if (!FACTS.has(name)) throw new TypeError(`${name} is not a fact set_facts writes`);
         doc[name] = deep_freeze(value);
       }
+      this.trace?.changed(doc);
     });
     this.time_wait(doc);
   }
@@ -1136,6 +1203,8 @@ export class Store {
   }
 }
 
+const doc_has_data = (doc) => world.withoutRecording(() => doc.doc_db !== undefined || doc.members !== undefined);
+
 // The ceiling warning: the count, the ceiling and the three kinds with the most docs.
 function ceiling_warning(docs, ceiling, counts) {
   const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 3);
@@ -1290,9 +1359,13 @@ function install_relations(Kind) {
           if (data === undefined) return undefined;
           const keys = data[field];
           if (keys === undefined || keys === null) return null;
-          if (spec.many) return this.store.gather(spec.kind, keys);
-          const doc = this.store.doc(spec.kind, keys);
-          return doc.data === undefined ? undefined : doc;
+          const read = () => {
+            if (spec.many) return this.store.gather(spec.kind, keys);
+            const doc = this.store.doc(spec.kind, keys);
+            return doc.data === undefined ? undefined : doc;
+          };
+          const reader = traced && this.store.trace ? frame() : null;
+          return reader ? within({ ...reader, path: [...reader.path, label_of(this, field)] }, read) : read();
         } catch (thrown) {
           throw with_provenance(thrown, label_of(this, field));
         }

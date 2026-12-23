@@ -7,7 +7,8 @@
 //
 // @tt-about track
 import { world, observed_by, guard_writes, invalidation_of } from './engine.mjs';
-import { Doc, checks_pending } from './doc.mjs';
+import { Doc, checks_pending, prepared_cause } from './doc.mjs';
+import { traced, within } from './trace.mjs';
 export { active } from './request.mjs';
 
 /** Thrown by a draw that lacks data: what was drawn stays, and nothing is reported. */
@@ -84,6 +85,7 @@ export function track(host, draw, { pace = 0, name, active: gate = null } = {}) 
     host, draw, pace, gate,
     name: name ?? host.localName ?? host.constructor?.name ?? 'host',
     connected: false, draws: 0, error: null, waiting: false, state: '',
+    pending_cause: null, run_cause: null, // for a traced store: of the next draw and of the last
     reasons: [], causes: [], recorder: null, watches: new Map(), dirty: new Set(), counts: {},
     last_draw: -Infinity, timer: null, unsub_active: null,
     get active() { return is_active(handle); },
@@ -128,6 +130,7 @@ function pause(handle) {
   if (handle.timer !== null) clear_pace(handle);
   handle.recorder?.dispose();
   handle.recorder = null;
+  handle.pending_cause = null;
   unwatch_all(handle);
 }
 
@@ -159,9 +162,11 @@ export async function settled() {
   }
 }
 
-function note(handle, reason, detail) {
+function note(handle, reason, detail, followed = detail) {
   keep(handle.reasons, reason);
-  if (options.diagnostics) keep(handle.causes, { reason, draw: handle.draws + 1, ...detail });
+  const draw = handle.draws + 1;
+  if (options.diagnostics) keep(handle.causes, { reason, draw, ...detail });
+  if (traced) handle.pending_cause ??= Object.freeze({ reason, draw, ...followed });
 }
 
 function keep(list, entry) {
@@ -176,7 +181,8 @@ function report(error, handle) {
 // A change: the host is drawn in the shared flush, at its pace.
 function changed(handle, recorder) {
   if (!is_active(handle)) return;
-  note(handle, 'change', options.diagnostics ? cause_of(recorder) : undefined);
+  const cause = options.diagnostics || traced ? cause_of(recorder) : undefined;
+  note(handle, 'change', cause, traced ? followed_cause(recorder, cause) : cause);
   if (!handle.pace) { queue(handle); return; }
   if (handle.timer !== null) return;
   paced++;
@@ -192,6 +198,14 @@ function changed(handle, recorder) {
 function cause_of(recorder) {
   const { object, key } = invalidation_of(recorder);
   return { from: name_of(object), field: String(key) };
+}
+
+// The cause a trace follows: a prepared value's change is put down to what woke that value.
+function followed_cause(recorder, cause) {
+  if (!cause.field.startsWith('$')) return cause;
+  const { object } = invalidation_of(recorder);
+  const from = world.withoutRecording(() => prepared_cause(object, cause.field.slice(1))?.from);
+  return from === undefined ? cause : { ...cause, from };
 }
 
 function clear_pace(handle) {
@@ -248,6 +262,9 @@ function redraw(handle) {
   handle.recorder?.dispose();
   handle.draws++;
   handle.last_draw = Date.now();
+  handle.run_cause = handle.pending_cause;
+  handle.pending_cause = null;
+  const reader = traced ? { path: [handle.name], cause: handle.run_cause, handle } : null;
   const outer = current;
   current = handle;
   try {
@@ -261,7 +278,8 @@ function redraw(handle) {
       handle.error = null;
       handle.waiting = false;
       try {
-        handle.draw.call(handle.host, handle.host);
+        if (reader) within(reader, () => handle.draw.call(handle.host, handle.host));
+        else handle.draw.call(handle.host, handle.host);
       } catch (error) {
         if (error === WAIT) { handle.error = previous; handle.waiting = true; return; }
         handle.error = error;
@@ -285,6 +303,8 @@ function redraw(handle) {
 function show_state(handle) {
   if (!is_active(handle)) return;
   const docs = new Set(handle.recorder ? observed_by(handle.recorder).filter((o) => o instanceof Doc) : []);
+  // A doc the draw reached by a reference it held, not through the store, is read here.
+  if (traced) for (const doc of docs) doc.store?.trace?.read(doc, { path: [handle.name], cause: handle.run_cause, handle });
   for (const doc of [...handle.watches.keys()]) if (!docs.has(doc)) unwatch(handle, doc);
   for (const doc of docs) if (!handle.watches.has(doc) || handle.dirty.has(doc)) watch(handle, doc);
   handle.dirty.clear();

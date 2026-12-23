@@ -140,6 +140,25 @@ first, and reading it sends nothing and asks no source:
 
 A version the hub remembers after an `unsub` is no demand, and neither are a flux mark or presence.
 
+## What a page subscribes, and why
+
+Make the store with `new Store({trace: true})` before the page draws. `store.subscriptions()` then
+gives one plain object for each subscription that lives or lived, oldest first, so a page test can
+assert what a view started:
+
+```js
+const started = store.subscriptions().filter((e) => e.sent !== null && e.path?.[0] === 'app-repo-page');
+```
+
+- `path` names the first reader, the prepared values and relations it followed, and the doc.
+  `after` is the doc whose arrival led to it, and `round` counts the dependent rounds.
+- `origin` is `'pushed'` for a doc the hub sent before this tab asked. `path` and `read` stay `null`
+  while nothing has read it.
+- `readers` lists who holds the doc now, and `holds` what else keeps it: a collection view, the idle
+  cache or the grace of a pushed doc.
+
+A traced store keeps every entry, so turn it on for a test or a diagnosis.
+
 ## An action sent by another path
 
 `doc.action(name, params)` sends the action as a method over the link. A page whose hub still
@@ -314,6 +333,7 @@ checkout to read them beside their running demos.
 - `engine.mjs` holds the one engine world every module shares. `doc.mjs`, `track.mjs`,
   `request.mjs`, `collection.mjs` and `link.mjs` run in a page and in Node; `cache.mjs` needs a
   browser's IndexedDB.
+- `trace.mjs` keeps the subscription trace of a store made with `trace: true`.
 - `devtools.mjs` is for a page to import while developing: it registers a Chrome DevTools
   formatter, so `console.log(doc)` shows `kind#key`, the doc's state and a table of what it holds
   once "Custom formatters" is enabled in the DevTools settings. It registers nothing in Node.

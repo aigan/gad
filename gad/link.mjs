@@ -215,6 +215,7 @@ export class Link {
     if (!push_members && m.refs_only > 0) m.refs_only--;
     if (n > 1) { this.wants.set(id, n - 1); this.#update_member_delivery(doc); return; }
     this.wants.delete(id);
+    this.store.trace?.released(doc);
     m.refs_only = 0;
     m.pushed = false;
     clearTimeout(m.grace);
@@ -222,6 +223,12 @@ export class Link {
     // An asked doc the hub does not subscribe, refused `not_found` or gone since, is one the hub
     // would push when its owner makes it: the `unsub` ends that too.
     if (this.#on_wire(id) || this.#asked_live(id)) this.#request({ type: 'unsub', kind: doc.kind, key: doc.key }, doc);
+  }
+
+  /** Internal to Gad's modules. The holds counted for `doc`, and whether a pushed one waits out its grace. */
+  holding(doc) {
+    const id = id_of(doc);
+    return { holds: this.wants.get(id) ?? 0, grace: !!this.meta.get(id)?.grace };
   }
 
   /** The wire's `method`: resolves `{result, versions}`, rejects `{class, why}`. */
@@ -532,7 +539,10 @@ export class Link {
         const m = this.meta.get(id);
         if (!m || this.#subscribed_live(id) || m.sub) continue;
         if (this.wants.get(id)) { m.resync = true; owed.push(id); }
-        else m.pushed = false;
+        else {
+          m.pushed = false;
+          this.store.trace?.released(m.doc);
+        }
         // `handover`: the hub said `offline` before this close, so the next one is expected and
         // the doc holds its shown state for the one delay (`UPDATING_AFTER_MS` in gad/doc.mjs). The facts and
         // the gate change now either way.
@@ -651,6 +661,7 @@ export class Link {
       if (entry.mark) entry.msg.offset = { stream: entry.mark.stream, end: entry.mark.end };
     }
     this.#write(conn, { ...entry.msg, id });
+    if (entry.msg.type === 'sub') this.store.trace?.sent(entry.doc);
     this.#watch(conn);
     if (entry.msg.type === 'sub') {
       // A sub on the wire for a doc with no data makes it `loading` (`derive_state` in gad/doc.mjs), not
@@ -750,6 +761,7 @@ export class Link {
         this.store.set_facts(doc, facts);
       });
       this.store.recheck(doc);
+      if (msg.unchanged) this.store.trace?.data(doc);
       this.on_doc(doc);
       this.#update_member_delivery(doc);
       // A named doc that a hold wants and that is on no connection is asked for itself: the hub
@@ -851,6 +863,7 @@ export class Link {
     const m = this.#meta(doc);
     if (ch.pushed && !ch.gone) {
       conn.subs.add(id);
+      this.store.trace?.pushed(doc);
       if (!this.wants.get(id) && !m.sub) { m.pushed = true; this.#grace(doc); }
     }
     // Rule 19: an append is decided by its offset, not by rule 2. It continues the stream the doc
@@ -915,6 +928,7 @@ export class Link {
       m.resync = false;
       m.pushed = false;
       for (const c of this.conns) c.subs.delete(id);
+      if (!this.wants.get(id)) this.store.trace?.released(doc);
     } else if (continues) Object.assign(change, append());
     if ('members' in ch) change.members = ch.members ?? [];
     if ('by' in ch) { change.by = ch.by; m.by = ch.by; }
