@@ -1297,6 +1297,21 @@ describe('requests are served as they arrive', () => {
     assert.equal(t.replayed().violation, null);
   });
 
+  it('keep a sub whose load finds no doc, and push the doc when its source makes it', async () => {
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'],
+      load: ({ key }) => (source.docs.has(`board/${key}`) ? undefined : Promise.reject(new Refusal('not_found', `no board ${key}`))) });
+    const t = talk([source]);
+    assert.deepEqual(await t.ask({ type: 'sub', kind: 'board', key: 'b' }), [{ type: 'nosub', id: 1, error: { class: 'not_found', why: 'no board b' } }]);
+    assert.equal(t.hub.demand('board', 'b').length, 1, 'the request stands');
+    source.commit([{ kind: 'board', key: 'b', data: { n: 1 } }]);
+    assert.deepEqual(t.heard().map((m) => [m.type, m.changes[0].key, m.changes[0].data]), [['tx', 'b', { n: 1 }]]);
+    await t.ask({ type: 'unsub', kind: 'board', key: 'b' });
+    assert.equal(t.hub.demand('board', 'b').length, 0, 'until its unsub');
+    source.commit([{ kind: 'board', key: 'b', data: { n: 2 } }]);
+    assert.deepEqual(t.heard(), []);
+    assert.equal(t.replayed().violation, null);
+  });
+
   it('keep a draining connection open until a sub its source loads is answered, and refuse in its turn a late request behind it', async () => {
     const { loading, t } = slow_world();
     const loaded = Promise.withResolvers();

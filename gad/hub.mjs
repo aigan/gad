@@ -193,11 +193,12 @@ export const MAX_BUFFERED = 16 * 1024 * 1024;
  * action runs only when `handler({actor, kind, key, name, params, doc})` of its
  * doc's kind returns `true`. A string it returns is the reason of the refusal,
  * and a kind with no handler is refused, so a source given no handlers refuses
- * every action. A handler answers at once: a promise is not `true`. `load({kind, key, actor, version})` makes a
+ * every action. A handler answers at once: a promise is not `true`. `load({kind, key, actor, version, client})` makes a
  * `sub` slow, as a source that has to read the doc first: a hub answers the
  * `sub` of one of this source's docs only once the promise it returns has
  * settled, with the doc as it is then, and answers `nosub` when it rejects (a
- * `Refusal` gives the class). Returning anything but a promise waits for nothing.
+ * `Refusal` gives the class). After `not_found` the `sub` stands, and the doc is sent when it is made; after
+ * any other class it does not. Returning anything but a promise waits for nothing.
  * `reserved` holds the tentative docs, `id → {kind, key, data, actor, client}`:
  * each reserved by an action (`tx.tentative`) for the one client that sent it,
  * and never among `docs`, so no other reader is answered for it.
@@ -946,8 +947,13 @@ export class Hub {
       // Nothing is kept of the request while it loads: the doc is answered as it is when the load ends.
       return Promise.resolve(loading).then(
         () => { if (!conn.closed) return this.#sub(conn, msg, downgrade, true); },
-        // A refused load keeps nothing in `asked`, so the connection no longer reads the doc.
-        (e) => { if (!conn.asked.has(id) && !conn.subs.has(id)) source.unwant?.(kind, key, conn); throw e; },
+        // A refused load keeps nothing in `asked`, so the connection no longer reads the doc. `not_found`
+        // is no refusal but the answer of a source without the doc: the request stands until its `unsub`.
+        (e) => {
+          if (e?.class === 'not_found' && !conn.closed) { conn.released.delete(id); conn.asked.add(id); }
+          else if (!conn.asked.has(id) && !conn.subs.has(id)) source.unwant?.(kind, key, conn);
+          throw e;
+        },
       );
     }
     if (msg.type === 'unsub') {
