@@ -473,12 +473,15 @@ function apply_tx(m, c, tx) {
 // A connection closed: what `m`'s side had open on it is to send again, what only it subscribed to resume.
 function close_model(m, c) {
   const s = c[m.key];
+  const fed = new Set(s.subs); // the docs this connection subscribed, or sent data of for a sub still open
   for (const [id, o] of [...m.open]) {
     if (o.conn !== c) continue;
     m.open.delete(id);
     m.resend.push(id);
+    const d = m.docs[o.doc];
+    if (o.type === 'sub' && d && d.data !== null && !d.cached) fed.add(o.doc);
   }
-  for (const id of s.subs) {
+  for (const id of fed) {
     if (!subscribed(m, id) && !pending_sub(m, id) && m.docs[id] && !m.docs[id].gone) { m.docs[id].cached = true; m.docs[id].deriving = false; m.resync.add(id); }
   }
   s.subs.clear();

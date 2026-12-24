@@ -625,6 +625,23 @@ describe('connections come and go', () => {
     assert.deepEqual([b.live, b.cached, conns[1].sent.length], [true, false, 3], 'subscribed, with no further request');
   });
 
+  it('marks as last read a doc filled before its sub was answered, and leaves one without data starting', async () => {
+    const { link, conns, tx, board, welcome } = setup();
+    const [sent, pushed, empty] = [board('sent'), board('pushed'), board('empty')];
+    for (const b of [sent, pushed, empty]) link.sub(b);
+    tx(1, [{ kind: 'board', key: 'sent', data: { n: 1 } }, { kind: 'board', key: 'pushed', data: { n: 2 }, pushed: true }]);
+    await Promise.resolve();
+    conns[0].close();
+    for (const b of [sent, pushed]) assert.deepEqual([b.live, b.cached], [false, true], b.key);
+    assert.deepEqual([empty.live, empty.cached, empty.subscribed], [false, false, true]);
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    const v = { ver_base: 'A', ver_g: 1 };
+    assert.deepEqual(conns[1].sent.map((m) => [m.key, m.version]), [['sent', v], ['pushed', v], ['empty', undefined]]);
+    conns[1].deliver({ type: 'ready', id: conns[1].sent[1].id, version: v, unchanged: true });
+    assert.deepEqual([pushed.live, pushed.cached, link.resync], [true, false, ['board/sent']]);
+  });
+
   it('resumes on the connection already welcomed a doc whose sub the draining one answered after that welcome', () => {
     const { link, conns, tx, board, welcome } = setup();
     const b = board('b');

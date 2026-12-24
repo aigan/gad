@@ -534,11 +534,21 @@ export class Link {
     // only actively observed docs.
     this.#drop_idle();
     const owed = []; // the ids this close leaves with a resume owed
+    // What this connection fed: the docs it subscribed, and those of the subs it did not answer,
+    // whose data may have come before the `ready`.
+    const fed = new Set(conn.subs);
+    for (const entry of resend) if (entry.msg.type === 'sub') fed.add(id_of(entry.doc));
     transaction(() => {
-      for (const id of conn.subs) {
+      for (const id of fed) {
         const m = this.meta.get(id);
-        if (!m || this.#subscribed_live(id) || m.sub) continue;
-        if (this.wants.get(id)) { m.resync = true; owed.push(id); }
+        if (!m || this.#subscribed_live(id)) continue;
+        if (m.sub) {
+          // A sub open on another connection is the doc's resume. One sent again from here, or
+          // waiting, leaves a doc that reads live unconfirmed, and its `pushed` mark as it was,
+          // so that a pushed doc's sub is still sent.
+          if (m.sub.conn || !m.doc.live || m.doc.gone) continue;
+          m.resync = true;
+        } else if (this.wants.get(id)) { m.resync = true; owed.push(id); }
         else {
           m.pushed = false;
           this.store.trace?.released(m.doc);

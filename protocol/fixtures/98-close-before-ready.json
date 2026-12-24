@@ -1,0 +1,158 @@
+{
+  "name": "98-close-before-ready",
+  "about": "A connection closes after a tx brought data and before the ready of its sub. Both docs, the one sent for its own sub and the pushed one, are cached and resumed; a doc with no data yet only has its sub sent again.",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "boards",
+        "key": "all"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 3,
+        "kind": "board",
+        "key": "b2"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "data": {},
+            "members": [
+              {
+                "kind": "board",
+                "key": "b1"
+              }
+            ],
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          },
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null,
+            "pushed": true
+          }
+        ]
+      }
+    },
+    {
+      "event": "close"
+    }
+  ],
+  "expect": {
+    "open": [],
+    "resend": [
+      1,
+      2,
+      3
+    ],
+    "resync": [
+      "board/b1",
+      "boards/all"
+    ],
+    "docs": {
+      "boards/all": {
+        "cached": true,
+        "data": {},
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      },
+      "board/b1": {
+        "cached": true,
+        "data": {
+          "name": "Main"
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "boards",
+          "board"
+        ],
+        "docs": [
+          {
+            "kind": "boards",
+            "key": "all",
+            "data": {},
+            "members": [
+              {
+                "kind": "board",
+                "key": "b1"
+              }
+            ]
+          },
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            }
+          }
+        ],
+        "allow": [
+          "boards",
+          "board"
+        ]
+      }
+    ]
+  }
+}

@@ -685,12 +685,16 @@ def new_model(key, conns, rules, strict):
     def close(c):
         """A connection closed: what was open on it is to send again, what only it subscribed to resume."""
         part = c.parts[key]
+        fed = set(part.subs)  # the docs this connection subscribed, or sent data of for a sub still open
         for i, o in list(open_.items()):
             if o['conn'] is not c:
                 continue
             del open_[i]
             resend.append(i)
-        for i in part.subs:
+            d = docs.get(o['doc'])
+            if o['type'] == 'sub' and d and d['data'] is not None and not d['cached']:
+                fed.add(o['doc'])
+        for i in fed:
             if not subscribed(i) and not pending_sub(i) and i in docs and not docs[i]['gone']:
                 docs[i]['cached'] = True
                 docs[i]['deriving'] = False

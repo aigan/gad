@@ -490,9 +490,10 @@ replaces its previous value in full:
     the `sub` sent behind it would subscribe a doc nobody reads; a reader that comes back sends
     a `sub` of its own (fixture `66-released-sub-not-sent-again`). A method is never ended
     this way, whoever reads its doc. Every
-    doc subscribed only on that connection becomes `cached` and is resumed on the next
-    connection, unless a `sub` for it is already open on another connection: that `sub` is its
-    resume, and the doc stays as it is until the answer. A doc that is `gone` is not resumed.
+    doc subscribed only on that connection, and every doc whose data that connection sent for a
+    `sub` it had not answered, becomes `cached` and is resumed on the next connection, unless a
+    `sub` for it is already open on another connection: that `sub` is its resume, and the doc
+    stays as it is until the answer. A doc that is `gone` is not resumed.
 
 ### Request keys
 
