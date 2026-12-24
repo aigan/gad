@@ -49,10 +49,17 @@
   "what": "unchanged while deriving",
   "edits": [
    {
+    "old": "if 'data' in d and replay.same_version(r['version'], at) and not d['deriving']:",
+    "new": "if 'data' in d and replay.same_version(r['version'], at):"
+   }
+  ],
+  "original": [
+   {
     "old": "if replay.same_version(r['version'], at) and not d['deriving']:",
     "new": "if replay.same_version(r['version'], at):"
    }
-  ]
+  ],
+  "adapted": "a doc without data reworded the text this entry replaced; the same mistake in the present text"
  },
  {
   "id": "owner-M6",
@@ -3367,10 +3374,17 @@
   "what": "_whole: no lock",
   "edits": [
    {
+    "old": "'lock': d['lock'],\n                  'not_live': d['not_live']}",
+    "new": "'lock': None,\n                  'not_live': d['not_live']}"
+   }
+  ],
+  "original": [
+   {
     "old": "'lock': d['lock'], 'not_live': d['not_live']}",
     "new": "'lock': None, 'not_live': d['not_live']}"
    }
-  ]
+  ],
+  "adapted": "a doc without data reworded the text this entry replaced; the same mistake in the present text"
  },
  {
   "id": "r2-p06",
@@ -3378,10 +3392,17 @@
   "what": "_whole: no not_live",
   "edits": [
    {
+    "old": "'lock': d['lock'],\n                  'not_live': d['not_live']}",
+    "new": "'lock': d['lock'],\n                  'not_live': None}"
+   }
+  ],
+  "original": [
+   {
     "old": "'lock': d['lock'], 'not_live': d['not_live']}",
     "new": "'lock': d['lock'], 'not_live': None}"
    }
-  ]
+  ],
+  "adapted": "a doc without data reworded the text this entry replaced; the same mistake in the present text"
  },
  {
   "id": "r2-p07",
@@ -3839,10 +3860,17 @@
   "what": "_serve: unchanged also for a doc being read again",
   "edits": [
    {
+    "old": "if 'data' in d and replay.same_version(r['version'], at) and not d['deriving']:",
+    "new": "if 'data' in d and replay.same_version(r['version'], at):"
+   }
+  ],
+  "original": [
+   {
     "old": "if replay.same_version(r['version'], at) and not d['deriving']:",
     "new": "if replay.same_version(r['version'], at):"
    }
-  ]
+  ],
+  "adapted": "a doc without data reworded the text this entry replaced; the same mistake in the present text"
  },
  {
   "id": "r2-e25",
@@ -3850,10 +3878,17 @@
   "what": "_serve: unchanged for any resume",
   "edits": [
    {
+    "old": "if 'data' in d and replay.same_version(r['version'], at) and not d['deriving']:",
+    "new": "if 'data' in d and r['version'] is not None and not d['deriving']:"
+   }
+  ],
+  "original": [
+   {
     "old": "if replay.same_version(r['version'], at) and not d['deriving']:",
     "new": "if r['version'] is not None and not d['deriving']:"
    }
-  ]
+  ],
+  "adapted": "a doc without data reworded the text this entry replaced; the same mistake in the present text"
  },
  {
   "id": "r2-e26",
@@ -3861,10 +3896,17 @@
   "what": "_serve: never unchanged",
   "edits": [
    {
+    "old": "if 'data' in d and replay.same_version(r['version'], at) and not d['deriving']:",
+    "new": "if False:"
+   }
+  ],
+  "original": [
+   {
     "old": "if replay.same_version(r['version'], at) and not d['deriving']:",
     "new": "if False:"
    }
-  ]
+  ],
+  "adapted": "a doc without data reworded the text this entry replaced; the same mistake in the present text"
  },
  {
   "id": "r2-e27",
@@ -7716,10 +7758,17 @@
   "what": "commit lets a patch or gone of a doc it does not hold through",
   "edits": [
    {
+    "old": "if d is None and (c.get('gone') or not c.get('not_live')):",
+    "new": "if False:"
+   }
+  ],
+  "original": [
+   {
     "old": "if d is None and 'data' not in c:",
     "new": "if False:"
    }
-  ]
+  ],
+  "adapted": "a doc without data reworded the text this entry replaced; the same mistake in the present text"
  },
  {
   "id": "r3-t20",
@@ -8598,8 +8647,8 @@
   "what": "_serve: the ready goes out before the whole doc",
   "edits": [
    {
-    "old": "                    self._tx(c, d['ver_g'], [self._whole(i, **({'by': by} if by else {}))])\n                    self._reply(c, {'type': 'ready', 'id': r['id'], 'version': at})",
-    "new": "                    self._reply(c, {'type': 'ready', 'id': r['id'], 'version': at})\n                    self._tx(c, d['ver_g'], [self._whole(i, **({'by': by} if by else {}))])"
+    "old": "                    self._tx(c, d['ver_g'], [self._whole(i, **({'by': by} if by else {}))])\n                    # Wire rule 5: the ready of a doc the source cannot read names no version.\n                    self._reply(c, {'type': 'ready', 'id': r['id'], **({'version': at} if 'data' in d else {})})",
+    "new": "                    # Wire rule 5: the ready of a doc the source cannot read names no version.\n                    self._reply(c, {'type': 'ready', 'id': r['id'], **({'version': at} if 'data' in d else {})})\n                    self._tx(c, d['ver_g'], [self._whole(i, **({'by': by} if by else {}))])"
    }
   ],
   "original": [
@@ -8608,7 +8657,7 @@
     "new": "                    self._reply(c, {'type': 'ready', 'id': r['id'], 'version': at})\n                    self._tx(c, d['ver_g'], [self._whole(i)])"
    }
   ],
-  "adapted": "080a0c7 reworded the text this entry replaced; the same mistake in the present text"
+  "adapted": "a doc without data reworded the text this entry replaced; the same mistake in the present text"
  },
  {
   "id": "r3-e46s",
@@ -8616,7 +8665,7 @@
   "what": "_serve: ready without its version",
   "edits": [
    {
-    "old": "                    self._tx(c, d['ver_g'], [self._whole(i, **({'by': by} if by else {}))])\n                    self._reply(c, {'type': 'ready', 'id': r['id'], 'version': at})",
+    "old": "                    self._tx(c, d['ver_g'], [self._whole(i, **({'by': by} if by else {}))])\n                    # Wire rule 5: the ready of a doc the source cannot read names no version.\n                    self._reply(c, {'type': 'ready', 'id': r['id'], **({'version': at} if 'data' in d else {})})",
     "new": "                    self._tx(c, d['ver_g'], [self._whole(i, **({'by': by} if by else {}))])\n                    self._reply(c, {'type': 'ready', 'id': r['id']})"
    }
   ],
@@ -8626,7 +8675,7 @@
     "new": "                    self._tx(c, d['ver_g'], [self._whole(i)])\n                    self._reply(c, {'type': 'ready', 'id': r['id']})"
    }
   ],
-  "adapted": "080a0c7 reworded the text this entry replaced; the same mistake in the present text"
+  "adapted": "a doc without data reworded the text this entry replaced; the same mistake in the present text"
  },
  {
   "id": "r3-e47s",

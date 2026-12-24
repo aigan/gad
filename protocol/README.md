@@ -51,8 +51,7 @@ prevents an update from removing them.
 
 A router written in Python imports `source.py` and writes no protocol code. The library needs
 Python 3.11 or later and nothing outside the standard library. gad drives every fixture in
-`source-fixtures/` that a source can be driven through, all except `s28`, `s49` and `s50`, through the library.
-The library has no way to make a doc it cannot read (`source.md`, *A doc a source cannot read*).
+`source-fixtures/` that a source can be driven through, all except `s28`, through the library.
 
 It uses `replay.py`, so copy this directory whole. Put the directory that holds your copy on the
 import path and import `protocol.source`:
@@ -131,6 +130,10 @@ What the library does for you:
   A value that is not JSON, and a doc or transaction that would not fit a line of 16 MiB, causes
   `ValueError`. The library leaves its state unchanged. Pass `docs=[…]` to `Source` for the docs you hold
   at the start.
+- **A doc you cannot read.** `router.commit([{kind, key, not_live: {'why': …}}])` says so. A doc the
+  library holds keeps its data. One it does not hold is made without data: a `sub` of it is answered
+  with `not_live` and no `version`, so a page keeps what it shows, and an action on it is refused
+  `transient`. When you can read it, commit its `data` with `not_live: None`.
 - **Wanted docs.** `on_wanted(kind, key)` is called when a hub first asks for a doc and
   `on_unwanted(kind, key)` when no request for it remains registered, 60 s after a connection that
   held one closed. Derive and watch only wanted docs. For a doc the library does not hold yet, the

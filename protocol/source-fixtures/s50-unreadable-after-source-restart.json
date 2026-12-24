@@ -159,6 +159,45 @@
       }
     }
   },
+  "source": {
+    "owner": "router:r1",
+    "ver_base": "r1-a",
+    "ver_g": 4,
+    "proto": 1,
+    "build": "s1",
+    "actor": "hub",
+    "docs": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+          "cols": 3
+        }
+      }
+    ],
+    "events": {
+      "7": [
+        {
+          "op": "restart",
+          "ver_base": "r1-b",
+          "ver_g": 0,
+          "docs": []
+        },
+        {
+          "op": "commit",
+          "changes": [
+            {
+              "kind": "board",
+              "key": "b1",
+              "not_live": {
+                "why": "its source is away"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
   "tabs": {
     "actors": {
       "1": "user:ann",

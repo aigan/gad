@@ -373,6 +373,8 @@ class Source:
         change is held, in place of one held before, and `tick` commits it when that time has passed
         (`deadline` names the moment). A commit without `pace` drops what is held for its docs, so a held
         change never follows a newer one. A paced change carries the doc whole, `data` or `gone`
+        A change that sets `not_live` and carries no `data` makes a doc the source cannot read, when the
+        source holds none: it has no data until a change gives it some (source.md, A doc a source cannot read)
         returns its `{owner, ver_base, ver_g}`, or None when nothing was committed now
         raises ValueError, with nothing changed, for a change the source hop does not carry, the docs do
         not allow, or that makes a doc too large for a line, and for a `patch` with `pace`."""
@@ -416,8 +418,13 @@ class Source:
             raise ValueError(str(e)) from None
         i = doc_id(c['kind'], c['key'])
         d = self.docs.get(i)
-        if d is None and 'data' not in c:
-            raise ValueError(f"{c['kind']} {c['key']} is not a doc of this source: a doc is made with data")
+        if 'data' not in c:
+            if d is None and (c.get('gone') or not c.get('not_live')):
+                raise ValueError(f"{c['kind']} {c['key']} is not a doc of this source: a doc is made with data or not_live")
+            if 'patch' in c and (d is None or 'data' not in d):
+                raise ValueError(f"{c['kind']} {c['key']} has no data to patch")
+            if d and 'data' not in d and 'not_live' in c and not c['not_live']:
+                raise ValueError(f"{c['kind']} {c['key']} has no data: its not_live stays set until it has")
         data = _KEEP
         if 'patch' in c:
             try:
@@ -431,7 +438,7 @@ class Source:
         size = 0 if c.get('gone') else length if d is None else d['size'] + length
         if size > DOC_LIMIT:
             fields = {f: c[f] if f in c else d and d[f] for f in DOC_FIELDS}
-            size = len(json.dumps([c['kind'], c['key'], d['data'] if data is _KEEP else data, fields]))
+            size = len(json.dumps([c['kind'], c['key'], d and d.get('data') if data is _KEEP else data, fields]))
             if size > DOC_LIMIT:
                 raise ValueError(f"{c['kind']} {c['key']} would not fit a line of 16 MiB")
         return c, i, data, size, length
@@ -639,10 +646,15 @@ class Source:
         return names or None
 
     def _whole(self, i, **marks):
-        """A doc as it is sent whole: its data and all four fields (source rule 10)."""
+        """A doc as it is sent whole: its data and all four fields (source rule 10). A doc without data
+        goes with `not_live` and the fields that are set, and no body (wire rule 5)."""
         d = self.docs[i]
-        c = {'kind': d['kind'], 'key': d['key'], 'data': d['data'], 'flux': dict(self.fluxes.get(i, {})) or None,
-             'viewers': self._viewers(i), 'lock': d['lock'], 'not_live': d['not_live']}
+        fields = {'flux': dict(self.fluxes.get(i, {})) or None, 'viewers': self._viewers(i), 'lock': d['lock'],
+                  'not_live': d['not_live']}
+        if 'data' in d:
+            c = {'kind': d['kind'], 'key': d['key'], 'data': d['data'], **fields}
+        else:
+            c = {'kind': d['kind'], 'key': d['key'], **{f: v for f, v in fields.items() if v is not None}}
         if d['members'] is not None:
             c['members'] = d['members']
         if d['deriving']:
@@ -659,7 +671,7 @@ class Source:
             return i, {'kind': c['kind'], 'key': c['key'], 'gone': True, **({'by': by} if by else {})}
         d = self.docs.get(i)
         if d is None:
-            d = self.docs[i] = {'kind': c['kind'], 'key': c['key'], 'data': None, 'ver_g': 0, 'deriving': False, 'size': 0,
+            d = self.docs[i] = {'kind': c['kind'], 'key': c['key'], 'ver_g': 0, 'deriving': False, 'size': 0,
                                 **{f: None for f in DOC_FIELDS}}
             self.missing.discard(i)
         out = {'kind': c['kind'], 'key': c['key']}
@@ -761,11 +773,12 @@ class Source:
                 at = {'ver_base': self.ver_base, 'ver_g': d['ver_g']}
                 c.subs.add(i)
                 # Rule 7: unchanged only for exactly the version held, and never for a doc being read again.
-                if replay.same_version(r['version'], at) and not d['deriving']:
+                if 'data' in d and replay.same_version(r['version'], at) and not d['deriving']:
                     self._reply(c, {'type': 'ready', 'id': r['id'], 'version': at, 'unchanged': True})
                 else:
                     self._tx(c, d['ver_g'], [self._whole(i, **({'by': by} if by else {}))])
-                    self._reply(c, {'type': 'ready', 'id': r['id'], 'version': at})
+                    # Wire rule 5: the ready of a doc the source cannot read names no version.
+                    self._reply(c, {'type': 'ready', 'id': r['id'], **({'version': at} if 'data' in d else {})})
             else:
                 at = self._none_version()
                 if r['version'] is None:
@@ -887,6 +900,10 @@ class Source:
             if a:
                 a.waiters.append((c, msg['id']))  # wire rule 16: one still running is answered when that run ends
                 return None
+        d = self.docs.get(doc_id(msg['kind'], msg['key']))
+        if d and 'data' not in d:  # as gad/hub.mjs: nothing is decided on a doc the source cannot read
+            error = {'class': 'transient', 'why': d['not_live']['why']}
+            return self._reply(c, {'type': 'result', 'id': msg['id'], 'error': error})
         if self._stale(msg):
             return self._reply(c, {'type': 'result', 'id': msg['id'], 'error': {'class': 'denied', 'why': 'stale version'}})
         a = Action(self, key, msg)

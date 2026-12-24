@@ -18,9 +18,7 @@ from protocol import replay, source  # noqa: E402
 
 # A refused fixture no one source can be driven through: its violation is the hub's, toward a successor
 # that cannot see the connection its predecessor left open (source rule 18).
-# And `s49` and `s50`: the library has no way to make a doc it cannot read.
-NO_SOURCE = {'s28-violation-hello-before-close', 's49-unreadable-then-read',
-             's50-unreadable-after-source-restart'}
+NO_SOURCE = {'s28-violation-hello-before-close'}
 # Refused at a client step, and not by a violation at the source: the source ended the connection it
 # said offline on when nothing was open there, so the hub's late sub reaches nothing.
 ENDED_BEFORE = {'s23-violation-send-on-offline'}
@@ -74,7 +72,7 @@ class Router:
         if docs is None:
             docs = [{'kind': d['kind'], 'key': d['key'], 'data': d['data']} for d in self.source.docs.values()]
         self.slow = {}
-        self.start(op['ver_base'], 1, docs)
+        self.start(op['ver_base'], op.get('ver_g', 1), docs)
 
     def wanted(self, kind, key):
         i = source.doc_id(kind, key)
@@ -1018,6 +1016,66 @@ class Commit(unittest.TestCase):
                 source.Source('router:r1', build='s', docs=[{**B1, 'data': 'x' * 1000}])
         finally:
             source.DOC_LIMIT = limit
+
+
+class Unreadable(unittest.TestCase):
+    """source.md, A doc a source cannot read: a doc made with `not_live` alone has no data until a change gives it some."""
+
+    AWAY = {'not_live': {'why': 'away'}}
+
+    def unread(self, **options):
+        src, _, _ = make(docs=[], **options)
+        src.commit([{**B1, **self.AWAY}])
+        return src, Hub(src)
+
+    def test_a_sub_with_or_without_a_version_gets_not_live_and_a_ready_with_no_version(self):
+        for more in ({}, {'version': r1(5)}):
+            with self.subTest(more=more):
+                src, hub = self.unread()
+                hub.say(sub(1, **more))
+                self.assertEqual(hub.take(), [{'type': 'tx', 'owner': 'router:r1', **r1(5), 'changes': [{**B1, **self.AWAY}]},
+                                              {'type': 'ready', 'id': 1}])
+                self.assertIsNone(hub.replayed()['violation'])
+
+    def test_refuses_a_change_that_cannot_make_or_keep_a_doc_without_data(self):
+        src, _, _ = make(docs=[])
+        for change in ({}, {'not_live': None}, {'lock': None}, {'gone': True}, {'patch': {'a': 1}, **self.AWAY}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                src.commit([{**B1, **change}])
+        self.assertEqual((src.docs, src.ver_g), ({}, 4))
+        src.commit([{**B1, **self.AWAY}])
+        for change in ({'patch': {'a': 1}}, {'not_live': None}):
+            with self.subTest(held=change), self.assertRaises(ValueError):
+                src.commit([{**B1, **change}])
+        self.assertEqual(src.ver_g, 5)
+
+    def test_the_first_data_goes_whole_and_can_be_patched_after(self):
+        src, hub = self.unread()
+        hub.say(sub(1))
+        hub.take()
+        src.commit([{**B1, 'data': {'cols': 3}, 'not_live': None}])
+        self.assertEqual(hub.take()[0]['changes'], [{**B1, 'data': {'cols': 3}, 'flux': None, 'viewers': None,
+                                                     'lock': None, 'not_live': None}])
+        src.commit([{**B1, 'patch': {'cols': 4}}])
+        self.assertIsNone(hub.replayed()['violation'])
+
+    def test_a_method_on_it_is_refused_transient_and_recorded_nowhere(self):
+        ran, record = [], {}
+        src, hub = self.unread(on_method=ran.append, record=record)
+        for i, more in enumerate(({}, {'version': r1(1)}), 1):
+            hub.say(method(i, req=f't1.{i}', **more))
+            self.assertEqual(hub.take()[-1], {'type': 'result', 'id': i, 'error': {'class': 'transient', 'why': 'away'}})
+        self.assertEqual((ran, record), ([], {}))
+
+    def test_a_sub_answered_not_found_gets_it_pushed_when_it_is_made(self):
+        src, _, _ = make(docs=[])
+        hub = Hub(src)
+        hub.say(sub(1))
+        src.absent(**B1)
+        hub.take()
+        src.commit([{**B1, **self.AWAY}])
+        self.assertEqual(hub.take()[0]['changes'], [{**B1, **self.AWAY, 'pushed': True}])
+        self.assertIsNone(hub.replayed()['violation'])
 
 
 class Paced(unittest.TestCase):

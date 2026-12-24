@@ -310,7 +310,7 @@ the same conversation. Both replayers ignore them.
   (`changes`, at `ver_g` when given, else its next; with `lost: true` the source commits and its
   `tx` never reaches the hub, a fault on the link), `derive` (`kind` and `key`: a slow doc is
   ready, in a transaction at the source's next `ver_g`, and its open `sub` is answered at it),
-  `restart` (the source starts again under `ver_base` at `ver_g` 1, with every doc it has derived
+  `restart` (the source starts again under `ver_base` at `ver_g` 1, or at `ver_g` when given, with every doc it has derived
   and none slow, its request record kept, with `docs` in place of the ones it had when given) and
   `stop` (the source says `offline`; a `restart` follows when its connection has closed). A
   `derive` and a slow doc's entry in `slow` may carry the `data` the doc is derived to.
