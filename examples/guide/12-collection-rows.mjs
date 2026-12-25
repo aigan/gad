@@ -87,7 +87,8 @@ export default function demo(stage) {
 export async function check(stage, { click, type, text, until }) {
   const rows = (of) => [...stage.querySelectorAll(`${of} li`)].map((li) => `${li.firstChild.textContent}:${li.dataset.tag}`).join(' ');
   const presses = () => { click('#add'); click('#add'); click('#drop'); };
-  await until(() => rows('#ann') === 'Milk:current Bread:current', 'ann\'s two rows');
+  // Bo's rows too: his actions are refused until his tab has read the list.
+  await until(() => rows('#ann') === 'Milk:current Bread:current' && rows('#bo') === 'Milk:current Bread:current', 'ann\'s and bo\'s two rows');
   const bread = stage.querySelectorAll('#ann li')[1];
   type(bread.querySelector('input'), 'wholegrain');
 

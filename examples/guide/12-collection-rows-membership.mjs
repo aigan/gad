@@ -71,9 +71,11 @@ export default function demo(stage) {
   return () => { count_view.disconnect(); rows_view.disconnect(); bo_view.disconnect(); world.stop(); };
 }
 
-export async function check(stage, { click, text, until }) {
+export async function check(stage, { click, text, texts, until }) {
   const rows = () => [...stage.querySelectorAll('#rows li')].map((li) => `${li.textContent}:${li.dataset.tag}`).join(' | ');
-  await until(() => rows() === '☐ Milk:current | ☐ Bread:current' && text('#count') === '2 listed', 'ann\'s list');
+  // Bo's list too: his action is refused until his tab has read Milk.
+  await until(() => rows() === '☐ Milk:current | ☐ Bread:current' && text('#count') === '2 listed'
+    && texts('#bo li').join(' | ') === '☐ Milk | ☐ Bread', 'ann\'s and bo\'s lists');
   const first = { count: +text('#count-draws'), rows: +text('#rows-draws') };
   click('#check');
   await until(() => rows() === '☑ Milk:changed | ☐ Bread:current', 'Milk drawn as changed');
