@@ -60,7 +60,7 @@ subscribe or to clean up.</p>
 <p><code>track</code> has no renderer and no property system: the draw sets text, builds elements or calls any
 library. After each draw, and whenever a doc the draw read changes state, track writes on the host the highest
 that holds of <code>locked</code>, <code>flux</code>, <code>stale</code>, <code>updating</code>,
-<code>loading</code> and <code>error</code>, named here from lowest to highest, and <code>aria-busy</code> for
+<code>initiating</code>, <code>loading</code> and <code>error</code>, named here from lowest to highest, and <code>aria-busy</code> for
 loading and updating. Inside a draw,
 <code>row(fn, on_error)</code> catches what one row throws, reports it, and draws <code>on_error</code>'s answer
 in that row's place.</p>

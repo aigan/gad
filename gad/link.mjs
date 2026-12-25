@@ -140,7 +140,7 @@ const EMPTY = Object.freeze({});
 const OFFLINE = Object.freeze({ class: 'transient', why: 'offline' });
 const FIELDS = ['flux', 'viewers', 'lock', 'not_live'];
 const id_of = (/** @type {Ref} */ ref) => wire_id(ref); // of a doc too: it has `kind` and `key`
-const same = (/** @type {Version|null|undefined} */ a, /** @type {Version|null|undefined} */ b) =>!!a && !!b && a.ver_base === b.ver_base && a.ver_g === b.ver_g;
+const same = (/** @type {Version|null|undefined} */ a, /** @type {Version|null|undefined} */ b) => !!a && !!b && a.ver_base === b.ver_base && a.ver_g === b.ver_g;
 const now = () => globalThis.performance?.now() ?? Date.now();
 
 /**
@@ -696,7 +696,7 @@ export class Link {
     const subs = new Map(); // doc id → {doc, entries}; `entries` is null for a resume made here
     for (const doc of resumes) subs.set(id_of(doc), { doc, entries: null });
     /** @type {Map<Doc, Entry[]>} */
-    const unsubs = new Map(); // doc →the unsubs of it met so far in `waiting`
+    const unsubs = new Map(); // doc → the unsubs of it met so far in `waiting`
     for (const entry of waiting) {
       const ahead = unsubs.get(entry.doc) ?? [];
       if (entry.msg.type === 'unsub') unsubs.set(entry.doc, [...ahead, entry]);

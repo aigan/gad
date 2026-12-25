@@ -86,7 +86,7 @@ test('each line of one chunk is reported before what the hub does with it', asyn
   assert.deepEqual(events.slice(1).map((e) => e.got?.type ?? e.sent?.type ?? e.state), ['welcome', 'hello', 'up', 'offline', 'offline']);
 });
 
-test('a start through a symlinked path serves',async (t) => {
+test('a start through a symlinked path serves', async (t) => {
   const dir = temp_dir(t);
   fs.symlinkSync(path.dirname(PROGRAM), path.join(dir, 'gad'));
   const child = spawn(process.execPath, [path.join(dir, 'gad', 'test-hub.mjs'), JSON.stringify({ dir })], { stdio: ['pipe', 'pipe', 'inherit'] });
@@ -100,16 +100,16 @@ test('a start through a symlinked path serves',async (t) => {
   assert.equal(text, '{"ready":{}}\n');
 });
 
-test('a last command without a line feed is answered', async (t) => {
+test('a command line that is null or not JSON is reported, and later ones still run, the last without a line feed', async (t) => {
   const child = spawn(process.execPath, [PROGRAM, JSON.stringify({ dir: temp_dir(t) })], { stdio: ['pipe', 'pipe', 'inherit'] });
   t.after(() => child.kill('SIGKILL'));
   let text = '';
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk) => { text += chunk; });
   const closed = once(child, 'close');
-  child.stdin.end(JSON.stringify({ id: 1, commit: [] }));
+  child.stdin.end(`null\noops\n${JSON.stringify({ id: 1, commit: [] })}`);
   await closed;
-  assert.equal(text, '{"ready":{}}\n{"id":1,"ver_g":0}\n');
+  assert.equal(text, '{"ready":{}}\n{"error":"a command is commit, tab or drop"}\n{"error":"not JSON: oops"}\n{"id":1,"ver_g":0}\n');
 });
 
 test('a tab the hub closed is reported, and a later send to it is answered with an error', async (t) => {
@@ -126,18 +126,6 @@ test('a source whose socket cannot listen leaves no other socket listening', asy
   fs.writeFileSync(path.join(dir, 'b.sock'), '');
   await assert.rejects(serve({ dir, sources: [{ name: 'a' }, { name: 'b' }] }, () => {}), { code: 'EADDRINUSE' });
   assert.equal(fs.existsSync(path.join(dir, 'a.sock')), false);
-});
-
-test('a command line that is null is answered with an error, and later ones still run', async (t) => {
-  const child = spawn(process.execPath, [PROGRAM, JSON.stringify({ dir: temp_dir(t) })], { stdio: ['pipe', 'pipe', 'inherit'] });
-  t.after(() => child.kill('SIGKILL'));
-  let text = '';
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', (chunk) => { text += chunk; });
-  const closed = once(child, 'close');
-  child.stdin.end(`null\n${JSON.stringify({ id: 1, commit: [] })}\n`);
-  await closed;
-  assert.equal(text, '{"ready":{}}\n{"error":"a command is commit, tab or drop"}\n{"id":1,"ver_g":0}\n');
 });
 
 test('a command line that is not UTF-8 is reported and ends the program', async (t) => {
@@ -169,18 +157,6 @@ test('a source line that is not UTF-8 ends that connection, and the hub keeps ru
   assert.deepEqual(command({ id: 1, commit: [] }), { id: 1, ver_g: 0 });
 });
 
-test('a command line that is not JSON is reported, and later ones still run', async (t) => {
-  const child = spawn(process.execPath, [PROGRAM, JSON.stringify({ dir: temp_dir(t) })], { stdio: ['pipe', 'pipe', 'inherit'] });
-  t.after(() => child.kill('SIGKILL'));
-  let text = '';
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', (chunk) => { text += chunk; });
-  const closed = once(child, 'close');
-  child.stdin.end(`oops\n${JSON.stringify({ id: 1, commit: [] })}\n`);
-  await closed;
-  assert.equal(text, '{"ready":{}}\n{"error":"not JSON: oops"}\n{"id":1,"ver_g":0}\n');
-});
-
 for (const signal of /** @type {const} */ (['SIGTERM', 'SIGINT'])) {
   test(`${signal} removes the socket files and ends the program`, async (t) => {
     const dir = temp_dir(t);
@@ -199,18 +175,19 @@ for (const signal of /** @type {const} */ (['SIGTERM', 'SIGINT'])) {
   });
 }
 
-test('the whole reply is written before the program exits',async (t) => {
+test('the whole reply is written before the program exits', async (t) => {
   const child = spawn(process.execPath, [PROGRAM, JSON.stringify({ dir: temp_dir(t) })], { stdio: ['pipe', 'pipe', 'inherit'] });
   t.after(() => child.kill('SIGKILL'));
   const id = 'x'.repeat(4 * 1024 * 1024);
   let text = '';
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk) => { text += chunk; });
-  // Hold off reading, so the reply does not fit in the pipe when the program reaches its end.
+  // Once it runs, hold off reading, so the reply does not fit in the pipe when the program reaches its end.
+  await once(child.stdout, 'data');
   child.stdout.pause();
   const closed = once(child, 'close');
   child.stdin.end(`${JSON.stringify({ id, commit: [] })}\n`);
-  await new Promise((resolve) => { setTimeout(resolve, 1000); });
+  await new Promise((resolve) => { setTimeout(resolve, 200); });
   child.stdout.resume();
   await closed;
   const reply = JSON.parse(text.trimEnd().split('\n').at(-1));

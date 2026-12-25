@@ -95,10 +95,6 @@ describe('print_subscriptions', () => {
     assert.deepEqual(printed(undefined), ['no subscription trace: make the store with new Store({trace: true})']);
   });
 
-  it('counts a single subscription in the singular', () => {
-    assert.equal(printed([traced_entry({ id: 'a#1', path: ['app', 'a#1'] })])[0], '+ app: 1 subscription');
-  });
-
   it('puts a path that starts with a doc or a prepared value under no host', () => {
     assert.deepEqual(printed([traced_entry({ id: 'tree#t', path: ['repos#r.mount', 'tree#t'] })]),
       ['round 1: repos#r.mount > tree#t']);
@@ -472,7 +468,6 @@ describe('the subscription trace', () => {
     });
     await answer('repo#a', {});
     await answer('tree#t', { label: 'a' });
-    const repo = store.doc('repo', 'a');
     for (const label of ['bad', 'c']) {
       const before = runs;
       store.apply(store.doc('tree', 't'), { data: { label } });

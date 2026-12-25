@@ -1831,7 +1831,7 @@ export class Hub {
       }
       throw error;
     });
-    if (!conn.closed) source.commit_pending(); // #left commits the closed tab’s fields together
+    if (!conn.closed) source.commit_pending(); // #left commits the closed tab's fields together
     accepted();
   }
 

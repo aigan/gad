@@ -291,8 +291,8 @@ it working.
 
 Three facts that are easy to get wrong:
 
-- `track` has no `cached` rung. Its ladder is `locked`, `flux`, `stale`, `updating`, `loading`,
-  `error`; a doc read from the cache and not yet confirmed shows `updating`. `stale` is held
+- `track` has no `cached` rung. Its ladder is `locked`, `flux`, `stale`, `updating`, `initiating`,
+  `loading`, `error`; a doc read from the cache and not yet confirmed shows `updating`. `stale` is held
   data whose source cannot keep it live.
 - A `lock` on a doc stops every action on it (`can_act`), not just the one the lock is about: a
   card drawn as locked by a claim refuses its other writes too.

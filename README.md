@@ -39,7 +39,7 @@ pointer.
 <details>
 <summary>What Gad handles behind those lines</summary>
 
-- **Automatic subscriptions:** a draw declares nothing; unread docs unsubscribe when no draw reads them.
+- **Automatic subscriptions:** a draw declares nothing; a doc no draw reads any more stays subscribed for ten minutes, then unsubscribes.
 - **No loading branches:** `need()` pauses while data is on the wire without treating it as an error.
 - **Jobs and settling:** `doc.action()` marks the doc `updating` at once and clears in the same transaction as the owner's update.
 - **Reconnect and cache:** `Link` reconnects and resumes each doc by version; optional `Cache` paints returning visits from IndexedDB.

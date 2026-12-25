@@ -23,8 +23,8 @@
 
 <p>A <strong>kind</strong> is a class that extends <code>Doc</code>. It declares the values its docs compute and the
 fields that refer to other docs. A <strong>store</strong> makes one doc for each kind and key and hands that same
-object to every reader. A doc's data may come from a source through the hub, from a request, from the page itself
-(a local doc) or from other docs (a derived doc), and it reads the same in all four cases.</p>
+object to every reader. A doc's data may come from a source through the hub, from the page itself
+(a local doc) or from other docs (a derived doc), and it reads the same in all three cases.</p>
 
 <p>What changes a doc is an <strong>action</strong>. On the hub side the actions of a kind are a plain object of
 functions; the page asks <code>can_act</code> before it sends one, and the source asks the kind's

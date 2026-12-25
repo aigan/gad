@@ -551,7 +551,7 @@ describe("the reader's own addition", () => {
     calls[0].resolve({ result: 'ok', versions: [] });
     await first;
     assert.equal(can_act(b), '');
-    await sleep(60);
+    await sleep(30);
     assert.deepEqual(tags(list.combined()), ['b:removed']);
     assert.equal(can_act(b), 'it was removed from cards#all');
   });
@@ -644,7 +644,7 @@ describe("the reader's own addition", () => {
     calls[0].resolve({ result: 'ok', versions: [] });
     await done;
     assert.deepEqual(tags(list.combined()), ['a:current', 'b:new']);
-    await sleep(60);
+    await sleep(30);
     assert.deepEqual(tags(list.combined()), ['a:current']);
     assert.deepEqual({ ...list.error }, { class: 'transient', why: 'addition not seen in 0 s', from: 'action' });
   });
@@ -658,7 +658,7 @@ describe("the reader's own addition", () => {
     calls[0].resolve({ result: 'ok', versions: [] });
     await done;
     s.apply(list, { members: [ref('a'), ref('b')], version: v(2), by: 'me' });
-    await sleep(60);
+    await sleep(30);
     assert.deepEqual(tags(list.combined()), ['a:current', 'b:current']);
     assert.equal(list.error, null);
   });
@@ -674,14 +674,14 @@ describe("the reader's own addition", () => {
     await first;
     const second = list.add(b, 'add', { key: 'b' }, { deadline: 20 });
     const refused = assert.rejects(second, { class: 'denied' });
-    await sleep(60);
+    await sleep(30);
     assert.deepEqual(tags(list.combined()), ['a:current', 'b:new']);
     assert.equal(list.error, null);
     calls[1].reject({ class: 'denied', why: 'duplicate' });
     await refused;
     await turn();
     assert.deepEqual(tags(list.combined()), ['a:current', 'b:new']);
-    await sleep(60);
+    await sleep(30);
     assert.deepEqual(tags(list.combined()), ['a:current']);
     assert.equal(list.error.class, 'transient');
   });
@@ -715,7 +715,7 @@ describe("the reader's own addition", () => {
     await turn();
     calls[0].resolve({ result: 'ok', versions: [] });
     await done;
-    await sleep(60);
+    await sleep(30);
     assert.deepEqual(tags(list.combined()), ['a:current', 'b:new']);
     assert.equal(list.error, null);
     // Listing the member clears the wait, so no timer outlives the test.
@@ -740,7 +740,7 @@ describe("the reader's own addition", () => {
       await first;
       await refused;
       assert.deepEqual(tags(list.combined()), ['a:current', 'b:new']);
-      await sleep(60);
+      await sleep(30);
       assert.deepEqual(tags(list.combined()), ['a:current']);
       assert.equal(list.error.class, 'transient');
     });

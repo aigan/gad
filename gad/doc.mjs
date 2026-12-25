@@ -1654,7 +1654,7 @@ export class Store {
 const state_or_failed = (doc) => { try { return doc.state; } catch { return 'failed'; } };
 
 /** @type {(doc: Doc) => boolean} */
-const doc_has_data =(doc) => world.withoutRecording(() => doc.doc_db !== undefined || doc.members !== undefined);
+const doc_has_data = (doc) => world.withoutRecording(() => doc.doc_db !== undefined || doc.members !== undefined);
 
 // The ceiling warning: the count, the ceiling and the three kinds with the most docs.
 /** @param {{docs: number, ceiling: number, counts: Record<string, number>}} store */
@@ -1714,7 +1714,7 @@ function write_job(doc, id, job) {
 }
 
 /** @type {(doc: Doc) => boolean} */
-const has_delete_job =(doc) => Object.values(doc.jobs).some((job) => job.kind === 'delete');
+const has_delete_job = (doc) => Object.values(doc.jobs).some((job) => job.kind === 'delete');
 
 /**
  * Whether an action may run on `docs` now: `''`, or the first reason it may

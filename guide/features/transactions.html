@@ -26,7 +26,7 @@ and are applied so that a draw sees all of them or none.</p>
 and three things follow from that number: a write made on old data is refused, a tab that lost a message notices
 and catches up, and a tab knows the moment a save is on screen.</p>
 
-<p>In the tab, computed values are synchronous, waiting is done by requests, and each doc keeps the version its
+<p>In the tab, computed values are synchronous, a draw waits for a doc with <code>need</code>, and each doc keeps the version its
 reader accepted beside the latest one, so another person's change can be shown as a change. Gad runs on
 @liquefy/reactive, an npm package kept unchanged beside <code>gad/</code> as <code>reactive/</code>. The rules between tab and hub are written down in
 <a href="../../protocol/wire.md">protocol/wire.md</a>.</p>
@@ -407,7 +407,7 @@ changes. <code>settled()</code> resolves once every queued draw has run. A test 
   <li><strong>Write checked against the values it was based on.</strong> A check of the fields the person edited;
   today <code>save()</code> is checked against the version the tab accepted, for the doc as a whole.</li>
   <li><strong>Generator-driven async computed.</strong> A computed value written as a generator that can wait
-  between reads, kept only as a fallback for a case a request cannot express.</li>
+  between reads, kept only as a fallback for a case a subscribed doc cannot express.</li>
   <li><strong>Form and input-group roll-up.</strong> A form's altered and savable state, and an input group's one
   state, folded from the states of its fields.</li>
   <li><strong>Fields that hold the accepted value and lock.</strong> A field that keeps showing the accepted value

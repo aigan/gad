@@ -117,7 +117,7 @@ describe('frames', () => {
     assert.equal(new TextDecoder('utf-8', { fatal: true }).decode(close_payload(1000, 'é'.repeat(62)).subarray(2)), 'é'.repeat(61));
   });
 
-  it('compute the accept key of RFC 6455 § 1.3',async () => {
+  it('compute the accept key of RFC 6455 § 1.3', async () => {
     assert.equal(await accept_key('dGhlIHNhbXBsZSBub25jZQ=='), 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=');
   });
 });

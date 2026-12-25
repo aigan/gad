@@ -33,7 +33,6 @@ import { world } from './engine.mjs';
  * @property {number | null} round
  * @property {number | null} read
  * @property {number | null} sent
- * @property {number | null} pushed
  * @property {number | null} data
  * @property {number | null} released
  */
@@ -75,7 +74,7 @@ const now = () => globalThis.performance?.now() ?? Date.now();
 const id_of = (doc) => world.withoutRecording(() => doc.id);
 // The docs a recorder holds: those whose `doc_db` it read, which is what keeps a subscription.
 /** @type {(recorder: object) => Doc[]} */
-const held_by = (recorder) =>world.sourcesOf(recorder).filter(({ key }) => key === 'doc_db').map(({ object }) => object);
+const held_by = (recorder) => world.sourcesOf(recorder).filter(({ key }) => key === 'doc_db').map(({ object }) => object);
 
 /** Internal to Gad's modules. What one store records; `gad/doc.mjs`, `link.mjs` and `track.mjs` report to it. */
 export class Trace {
@@ -102,7 +101,7 @@ export class Trace {
     const id = id_of(doc);
     let entry = this.open.get(id);
     if (entry === undefined) {
-      entry = { doc, id, origin: 'request', path: null, cause: null, after: null, round: null, read: null, sent: null, pushed: null, data: null, released: null };
+      entry = { doc, id, origin: 'request', path: null, cause: null, after: null, round: null, read: null, sent: null, data: null, released: null };
       this.open.set(id, entry);
       this.entries.push(entry);
     }
@@ -115,7 +114,6 @@ export class Trace {
   /** @param {Doc} doc */
   pushed(doc) {
     const entry = this.hold(doc);
-    entry.pushed ??= this.#time();
     if (entry.sent === null) entry.origin = 'pushed';
   }
 
@@ -217,7 +215,7 @@ export class Trace {
   snapshot(store) {
     return world.withoutRecording(() => {
       const readers = this.#readers(store);
-      return this.entries.map(({ doc, pushed, ...entry }) => {
+      return this.entries.map(({ doc, ...entry }) => {
         const live = entry.released === null;
         const found = (live && readers.get(doc)) || [];
         return {
