@@ -395,10 +395,11 @@ def new_model(key, conns, rules, strict):
     hop's rules for it, and `strict` those only a hub's requests have."""
     docs = {}
     owners = {}
-    down = {}  # owner → {why, conn}: the hub on `conn` said it cannot reach it (rule 21)
+    down = {}  # owner → id(conn) → why: the hub on `conn` said it cannot reach it (rule 21)
     # id → request record, in the order sent. A sub's `sent` is every version at which a tx on its
     # connection carried the doc whole since the sub; `gone` says one carried it gone; `mark` is where
-    # the stream stood when a resume carried its offset: `{stream, end, count}` (rule 19).
+    # the stream stood when a resume carried its offset: `{stream, end, count}` (rule 19); `lost` is the
+    # version of the last change left out while the sub was open.
     open_ = {}
     used = set()
     resync = set()
@@ -431,7 +432,7 @@ def new_model(key, conns, rules, strict):
         if offset and held and held['id'] == offset['stream'] and held['end'] == offset['end']:
             mark = {'stream': held['id'], 'end': held['end'], 'count': len(held['items'])}
         open_[msg['id']] = {'type': msg['type'], 'doc': doc_id(msg['kind'], msg['key']), 'conn': c,
-                            'version': msg.get('version'), 'acked': False, 'sent': [], 'gone': False, 'unread': False, 'mark': mark}
+                            'version': msg.get('version'), 'acked': False, 'sent': [], 'gone': False, 'unread': False, 'mark': mark, 'lost': None}
 
     def answer(c, msg):
         o = open_.get(msg['id'])
@@ -532,7 +533,30 @@ def new_model(key, conns, rules, strict):
         if 'version' in msg:
             d['cached'] = False
         d['error'] = None
-        resync.discard(o['doc'])
+        # Rules 3 and 19: a `tx` lost after the one that answered this sub is not in the answer, so the doc
+        # is still to resume. It shows as a change the doc never reached, or as a stream that still says `more`.
+        behind = (o['lost'] is not None and not reached(d['version'], o['lost'])) \
+            or ('version' in msg and not d['gone'] and (d['stream'] or {}).get('more') is True)
+        if behind:
+            resync.add(o['doc'])
+        else:
+            resync.discard(o['doc'])
+
+    def reached(held, lost):
+        """Whether `held` is the lost version or a later one. Of two runs of its owner, the current one is the later."""
+        if not held:
+            return False
+        if held['ver_base'] == lost['ver_base']:
+            return held['ver_g'] >= lost['ver_g']
+        return held['ver_base'] == owners.get(lost['owner'])
+
+    def miss(i, tx):
+        """A change of `tx` to doc `i` is left out, one before it being lost: the doc is to resume, and each
+        sub of it that is open may have been answered already."""
+        resync.add(i)
+        for o in open_.values():
+            if o['type'] == 'sub' and o['doc'] == i:
+                o['lost'] = {'owner': tx['owner'], 'ver_base': tx['ver_base'], 'ver_g': tx['ver_g']}
 
     def apply_tx(c, tx):
         part = c.parts[key]
@@ -624,11 +648,11 @@ def new_model(key, conns, rules, strict):
                 continue
             # An append that neither continues nor repeats, outside a whole doc: one was lost, or the stream started over.
             if a and 'data' not in ch and not continues and not repeats:
-                resync.add(i)
+                miss(i, tx)
                 continue
             if 'patch' in ch:
                 if not ver or ver['ver_base'] != vb or ver['ver_g'] != ch['base']:
-                    resync.add(i)
+                    miss(i, tx)
                     continue
                 d['data'] = merge_patch(d['data'], ch['patch'])
             elif 'data' in ch:
@@ -666,21 +690,31 @@ def new_model(key, conns, rules, strict):
             resync.discard(i)
 
     def unreachable(owner):
-        """Rule 21: what the hub said of an owner, as each doc held of that owner shows it."""
-        return {'why': down[owner]['why']} if owner in down else None
+        """Rule 21: what the hubs said of an owner, as each doc held of it shows: the reason said last."""
+        return {'why': list(down[owner].values())[-1]} if owner in down else None
+
+    def show_reach(owner):
+        for d in docs.values():
+            if d['owner'] == owner:
+                d['unreachable'] = unreachable(owner)
+
+    def reach_again(c, owner):
+        """What `c` said of an owner ends: its hub reaches the owner again, or the connection closed."""
+        said = down.get(owner, {})
+        if said.pop(id(c), None) is None:
+            return
+        if not said:
+            del down[owner]
+        show_reach(owner)
 
     def upstream(c, msg):
         """The hub cannot reach an owner, or can again. `down: null` clears only what its own connection said."""
         owner = msg['owner']
-        if msg['down']:
-            down[owner] = {'why': msg['down']['why'], 'conn': c}
-        elif owner in down and down[owner]['conn'] is c:
-            del down[owner]
-        else:
+        if not msg['down']:
+            reach_again(c, owner)
             return
-        for d in docs.values():
-            if d['owner'] == owner:
-                d['unreachable'] = unreachable(owner)
+        down.setdefault(owner, {})[id(c)] = msg['down']['why']
+        show_reach(owner)
 
     def close(c):
         """A connection closed: what was open on it is to send again, what only it subscribed to resume."""
@@ -701,11 +735,8 @@ def new_model(key, conns, rules, strict):
                 resync.add(i)
         part.subs.clear()
         # What this connection's hub said of an owner ends with the connection (rule 21).
-        for owner in [o for o, v in down.items() if v['conn'] is c]:
-            del down[owner]
-            for d in docs.values():
-                if d['owner'] == owner:
-                    d['unreachable'] = None
+        for owner in list(down):
+            reach_again(c, owner)
 
     def connect():
         """A connection opened: held docs not subscribed on a live connection need a resume on this one."""

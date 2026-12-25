@@ -1,0 +1,472 @@
+{
+ "about": "Conversations in which a tx is lost between the answer to a sub and its ready (protocol/wire.md rules 3 and 19). No fixture holds one: a `hub` section cannot place a fault between the two. Both replayers and the link replay these.",
+ "cases": [
+  {
+   "name": "a tx lost between the answer to a sub and its ready leaves the doc to resume",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "board",
+      "key": "b1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+         "cols": 4
+        },
+        "flux": null,
+        "viewers": null,
+        "lock": null,
+        "not_live": null
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 6,
+      "changes": [
+       {
+        "kind": "board",
+        "key": "b1",
+        "patch": {
+         "cols": 6
+        },
+        "base": 5
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    }
+   ],
+   "expect": {
+    "open": [],
+    "resync": [
+     "board/b1"
+    ],
+    "docs": {
+     "board/b1": {
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      },
+      "data": {
+       "cols": 4
+      },
+      "cached": false
+     }
+    }
+   }
+  },
+  {
+   "name": "the resume of that doc brings what was lost",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "board",
+      "key": "b1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+         "cols": 4
+        },
+        "flux": null,
+        "viewers": null,
+        "lock": null,
+        "not_live": null
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 6,
+      "changes": [
+       {
+        "kind": "board",
+        "key": "b1",
+        "patch": {
+         "cols": 6
+        },
+        "base": 5
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 2,
+      "kind": "board",
+      "key": "b1",
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 6,
+      "changes": [
+       {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+         "cols": 6
+        },
+        "flux": null,
+        "viewers": null,
+        "lock": null,
+        "not_live": null
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 2,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 6
+      }
+     }
+    }
+   ],
+   "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+     "board/b1": {
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 6
+      },
+      "data": {
+       "cols": 6
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "a whole doc that reaches the lost version before the ready leaves nothing to resume",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "board",
+      "key": "b1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+         "cols": 4
+        },
+        "flux": null,
+        "viewers": null,
+        "lock": null,
+        "not_live": null
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 6,
+      "changes": [
+       {
+        "kind": "board",
+        "key": "b1",
+        "patch": {
+         "cols": 6
+        },
+        "base": 5
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 6,
+      "changes": [
+       {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+         "cols": 6
+        },
+        "flux": null,
+        "viewers": null,
+        "lock": null,
+        "not_live": null
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 6
+      }
+     }
+    }
+   ],
+   "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+     "board/b1": {
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 6
+      },
+      "data": {
+       "cols": 6
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "a stream part lost between the answer to a sub and its ready leaves the doc to resume",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "flux": null,
+        "viewers": null,
+        "lock": null,
+        "not_live": null,
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ],
+         "more": true
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s1",
+         "at": 4,
+         "end": 6,
+         "items": [
+          "e",
+          "f"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    }
+   ],
+   "expect": {
+    "open": [],
+    "resync": [
+     "log/l1"
+    ],
+    "docs": {
+     "log/l1": {
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      },
+      "stream": {
+       "id": "s1",
+       "at": 0,
+       "end": 2,
+       "items": [
+        "a",
+        "b"
+       ],
+       "more": true
+      }
+     }
+    }
+   }
+  }
+ ]
+}

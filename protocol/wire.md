@@ -669,9 +669,11 @@ Each file in `fixtures/` is one conversation, from the tab's side:
 - `resync` is what the replayers compute. A doc joins it when a patch does not apply to it
   (rule 3), when an append is left out (rule 19, outcome 4), when the only connection that subscribes it closes (rule 14), and at each `connect`
   when it is `cached` and no open connection subscribes it, as a doc of the start cache is. It
-  leaves when its `sub` is answered `ready`, when a whole doc, `gone` or a patch applies to it (a
-  change with no body does not, rule 2), and when a pushed body
-  confirms it (rule 15). A doc that is `gone` never joins. In a link client a doc joins at a
+  leaves when a whole doc, `gone` or a patch applies to it (a change with no body does not,
+  rule 2), when a pushed body confirms it (rule 15), and when its `sub` is answered `ready`. That
+  `ready` leaves it there when a `tx` after the one that answered the `sub` was lost: the doc has
+  not reached the version of a change left out, or its stream still says `more` (rules 3 and 19).
+  A doc that is `gone` never joins at a `connect` or a close. In a link client a doc joins at a
   close only when a reader holds it then, and never at a `connect`: it leaves out a doc
   restored from the cache, or pushed, that nothing reads.
   So a fixture that ends with such a doc to resume does not list `resync`, and the replayers'
@@ -768,6 +770,10 @@ the same way: one pushed before the `result` that names it, the add that creates
 its own connection's `sub` answered with it again, and its resume on a new connection answered
 `gone`. They are not fixtures because a fixture a correct hub produces carries a `hub` section
 (below), and that section cannot express the action needed to reserve a tentative doc.
+
+`cases/lost-tx-cases.json` holds conversations in which a `tx` is lost between the answer to a
+`sub` and its `ready`, and `cases/upstream-cases.json` ones about an owner that the hubs of two
+connections cannot reach (rule 21). The same tests replay them.
 
 Fixtures `89` and `90` are conversations about an owner the hub cannot reach, which a replayer
 accepts (rule 21):

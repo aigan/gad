@@ -156,6 +156,20 @@ function setup({ kinds = [], ...options } = {}) {
   return { link, store, conns, conn, welcome, tx, board };
 }
 
+// The conversations about a loss before the ready and an owner two hubs cannot reach, as both
+// replayers replay them.
+describe('the link keeps a loss and an unreachable owner as the replayers do', () => {
+  for (const file of ['lost-tx-cases', 'upstream-cases']) {
+    const { cases } = JSON.parse(readFileSync(new URL(`../protocol/cases/${file}.json`, import.meta.url), 'utf8'));
+    for (const c of cases) {
+      it(c.name, async () => {
+        const { outcome } = await drive({ steps: c.steps });
+        assert.deepEqual(compare(c.expect, outcome), []);
+      });
+    }
+  }
+});
+
 describe('the link subscribes once per doc', () => {
   it('counts holds: one sub for two holds, unsub only when the last ends', () => {
     const { link, conn, board } = setup();

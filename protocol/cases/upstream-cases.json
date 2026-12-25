@@ -1,0 +1,442 @@
+{
+ "about": "Conversations about an owner that two hubs cannot reach (protocol/wire.md rule 21), one on a draining connection and one on its successor. No fixture holds one: the hub driver of a `hub` section closes the old connection before the new one is answered. Both replayers and the link replay these.",
+ "cases": [
+  {
+   "name": "down null on the connection that spoke last leaves what the other said standing",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "board",
+      "key": "b1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+         "cols": 3
+        },
+        "flux": null,
+        "viewers": null,
+        "lock": null,
+        "not_live": null
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "offline"
+     }
+    },
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-2",
+      "build": "b1",
+      "actor": "user:ann"
+     },
+     "conn": 2
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 2,
+      "kind": "board",
+      "key": "b1",
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     },
+     "conn": 2
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 2,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      },
+      "unchanged": true
+     },
+     "conn": 2
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "upstream",
+      "owner": "router:r1",
+      "down": {
+       "why": "lost by the old hub"
+      }
+     },
+     "conn": 1
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "upstream",
+      "owner": "router:r1",
+      "down": {
+       "why": "lost by the new hub"
+      }
+     },
+     "conn": 2
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "upstream",
+      "owner": "router:r1",
+      "down": null
+     },
+     "conn": 2
+    }
+   ],
+   "expect": {
+    "docs": {
+     "board/b1": {
+      "unreachable": {
+       "why": "lost by the old hub"
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "closing the connection that spoke last leaves what the other said standing",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "board",
+      "key": "b1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+         "cols": 3
+        },
+        "flux": null,
+        "viewers": null,
+        "lock": null,
+        "not_live": null
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "offline"
+     }
+    },
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-2",
+      "build": "b1",
+      "actor": "user:ann"
+     },
+     "conn": 2
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 2,
+      "kind": "board",
+      "key": "b1",
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     },
+     "conn": 2
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 2,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      },
+      "unchanged": true
+     },
+     "conn": 2
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "upstream",
+      "owner": "router:r1",
+      "down": {
+       "why": "lost by the new hub"
+      }
+     },
+     "conn": 2
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "upstream",
+      "owner": "router:r1",
+      "down": {
+       "why": "lost by the old hub"
+      }
+     },
+     "conn": 1
+    },
+    {
+     "event": "close",
+     "conn": 1
+    }
+   ],
+   "expect": {
+    "docs": {
+     "board/b1": {
+      "unreachable": {
+       "why": "lost by the new hub"
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "the owner is reachable once each connection that said down said down null",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "board",
+      "key": "b1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "router:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "board",
+        "key": "b1",
+        "data": {
+         "cols": 3
+        },
+        "flux": null,
+        "viewers": null,
+        "lock": null,
+        "not_live": null
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "offline"
+     }
+    },
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-2",
+      "build": "b1",
+      "actor": "user:ann"
+     },
+     "conn": 2
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 2,
+      "kind": "board",
+      "key": "b1",
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     },
+     "conn": 2
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 2,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      },
+      "unchanged": true
+     },
+     "conn": 2
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "upstream",
+      "owner": "router:r1",
+      "down": {
+       "why": "lost by the old hub"
+      }
+     },
+     "conn": 1
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "upstream",
+      "owner": "router:r1",
+      "down": {
+       "why": "lost by the new hub"
+      }
+     },
+     "conn": 2
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "upstream",
+      "owner": "router:r1",
+      "down": null
+     },
+     "conn": 2
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "upstream",
+      "owner": "router:r1",
+      "down": null
+     },
+     "conn": 1
+    }
+   ],
+   "expect": {
+    "docs": {
+     "board/b1": {
+      "unreachable": null
+     }
+    }
+   }
+  }
+ ]
+}

@@ -233,7 +233,8 @@ export function from_line(line) {
 // `source` turns on the source hop's rules for it, and `strict` those only a hub's requests have.
 // `open` is id → {type, doc, conn, version, acked, sent, gone, mark}, in the order sent. A sub's `sent` is every
 // version at which a tx on its connection carried the doc whole since the sub; `gone` says one carried it gone;
-// `mark` is where the stream stood when a resume carried its offset: `{stream, end, count}` (rule 19).
+// `mark` is where the stream stood when a resume carried its offset: `{stream, end, count}` (rule 19);
+// `lost` is the version of the last change left out while it was open. `down` is owner → conn → why (rule 21).
 function new_model(key, conns, source, strict) {
   return { key, conns, source, strict, docs: {}, owners: {}, down: new Map(), open: new Map(), used: new Set(), resync: new Set(), resend: [] };
 }
@@ -264,7 +265,7 @@ function request(m, c, msg) {
   const held = m.docs[id]?.stream;
   const mark = msg.offset && held && held.id === msg.offset.stream && held.end === msg.offset.end
     ? { stream: held.id, end: held.end, count: held.items.length } : null;
-  m.open.set(msg.id, { type: msg.type, doc: id, conn: c, version: msg.version ?? null, acked: false, sent: [], gone: false, unread: false, mark });
+  m.open.set(msg.id, { type: msg.type, doc: id, conn: c, version: msg.version ?? null, acked: false, sent: [], gone: false, unread: false, mark, lost: null });
 }
 
 function answer(m, c, msg) {
@@ -350,18 +351,46 @@ function answered(m, c, msg) {
   // A `ready` with no version confirms no data.
   if (msg.version) d.cached = false;
   d.error = null;
-  m.resync.delete(o.doc);
+  // Rules 3 and 19: a `tx` lost after the one that answered this sub is not in the answer, so the doc
+  // is still to resume. It shows as a change the doc never reached, or as a stream that still says `more`.
+  const behind = (!!o.lost && !reached(m, d.version, o.lost)) || (!!msg.version && !d.gone && d.stream?.more === true);
+  if (behind) m.resync.add(o.doc);
+  else m.resync.delete(o.doc);
 }
 
-// Rule 21: what the hub said of an owner, as each doc held of that owner shows it.
-const unreachable = (m, owner) => (m.down.has(owner) ? { why: m.down.get(owner).why } : null);
+// Whether `held` is the lost version or a later one. Of two runs of its owner, the current one is the later.
+const reached = (m, held, lost) => !!held
+  && (held.ver_base === lost.ver_base ? held.ver_g >= lost.ver_g : held.ver_base === m.owners[lost.owner]);
+
+// A change of `tx` to doc `id` is left out, one before it being lost: the doc is to resume, and each
+// sub of it that is open may have been answered already.
+function miss(m, id, tx) {
+  m.resync.add(id);
+  for (const o of m.open.values()) {
+    if (o.type === 'sub' && o.doc === id) o.lost = { owner: tx.owner, ver_base: tx.ver_base, ver_g: tx.ver_g };
+  }
+}
+
+// Rule 21: what the hubs said of an owner, as each doc held of it shows: the reason said last.
+const unreachable = (m, owner) => (m.down.has(owner) ? { why: [...m.down.get(owner).values()].at(-1) } : null);
+
+function show_reach(m, owner) {
+  for (const d of Object.values(m.docs)) if (d.owner === owner) d.unreachable = unreachable(m, owner);
+}
+
+// What `c` said of an owner ends: its hub reaches the owner again, or the connection closed.
+function reach_again(m, c, owner) {
+  const said = m.down.get(owner);
+  if (!said?.delete(c)) return;
+  if (!said.size) m.down.delete(owner);
+  show_reach(m, owner);
+}
 
 // `upstream`: the hub cannot reach an owner, or can again. `down: null` clears only what its own connection said.
 function apply_upstream(m, c, msg) {
-  if (msg.down) m.down.set(msg.owner, { why: msg.down.why, conn: c });
-  else if (m.down.get(msg.owner)?.conn === c) m.down.delete(msg.owner);
-  else return;
-  for (const d of Object.values(m.docs)) if (d.owner === msg.owner) d.unreachable = unreachable(m, msg.owner);
+  if (!msg.down) return reach_again(m, c, msg.owner);
+  m.down.set(msg.owner, (m.down.get(msg.owner) ?? new Map()).set(c, msg.down.why));
+  show_reach(m, msg.owner);
 }
 
 function apply_tx(m, c, tx) {
@@ -436,9 +465,9 @@ function apply_tx(m, c, tx) {
       continue;
     }
     // An append that neither continues nor repeats, outside a whole doc: one was lost, or the stream started over.
-    if (a && !('data' in ch) && !continues && !repeats) { resync.add(id); continue; }
+    if (a && !('data' in ch) && !continues && !repeats) { miss(m, id, tx); continue; }
     if ('patch' in ch) {
-      if (!d.version || d.version.ver_base !== tx.ver_base || d.version.ver_g !== ch.base) { resync.add(id); continue; }
+      if (!d.version || d.version.ver_base !== tx.ver_base || d.version.ver_g !== ch.base) { miss(m, id, tx); continue; }
       d.data = merge_patch(d.data, ch.patch);
     } else if ('data' in ch) {
       d.data = ch.data; d.gone = false; d.error = null;
@@ -486,11 +515,7 @@ function close_model(m, c) {
   }
   s.subs.clear();
   // What this connection's hub said of an owner ends with the connection (rule 21).
-  for (const [owner, down] of [...m.down]) {
-    if (down.conn !== c) continue;
-    m.down.delete(owner);
-    for (const d of Object.values(m.docs)) if (d.owner === owner) d.unreachable = null;
-  }
+  for (const owner of [...m.down.keys()]) reach_again(m, c, owner);
 }
 
 // A connection opened: held docs not subscribed on a live connection need a resume on this one.
