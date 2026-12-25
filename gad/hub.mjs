@@ -1809,9 +1809,11 @@ export class Hub {
     }
     const latest = edits[0];
     const previous = before[0];
+    // The owner's mark outlives this hub's edits while another hub on the source holds one.
+    const standing = latest ?? this.#edit_elsewhere(source, id, f);
     // Withdrawing an older edit leaves the owner's mark alone.
-    const sent = latest && latest === previous ? undefined
-      : source.flux(kind, key, field, latest?.mark.value, latest?.mark.by ?? conn.actor);
+    const sent = standing && standing === previous ? undefined
+      : source.flux(kind, key, field, standing?.mark.value, standing?.mark.by ?? conn.actor);
     // Filter the owner's tx before the result arrives.
     if (edits.length) this.fluxers.set(f, edits); else this.fluxers.delete(f);
     const accepted = () => {
@@ -1831,6 +1833,18 @@ export class Hub {
     });
     if (!conn.closed) source.commit_pending(); // #left commits the closed tab’s fields together
     accepted();
+  }
+
+  // The newest edit of an open connection on another hub of `source`, as after an upgrade in one
+  // process. A removed doc has none: its mark can only be taken back.
+  /** @param {HubSource} source @param {DocId} id @param {string} f a key of `fluxers` @returns {Edit | undefined} */
+  #edit_elsewhere(source, id, f) {
+    if (!source.docs.has(id)) return undefined;
+    for (const hub of source.hubs) {
+      const edit = hub !== this && hub.fluxers.get(f)?.find((e) => !e.conn.closed);
+      if (edit) return edit;
+    }
+    return undefined;
   }
 
   /** @param {HubSource} source @param {Kind} kind @param {Key} key @param {Connection[]} connections */

@@ -1021,6 +1021,22 @@ describe('presence, flux and restarts', () => {
     assert.deepEqual(marks(again), [seen]);
   });
 
+  it('keep a mark another hub on the source holds, until that hub takes it back', async () => {
+    const { source, hub, conn, ask } = setup({ docs: [board('b', {})], leaving_ms: 20 });
+    const mark = { type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' };
+    await ask(mark);
+    const upgraded = new Hub({ ver_base: 'H2', sources: [source] });
+    const again = upgraded.connect({ actor: 'ann' });
+    again.receive({ ...mark, id: 1 });
+    await upgraded.flush();
+    hub.close(conn);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.deepEqual(source.docs.get('board/b').fields.flux, { name: { by: 'ann', value: 'Ma' } });
+    again.receive({ type: 'unflux', id: 2, kind: 'board', key: 'b', field: 'name' });
+    await upgraded.flush();
+    assert.equal(source.docs.get('board/b').fields.flux, null);
+  });
+
   it('let a tab that reconnects and views again within leaving_ms change no doc\'s viewers', async () => {
     const { source, hub, conn, ask } = setup({ docs: [board('b', {})], leaving_ms: 20 });
     await ask({ type: 'sub', kind: 'board', key: 'b' });
