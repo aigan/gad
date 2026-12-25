@@ -516,6 +516,62 @@ describe("the reader's own addition", () => {
   }
   const card = (s, key) => { const doc = s.doc('card', key); s.apply(doc, { data: { title: key.toUpperCase() }, version: v(1) }); return doc; };
 
+  function removed_card() {
+    const { s, calls } = acting_store();
+    const list = board(s, ['b']);
+    const b = s.doc('card', 'b');
+    live(s, list, b);
+    change(s, list, [], { by: 'ann', ver_g: 2 });
+    assert.equal(can_act(b), 'it was removed from cards#all');
+    return { s, calls, list, b };
+  }
+
+  it('keeps a re-added card actionable through another membership update and confirmation', async () => {
+    const { s, calls, list, b } = removed_card();
+    const done = list.add(b, 'add');
+    assert.equal(can_act(b), '');
+    change(s, list, [], { by: 'ann', ver_g: 3 });
+    assert.equal(can_act(b), '');
+    change(s, list, ['b'], { by: 'me', ver_g: 4 });
+    await turn();
+    calls[0].resolve({ result: 'ok', versions: [] });
+    await done;
+    assert.deepEqual(tags(list.combined()), ['b:current']);
+    assert.equal(can_act(b), '');
+  });
+
+  it('holds a removed card again only when the last pending re-add expires', async () => {
+    const { calls, list, b } = removed_card();
+    const first = list.add(b, 'add', {}, { deadline: 20 });
+    const second = assert.rejects(list.add(b, 'add'), { class: 'denied' });
+    await turn();
+    calls[1].reject({ class: 'denied', why: 'duplicate' });
+    await second;
+    assert.equal(can_act(b), '');
+    calls[0].resolve({ result: 'ok', versions: [] });
+    await first;
+    assert.equal(can_act(b), '');
+    await sleep(60);
+    assert.deepEqual(tags(list.combined()), ['b:removed']);
+    assert.equal(can_act(b), 'it was removed from cards#all');
+  });
+
+  it('respects another list’s hold and an acknowledgement during a refused re-add', async () => {
+    const { s, calls, list, b } = removed_card();
+    const other = s.doc('cards', 'other');
+    s.apply(other, { data: {}, members: [ref('b')], version: v(1) });
+    change(s, other, [], { by: 'ann', ver_g: 2 });
+    const done = assert.rejects(list.add(b, 'add'), { class: 'denied' });
+    assert.equal(can_act(b), 'it was removed from cards#other');
+    other.acknowledge();
+    assert.equal(can_act(b), '');
+    list.acknowledge();
+    await turn();
+    calls[0].reject({ class: 'denied', why: 'test' });
+    await done;
+    assert.equal(can_act(b), '');
+  });
+
   it('shows the row at once tagged new, and as the stored member once the membership lists it', async () => {
     const { s, calls } = acting_store();
     const list = board(s, ['a']);
@@ -719,13 +775,19 @@ describe('membership rows', () => {
     live(s, list);
     change(s, list, ['a'], { by: 'ann', ver_g: 2, removed: ['b'] });
     const view = collection_view(s, 'cards', ['all']);
+    const b = s.doc('card', 'b');
+    live(s, b);
     const done = list.add(ref('b'), 'add', { key: 'b' });
+    assert.equal(can_act(b), '');
     assert.deepEqual(keys(list.membership()), ['a:current', 'b:new']);
     assert.deepEqual(keys(view.combined()), ['a:current', 'b:new']);
     view.dispose();
+    assert.equal(can_act(b), '');
     await Promise.resolve();
     refuse({ class: 'denied', why: 'test' });
-    await done.catch(() => {});
+    await assert.rejects(done, { class: 'denied' });
+    assert.deepEqual(keys(list.membership()), ['a:current', 'b:removed']);
+    assert.equal(can_act(b), 'it was removed from cards#all');
   });
 
   it('holds a removed member whose doc the store did not have yet', () => {

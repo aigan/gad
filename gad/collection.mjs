@@ -58,7 +58,8 @@ export class Collection extends Doc {
    * Add `member` (a doc or `{kind, key}`) to this list by action `name` on
    * `via`, this list unless another doc runs it. The row shows at once, tagged
    * `new`, and stays until the source's membership lists the member, whatever
-   * owner answers the action. A refused action has its error on `via`, and takes
+   * owner answers the action. While a new row replaces a removed one, this
+   * list lifts its hold on the member. A refused action has its error on `via`, and takes
    * the row away unless another add of the member is unanswered or answered. An
    * answered one the list still does not show after the action's deadline,
    * counted from when no add of the member is unanswered, takes it away with a
@@ -78,6 +79,7 @@ export class Collection extends Doc {
       pending.set(id, entry);
       transaction(() => {
         this.new_members = Object.freeze([...this.new_members.filter((m) => id_of(m) !== id), ref]);
+        reconcile_held(this);
         report_change(this);
         this.update_range_metadata();
       });
@@ -86,6 +88,7 @@ export class Collection extends Doc {
       pending.delete(id);
       transaction(() => {
         this.new_members = Object.freeze(this.new_members.filter((m) => id_of(m) !== id));
+        reconcile_held(this);
         report_change(this);
         this.update_range_metadata();
         if (error) this.store.set_facts(this, { error });
@@ -388,9 +391,10 @@ function reconcile_held(range) {
   const removed = gad_of(range).removed;
   if (!removed) return;
   const views = gad_of(range).view_sets;
-  if (!views?.size || !removed.size) { apply_held(range, removed); return; }
+  if (!removed.size || (!views?.size && !range.new_members.length)) { apply_held(range, removed); return; }
   const absent = new Set(removed);
-  for (const view of views) {
+  for (const ref of range.new_members) absent.delete(id_of(ref));
+  for (const view of views ?? []) {
     for (const neighbour of view) {
       if (neighbour !== range && !neighbour.gone) for (const ref of neighbour.members ?? []) absent.delete(id_of(ref));
     }
