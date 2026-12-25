@@ -421,6 +421,28 @@ describe('one upstream subscription per doc', () => {
     assert.equal(w.remote.wants.has('board/b2'), false);
   });
 
+  it('keeps a sub of a doc answered not_found open while its source is away', async () => {
+    const w = world();
+    w.open();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    tab_sub(a, 1, 'b9');
+    w.feed({ type: 'nosub', id: 1, error: { class: 'not_found', why: 'no board b9' } });
+    await tick();
+    w.link.handle.closed();
+    const b = w.hub.connect({ actor: 'user:bob' });
+    b.take();
+    tab_sub(b, 1, 'b9');
+    await tick();
+    assert.deepEqual(b.take(), [], 'the source may have made the doc since');
+    w.take();
+    w.open();
+    const [asked] = w.take('sub');
+    w.feed(w.doc('b9', { name: 'Late' }, 4));
+    w.feed({ type: 'ready', id: asked.id, version: { ver_base: 'r1-a', ver_g: 4 } });
+    await tick();
+    assert.deepEqual(b.take().filter((m) => m.type !== 'upstream').map((m) => m.type), ['tx', 'ready']);
+  });
+
   it('refuses an action without a req when its connection closes: it could run twice', async () => {
     const w = world();
     w.open();
@@ -638,6 +660,24 @@ describe('what the hub keeps and drops of a source', () => {
     w.feed({ type: 'ready', id: resume.id });
     await tick();
     assert.deepEqual(changes_of(w.a, 'l').map((c) => c.not_live), [{ why: 'gone dark' }]);
+  });
+
+  it('answers a held list and its member at once when the connection closed on their resumes', async () => {
+    const w = await listed();
+    w.add(5);
+    const [asked] = w.take('sub');
+    w.feed(w.doc('m', { name: 'Main' }, 6));
+    w.feed({ type: 'ready', id: asked.id, version: { ver_base: 'r1-a', ver_g: 6 } });
+    await tick();
+    w.link.handle.closed();
+    w.open();
+    w.link.handle.closed();
+    const b = w.hub.connect({ actor: 'user:bob' });
+    b.take();
+    tab_sub(b, 1, 'l');
+    const got = b.take();
+    assert.deepEqual(got.filter((m) => m.type === 'tx').flatMap((m) => m.changes.map((c) => c.key)).sort(), ['l', 'm']);
+    assert.equal(got.at(-1).type, 'ready');
   });
 
   it('counts the chunks of an unfinished line as the connection delivering', async () => {

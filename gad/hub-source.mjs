@@ -262,6 +262,9 @@ export class RemoteSource {
     const id = id_of(kind, key);
     this.#want(id, client);
     const r = this.reqs.get(id) ?? this.#ask(kind, key);
+    if (this.#held_while_away(id)) return undefined;
+    // A request answered `not_found` is asked again at the next `hello`: the reader waits for that.
+    if (!this.conn) this.#asking(r);
     return r.promise ?? undefined;
   }
 
@@ -279,6 +282,7 @@ export class RemoteSource {
     const id = id_of(kind, key);
     this.#want(id, client);
     const r = this.reqs.get(id) ?? (this.#refused?.has(id) ? undefined : this.#ask(kind, key));
+    if (this.#held_while_away(id)) return undefined;
     return r?.promise ?? undefined;
   }
 
@@ -324,10 +328,10 @@ export class RemoteSource {
    * @param {Kind} kind
    * @param {Key} key
    * @param {Record<string, unknown>} [params]
-   * @param {{actor?: Actor, version?: Version | null, req?: string, client?: HubConnection}} [options]
+   * @param {{actor: Actor, version?: Version | null, req?: string, client?: HubConnection}} options
    * @returns {Promise<Outcome>}
    */
-  run(name, kind, key, params = {}, { actor, version = null, req, client } = {}) {
+  run(name, kind, key, params = {}, { actor, version = null, req, client }) {
     return this.#request({ type: 'method', ...(req === undefined ? {} : { req }), name, kind, key, params,
       version, actor }, client);
   }
@@ -445,6 +449,12 @@ export class RemoteSource {
   #want(id, client) {
     if (!this.wants.has(id)) this.wants.set(id, new Set());
     this.wants.get(id).add(client);
+  }
+
+  // While no connection is up, a doc held from the source's last run is answered from `docs`.
+  /** @param {string} id */
+  #held_while_away(id) {
+    return !this.conn && this.docs.get(id)?.ver_base === this.ver_base;
   }
 
   // The first request for a doc: one `sub`, whatever number of readers follow (source rule 6).
