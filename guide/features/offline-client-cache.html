@@ -57,7 +57,8 @@ until <code>link.wake()</code>, so that the state in between stays on screen.</p
 <p>A <code>Cache</code> writes each doc the link confirms to IndexedDB. At the next page load the page calls
 <code>cache.restore(link)</code> before it starts the link, which puts the stored docs into the store. The
 returning page draws at once, each restored doc marked <code>cached</code> and refusing actions until the hub
-confirms it. Without the cache a returning page shows no doc until the hub has answered the read for it.</p>
+confirms it. A doc's stream, such as the lines of a log, comes back too and is sent only what follows it, unless it
+is too large for the cache. Without the cache a returning page shows no doc until the hub has answered the read for it.</p>
 <p>Entries are written under the page's build and its user. Opening the cache deletes every entry of another
 build or user, so one user's docs are never restored for the next. Each entry carries its kind's
 <code>static shape</code> version and is dropped when the kind's shape has changed. The cache keeps under

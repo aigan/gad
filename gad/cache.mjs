@@ -5,7 +5,8 @@
 // answered or a `tx` carries it, and is never written back as live. Each doc
 // is its own entry, written as changes arrive and deleted when it is gone or
 // its collection drops it, so nothing outlives its removal; eviction by size
-// drops the highest tier first.
+// drops the highest tier first. A doc's stream is stored beside its entry in
+// parts that are only ever added, so an append rewrites no stored item.
 // guide/16-cache.html shows a returning page drawn from the cache.
 //
 // @tt-about cache
@@ -18,7 +19,8 @@ import { fresh, doc_id, wire_id, parse_wire_id } from './doc.mjs';
 export const FLUSH_MS = 250;
 /** The size the cache keeps under, in JSON characters of its entries. */
 export const MAX_BYTES = 5_000_000;
-const VERSION = 1;
+const VERSION = 2;
+const STORES = ['docs', 'meta', 'stream'];
 
 /** @param {Ref} ref */
 const id_of = (ref) => wire_id(ref);
@@ -28,6 +30,10 @@ const ref_of = (id) => { const [kind, key] = parse_wire_id(id); return { kind, k
 // Nor a tentative doc: its source holds it for this connection only, so a reload asks for a new one.
 /** @param {Doc} doc */
 const storable = (doc) => fresh(doc) && Boolean(doc.version) && !doc.tentative;
+
+// The key of the `n`th part of `id`'s stream. An id may hold a newline, `n` never does.
+const part_key = (id, n) => `${id}\n${n}`;
+const part_owner = (key) => key.slice(0, key.lastIndexOf('\n'));
 
 /** The scope entries are written under: the page's build and its user. */
 export const scope_of = (build, user) => JSON.stringify([build, user]);
@@ -108,11 +114,41 @@ const finished = (tx) => new Promise((resolve, reject) => {
   tx.oncomplete = () => resolve();
   tx.onabort = () => reject(tx.error ?? new Error('aborted'));
 });
-// An entry and its meta are only ever removed together, so they never part.
-const remove_entry = (tx, id) => {
+// `stored` is what a meta keeps of its stream, if it has one.
+const remove_parts = (tx, id, stored) => {
+  for (let n = 0; n < (stored?.parts ?? 0); n++) tx.objectStore('stream').delete(part_key(id, n));
+};
+// An entry, its meta and its stream's parts are only ever removed together, so they never part.
+const remove_entry = (tx, id, meta) => {
   tx.objectStore('docs').delete(id);
   tx.objectStore('meta').delete(id);
+  remove_parts(tx, id, meta?.stream);
 };
+
+/**
+ * Stores what `stream` adds to `stored` as one more part, and returns what the meta keeps of it:
+ * `{id, at, end, count, parts, size}`, or `{id, at, over: true}` for a stream of more than `room`
+ * characters, of which nothing is stored. An item of a stream never changes, so what is stored of
+ * the same `id` from the same `at` stays, also when it reaches past `stream`: another tab wrote it.
+ */
+function put_stream(tx, { id, stream, stored, room }) {
+  if (!stream) {
+    remove_parts(tx, id, stored);
+    return undefined;
+  }
+  const goes_on = stored?.id === stream.id && stored.at === stream.at;
+  if (goes_on && (stored.over || stream.end <= stored.end)) return stored;
+  if (!goes_on) remove_parts(tx, id, stored);
+  const held = goes_on ? stored : { count: 0, parts: 0, size: 0 };
+  const part = { part: part_key(id, held.parts), items: stream.items.slice(held.count) };
+  const size = held.size + JSON.stringify(part).length;
+  if (size > room) {
+    remove_parts(tx, id, held);
+    return { id: stream.id, at: stream.at, over: true };
+  }
+  tx.objectStore('stream').put(part);
+  return { id: stream.id, at: stream.at, end: stream.end, count: stream.items.length, parts: held.parts + 1, size };
+}
 
 /**
  * One tab's cache. Make it with `Cache.open`, `restore(link)` before the link
@@ -129,6 +165,9 @@ export class Cache {
     const open = idb.open(name, VERSION);
     open.onupgradeneeded = () => {
       const db = open.result;
+      // It is a cache: an older layout is dropped, not converted.
+      for (const old of [...db.objectStoreNames]) db.deleteObjectStore(old);
+      db.createObjectStore('stream', { keyPath: 'part' });
       db.createObjectStore('docs', { keyPath: 'id' });
       const meta = db.createObjectStore('meta', { keyPath: 'id' });
       meta.createIndex('member', 'listed', { multiEntry: true });
@@ -154,11 +193,19 @@ export class Cache {
    * the invalid ones. Resolves with `{restored, dropped}` ids.
    */
   async restore(link) {
-    const tx = this.db.transaction(['docs', 'meta'], 'readonly');
-    const entries = (await done(tx.objectStore('docs').getAll())).filter((e) => e.scope === this.scope);
+    const tx = this.db.transaction(STORES, 'readonly');
+    const [docs, metas, parts] = await Promise.all(STORES.map((name) => done(tx.objectStore(name).getAll())));
+    const entries = docs.filter((e) => e.scope === this.scope);
     const { keep, drop } = plan_restore(entries, (kind) => this.store.kind_of(kind));
     if (drop.length) await this.#delete(drop);
-    link.restore(keep);
+    const streams = new Map(metas.map((m) => [m.id, m.stream]));
+    const items = new Map(parts.map((p) => [p.part, p.items]));
+    link.restore(keep.map((e) => {
+      const stored = streams.get(e.id);
+      if (!stored || stored.over) return e;
+      const held = Array.from({ length: stored.parts }, (_, n) => items.get(part_key(e.id, n))).flat();
+      return { ...e, stream: { id: stored.id, at: stored.at, end: stored.end, items: held } };
+    }));
     return { restored: keep.map((e) => e.id), dropped: drop };
   }
 
@@ -221,13 +268,13 @@ export class Cache {
 
   // ── writing ──────────────────────────────────────────────────────────
 
+  // The entry of `doc` and its meta, without what the meta keeps of its stream.
   #entry(doc, at) {
     const id = id_of(doc);
     const members = doc.members ? doc.members.map(({ kind, key }) => ({ kind, key })) : undefined;
     const owner = this.link?.owner_of(doc) ?? null;
     const entry = { id, scope: this.scope, kind: doc.kind, key: doc.key, shape: shape_of(doc.constructor),
-      owner, version: { ver_base: doc.version.ver_base, ver_g: doc.version.ver_g }, data: doc.data, ...(members ? { members } : {}),
-      ...(doc.stream ? { stream: doc.stream } : {}) };
+      owner, version: { ver_base: doc.version.ver_base, ver_g: doc.version.ver_g }, data: doc.data, ...(members ? { members } : {}) };
     const member_ids = members ? members.map(id_of) : [];
     // `listed` is what the member index reads: a member's id within this scope.
     const meta = { id, scope: this.scope, size: JSON.stringify(entry).length, at, member_ids, listed: member_ids.map((x) => this.#in_scope(x)) };
@@ -239,37 +286,35 @@ export class Cache {
     const actor = this.link?.actor ?? null;
     if (actor !== null && actor !== this.user) return;
     const at = Date.now();
-    const tx = this.db.transaction(['docs', 'meta'], 'readwrite');
+    const tx = this.db.transaction(STORES, 'readwrite');
     const ended = finished(tx);
     const store = tx.objectStore('docs');
     const meta = tx.objectStore('meta');
     const dropped = new Set();
-    // The members stored with `id`'s entry in this scope.
-    const members_of = async (id) => {
-      const before = await done(meta.get(id));
-      return before?.scope === this.scope ? before.member_ids : [];
-    };
-    // Writes `doc`'s entry over one that listed `was`; what it no longer lists is dropped.
-    /**
-     * @param {Doc} doc
-     * @param {string[]} was
-     */
-    const put = (doc, was) => {
+    // The members stored with an entry of this scope.
+    const members_in = (before) => (before?.scope === this.scope ? before.member_ids : []);
+    // Writes `doc` over the entry whose meta is `before`; what it no longer lists is dropped.
+    /** @param {Doc} doc */
+    const put = (doc, before) => {
       const { entry, meta: m } = this.#entry(doc, at);
+      // Another scope's parts are replaced, never added to.
+      if (before && before.scope !== this.scope) remove_parts(tx, m.id, before.stream);
+      const stored = before?.scope === this.scope ? before.stream : undefined;
+      const stream = put_stream(tx, { id: m.id, stream: doc.stream, stored, room: this.max_bytes - m.size });
       store.put(entry);
-      meta.put(m);
-      for (const x of was) if (!m.member_ids.includes(x)) dropped.add(x);
+      meta.put(stream ? { ...m, size: m.size + (stream.size ?? 0), stream } : m);
+      for (const x of members_in(before)) if (!m.member_ids.includes(x)) dropped.add(x);
     };
     try {
       for (const doc of docs) {
         const id = id_of(doc);
-        const was = await members_of(id);
+        const before = await done(meta.get(id));
         if (doc.gone || doc.data === undefined) {
-          remove_entry(tx, id);
-          for (const m of was) dropped.add(m);
+          remove_entry(tx, id, before);
+          for (const m of members_in(before)) dropped.add(m);
           continue;
         }
-        if (storable(doc)) put(doc, was);
+        if (storable(doc)) put(doc, before);
       }
       // A member its collection dropped goes unless another stored collection
       // lists it or a reader in this tab holds it live (then it is written instead).
@@ -279,18 +324,19 @@ export class Cache {
         dropped.delete(id);
         const listed = await done(meta.index('member').count(this.#in_scope(id)));
         if (listed) continue;
-        const was = await members_of(id);
+        const before = await done(meta.get(id));
         const doc = this.store.docs.get(doc_id(ref_of(id)));
         if (doc && this.link?.holding(doc).holds && storable(doc)) {
-          put(doc, was);
+          put(doc, before);
           continue;
         }
-        remove_entry(tx, id);
-        for (const x of was) dropped.add(x);
+        remove_entry(tx, id, before);
+        for (const x of members_in(before)) dropped.add(x);
       }
       const metas = (await done(meta.getAll())).filter((m) => m.scope === this.scope);
       const evict = plan_evict(metas, this.max_bytes, this.tier);
-      for (const id of evict) remove_entry(tx, id);
+      const by_id = new Map(metas.map((m) => [m.id, m]));
+      for (const id of evict) remove_entry(tx, id, by_id.get(id));
       await ended;
     } catch (thrown) {
       // A failed put shows here as the AbortError of a later request; the
@@ -306,19 +352,22 @@ export class Cache {
   #in_scope(id) { return `${this.scope}\n${id}`; }
 
   async #delete(ids) {
-    const tx = this.db.transaction(['docs', 'meta'], 'readwrite');
-    for (const id of ids) remove_entry(tx, id);
-    await finished(tx);
+    const tx = this.db.transaction(STORES, 'readwrite');
+    const ended = finished(tx);
+    for (const id of ids) remove_entry(tx, id, await done(tx.objectStore('meta').get(id)));
+    await ended;
   }
 
   async #drop_other_scopes() {
-    const tx = this.db.transaction(['docs', 'meta'], 'readwrite');
+    const tx = this.db.transaction(STORES, 'readwrite');
     const ended = finished(tx);
     const metas = await done(tx.objectStore('meta').getAll());
     const docs = await done(tx.objectStore('docs').getAllKeys());
+    const parts = await done(tx.objectStore('stream').getAllKeys());
     const mine = new Set(metas.filter((m) => m.scope === this.scope).map((m) => m.id));
     for (const m of metas) if (m.scope !== this.scope) tx.objectStore('meta').delete(m.id);
     for (const id of docs) if (!mine.has(id)) tx.objectStore('docs').delete(id);
+    for (const key of parts) if (!mine.has(part_owner(key))) tx.objectStore('stream').delete(key);
     await ended;
   }
 }

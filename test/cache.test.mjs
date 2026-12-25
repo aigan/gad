@@ -8,13 +8,14 @@ import { Cache, plan_restore, plan_evict, scope_of, shape_of } from '../gad/cach
 import { Collection } from '../gad/collection.mjs';
 import { Doc, Store, doc_id } from '../gad/doc.mjs';
 import { Link } from '../gad/link.mjs';
+import { scripted } from './support/link.mjs';
 
 // The IndexedDB calls a flush and a restore make, over Maps. The first
 // `failing_puts` put requests fail over quota as IndexedDB fails them: the
 // error event reaches the transaction while its `error` is still null, its
 // other requests end in AbortError, and only the abort sets `error`.
 function memory_db({ failing_puts = 0 } = {}) {
-  const tables = { docs: new Map(), meta: new Map() };
+  const tables = { docs: new Map(), meta: new Map(), stream: new Map() };
   let closed = false;
   return {
     tables,
@@ -45,7 +46,7 @@ function memory_db({ failing_puts = 0 } = {}) {
             });
             return;
           }
-          map.set(value.id, structuredClone(value));
+          map.set(value.id ?? value.part, structuredClone(value));
         },
         delete: (id) => { map.delete(id); },
         index: () => ({ count: (key) => request([...map.values()].filter((m) => m.listed.includes(key)).length) }),
@@ -229,20 +230,91 @@ test('a flush called while a failing one is writing stores its docs before it re
   assert.deepEqual([...db.tables.docs.keys()], ['card/c']);
 });
 
-test('a stream is written with its doc and restored, so the resume can carry the offset', async () => {
-  class Log extends Doc { static kind = 'log'; }
-  const db = memory_db();
-  const before = tab_over(db, Log);
-  const stream = { id: 's', at: 0, end: 3, items: ['a', 'b', 'c'], more: false };
-  before.link.restore([{ kind: 'log', key: 'l', owner: 'o', version: v, data: {}, stream }]);
-  const doc = before.store.peek('log', 'l');
-  before.store.set_facts(doc, { cached: false, live: true });
-  before.cache.mark(doc);
-  await before.cache.flush();
+class Log extends Doc { static kind = 'log'; }
+const stream_of = (items, { id = 's', at = 0 } = {}) => ({ id, at, end: at + items.length * 10, items, more: false });
+const log_doc = (stream, more = {}) => ({ ...doc_of('log', 'l'), stream, ...more });
+const parts_of = (db) => [...db.tables.stream.values()].map((p) => p.items);
+// The `sub` a new page sends for the log it restored from `db`.
+async function first_sub(db) {
+  const store = new Store().register(Log);
+  const { transport, conns } = scripted();
+  const link = new Link({ store, transport });
+  await cache_over(db, { store }).restore(link);
+  const doc = store.peek('log', 'l');
+  link.sub(doc);
+  link.start();
+  conns[0].deliver({ type: 'welcome', ver_base: 'A', build: 'b1', actor: 'u1' });
+  link.stop();
+  return { doc, sub: conns[0].sent.find((m) => m.type === 'sub') };
+}
 
-  const after = tab_over(db, Log);
-  await after.cache.restore(after.link);
-  assert.deepEqual(after.store.peek('log', 'l').stream, stream);
+test('a reloaded page holds the stored stream and resumes from its end; an append adds a part', async () => {
+  const db = memory_db();
+  const cache = cache_over(db);
+  await flush_docs(cache, [log_doc(stream_of(['a', 'b', 'c']))]);
+  const first = db.tables.stream.get('log/l\n0');
+  await flush_docs(cache, [log_doc(stream_of(['a', 'b', 'c', 'd']))]);
+  assert.equal(db.tables.stream.get('log/l\n0'), first, 'the stored part is not put again');
+  assert.deepEqual(parts_of(db), [['a', 'b', 'c'], ['d']]);
+  assert.equal('stream' in db.tables.docs.get('log/l'), false);
+
+  const { doc, sub } = await first_sub(db);
+  assert.deepEqual(doc.stream, stream_of(['a', 'b', 'c', 'd']));
+  assert.deepEqual(sub.offset, { stream: 's', end: 40 });
+});
+
+test('a log without a stored stream resumes without an offset', async () => {
+  const db = memory_db();
+  await flush_docs(cache_over(db), [log_doc(null)]);
+  const { doc, sub } = await first_sub(db);
+  assert.equal(doc.stream, null);
+  assert.deepEqual(sub.version, v);
+  assert.equal('offset' in sub, false);
+});
+
+test('a tab behind the stored stream leaves it; another stream or start replaces it, and none removes it', async () => {
+  const db = memory_db();
+  const cache = cache_over(db);
+  await flush_docs(cache, [log_doc(stream_of(['a', 'b']))]);
+  await flush_docs(cache, [log_doc(stream_of(['a']))]);
+  assert.deepEqual(parts_of(db), [['a', 'b']]);
+  await flush_docs(cache, [log_doc(stream_of(['a', 'b', 'c']))]);
+  await flush_docs(cache, [log_doc(stream_of(['x'], { id: 't' }))]);
+  assert.deepEqual(parts_of(db), [['x']]);
+  await flush_docs(cache, [log_doc(stream_of(['y', 'z'], { id: 't', at: 100 }))]);
+  assert.deepEqual(parts_of(db), [['y', 'z']]);
+  await flush_docs(cache, [log_doc(null)]);
+  assert.deepEqual(parts_of(db), []);
+  assert.equal(db.tables.meta.get('log/l').stream, undefined);
+});
+
+test('stored stream items count toward the budget and leave with their doc', async () => {
+  const lines = ['x'.repeat(1_000)];
+  for (const removal of ['evicted', 'gone', 'another scope']) {
+    const db = memory_db();
+    const cache = cache_over(db, { max_bytes: 2_000, tier: ({ kind }) => (kind === 'log' ? 1 : 0) });
+    await flush_docs(cache, [log_doc(stream_of(lines))]);
+    assert.ok(db.tables.meta.get('log/l').size > 1_000, removal);
+    if (removal === 'evicted') await flush_docs(cache, [{ ...doc_of('card', 'c'), data: { text: 'x'.repeat(1_000) } }]);
+    if (removal === 'gone') await flush_docs(cache, [log_doc(stream_of(lines), { gone: true })]);
+    if (removal === 'another scope') await Cache.open({ store: { docs: new Map() }, build: 'b2', user: 'u1', idb: idb_of(db) });
+    assert.equal(db.tables.docs.has('log/l'), false, removal);
+    assert.deepEqual(parts_of(db), [], removal);
+  }
+});
+
+test('a stream larger than the budget is left out, and its doc and the others stay', async () => {
+  const db = memory_db();
+  const cache = cache_over(db, { max_bytes: 2_000 });
+  const long = ['x'.repeat(1_500)];
+  await flush_docs(cache, [doc_of('card', 'c'), log_doc(stream_of(long))]);
+  await flush_docs(cache, [log_doc(stream_of([...long, ...long]))]);
+  await flush_docs(cache, [log_doc(stream_of([...long, ...long, 'y']))]);
+  assert.deepEqual([...db.tables.docs.keys()], ['card/c', 'log/l']);
+  assert.deepEqual(parts_of(db), []);
+  const { doc, sub } = await first_sub(db);
+  assert.equal(doc.stream, null);
+  assert.equal('offset' in sub, false);
 });
 
 test('a written collection and its member restore with members, data and owners, whatever their shape', async () => {

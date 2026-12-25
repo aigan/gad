@@ -14,6 +14,7 @@ class Board extends Doc { static kind = 'board'; }
 class Card extends Doc { static kind = 'card'; }
 class List extends Collection { static kind = 'list'; }
 class Tree extends Doc { static kind = 'tree'; }
+class Log extends Doc { static kind = 'log'; }
 // The same kind after its fields changed shape.
 class CardV2 extends Doc { static kind = 'card'; static shape = 2; }
 
@@ -69,7 +70,7 @@ async function tab({ db = DB, build = 'dev', user = 'user:ann', kinds = [Board, 
 
 /** First visit: what the hub sent is stored, a collection with its members. */
 async function first_visit() {
-  for (const name of [DB, 'gad-smoke-scope', 'gad-smoke-shape', 'gad-smoke-evict']) await wipe(name);
+  for (const name of [DB, 'gad-smoke-scope', 'gad-smoke-shape', 'gad-smoke-evict', 'gad-smoke-stream']) await wipe(name);
   const t = await tab({ hold: [['board', 'b'], ['list', 'l']] });
   const { b, l } = t.docs;
   await until(() => live(b) && live(l) && l.members?.length === 2 && live(t.store.peek('card', 'c2')), 'the first answers');
@@ -202,6 +203,42 @@ async function old_ver_base() {
   return { ok: drawn.ver_base === 'A' && drawn.cached && drawn.refused !== '' && stored_base === 'B', drawn, stored_base };
 }
 
+/**
+ * On real IndexedDB: a database of the older layout is made anew, a log's
+ * appends add parts beside its entry, a later page restores the whole stream,
+ * and a gone log takes its parts with it.
+ */
+async function stream() {
+  const db = 'gad-smoke-stream';
+  const old = indexedDB.open(db, 1);
+  old.onupgradeneeded = () => {
+    old.result.createObjectStore('docs', { keyPath: 'id' });
+    old.result.createObjectStore('meta', { keyPath: 'id' }).createIndex('member', 'listed', { multiEntry: true });
+  };
+  (await req(old)).close();
+  const t = await tab({ db, kinds: [Log], start: false });
+  t.link.restore([{ kind: 'log', key: 'l', owner: 'o', version: { ver_base: 'A', ver_g: 1 }, data: {},
+    stream: { id: 's', at: 0, end: 2, items: ['a', 'b'] } }]);
+  const doc = t.store.peek('log', 'l');
+  t.store.set_facts(doc, { cached: false, live: true });
+  t.cache.mark(doc);
+  await t.cache.flush();
+  t.store.apply(doc, { append: { stream: 's', at: 2, end: 3, items: ['c'] }, version: { ver_base: 'A', ver_g: 2 } });
+  t.cache.mark(doc);
+  await t.cache.flush();
+  const parts = (await stored(db, 'stream')).map((p) => p.items.join(''));
+  t.close();
+  const t2 = await tab({ db, kinds: [Log], start: false });
+  const log = t2.store.peek('log', 'l');
+  const restored = { items: log.stream?.items.join(''), end: log.stream?.end, cached: log.cached };
+  t2.cache.mark({ kind: 'log', key: 'l', gone: true });
+  await t2.cache.flush();
+  const left = (await stored(db, 'stream')).length + (await stored(db)).length;
+  t2.close();
+  const ok = parts.join() === 'ab,c' && restored.items === 'abc' && restored.end === 3 && restored.cached === true && left === 0;
+  return { ok, parts, restored, left };
+}
+
 async function run(steps, results) {
   for (const [name, fn] of Object.entries(steps)) {
     try { results[name] = await fn(); } catch (e) { results[name] = { ok: false, error: String(e) }; }
@@ -220,9 +257,9 @@ if (results === null) {
 } else {
   sessionStorage.removeItem(STEP);
   // shape runs before removal, while the hub's list still names both cards.
-  await run({ after_reload, shape, removal, scope, eviction, old_ver_base }, results);
+  await run({ after_reload, shape, removal, scope, eviction, old_ver_base, stream }, results);
 }
-const pass = Object.values(results).every((r) => r.ok) && Object.keys(results).length === 7;
+const pass = Object.values(results).every((r) => r.ok) && Object.keys(results).length === 8;
 document.getElementById('result').textContent = JSON.stringify(results, null, 1);
 document.body.dataset.smoke = pass ? 'pass' : 'fail';
 // The runner reads this posted copy: virtual time would not wait for the sockets.
