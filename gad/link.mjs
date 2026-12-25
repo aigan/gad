@@ -1340,6 +1340,9 @@ export class Link {
     else if (ch.gone) facts.tentative = false;
     this.store.set_facts(doc, facts);
     this.store.apply(doc, change);
+    // Rule 8: the hub keeps only the tab's own `sub` of a gone doc. A doc it pushed has none, so one a
+    // hold wants is asked for, after the `gone` is applied so that it carries no version.
+    if (ch.gone && this.wants.get(id) && !m.sub && !this.#asked_live(id)) this.#subscribe(doc);
     this.on_doc(doc);
   }
 

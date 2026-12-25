@@ -704,7 +704,7 @@ describe('a collection through Store, Link and Hub', () => {
     assert.deepEqual([j.gone, j.live, j.state], [false, true, 'normal']);
     w.depot.commit([{ kind: 'job', key: 'j', patch: { n: 6 } }]);
     await until(() => page.last() === 'a=1,j=6', 'and its later changes');
-    assert.deepEqual([t.sent('sub'), t.bodies('cards/all')], [['cards/all'], 1], 'the tab asked for nothing and the list crossed once');
+    assert.deepEqual([t.sent('sub'), t.bodies('cards/all')], [['cards/all', 'job/j'], 1], 'the tab asked once for the gone row, for the hub to keep, and the list crossed once');
     assert.equal(t.replayed().violation, null);
     page.dispose();
   });
@@ -827,6 +827,26 @@ describe('a doc held directly through Store, Link and Hub', () => {
     await until(() => page.last() === '6', 'and its later changes');
     assert.deepEqual(t.sent('sub'), ['job/j'], 'the tab asked once');
     assert.equal(t.replayed().violation, null);
+    page.dispose();
+  });
+
+  it('draws a doc that first came with a list again once its owner makes it again, the list no longer naming it', async () => {
+    const w = lists_world([job('j')], { jobs: [job('j')] });
+    const t = list_tab(w);
+    const list = rows_reader(t);
+    await until(() => list.last() === 'j=1', 'the row');
+    const page = job_reader(t, 'j');
+    assert.deepEqual(t.sent('sub'), ['cards/all'], 'the push feeds it: the tab asked for the list alone');
+    w.router.commit([{ kind: 'cards', key: 'all', members: [] }]);
+    await until(() => list.last() === '', 'the list without the row');
+    w.depot.commit([{ kind: 'job', key: 'j', gone: true }]);
+    await until(() => page.last() === 'deleted', 'the removed doc');
+    await until(() => t.link.open.size === 0, 'the tab\'s own sub answered');
+    w.depot.commit([{ kind: 'job', key: 'j', data: { n: 2 } }]);
+    await until(() => page.last() === '2', 'the doc made again');
+    assert.deepEqual([page.doc.error, page.doc.state, t.sent('sub')], [null, 'normal', ['cards/all', 'job/j']]);
+    assert.equal(t.replayed().violation, null);
+    list.dispose();
     page.dispose();
   });
 
