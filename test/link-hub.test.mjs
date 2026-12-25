@@ -837,7 +837,7 @@ describe('a doc held directly through Store, Link and Hub', () => {
     await until(() => list.last() === 'j=1', 'the row');
     const page = job_reader(t, 'j');
     assert.deepEqual(t.sent('sub'), ['cards/all'], 'the push feeds it: the tab asked for the list alone');
-    w.router.commit([{ kind: 'cards', key: 'all', members: [] }]);
+    w.office.commit([{ kind: 'cards', key: 'all', members: [] }]);
     await until(() => list.last() === '', 'the list without the row');
     w.depot.commit([{ kind: 'job', key: 'j', gone: true }]);
     await until(() => page.last() === 'deleted', 'the removed doc');
