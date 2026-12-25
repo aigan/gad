@@ -75,7 +75,7 @@ relative, so the same files load in each setup:
 - **A page with no build step:** serve `node_modules/` and map the name once, or import
   `/node_modules/@aigan/gad/gad/doc.mjs` by path where the page's policy forbids inline script.
   Once the package is on npm, a CDN serves the same files, for example
-  `https://cdn.jsdelivr.net/npm/@aigan/gad@0.0.1/gad/doc.mjs`.
+  `https://cdn.jsdelivr.net/npm/@aigan/gad@0.0.3/gad/doc.mjs`.
 
   ```html
   <script type="importmap">{ "imports": { "@aigan/gad/": "/node_modules/@aigan/gad/gad/" } }</script>
