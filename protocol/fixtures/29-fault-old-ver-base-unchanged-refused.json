@@ -6,7 +6,7 @@
       {
         "kind": "board",
         "key": "b1",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "version": {
           "ver_base": "r1-old",
           "ver_g": 90

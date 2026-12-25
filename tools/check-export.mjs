@@ -75,14 +75,14 @@ export function checkPython(dir) {
   const script = `import json, sys
 sys.path.insert(0, sys.argv[1])
 from protocol import source
-conn = source.Source('router:check', build='export', ver_base='check-a').connect()
+conn = source.Source('source:check', build='export', ver_base='check-a').connect()
 print(json.dumps([json.loads(line) for line in conn.take()]))
 `;
   const res = spawnSync('python3', ['-I', '-B', '-c', script, dir], { encoding: 'utf8', timeout: 30_000, cwd: dir });
   if (res.error) return [`protocol/source.py: python3 did not run: ${res.error.message}`];
   if (res.status !== 0) return [`protocol/source.py: ${stripVTControlCharacters(res.stderr).trim().split('\n').at(-1)}`];
   const sent = JSON.parse(res.stdout);
-  const welcome = sent.length === 1 && sent[0].type === 'welcome' && sent[0].owner === 'router:check' && sent[0].ver_base === 'check-a';
+  const welcome = sent.length === 1 && sent[0].type === 'welcome' && sent[0].owner === 'source:check' && sent[0].ver_base === 'check-a';
   return welcome ? checkTestHub(dir) : [`protocol/source.py: a new connection has ${res.stdout.trim()} to send, not one welcome`];
 }
 

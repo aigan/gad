@@ -2,7 +2,7 @@
 # @tt-about link
 """The source's end of the Gad source hop (protocol/source.md), in Python.
 
-A process that owns docs, such as a router, imports this module instead of writing the hop. A
+A process that owns docs imports this module instead of writing the hop. A
 `Source` holds the owner's docs and versions, answers a hub's requests, tells its host which docs are
 wanted, and reads other owners' docs through the same hub (source.md, A source that reads).
 
@@ -43,7 +43,7 @@ VIEWERS_LIMIT = 65536  # the viewers a doc lists, as JSON
 # of 16 MiB is the tx around them and a doc's flux and viewers.
 DOC_LIMIT = MAX_LINE - FLUX_LIMIT - VIEWERS_LIMIT - 65536
 KEEP_REQS = 10_000  # how many answers the library's own request record keeps; a host's record is the host's to prune
-DOC_FIELDS = ('lock', 'not_live', 'members')  # what a router sets on a doc beside its data
+DOC_FIELDS = ('lock', 'not_live', 'members')  # what a host sets on a doc beside its data
 OWN_FIELDS = ('base', 'pushed', 'by', 'flux', 'viewers')  # what the library writes on a change itself
 ANSWERED_BY = {'sub': ('ready', 'nosub'), 'unsub': ('ready',), 'method': ('result',)}
 OFFLINE = {'class': 'transient', 'why': 'offline'}  # wire rule 13: how a request that arrives after offline is refused

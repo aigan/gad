@@ -847,10 +847,10 @@ conversation:
 ```json
 "hub": {
   "ver_base": "hub-1", "build": "b1", "actor": "user:ann",
-  "sources": [{"owner": "router:r1", "ver_base": "r1-a", "ver_g": 4, "kinds": ["board"],
+  "sources": [{"owner": "source:r1", "ver_base": "r1-a", "ver_g": 4, "kinds": ["board"],
                "docs": [{"kind": "board", "key": "b1", "data": {"name": "Main"}}]}],
   "relations": {"board": {"owner": {"kind": "user"}}},
-  "events": {"5": [{"op": "commit", "owner": "router:r1", "changes": [{"kind": "board", "key": "b1", "patch": {"x": 1}}]}]}
+  "events": {"5": [{"op": "commit", "owner": "source:r1", "changes": [{"kind": "board", "key": "b1", "patch": {"x": 1}}]}]}
 }
 ```
 

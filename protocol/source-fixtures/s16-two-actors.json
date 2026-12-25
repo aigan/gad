@@ -14,7 +14,7 @@
         "build": "s1",
         "actor": "hub",
         "proto": 1,
-        "owner": "router:r1"
+        "owner": "source:r1"
       }
     },
     {
@@ -38,7 +38,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 4,
         "changes": [
@@ -98,7 +98,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 5,
         "changes": [
@@ -121,7 +121,7 @@
         "id": 2,
         "versions": [
           {
-            "owner": "router:r1",
+            "owner": "source:r1",
             "ver_base": "r1-a",
             "ver_g": 5
           }
@@ -158,7 +158,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 6,
         "changes": [
@@ -181,7 +181,7 @@
         "id": 3,
         "versions": [
           {
-            "owner": "router:r1",
+            "owner": "source:r1",
             "ver_base": "r1-a",
             "ver_g": 6
           }
@@ -204,13 +204,13 @@
           "ver_g": 6
         },
         "cached": false,
-        "owner": "router:r1",
+        "owner": "source:r1",
         "by": "user:bob"
       }
     }
   },
   "source": {
-    "owner": "router:r1",
+    "owner": "source:r1",
     "ver_base": "r1-a",
     "ver_g": 4,
     "proto": 1,

@@ -59,7 +59,7 @@ def client(conn, msg):
 
 
 def tx(conn, ver_g, body):
-    return server(conn, {'type': 'tx', 'owner': 'router:r1', 'ver_base': 'r1-a', 'ver_g': ver_g, 'changes': [{**B1, **body}]})
+    return server(conn, {'type': 'tx', 'owner': 'source:r1', 'ver_base': 'r1-a', 'ver_g': ver_g, 'changes': [{**B1, **body}]})
 
 
 def welcome(conn):
@@ -284,7 +284,7 @@ class SourceHop(unittest.TestCase):
 
     def test_an_id_is_used_again_only_after_a_restart(self):
         one = [{'event': 'connect'},
-               server(1, {'type': 'welcome', 'ver_base': 'r1-a', 'build': 's1', 'actor': 'hub', 'proto': 1, 'owner': 'router:r1'}),
+               server(1, {'type': 'welcome', 'ver_base': 'r1-a', 'build': 's1', 'actor': 'hub', 'proto': 1, 'owner': 'source:r1'}),
                client(1, {'type': 'hello', 'proto': 1, 'build': 'h1'}), client(1, {'type': 'sub', 'id': 1, **B1}),
                {'event': 'close'}]
         two = [{**step, 'conn': 2} if 'from' in step else step for step in one[:4]]
@@ -331,7 +331,7 @@ class SourceReads(unittest.TestCase):
         at = {'ver_base': 'nx-a', 'ver_g': 7}
         refused = [
             ('server', {**self.READ, 'version': at, 'offset': {'stream': 's', 'end': 1}}),
-            ('server', {**self.ACT, 'actor': 'router:r1'}),
+            ('server', {**self.ACT, 'actor': 'source:r1'}),
             ('server', {'type': 'flux', 'id': 3, **self.JOB, 'field': 'state', 'value': 1}),
             ('server', {'type': 'viewed', **self.JOB}),
             ('client', {'type': 'nosub', 'id': 1, 'error': {'class': 'not_found', 'why': ''}, 'version': at}),

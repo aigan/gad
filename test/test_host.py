@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from protocol import host, source, testhub  # noqa: E402
 
-HELLO = {'type': 'hello', 'proto': 2, 'build': 'h', 'actor': 'router:r1'}
+HELLO = {'type': 'hello', 'proto': 2, 'build': 'h', 'actor': 'source:r1'}
 
 
 class Clock:
@@ -65,7 +65,7 @@ def hosted(test, src, **options):
 
 def pair(test):
     clock = Clock()
-    src = source.Source('router:r1', build='s', ver_base='r1-a', clock=clock)
+    src = source.Source('source:r1', build='s', ver_base='r1-a', clock=clock)
     h, conn, hub = hosted(test, src)
     h.step(0)
     return src, h, conn, hub, clock
@@ -85,7 +85,7 @@ class TheWait(unittest.TestCase):
         self.assertEqual(h.timeout(), 13)
 
     def test_with_nothing_connected_it_waits_without_end(self):
-        h = host.Host(source.Source('router:r1', build='s', clock=Clock()))
+        h = host.Host(source.Source('source:r1', build='s', clock=Clock()))
         self.addCleanup(h._shutdown)
         self.assertIsNone(h.timeout())
 
@@ -108,7 +108,7 @@ class Heartbeat(unittest.TestCase):
     def test_a_silent_hub_is_ended_and_its_socket_closed(self):
         closed = []
         clock = Clock()
-        src = source.Source('router:r1', build='s', clock=clock)
+        src = source.Source('source:r1', build='s', clock=clock)
         h, conn, hub = hosted(self, src, on_closed=closed.append)
         h.step(0)
         for clock.now in (20, 40):
@@ -192,7 +192,7 @@ class OtherThreads(unittest.TestCase):
         self.fail(f'no {kind} within 5 s: {got}')
 
     def test_a_commit_from_another_thread_wakes_the_wait(self):
-        src = source.Source('router:r1', build='s')
+        src = source.Source('source:r1', build='s')
         h, conn, hub = hosted(self, src)
         self.run_loop(h)
         hub.send(HELLO)
@@ -204,7 +204,7 @@ class OtherThreads(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 5, 'the loop did not sleep until the 20 s deadline')
 
     def test_a_paced_commit_goes_at_its_due_moment_after_rearm(self):
-        src = source.Source('router:r1', build='s')
+        src = source.Source('source:r1', build='s')
         h, conn, hub = hosted(self, src)
         self.run_loop(h)
         hub.send(HELLO)
@@ -219,7 +219,7 @@ class OtherThreads(unittest.TestCase):
         self.assertEqual([m['changes'][0]['data'] for m in got if m['type'] == 'tx'], [{'n': 2}])
 
     def test_close_ends_every_connection(self):
-        src = source.Source('router:r1', build='s')
+        src = source.Source('source:r1', build='s')
         h, conn, hub = hosted(self, src)
         t = threading.Thread(target=h.run, daemon=True)
         t.start()
@@ -248,7 +248,7 @@ class TheReadme(unittest.TestCase):
         section = text[text.index('### One event loop instead of threads'):]
         start = section.index('```python\n') + 10
         code = section[start:section.index('\n```', start)]
-        with testhub.Hub(sources=[{'name': 'r1', 'actor': 'router:r1', 'kinds': ['job']}]) as hub:
+        with testhub.Hub(sources=[{'name': 'r1', 'actor': 'source:r1', 'kinds': ['job']}]) as hub:
             closed = []
             scope = {'derive': None, 'drop': None, 'run': None, 'lost': closed.append, 'HUB_SOCKET': hub.socket('r1')}
             exec(compile(code, 'protocol/README.md', 'exec'), scope)  # noqa: S102 - the copy's own example
@@ -269,7 +269,7 @@ class TheReadme(unittest.TestCase):
 class Optional(unittest.TestCase):
     def test_the_library_itself_still_creates_no_socket_thread_or_timer(self):
         before = threading.active_count()
-        src = source.Source('router:r1', build='s')
+        src = source.Source('source:r1', build='s')
         conn = src.connect()
         src.tick()
         self.assertEqual(threading.active_count(), before)

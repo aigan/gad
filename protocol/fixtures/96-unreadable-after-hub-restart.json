@@ -6,7 +6,7 @@
       {
         "kind": "card",
         "key": "a",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "version": {
           "ver_base": "r1-a",
           "ver_g": 7
@@ -47,7 +47,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-b",
         "ver_g": 1,
         "changes": [
@@ -84,7 +84,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-b",
         "ver_g": 1,
         "changes": [
@@ -123,7 +123,7 @@
         "not_live": {
           "why": "its source is away"
         },
-        "owner": "router:r1"
+        "owner": "source:r1"
       },
       "card/b": {
         "data": null,
@@ -143,7 +143,7 @@
     "actor": "user:ann",
     "sources": [
       {
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-b",
         "ver_g": 1,
         "kinds": [

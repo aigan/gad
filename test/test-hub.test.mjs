@@ -66,7 +66,7 @@ const connected = async (t, dead_ms) => {
   const closed = new Promise((resolve) => { sock.on('close', resolve); });
   return { command, events, sock, settled: Promise.race([up, closed]) };
 };
-const WELCOME = `${JSON.stringify({ type: 'welcome', ver_base: 'r-a', owner: 'router:r', proto: 1 })}\n`;
+const WELCOME = `${JSON.stringify({ type: 'welcome', ver_base: 'r-a', owner: 'source:r', proto: 1 })}\n`;
 
 test('a source whose line takes longer than the dead time to arrive stays connected', async (t) => {
   const { events, sock, settled } = await connected(t, 400);

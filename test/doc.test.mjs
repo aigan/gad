@@ -394,7 +394,7 @@ describe('state: the first row of § 4 that holds wins', () => {
     assert.equal(doc.state, 'initiating', 'the link is not up');
     s.net.link = 'up';
     assert.equal(doc.state, 'loading');
-    s.set_facts(doc, { not_live: { why: 'router down' } });
+    s.set_facts(doc, { not_live: { why: 'source down' } });
     assert.equal(doc.state, 'unavailable');
     s.set_facts(doc, { not_live: null });
     s.net.link = 'down';

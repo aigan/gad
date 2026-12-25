@@ -6,7 +6,7 @@
       {
         "kind": "board",
         "key": "b1",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "version": {
           "ver_base": "r1-a",
           "ver_g": 4
@@ -18,7 +18,7 @@
       {
         "kind": "board",
         "key": "b2",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "version": {
           "ver_base": "r1-a",
           "ver_g": 4
@@ -96,7 +96,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-b",
         "ver_g": 1,
         "changes": [
@@ -142,7 +142,7 @@
     "actor": "user:ann",
     "sources": [
       {
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 4,
         "kinds": [
@@ -173,7 +173,7 @@
           "conn": 1,
           "tx": {
             "type": "tx",
-            "owner": "router:r1",
+            "owner": "source:r1",
             "ver_base": "r1-b",
             "ver_g": 1,
             "changes": [

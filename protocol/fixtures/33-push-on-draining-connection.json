@@ -27,7 +27,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 7,
         "changes": [
@@ -132,7 +132,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 8,
         "changes": [
@@ -214,7 +214,7 @@
     "actor": "user:ann",
     "sources": [
       {
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 7,
         "kinds": [
@@ -261,7 +261,7 @@
       "11": [
         {
           "op": "commit",
-          "owner": "router:r1",
+          "owner": "source:r1",
           "changes": [
             {
               "kind": "board",

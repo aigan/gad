@@ -221,10 +221,10 @@ function world({ actor = null, others = [], ...opts } = {}) {
   const link = { ended: null };
   const open = (welcome = {}) => {
     link.handle = remote.connect({ send: (line) => sent.push(decode(line)), close: (how) => { link.ended = how; } });
-    link.handle.receive(encode({ type: 'welcome', ver_base: 'r1-a', build: 's', actor: 'hub', proto: 2, owner: 'router:r1', ...welcome }));
+    link.handle.receive(encode({ type: 'welcome', ver_base: 'r1-a', build: 's', actor: 'hub', proto: 2, owner: 'source:r1', ...welcome }));
   };
   const feed = (msg) => link.handle.receive(encode(msg));
-  const doc = (key, data, ver_g, extra = {}) => ({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g,
+  const doc = (key, data, ver_g, extra = {}) => ({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g,
     changes: [{ kind: 'board', key, data, flux: null, viewers: null, lock: null, not_live: null, ...extra }] });
   const take = (type) => sent.splice(0).filter((m) => !type || m.type === type);
   return { remote, hub, sent, link, open, feed, doc, take };
@@ -293,7 +293,7 @@ describe('the hub says which connections want a doc', () => {
     const w = world({ actor: 'hub' });
     w.open();
     w.feed({ type: 'sub', id: 1, kind: 'tree', key: 't1' });
-    assert.deepEqual(w.hub.demand('tree', 't1').map((h) => [h.reader, h.actor, h.request]), [['router:r1', 'hub', 'standing']]);
+    assert.deepEqual(w.hub.demand('tree', 't1').map((h) => [h.reader, h.actor, h.request]), [['source:r1', 'hub', 'standing']]);
   });
 });
 
@@ -301,11 +301,11 @@ describe('one upstream subscription per doc', () => {
   it('sends one sub for two tabs and a reading source, and one unsub after the last of them', async () => {
     // r2 reads a doc of r1 through the hub, beside two tabs.
     const w = world();
-    const r2 = new RemoteSource({ kinds: ['tree'], actor: 'router:r2', build: 'h' });
+    const r2 = new RemoteSource({ kinds: ['tree'], actor: 'source:r2', build: 'h' });
     w.hub.add(r2);
     const r2_sent = [];
     const r2_link = r2.connect({ send: (line) => r2_sent.push(decode(line)) });
-    r2_link.receive(encode({ type: 'welcome', ver_base: 'r2-a', build: 's', actor: 'hub', proto: 2, owner: 'router:r2' }));
+    r2_link.receive(encode({ type: 'welcome', ver_base: 'r2-a', build: 's', actor: 'hub', proto: 2, owner: 'source:r2' }));
     w.open();
     w.take();
     const a = w.hub.connect({ actor: 'user:ann' });
@@ -318,14 +318,14 @@ describe('one upstream subscription per doc', () => {
     w.feed({ type: 'ready', id: 1, version: { ver_base: 'r1-a', ver_g: 4 } });
     await tick();
     for (const got of [a.take(), b.take(), r2_sent.splice(0)]) {
-      assert.deepEqual(got.filter((m) => m.type === 'tx').map((m) => [m.owner, m.ver_g, m.changes[0].data]), [['router:r1', 4, { name: 'Main' }]]);
+      assert.deepEqual(got.filter((m) => m.type === 'tx').map((m) => [m.owner, m.ver_g, m.changes[0].data]), [['source:r1', 4, { name: 'Main' }]]);
       assert.deepEqual(got.filter((m) => m.type === 'ready').map((m) => m.version), [{ ver_base: 'r1-a', ver_g: 4 }]);
     }
     // A third reader is answered from what the hub holds, and a change reaches all of them.
     const c = w.hub.connect({ actor: 'user:cy' });
     tab_sub(c, 1, 'b1');
     assert.deepEqual(c.take().map((m) => m.type), ['welcome', 'tx', 'ready']);
-    w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g: 5, changes: [{ kind: 'board', key: 'b1', patch: { cols: 2 }, base: 4 }] });
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 5, changes: [{ kind: 'board', key: 'b1', patch: { cols: 2 }, base: 4 }] });
     for (const got of [a.take(), b.take(), c.take(), r2_sent.splice(0)]) assert.deepEqual(got.map((m) => m.changes[0].patch), [{ cols: 2 }]);
     assert.deepEqual(w.take(), []);
     // The readers leave one by one: an unsub, a closed tab, and the reading source's connection.
@@ -357,7 +357,7 @@ describe('one upstream subscription per doc', () => {
     w.feed(w.doc('b1', { name: 'Main' }, 4));
     w.feed({ type: 'ready', id: 1, version: { ver_base: 'r1-a', ver_g: 4 } });
     w.feed({ type: 'nosub', id: 2, error: { class: 'not_found', why: 'no board b9' }, version: { ver_base: 'r1-a', ver_g: 4 } });
-    assert.deepEqual(a.take().map((m) => [m.owner, m.changes[0].key, m.changes[0].pushed]), [['router:r1', 'b1', true]]);
+    assert.deepEqual(a.take().map((m) => [m.owner, m.changes[0].key, m.changes[0].pushed]), [['source:r1', 'b1', true]]);
     // The member no owner had is pushed when its owner makes it (source rule 9, wire rule 6).
     w.feed(w.doc('b9', { name: 'Late' }, 5, { pushed: true }));
     assert.deepEqual(a.take().map((m) => [m.changes[0].key, m.changes[0].pushed, m.ver_g]), [['b9', true, 5]]);
@@ -378,7 +378,7 @@ describe('one upstream subscription per doc', () => {
     a.take();
     w.link.handle.closed();
     // Wire rule 21: the tab that holds the doc is told at once, and one that comes later before its answer.
-    const down = { type: 'upstream', owner: 'router:r1', down: { why: 'source unreachable' } };
+    const down = { type: 'upstream', owner: 'source:r1', down: { why: 'source unreachable' } };
     assert.deepEqual(a.take(), [down]);
     const b = w.hub.connect({ actor: 'user:bob' });
     assert.deepEqual(b.take().map((m) => m.type), ['welcome'], 'a connection that reads nothing of the owner is told nothing');
@@ -403,8 +403,8 @@ describe('one upstream subscription per doc', () => {
     assert.deepEqual(a.take(), [], 'a hello alone says nothing: the doc is not resumed yet');
     w.feed({ type: 'ready', id: 2, version: { ver_base: 'r1-a', ver_g: 4 }, unchanged: true });
     // The one held doc is resumed and answered: both tabs hear the owner is back, with no tx.
-    assert.deepEqual(a.take(), [{ type: 'upstream', owner: 'router:r1', down: null }]);
-    assert.deepEqual(b.take().filter((m) => m.type === 'upstream'), [{ type: 'upstream', owner: 'router:r1', down: null }]);
+    assert.deepEqual(a.take(), [{ type: 'upstream', owner: 'source:r1', down: null }]);
+    assert.deepEqual(b.take().filter((m) => m.type === 'upstream'), [{ type: 'upstream', owner: 'source:r1', down: null }]);
     w.feed({ type: 'nosub', id: 3, error: { class: 'denied', why: 'not yours' } });
     w.feed({ type: 'ack', id: 4 });
     w.feed({ type: 'result', id: 4, error: { class: 'denied', why: 'no' } });
@@ -466,11 +466,11 @@ describe('one upstream subscription per doc', () => {
     await tick();
     w.take();
     // The tx at 5 is lost. A change of fields at 6 moves the version, and the patch at 7 is off its base.
-    w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'b1', viewers: ['user:bo'] }] });
-    w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g: 8, changes: [{ kind: 'board', key: 'b1', patch: { c: 3 }, base: 7 }] });
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'b1', viewers: ['user:bo'] }] });
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 8, changes: [{ kind: 'board', key: 'b1', patch: { c: 3 }, base: 7 }] });
     assert.deepEqual(w.take(), [{ type: 'sub', id: 2, kind: 'board', key: 'b1', version: { ver_base: 'r1-a', ver_g: 6 } }]);
     // Nothing but the doc whole is taken until the resume is answered.
-    w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g: 9, changes: [{ kind: 'board', key: 'b1', viewers: null }] });
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 9, changes: [{ kind: 'board', key: 'b1', viewers: null }] });
     assert.equal(w.remote.docs.get('board/b1').ver_g, 6);
     w.feed(w.doc('b1', { n: 2, c: 3 }, 9));
     w.feed({ type: 'ready', id: 2, version: { ver_base: 'r1-a', ver_g: 9 } });
@@ -514,7 +514,7 @@ describe('the connection to a source', () => {
   });
 
   it('sends nothing to a successor that said offline while it waited, and greets the next one', () => {
-    const w = world({ actor: 'router:r1' });
+    const w = world({ actor: 'source:r1' });
     w.open();
     const a = w.hub.connect({ actor: 'user:ann' });
     a.receive({ type: 'viewed', kind: 'board', key: 'b1' });
@@ -551,9 +551,9 @@ describe('the connection to a source', () => {
 
   it('serves a source its own reads only from proto 2, and never its own docs', async () => {
     const jobs = new Source({ owner: 'depot', ver_base: 'nx-a', ver_g: 7, kinds: ['job'], docs: [{ kind: 'job', key: 'j1', data: { n: 1 } }] });
-    const w = world({ actor: 'router:r1', others: [jobs] });
+    const w = world({ actor: 'source:r1', others: [jobs] });
     w.open();
-    assert.deepEqual(w.take(), [{ type: 'hello', proto: 2, build: 'h', actor: 'router:r1' }]);
+    assert.deepEqual(w.take(), [{ type: 'hello', proto: 2, build: 'h', actor: 'source:r1' }]);
     w.feed({ type: 'sub', id: 1, kind: 'board', key: 'b1' });
     w.feed({ type: 'method', id: 2, req: 'r.1', name: 'set', kind: 'board', key: 'b1', params: {} });
     await tick();
@@ -566,7 +566,7 @@ describe('the connection to a source', () => {
   });
 
   it('stops with its tabs and leaves the connection to a source open', async () => {
-    const w = world({ actor: 'router:r1' });
+    const w = world({ actor: 'source:r1' });
     w.open();
     const a = w.hub.connect({ actor: 'user:ann' });
     const report = await w.hub.stop({ timeout: 50 });
@@ -588,7 +588,7 @@ async function listed() {
   await tick();
   w.take();
   a.take();
-  const add = (ver_g, extra) => w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g,
+  const add = (ver_g, extra) => w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g,
     changes: [{ kind: 'board', key: 'l', members: [{ kind: 'board', key: 'm' }], ...extra }] });
   return { ...w, a, add };
 }
@@ -609,7 +609,7 @@ describe('what the hub keeps and drops of a source', () => {
   it('keeps who made a change when a later kept tx names nobody', async () => {
     const w = await listed();
     w.add(5, { by: 'user:bo' });
-    w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'l', viewers: ['user:cy'] }] });
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'l', viewers: ['user:cy'] }] });
     w.feed(w.doc('m', { name: 'M' }, 6));
     w.feed({ type: 'ready', id: w.remote.requests.find((e) => e.body.key === 'm').id, version: { ver_base: 'r1-a', ver_g: 6 } });
     await tick();
@@ -618,7 +618,7 @@ describe('what the hub keeps and drops of a source', () => {
 
   it('delivers a list whose new members are refused, and asks for each once', async () => {
     const w = await listed();
-    w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g: 5,
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 5,
       changes: [{ kind: 'board', key: 'l', members: [{ kind: 'board', key: 'm' }, { kind: 'board', key: 'n' }] }] });
     const asked = w.take('sub');
     assert.deepEqual(asked.map((m) => m.key), ['m', 'n']);
@@ -656,7 +656,7 @@ describe('what the hub keeps and drops of a source', () => {
     w.open();
     const resume = w.take('sub')[0];
     w.a.take();
-    w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g: 4, changes: [{ kind: 'board', key: 'l', not_live: { why: 'gone dark' } }] });
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 4, changes: [{ kind: 'board', key: 'l', not_live: { why: 'gone dark' } }] });
     w.feed({ type: 'ready', id: resume.id });
     await tick();
     assert.deepEqual(changes_of(w.a, 'l').map((c) => c.not_live), [{ why: 'gone dark' }]);
@@ -745,7 +745,7 @@ describe('what the hub keeps and drops of a source', () => {
     w.link.handle.closed();
     w.open(b);
     const list = w.take('sub').find((m) => m.key === 'l');
-    w.feed({ type: 'tx', owner: 'router:r1', ...b, ver_g: 1, changes: [{ kind: 'board', key: 'l', not_live: { why: 'locked' } }] });
+    w.feed({ type: 'tx', owner: 'source:r1', ...b, ver_g: 1, changes: [{ kind: 'board', key: 'l', not_live: { why: 'locked' } }] });
     w.feed({ type: 'ready', id: list.id });
     w.link.handle.closed();
     w.open(b);
@@ -759,7 +759,7 @@ describe('what the hub keeps and drops of a source', () => {
   it('tells the tabs the owner is back only after a resume queued before the connection is answered', async () => {
     const w = await listed();
     w.feed({ type: 'offline' });
-    w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g: 7, changes: [{ kind: 'board', key: 'l', patch: { x: 1 }, base: 6 }] });
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 7, changes: [{ kind: 'board', key: 'l', patch: { x: 1 }, base: 6 }] });
     w.link.handle.closed();
     w.open();
     const subs = w.take('sub');
@@ -777,7 +777,7 @@ describe('what the hub keeps and drops of a source', () => {
     const a = w.hub.connect({ actor: 'user:ann' });
     tab_sub(a, 1, 'b1');
     w.feed(w.doc('b1', { x: 1 }, 5));
-    w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'b1', gone: true }] });
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'b1', gone: true }] });
     w.feed({ type: 'ready', id: 1, version: { ver_base: 'r1-a', ver_g: 5 } });
     await tick();
     assert.equal(w.link.ended, null);
@@ -807,7 +807,7 @@ describe('what the hub keeps and drops of a source', () => {
     c.take();
     // The tx at 5 crossed the unsub. The list at 6 names the doc, so its reader is pushed it.
     w.feed(w.doc('b1', { name: 'Main' }, 5));
-    w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'l', members: [{ kind: 'board', key: 'b1' }] }] });
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'l', members: [{ kind: 'board', key: 'b1' }] }] });
     assert.deepEqual(changes_of(c, 'b1').map((ch) => ch.data), [{ name: 'Main' }]);
     w.feed({ type: 'ready', id: unsub.id });
     w.feed({ type: 'nosub', id: again.id, error: { class: 'not_found', why: 'no board b1' }, version: { ver_base: 'r1-a', ver_g: 7 } });
@@ -823,7 +823,7 @@ describe('what the hub keeps and drops of a source', () => {
 
   it('changes no doc by a tx it refuses for a later change', async () => {
     const w = await listed();
-    w.feed({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g: 5, changes: [
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 5, changes: [
       { kind: 'board', key: 'l', patch: { x: 1 }, base: 4 }, { kind: 'board', key: 'm', data: {}, tentative: true }] });
     assert.equal(w.link.ended?.code, 'shape');
     w.open();
@@ -832,7 +832,7 @@ describe('what the hub keeps and drops of a source', () => {
   });
 
   it('takes the changes between a doc and the ready of its sub, a first one or a resume', async () => {
-    const patch = (ver_g, base, fields) => ({ type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g, changes: [{ kind: 'board', key: 'l', patch: fields, base }] });
+    const patch = (ver_g, base, fields) => ({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g, changes: [{ kind: 'board', key: 'l', patch: fields, base }] });
     const w = world();
     w.open();
     const a = w.hub.connect({ actor: 'user:ann' });

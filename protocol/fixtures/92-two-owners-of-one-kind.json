@@ -27,7 +27,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 4,
         "changes": [
@@ -69,7 +69,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r2",
+        "owner": "source:r2",
         "ver_base": "r2-a",
         "ver_g": 9,
         "changes": [
@@ -102,7 +102,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-b",
         "ver_g": 1,
         "changes": [
@@ -122,7 +122,7 @@
     "resync": [],
     "docs": {
       "board/b1": {
-        "owner": "router:r1",
+        "owner": "source:r1",
         "version": {
           "ver_base": "r1-b",
           "ver_g": 1
@@ -133,7 +133,7 @@
         "cached": false
       },
       "board/b2": {
-        "owner": "router:r2",
+        "owner": "source:r2",
         "version": {
           "ver_base": "r2-a",
           "ver_g": 9
@@ -151,7 +151,7 @@
     "actor": "user:ann",
     "sources": [
       {
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 4,
         "kinds": [
@@ -168,7 +168,7 @@
         ]
       },
       {
-        "owner": "router:r2",
+        "owner": "source:r2",
         "ver_base": "r2-a",
         "ver_g": 9,
         "kinds": [
@@ -189,7 +189,7 @@
       "8": [
         {
           "op": "restart",
-          "owner": "router:r1",
+          "owner": "source:r1",
           "ver_base": "r1-b"
         }
       ]

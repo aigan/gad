@@ -49,7 +49,7 @@ prevents an update from removing them.
 
 ## A source in Python
 
-A router written in Python imports `source.py` and writes no protocol code. The library needs
+A source written in Python imports `source.py` and writes no protocol code. The library needs
 Python 3.11 or later and nothing outside the standard library. gad drives every fixture in
 `source-fixtures/` that a source can be driven through, all except `s28`, through the library.
 
@@ -60,7 +60,7 @@ import path and import `protocol.source`:
 import socket, threading
 from protocol import source
 
-router = source.Source('router:r1', build='2026-11-14', on_wanted=derive, on_unwanted=drop, on_method=run)
+src = source.Source('source:r1', build='2026-11-14', on_wanted=derive, on_unwanted=drop, on_method=run)
 
 def serve(sock):  # one connection to a hub, whoever opened it
     ready = threading.Event()
@@ -76,7 +76,7 @@ def serve(sock):  # one connection to a hub, whoever opened it
         if conn.drained:  # ended, and nothing left to write: this frees a writer stuck on a hub that does not read
             shut()
 
-    conn = router.connect(wake)
+    conn = src.connect(wake)
 
     def write():  # the one thread that writes to this hub
         while not conn.drained:
@@ -123,38 +123,38 @@ thread.
 
 What the library does for you:
 
-- **Your docs.** `router.commit([{kind, key, data}])` is one transaction at the source's next
+- **Your docs.** `src.commit([{kind, key, data}])` is one transaction at the source's next
   `ver_g`. A change carries `data`, `patch` (an RFC 7396 merge patch) or `gone: True`, and may
   carry `lock`, `not_live`, `members` and `deriving`. The library keeps its own copy of each doc,
   answers every `sub` and resume from it, and sends a change to the connections that have the doc.
   A value that is not JSON, and a doc or transaction that would not fit a line of 16 MiB, causes
   `ValueError`. The library leaves its state unchanged. Pass `docs=[…]` to `Source` for the docs you hold
   at the start.
-- **A doc you cannot read.** `router.commit([{kind, key, not_live: {'why': …}}])` says so. A doc the
+- **A doc you cannot read.** `src.commit([{kind, key, not_live: {'why': …}}])` says so. A doc the
   library holds keeps its data. One it does not hold is made without data: a `sub` of it is answered
   with `not_live` and no `version`, so a page keeps what it shows, and an action on it is refused
   `transient`. When you can read it, commit its `data` with `not_live: None`.
 - **Wanted docs.** `on_wanted(kind, key)` is called when a hub first asks for a doc and
   `on_unwanted(kind, key)` when no request for it remains registered, 60 s after a connection that
   held one closed. Derive and watch only wanted docs. For a doc the library does not hold yet, the
-  hub's `sub` stays open until you `commit` its `data` or call `router.absent(kind, key)`. The
+  hub's `sub` stays open until you `commit` its `data` or call `src.absent(kind, key)`. The
   library answers from its copy for as long as it holds one: when you stop keeping a doc current
-  at `on_unwanted`, call `router.forget(kind, key)`, and derive it again when it is next wanted.
+  at `on_unwanted`, call `src.forget(kind, key)`, and derive it again when it is next wanted.
 - **How often a doc is sent.** You choose a rate for each doc; the hub and the page choose none.
   A doc is sent in one of three ways:
-  - *At once.* `router.commit([…])` sends the change now. Use it for what a person did.
+  - *At once.* `src.commit([…])` sends the change now. Use it for what a person did.
     `action.commit([…])` always goes at once.
-  - *Paced.* `router.commit([…], pace=5)` changes a doc at most once in 5 s. A doc committed
+  - *Paced.* `src.commit([…], pace=5)` changes a doc at most once in 5 s. A doc committed
     less than 5 s ago keeps its data for now and the library holds the change. A later paced
     change of the same doc takes the held one's place, so the newest value is the one sent.
-    `router.tick()` commits it when the 5 s have passed, and `router.deadline()` names that
+    `src.tick()` commits it when the 5 s have passed, and `src.deadline()` names that
     moment. `commit` returns `None` when it held every change. A doc that no commit changed
     within the pace goes at once, and so does the first data of a doc a hub waits for. A paced
     change carries the doc whole, `data` or `gone`; a `patch` with `pace` causes `ValueError`.
   - *On demand.* Derive a doc from `on_wanted` and stop at `on_unwanted` (*Wanted docs*, above).
 
   A commit without `pace` drops the change the library holds for its docs, and so do
-  `router.absent` and `router.forget`. A held change is older than the change that dropped it,
+  `src.absent` and `src.forget`. A held change is older than the change that dropped it,
   so what a person did is never followed by data from before it. Derive the doc again after the
   action when you need the two combined.
 
@@ -164,8 +164,8 @@ What the library does for you:
       action.done()
 
   def on_progress(job, data):             # a running job reports many times a second
-      router.commit([{'kind': 'job', 'key': job, 'data': data}], pace=2)
-      rearm()                             # the wait for router.deadline() may now end sooner
+      src.commit([{'kind': 'job', 'key': job, 'data': data}], pace=2)
+      rearm()                             # the wait for src.deadline() may now end sooner
 
   def on_wanted(kind, key):               # derived only while a hub asks for it
       if kind == 'log':
@@ -174,7 +174,7 @@ What the library does for you:
   def on_unwanted(kind, key):
       if kind == 'log':
           stop_deriving(key)
-          router.forget(kind, key)
+          src.forget(kind, key)
   ```
 
   This paces what the source sends. `track`'s `pace` in `gad/` paces how often a page draws
@@ -194,19 +194,19 @@ What the library does for you:
   (`wire.md`, rule 16). When your record cannot be written, `done` raises and your application
   still needs to answer the action: call `done` again when it can. An `on_method` that raises after it
   committed is answered with what it changed, never with an error.
-- **Reading another owner's doc.** `read = router.read(kind, key, on_change)` holds a doc of
+- **Reading another owner's doc.** `read = src.read(kind, key, on_change)` holds a doc of
   another owner over the same connection. `read.doc` is `None` until something of
   the doc arrived. Then it is a copy of what you hold: `data`, `version`, `owner`, the doc's
   fields, `cached` while it is unconfirmed after a lost connection, `gone` when its owner removed
   it (with the data it went with), and `error` when the hub refused it. `read.release()` ends the
-  hold. `router.act(kind, key, name, params, on_result=…)` sends an action there, run as the
+  hold. `src.act(kind, key, name, params, on_result=…)` sends an action there, run as the
   actor the hub's `hello` named; an action answered with an error was not run. Your requests go
   out on the newest connection that speaks `proto` 2. After a connection closed the library
   resumes what you read and sends an unanswered action again under its `req`. An action waits in
   the library while no connection can carry it, and a hub that speaks only `proto` 1 is sent
   none of this.
-- **The clock.** `router.deadline()` is the next moment, on `time.monotonic()`, at which the
-  library needs `router.tick()`: for `alive`, for a connection that went silent, for `working` on
+- **The clock.** `src.deadline()` is the next moment, on `time.monotonic()`, at which the
+  library needs `src.tick()`: for `alive`, for a connection that went silent, for `working` on
   a request still open, for the end of the 60 s a doc stays wanted, and for a change a paced
   commit holds. Each is something the protocol owes at a moment known in advance, so a wait
   armed at the deadline is not polling: nothing is looked at to see whether it changed, and an
@@ -217,12 +217,12 @@ What the library does for you:
   bring the deadline forward: a `commit` with `pace` that held its change. After such a call, wake
   the waiting thread yourself. The threaded example above leaves the clock to you: one thread
   that waits until the deadline and is woken after such a call does it. The library never opens a connection and never retries by a clock.
-- **Handing over.** `router.stop()` says `offline` and returns. Each connection ends once all
+- **Handing over.** `src.stop()` says `offline` and returns. Each connection ends once all
   requests open on it are answered. These include subscriptions to docs you are still deriving,
   so continue committing their data.
-  When `router.conns` is empty, start the successor's `Source`, under a new `ver_base`
+  When `src.conns` is empty, start the successor's `Source`, under a new `ver_base`
   (`source.md`, source rule 18). After `stop()` the library sends no new requests on behalf of your application:
-  `router.unanswered()` lists your actions that got no answer, for the successor to send again
+  `src.unanswered()` lists your actions that got no answer, for the successor to send again
   with `act(…, req=req)`.
 - **A hub that breaks the contract.** The library ends that connection, sets `conn.violation`
   and calls `on_violation(conn, violation)`; `violation.code` is one of the replayers' codes.
@@ -244,8 +244,8 @@ still dial or accept, decide who may connect, and decide when to connect again.
 import selectors, socket, threading
 from protocol import host, source
 
-router = source.Source('router:r1', build='2026-11-14', on_wanted=derive, on_unwanted=drop, on_method=run)
-loop = host.Host(router, on_closed=lost)  # lost(conn) runs on the loop's thread after a socket closed
+src = source.Source('source:r1', build='2026-11-14', on_wanted=derive, on_unwanted=drop, on_method=run)
+loop = host.Host(src, on_closed=lost)  # lost(conn) runs on the loop's thread after a socket closed
 
 def dial():
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -256,12 +256,12 @@ threading.Thread(target=loop.run).start()  # or call loop.run() on a thread you 
 dial()
 
 def on_progress(job, data):  # on another thread
-    if router.commit([{'kind': 'job', 'key': job, 'data': data}], pace=2) is None:
+    if src.commit([{'kind': 'job', 'key': job, 'data': data}], pace=2) is None:
         loop.rearm()  # the change was held: the wait may now end sooner
 ```
 
 Each turn of `loop.run()` waits until a socket is readable, a socket with output waiting is
-writable, another thread woke it, or `router.deadline()` came, whichever is first. It never wakes
+writable, another thread woke it, or `src.deadline()` came, whichever is first. It never wakes
 on a fixed period. Then it hands `receive` each whole line read and keeps a partial one, calls
 `tick` when the deadline came, and writes what the library queued without blocking, keeping
 what the socket did not take for when it is writable. It takes new lines only once the last ones

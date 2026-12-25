@@ -49,7 +49,7 @@ def message_of(step):
     return replay.from_line(step['line']) if 'line' in step else step['msg']
 
 
-class Router:
+class FixtureHost:
     """The host behind one fixture's source: its docs, the docs it has not derived, and the action `set`."""
 
     def __init__(self, spec):
@@ -89,7 +89,7 @@ class Router:
 def drive(fixture, last=None, strict=True):
     """Drives a fixture's source: applies `source.events` and feeds the client steps as they come.
 
-    Returns the router, the connections, the conversation the source produced, per connection the messages
+    Returns the host, the connections, the conversation the source produced, per connection the messages
     it sent and the fixture's, and what each close dropped. The conversation holds the source's messages
     where the source sent them, not where the fixture lists them, so a replay judges the order it really
     kept. A server step takes the fixture's message out of what the source has sent; what is still there
@@ -97,7 +97,7 @@ def drive(fixture, last=None, strict=True):
     source refuses is let pass, for a fixture that tempts a violation. An `alive` or `working` step is
     left out: each is sent by a clock, and no time passes."""
     spec = fixture['source']
-    router = Router(spec)
+    host = FixtureHost(spec)
     conns, steps, sent, wanted, dropped = [], [], {}, {}, []
 
     def forget(entries):
@@ -106,11 +106,11 @@ def drive(fixture, last=None, strict=True):
 
     def asked(op, before):
         if strict:
-            assert router.source.next_id - before == (1 if 'id' in op else 0), f"{fixture['name']}: {op} sent {router.source.next_id - before}"
+            assert host.source.next_id - before == (1 if 'id' in op else 0), f"{fixture['name']}: {op} sent {host.source.next_id - before}"
             assert 'id' not in op or op['id'] == before, f"{fixture['name']}: {op} went out as id {before}"
 
     def apply(op):
-        src = router.source
+        src = host.source
         i = source.doc_id(op['kind'], op['key']) if 'kind' in op else None
         before = src.next_id
         if op['op'] == 'commit':
@@ -126,18 +126,18 @@ def drive(fixture, last=None, strict=True):
                     e['out'][n:] = [m for m in e['out'][n:] if m['msg']['type'] != 'tx']
                     forget(lost)
         elif op['op'] == 'derive':
-            data = op['data'] if 'data' in op else router.slow[i]
-            router.slow.pop(i, None)
+            data = op['data'] if 'data' in op else host.slow[i]
+            host.slow.pop(i, None)
             src.commit([{'kind': op['kind'], 'key': op['key'], 'data': data}])
         elif op['op'] == 'restart':
-            router.restart(op)
+            host.restart(op)
         elif op['op'] == 'stop':
             src.stop()
         elif op['op'] == 'sub':
-            router.reads[i] = src.read(op['kind'], op['key'])
+            host.reads[i] = src.read(op['kind'], op['key'])
             asked(op, before)
         elif op['op'] == 'unsub':
-            router.reads.pop(i).release()
+            host.reads.pop(i).release()
             asked(op, before)
         elif op['op'] == 'method':
             req = src.act(op['kind'], op['key'], op['name'], op['params'], version=op['version'])
@@ -157,7 +157,7 @@ def drive(fixture, last=None, strict=True):
                 steps.append(said)
 
         conns.append(entry)
-        entry['conn'] = router.source.connect(wake)
+        entry['conn'] = host.source.connect(wake)
 
     for i, step in enumerate(fixture['steps']):
         if last is not None and i > last:
@@ -191,7 +191,7 @@ def drive(fixture, last=None, strict=True):
     for n, e in enumerate(conns, 1):
         sent.setdefault(n, []).extend(canon(m['msg']) for m in e['out'])
         wanted.setdefault(n, [])
-    return router, conns, {**fixture, 'steps': steps}, sent, wanted, dropped
+    return host, conns, {**fixture, 'steps': steps}, sent, wanted, dropped
 
 
 FIXTURES = replay.load_source_fixtures()
@@ -225,14 +225,14 @@ class SourceFixtures(unittest.TestCase):
         self.assertGreater(len(accepted), 25)
         for f in accepted:
             with self.subTest(f['name']):
-                router, conns, conversation, sent, wanted, dropped = drive(f)
+                host, conns, conversation, sent, wanted, dropped = drive(f)
                 got = replay.replay(conversation)
                 self.assertEqual(replay.compare(f['expect'], got), [], 'the conversation the source produced, in the order it sent it')
                 for n in wanted:
                     self.assertEqual(sorted(sent[n]), sorted(wanted[n]), f"connection {n}'s server messages")
                 self.assertEqual(dropped, DROPPED_AT_CLOSE.get(f['name'], []), 'what the closes dropped')
                 # What the library holds of the docs it still reads is what the replayer holds from the same messages.
-                for i, hold in router.reads.items():
+                for i, hold in host.reads.items():
                     want = got['reads']['docs'].get(replay.doc_id(*i))
                     have = hold.doc
                     fields = ('owner', 'version', 'data', 'cached', 'gone', 'by', 'deriving', 'members', 'flux', 'viewers', 'lock',
@@ -334,8 +334,8 @@ J1 = {'kind': 'job', 'key': 'j1'}
 J2 = {'kind': 'job', 'key': 'j2'}
 OFFLINE = {'class': 'transient', 'why': 'offline'}
 ANN = {'actor': 'user:ann'}
-WELCOME = {'type': 'welcome', 'ver_base': 'r1-a', 'build': 's', 'actor': 'hub', 'proto': 2, 'owner': 'router:r1'}
-HELLO = {'type': 'hello', 'proto': 2, 'build': 'h', 'actor': 'router:r1'}
+WELCOME = {'type': 'welcome', 'ver_base': 'r1-a', 'build': 's', 'actor': 'hub', 'proto': 2, 'owner': 'source:r1'}
+HELLO = {'type': 'hello', 'proto': 2, 'build': 'h', 'actor': 'source:r1'}
 
 
 class Hub:
@@ -349,7 +349,7 @@ class Hub:
         self.conn = src.connect(self.wake)
         self.take()  # the welcome
         if hello:
-            self.say({'type': 'hello', 'proto': proto, 'build': 'h', **({'actor': 'router:r1'} if proto >= 2 else {})})
+            self.say({'type': 'hello', 'proto': proto, 'build': 'h', **({'actor': 'source:r1'} if proto >= 2 else {})})
 
     def wake(self, conn):
         for line in conn.take():
@@ -382,7 +382,7 @@ def make(**options):
     clock = Clock()
     seen = []
     options.setdefault('docs', [{**B1, 'data': {'cols': 3}}])
-    src = source.Source('router:r1', build='s', ver_base='r1-a', ver_g=4, clock=clock, start='r1',
+    src = source.Source('source:r1', build='s', ver_base='r1-a', ver_g=4, clock=clock, start='r1',
                         on_wanted=lambda kind, key: seen.append(('wanted', kind, key)),
                         on_unwanted=lambda kind, key: seen.append(('unwanted', kind, key)), **options)
     return src, clock, seen
@@ -854,7 +854,7 @@ class Wanted(unittest.TestCase):
         hub.say(sub(1))
         hub.take()
         src.absent('board', 'b1')
-        self.assertEqual(hub.take(), [{'type': 'tx', 'owner': 'router:r1', **r1(5), 'changes': [{**B1, 'gone': True}]}])
+        self.assertEqual(hub.take(), [{'type': 'tx', 'owner': 'source:r1', **r1(5), 'changes': [{**B1, 'gone': True}]}])
         hub.say(sub(2, version=r1(4)))
         self.assertEqual([(m['type'], m.get('ver_g'), m.get('version')) for m in hub.take()], [('tx', 5, None), ('ready', None, None)],
                          'a resume of a doc that went is answered gone, never not_found')
@@ -906,8 +906,8 @@ class Commit(unittest.TestCase):
         one, two = Hub(src), Hub(src)
         one.say(sub(1))
         one.take()
-        self.assertEqual(src.commit([{**B1, 'patch': {'cols': 4}}, {**B2, 'data': {}}]), {'owner': 'router:r1', **r1(5)})
-        self.assertEqual(one.take(), [{'type': 'tx', 'owner': 'router:r1', **r1(5), 'changes': [{**B1, 'patch': {'cols': 4}, 'base': 4}]}])
+        self.assertEqual(src.commit([{**B1, 'patch': {'cols': 4}}, {**B2, 'data': {}}]), {'owner': 'source:r1', **r1(5)})
+        self.assertEqual(one.take(), [{'type': 'tx', 'owner': 'source:r1', **r1(5), 'changes': [{**B1, 'patch': {'cols': 4}, 'base': 4}]}])
         self.assertEqual(two.take(), [])
         self.assertIsNone(src.commit([]))
 
@@ -954,8 +954,8 @@ class Commit(unittest.TestCase):
         self.assertEqual((change['data'], change['lock']), ({'cols': 3, 'deep': {'n': 1}, 'more': {'rows': [1]}}, {'why': 'start'}))
 
     def test_what_a_source_is_started_with(self):
-        src = source.Source('router:r1', build='s', docs=[{**B1, 'data': {}}])
-        other = source.Source('router:r1', build='s')
+        src = source.Source('source:r1', build='s', docs=[{**B1, 'data': {}}])
+        other = source.Source('source:r1', build='s')
         self.assertNotEqual(src.ver_base, other.ver_base, 'new at each start')
         self.assertNotEqual(src.start, other.start, 'new at each start')
         self.assertEqual(other.ver_g, 0)
@@ -964,13 +964,13 @@ class Commit(unittest.TestCase):
         tx, ready = hub.take()
         self.assertEqual((tx['ver_g'], ready['version']['ver_g']), (1, 1), 'a ver_g a tx may carry')
         self.assertEqual(hub.steps[1]['msg'], {'type': 'welcome', 'ver_base': src.ver_base, 'build': 's', 'actor': 'hub', 'proto': 2,
-                                               'owner': 'router:r1'})
+                                               'owner': 'source:r1'})
         for bad in ({'ver_g': 3, 'docs': [{**B1, 'data': {}, 'ver_g': 4}]}, {'ver_g': 3, 'docs': [{**B1, 'data': {}, 'ver_g': 0}]},
                     {'docs': [{**B1, 'data': object()}]}):
             with self.subTest(bad=str(bad)[:50]):
                 with self.assertRaises(ValueError):
-                    source.Source('router:r1', build='s', **bad)
-        for owner, build in (('', 's'), ('router:r1', ''), (None, 's')):
+                    source.Source('source:r1', build='s', **bad)
+        for owner, build in (('', 's'), ('source:r1', ''), (None, 's')):
             with self.assertRaises(ValueError):
                 source.Source(owner, build=build)
 
@@ -983,7 +983,7 @@ class Commit(unittest.TestCase):
         src.stop()
         hub.say(unsub(3))
         hub.take()
-        self.assertEqual(src.commit([{**B2, 'data': {}}]), {'owner': 'router:r1', **r1(6)},
+        self.assertEqual(src.commit([{**B2, 'data': {}}]), {'owner': 'source:r1', **r1(6)},
                          'the end of the connection it caused withdrew the presence in a later transaction')
         self.assertEqual((hub.ended, src.ver_g), (True, 7))
 
@@ -1013,7 +1013,7 @@ class Commit(unittest.TestCase):
             src.commit([{**B1, 'patch': {'n': 2}}, {**B2, 'patch': {'n': 2}}, {'kind': 'board', 'key': 'b3', 'lock': None, 'data': {}}])
             self.assertEqual(src.ver_g, before + 3, 'small changes of docs near the limit are no large transaction')
             with self.assertRaises(ValueError):
-                source.Source('router:r1', build='s', docs=[{**B1, 'data': 'x' * 1000}])
+                source.Source('source:r1', build='s', docs=[{**B1, 'data': 'x' * 1000}])
         finally:
             source.DOC_LIMIT = limit
 
@@ -1033,7 +1033,7 @@ class Unreadable(unittest.TestCase):
             with self.subTest(more=more):
                 src, hub = self.unread()
                 hub.say(sub(1, **more))
-                self.assertEqual(hub.take(), [{'type': 'tx', 'owner': 'router:r1', **r1(5), 'changes': [{**B1, **self.AWAY}]},
+                self.assertEqual(hub.take(), [{'type': 'tx', 'owner': 'source:r1', **r1(5), 'changes': [{**B1, **self.AWAY}]},
                                               {'type': 'ready', 'id': 1}])
                 self.assertIsNone(hub.replayed()['violation'])
 
@@ -1087,7 +1087,7 @@ class Paced(unittest.TestCase):
         hub = Hub(src)
         hub.say(sub(1))
         hub.take()
-        self.assertEqual(src.commit([{**B1, 'data': {'cols': 4}}], pace=5), {'owner': 'router:r1', **r1(5)},
+        self.assertEqual(src.commit([{**B1, 'data': {'cols': 4}}], pace=5), {'owner': 'source:r1', **r1(5)},
                          'a doc no commit changed yet goes at once')
         hub.take()
         return src, clock, hub
@@ -1117,11 +1117,11 @@ class Paced(unittest.TestCase):
     def test_a_change_after_a_quiet_interval_and_one_a_sub_waits_for_go_at_once(self):
         src, clock, hub = self.paced()
         clock.now = 5
-        self.assertEqual(src.commit([{**B1, 'data': {'cols': 5}}], pace=5), {'owner': 'router:r1', **r1(6)})
-        self.assertEqual(src.commit([{**B1, 'data': {'cols': 6}}], pace=0), {'owner': 'router:r1', **r1(7)}, 'no pace at all')
+        self.assertEqual(src.commit([{**B1, 'data': {'cols': 5}}], pace=5), {'owner': 'source:r1', **r1(6)})
+        self.assertEqual(src.commit([{**B1, 'data': {'cols': 6}}], pace=0), {'owner': 'source:r1', **r1(7)}, 'no pace at all')
         hub.take()
         hub.say(sub(2, B2))
-        self.assertEqual(src.commit([{**B2, 'data': {}}], pace=30), {'owner': 'router:r1', **r1(8)})
+        self.assertEqual(src.commit([{**B2, 'data': {}}], pace=30), {'owner': 'source:r1', **r1(8)})
         self.assertEqual((hub.types(), src.paced), (['tx', 'ready'], {}))
 
     def test_an_actions_own_change_goes_at_once_and_no_older_held_change_follows_it(self):
@@ -1168,7 +1168,7 @@ class Paced(unittest.TestCase):
     def test_one_call_commits_what_is_due_and_holds_the_rest_and_a_tick_commits_all_that_is_due_as_one_transaction(self):
         src, clock, hub = self.paced()
         clock.now = 1
-        self.assertEqual(src.commit([{**B1, 'data': {'cols': 5}}, {**B2, 'data': {'n': 1}}], pace=5), {'owner': 'router:r1', **r1(6)})
+        self.assertEqual(src.commit([{**B1, 'data': {'cols': 5}}, {**B2, 'data': {'n': 1}}], pace=5), {'owner': 'source:r1', **r1(6)})
         self.assertEqual((hub.take(), list(src.paced), src.docs[('board', 'b2')]['data']), ([], [('board', 'b1')], {'n': 1}))
         hub.say(sub(2, B2))
         hub.take()
@@ -1305,8 +1305,8 @@ class Presence(unittest.TestCase):
         hub.say(sub(1))
         src.commit([{**B1, 'deriving': True}])
         hub.say({'type': 'viewed', **B1, **ANN})
-        self.assertEqual(hub.take()[2:], [{'type': 'tx', 'owner': 'router:r1', **r1(5), 'changes': [{**B1, 'deriving': True}]},
-                                          {'type': 'tx', 'owner': 'router:r1', **r1(6), 'changes': [{**B1, 'viewers': ['user:ann'], 'deriving': True}]}])
+        self.assertEqual(hub.take()[2:], [{'type': 'tx', 'owner': 'source:r1', **r1(5), 'changes': [{**B1, 'deriving': True}]},
+                                          {'type': 'tx', 'owner': 'source:r1', **r1(6), 'changes': [{**B1, 'viewers': ['user:ann'], 'deriving': True}]}])
         hub.say(sub(2, version=r1(6)))
         answer = hub.take()
         self.assertEqual((answer[0]['changes'][0]['deriving'], answer[1]), (True, {'type': 'ready', 'id': 2, 'version': r1(6)}),
@@ -1385,8 +1385,8 @@ class Actions(unittest.TestCase):
         hub.take()
         hub.say(method(2, version=r1(4)))
         self.assertEqual(hub.take(), [{'type': 'ack', 'id': 2},
-                                      {'type': 'tx', 'owner': 'router:r1', **r1(5), 'changes': [{**B1, 'patch': {'cols': 5}, 'base': 4, 'by': 'user:ann'}]},
-                                      {'type': 'result', 'id': 2, 'result': 0, 'versions': [{'owner': 'router:r1', **r1(5)}]}])
+                                      {'type': 'tx', 'owner': 'source:r1', **r1(5), 'changes': [{**B1, 'patch': {'cols': 5}, 'base': 4, 'by': 'user:ann'}]},
+                                      {'type': 'result', 'id': 2, 'result': 0, 'versions': [{'owner': 'source:r1', **r1(5)}]}])
 
     def test_an_action_answered_later_answers_every_method_sent_for_it_while_it_runs(self):
         running = []
@@ -1401,7 +1401,7 @@ class Actions(unittest.TestCase):
         self.assertEqual((again.types(), third.types(), len(running)), (['ack'], ['ack'], 1))
         running[0].commit([{**B1, 'patch': running[0].params}])
         running[0].done({'ok': True})
-        answer = {'type': 'result', 'result': {'ok': True}, 'versions': [{'owner': 'router:r1', **r1(5)}]}
+        answer = {'type': 'result', 'result': {'ok': True}, 'versions': [{'owner': 'source:r1', **r1(5)}]}
         self.assertEqual((again.take(), third.take()), ([{**answer, 'id': 2}], [{**answer, 'id': 7}]))
         self.assertEqual(hub.take(), [], 'nothing for the connection that closed')
         with self.assertRaises(RuntimeError):
@@ -1487,7 +1487,7 @@ class Actions(unittest.TestCase):
         hub = Hub(src)
         hub.say(method(1, version=r1(4)))
         first = hub.take()[-1]
-        self.assertEqual(first, {'type': 'result', 'id': 1, 'versions': [{'owner': 'router:r1', **r1(5)}]})
+        self.assertEqual(first, {'type': 'result', 'id': 1, 'versions': [{'owner': 'source:r1', **r1(5)}]})
         hub.say(method(2, version=r1(4)))  # sent again after a lost answer: the doc is at 5 because this action ran
         self.assertEqual((hub.take()[-1], ran), ({**first, 'id': 2}, ['t1.1']))
         hub.say(method(3, req='t1.2', version=r1(4)))  # another action decided on the old doc
@@ -1586,7 +1586,7 @@ class Stopping(unittest.TestCase):
                      {'type': 'viewed', **B1, 'actor': 'user:bo'}):
             hub.say(late, crossed=True)
         # The leaving still runs: it takes back the count of the viewed before it. The late viewed is not counted.
-        left = {'type': 'tx', 'owner': 'router:r1', **r1(6), 'changes': [{**B1, 'viewers': None}]}
+        left = {'type': 'tx', 'owner': 'source:r1', **r1(6), 'changes': [{**B1, 'viewers': None}]}
         self.assertEqual(hub.take(), [{'type': 'nosub', 'id': 3, 'error': OFFLINE}, {'type': 'ack', 'id': 4},
                                       {'type': 'result', 'id': 4, 'error': OFFLINE}, {'type': 'result', 'id': 5, 'error': OFFLINE}, left])
         self.assertEqual(src.viewing, {})
@@ -1674,7 +1674,7 @@ class Stopping(unittest.TestCase):
         hub.conn.end()
         left = src.unanswered()
         self.assertEqual(left, [{'req': 'r1.1', 'kind': 'job', 'key': 'j1', 'name': 'set', 'params': {'state': 'claimed'}, 'version': at(7)}])
-        successor = source.Source('router:r1', build='s', start='r2')
+        successor = source.Source('source:r1', build='s', start='r2')
         again = Hub(successor)
         for a in left:
             successor.act(a['kind'], a['key'], a['name'], a['params'], version=a['version'], req=a['req'])
@@ -1862,7 +1862,7 @@ class Reading(unittest.TestCase):
         tree = src.read('tree', 't1')
         hub.say(depot(7, {'data': {}}, J2))
         hub.say({'type': 'ready', 'id': 2, 'version': at(7)})
-        hub.say(depot(3, {'data': {}}, {'kind': 'tree', 'key': 't1'}, owner='router:r2', ver_base='r2-a'))
+        hub.say(depot(3, {'data': {}}, {'kind': 'tree', 'key': 't1'}, owner='source:r2', ver_base='r2-a'))
         hub.say({'type': 'ready', 'id': 3, 'version': {'ver_base': 'r2-a', 'ver_g': 3}})
         hub.take()
         del heard[:]
@@ -1905,7 +1905,7 @@ class Reading(unittest.TestCase):
             {'type': 'method', 'id': 3, 'req': 'r1.2', 'name': 'set', **J1, 'params': {}, 'version': None}])
         new.say({'type': 'ack', 'id': 2})
         new.say({'type': 'result', 'id': 2, 'versions': []})
-        self.assertEqual((results, src.reads_actor), ([{'versions': []}], 'router:r1'))
+        self.assertEqual((results, src.reads_actor), ([{'versions': []}], 'source:r1'))
         with self.assertRaises(ValueError):
             src.act('job', 'j1', 'set', ['not an object'])
         self.assertEqual(src.act('job', 'j1', 'set', version=at(3)), 'r1.3', 'a refused act took no req')
@@ -2051,7 +2051,7 @@ class Reading(unittest.TestCase):
             'ready_version': [{'type': 'ready', 'id': 5, 'version': at(8)}],
             'unchanged_mismatch': [{'type': 'ready', 'id': 6, 'version': at(8), 'unchanged': True}],
             'unchanged_mismatch ': [depot(8, {'data': {'tries': 1}}), {'type': 'ready', 'id': 6, 'version': at(7), 'unchanged': True}],
-            'shape': [{'type': 'tx', 'owner': 'router:r1', 'ver_base': 'r1-a', 'ver_g': 9, 'changes': [{**J1, 'data': {}}]}],
+            'shape': [{'type': 'tx', 'owner': 'source:r1', 'ver_base': 'r1-a', 'ver_g': 9, 'changes': [{**J1, 'data': {}}]}],
         }
         for code, said in cases.items():
             with self.subTest(code):
@@ -2122,8 +2122,8 @@ class MoreOwning(unittest.TestCase):
         hub.take(), other.take()
         src.commit([{**B1, 'patch': {'n': 1}}, {**B2, 'patch': {'n': 2}}, {**b3, 'data': {'n': 3}}])
         self.assertEqual(hub.take(), [
-            {'type': 'tx', 'owner': 'router:r1', **r1(7), 'changes': [{**B1, 'patch': {'n': 1}, 'base': 6}, {**B2, 'patch': {'n': 2}, 'base': 5}]},
-            {'type': 'tx', 'owner': 'router:r1', **r1(7), 'changes': [{**b3, 'data': {'n': 3}, 'flux': None, 'viewers': None, 'lock': None, 'not_live': None}]},
+            {'type': 'tx', 'owner': 'source:r1', **r1(7), 'changes': [{**B1, 'patch': {'n': 1}, 'base': 6}, {**B2, 'patch': {'n': 2}, 'base': 5}]},
+            {'type': 'tx', 'owner': 'source:r1', **r1(7), 'changes': [{**b3, 'data': {'n': 3}, 'flux': None, 'viewers': None, 'lock': None, 'not_live': None}]},
             {'type': 'ready', 'id': 3, 'version': r1(7)}])
         self.assertEqual([c['patch'] for c in other.take()[0]['changes']], [{'n': 2}])
         self.assertEqual([src.docs[i]['data'] for i in (('board', 'b1'), ('board', 'b2'), ('board', 'b3'))], [{'n': 1}, {'n': 2}, {'n': 3}])
@@ -2140,7 +2140,7 @@ class MoreOwning(unittest.TestCase):
         src.commit([{**B2, 'data': {}}])
         src.commit([{**B2, 'patch': {'n': 1}}])
         src.commit([{**B1, 'patch': {'cols': 4}}])
-        self.assertEqual(hub.take()[-1], {'type': 'tx', 'owner': 'router:r1', **r1(7), 'changes': [{**B1, 'patch': {'cols': 4}, 'base': 4}]})
+        self.assertEqual(hub.take()[-1], {'type': 'tx', 'owner': 'source:r1', **r1(7), 'changes': [{**B1, 'patch': {'cols': 4}, 'base': 4}]})
 
     def test_a_not_found_names_a_version_above_every_doc_forgotten(self):
         src, _, _ = make()
@@ -2213,7 +2213,7 @@ class MoreOwning(unittest.TestCase):
         src, _, _ = make(record=record, on_method=run)
         hub = Hub(src)
         hub.say(method(1))
-        versions = [{'owner': 'router:r1', **r1(6)}]
+        versions = [{'owner': 'source:r1', **r1(6)}]
         self.assertEqual((hub.take()[-1], record), ({'type': 'result', 'id': 1, 'versions': versions}, {('user:ann', 't1.1'): {'versions': versions}}))
 
     def test_a_method_answered_from_the_record_is_closed_and_the_newest_answers_are_the_ones_kept(self):
@@ -2256,7 +2256,7 @@ class MoreOwning(unittest.TestCase):
         hub = Hub(src)
         with self.assertRaises(KeyError):
             hub.say(method(1))
-        versions = [{'owner': 'router:r1', **r1(5)}]
+        versions = [{'owner': 'source:r1', **r1(5)}]
         self.assertEqual((hub.take()[-1], record), ({'type': 'result', 'id': 1, 'versions': versions}, {('user:ann', 't1.1'): {'versions': versions}}))
 
         def answers_then_refuses(action):
@@ -2293,7 +2293,7 @@ class MoreOwning(unittest.TestCase):
         self.assertEqual((hub.types(), len(kept), sorted(hub.conn.open)), (['ack', 'ack'], 1, [1, 2]), 'no error for an action that changed a doc')
         record.broken = False
         kept[0].done()
-        versions = [{'owner': 'router:r1', **r1(5)}]
+        versions = [{'owner': 'source:r1', **r1(5)}]
         self.assertEqual(hub.take(), [{'type': 'result', 'id': 1, 'versions': versions}, {'type': 'result', 'id': 2, 'versions': versions}])
 
     def test_a_connection_ended_for_silence_or_for_a_violation_has_nothing_left_to_take(self):
@@ -3154,7 +3154,7 @@ class OverASocket(unittest.TestCase):
     def test_the_reader_names_a_missing_ready_or_eof_and_the_socket_threads_end(self):
         for expected in ('ready', 'EOF'):
             with self.subTest(expected=expected):
-                src = source.Source('router:r1', build='s')
+                src = source.Source('source:r1', build='s')
                 ours, theirs = socket.socketpair()
                 host = SocketThread(target=serve, args=(src, ours))
                 host.start()
@@ -3175,7 +3175,7 @@ class OverASocket(unittest.TestCase):
                 SocketReplies(theirs).receive('ready')
 
     def test_serves_a_doc_and_a_change_made_on_another_thread_as_lines_and_closes_when_it_has_handed_over(self):
-        src = source.Source('router:r1', build='s', ver_base='r1-a', ver_g=4, docs=[{**B1, 'data': {'name': 'Måndag\nöppet'}}])
+        src = source.Source('source:r1', build='s', ver_base='r1-a', ver_g=4, docs=[{**B1, 'data': {'name': 'Måndag\nöppet'}}])
         ours, theirs = socket.socketpair()
         host = SocketThread(target=serve, args=(src, ours))
         host.start()
@@ -3196,7 +3196,7 @@ class OverASocket(unittest.TestCase):
         self.assertEqual(src.conns, [])
 
     def test_a_host_whose_hub_went_away_ends_the_connection(self):
-        src = source.Source('router:r1', build='s', docs=[{**B1, 'data': {}}])
+        src = source.Source('source:r1', build='s', docs=[{**B1, 'data': {}}])
         ours, theirs = socket.socketpair()
         host = SocketThread(target=serve, args=(src, ours))
         host.start()
@@ -3206,7 +3206,7 @@ class OverASocket(unittest.TestCase):
     def test_the_last_lines_are_written_before_the_host_closes_however_the_writer_is_timed(self):
         # The writer is held inside one write while the library queues its last lines and ends the connection.
         for _ in range(20):
-            src = source.Source('router:r1', build='s', ver_base='r1-a', ver_g=4, docs=[{**B1, 'data': {}}])
+            src = source.Source('source:r1', build='s', ver_base='r1-a', ver_g=4, docs=[{**B1, 'data': {}}])
             ours, theirs = socket.socketpair()
             held, go = threading.Event(), threading.Event()
 
@@ -3233,7 +3233,7 @@ class OverASocket(unittest.TestCase):
 
     def test_a_hub_that_stops_reading_is_given_up_on_and_its_threads_end(self):
         clock = Clock()
-        src = source.Source('router:r1', build='s', ver_base='r1-a', ver_g=4, clock=clock, docs=[{**B1, 'data': {'pad': 'x' * 4096}}])
+        src = source.Source('source:r1', build='s', ver_base='r1-a', ver_g=4, clock=clock, docs=[{**B1, 'data': {'pad': 'x' * 4096}}])
         ours, theirs = socket.socketpair()
         ours.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
         host = SocketThread(target=serve, args=(src, ours))

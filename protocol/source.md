@@ -1,7 +1,7 @@
 # The Gad source hop
 
-This document defines the link between a hub and a *source*: a process that owns docs, such as a
-router. This is the hub-to-source connection described separately from the page connection in `wire.md` (`wire.md`, *Scope*). gad owns it
+This document defines the link between a hub and a *source*: a process that owns docs.
+This is the hub-to-source connection described separately from the page connection in `wire.md` (`wire.md`, *Scope*). gad owns it
 by the owner's agreement of 2026-11-14.
 
 **On this connection, the source serves requests and the hub sends them.** The messages, their shapes and
@@ -292,7 +292,7 @@ the same conversation. Both replayers ignore them.
 
 ```json
 "source": {
-  "owner": "router:r1", "ver_base": "r1-a", "ver_g": 4, "proto": 1, "build": "s1", "actor": "hub",
+  "owner": "source:r1", "ver_base": "r1-a", "ver_g": 4, "proto": 1, "build": "s1", "actor": "hub",
   "docs": [{"kind": "board", "key": "b1", "data": {"name": "Main"}}],
   "slow": [{"kind": "board", "key": "b2"}],
   "events": {"7": [{"op": "commit", "changes": [{"kind": "board", "key": "b1", "patch": {"x": 1}}]}]}

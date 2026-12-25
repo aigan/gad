@@ -1,6 +1,6 @@
 {
   "name": "23-fault-reordered-across-owners",
-  "about": "Across owners there is no order: a job's tx from the depot may come before or after the router's; both apply.",
+  "about": "Across owners there is no order: a job's tx from the depot may come before or after the other owner's; both apply.",
   "steps": [
     {
       "event": "connect"
@@ -58,7 +58,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 4,
         "changes": [
@@ -102,7 +102,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 9,
         "changes": [
@@ -164,7 +164,7 @@
     "actor": "user:ann",
     "sources": [
       {
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 4,
         "kinds": [
@@ -202,7 +202,7 @@
       "8": [
         {
           "op": "commit",
-          "owner": "router:r1",
+          "owner": "source:r1",
           "changes": [
             {
               "kind": "board",

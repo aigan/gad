@@ -14,7 +14,7 @@
         "build": "s2",
         "actor": "hub",
         "proto": 2,
-        "owner": "router:r1"
+        "owner": "source:r1"
       }
     },
     {
@@ -23,7 +23,7 @@
         "type": "hello",
         "proto": 2,
         "build": "h2",
-        "actor": "router:r1"
+        "actor": "source:r1"
       }
     },
     {
@@ -48,7 +48,7 @@
       "from": "client",
       "msg": {
         "type": "tx",
-        "owner": "router:r2",
+        "owner": "source:r2",
         "ver_base": "r2-a",
         "ver_g": 3,
         "changes": [
@@ -115,7 +115,7 @@
       "from": "client",
       "msg": {
         "type": "tx",
-        "owner": "router:r2",
+        "owner": "source:r2",
         "ver_base": "r2-b",
         "ver_g": 1,
         "changes": [
@@ -153,7 +153,7 @@
     "proto": 2,
     "open": [],
     "reads": {
-      "actor": "router:r1",
+      "actor": "source:r1",
       "open": [],
       "resend": [],
       "resync": [],
@@ -167,7 +167,7 @@
             "ver_g": 1
           },
           "cached": false,
-          "owner": "router:r2"
+          "owner": "source:r2"
         },
         "job/j1": {
           "data": {
@@ -185,7 +185,7 @@
     }
   },
   "source": {
-    "owner": "router:r1",
+    "owner": "source:r1",
     "ver_base": "r1-a",
     "ver_g": 4,
     "proto": 2,
@@ -216,7 +216,7 @@
     "events": {}
   },
   "hub": {
-    "actor": "router:r1",
+    "actor": "source:r1",
     "sources": [
       {
         "owner": "depot",
@@ -237,7 +237,7 @@
         ]
       },
       {
-        "owner": "router:r2",
+        "owner": "source:r2",
         "ver_base": "r2-a",
         "ver_g": 3,
         "kinds": [
@@ -258,7 +258,7 @@
       "9": [
         {
           "op": "restart",
-          "owner": "router:r2",
+          "owner": "source:r2",
           "ver_base": "r2-b"
         }
       ],

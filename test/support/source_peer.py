@@ -1,4 +1,4 @@
-"""A router as small as one can be, for test/source-hop-live.test.mjs: the Python source library
+"""A source as small as one can be, for test/source-hop-live.test.mjs: the Python source library
 (protocol/source.py) hosted over stdin and stdout, as protocol/README.md, *A source in Python*, hosts
 it over a socket. It owns the kind `job`: a doc is made when a hub first wants it, changes once on
 another thread a moment later, and takes the action `set` as a patch. Each hook is one JSON line on
@@ -21,8 +21,8 @@ def told(what, **more):
 
 def wanted(kind, key):
     told('wanted', kind=kind, key=key)
-    router.commit([{'kind': kind, 'key': key, 'data': {'state': 'queued', 'n': 1}}])
-    threading.Timer(0.05, router.commit, [[{'kind': kind, 'key': key, 'patch': {'state': 'running'}}]]).start()
+    src.commit([{'kind': kind, 'key': key, 'data': {'state': 'queued', 'n': 1}}])
+    threading.Timer(0.05, src.commit, [[{'kind': kind, 'key': key, 'patch': {'state': 'running'}}]]).start()
 
 
 def unwanted(kind, key):
@@ -32,14 +32,14 @@ def unwanted(kind, key):
 def method(action):
     told('method', name=action.name, actor=action.actor, req=action.req)
     if action.name != 'set':
-        raise source.Refusal('denied', 'this router takes set alone')
+        raise source.Refusal('denied', 'this source takes set alone')
     action.commit([{'kind': action.kind, 'key': action.key, 'patch': action.params}])
     action.done({'took': sorted(action.params)})
 
 
-router = source.Source('router:live', build='peer-1', on_wanted=wanted, on_unwanted=unwanted, on_method=method)
+src = source.Source('source:live', build='peer-1', on_wanted=wanted, on_unwanted=unwanted, on_method=method)
 ready = threading.Event()
-conn = router.connect(lambda c: ready.set())
+conn = src.connect(lambda c: ready.set())
 
 
 def write():

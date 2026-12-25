@@ -47,7 +47,7 @@ const B1 = { kind: 'board', key: 'b1' };
 const at = (ver_g) => ({ ver_base: 'r1-a', ver_g });
 const server = (conn, msg) => ({ from: 'server', conn, msg });
 const client = (conn, msg) => ({ from: 'client', conn, msg });
-const tx = (conn, ver_g, body) => server(conn, { type: 'tx', owner: 'router:r1', ver_base: 'r1-a', ver_g, changes: [{ ...B1, ...body }] });
+const tx = (conn, ver_g, body) => server(conn, { type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g, changes: [{ ...B1, ...body }] });
 const welcome = (conn) => server(conn, { type: 'welcome', ver_base: `hub-${conn}`, build: 'b1', actor: 'user:ann' });
 // Connection 1 subscribes board/b1 and keeps an action open when its hub says offline; connection 2 sends the resume, id 3.
 const DRAIN = [
@@ -249,7 +249,7 @@ describe('the line codec of the source hop', () => {
   }
 });
 
-const SRC = { ver_base: 'r1-a', build: 's1', actor: 'hub', proto: 1, owner: 'router:r1' };
+const SRC = { ver_base: 'r1-a', build: 's1', actor: 'hub', proto: 1, owner: 'source:r1' };
 const src_welcome = (conn) => server(conn, { type: 'welcome', ...SRC });
 const hello = (conn) => client(conn, { type: 'hello', proto: 1, build: 'h1' });
 
@@ -330,7 +330,7 @@ describe('a source that reads', () => {
   it('carries none of what the hop leaves out, nor what only a hub\'s own messages have', () => {
     const refused = [
       ['server', { ...read, version: { ver_base: 'nx-a', ver_g: 7 }, offset: { stream: 's', end: 1 } }],
-      ['server', { ...act, actor: 'router:r1' }],
+      ['server', { ...act, actor: 'source:r1' }],
       ['server', { type: 'flux', id: 3, ...JOB, field: 'state', value: 1 }],
       ['server', { type: 'viewed', ...JOB }],
       ['client', { type: 'nosub', id: 1, error: { class: 'not_found', why: '' }, version: { ver_base: 'nx-a', ver_g: 7 } }],

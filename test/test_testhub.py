@@ -133,15 +133,15 @@ class TestHub(unittest.TestCase):
     def test_a_source_linked_at_proto_1_and_proto_2_reads_and_acts_on_proto_2_alone(self):
         with contextlib.ExitStack() as stack:
             old = stack.enter_context(testhub.Hub(docs=[{'kind': 'board', 'key': 'b1', 'data': {'at': 'old'}}],
-                                                  sources=[{'name': 'router', 'actor': None, 'kinds': ['job']}]))
+                                                  sources=[{'name': 'src', 'actor': None, 'kinds': ['job']}]))
             new = stack.enter_context(testhub.Hub(docs=[{'kind': 'board', 'key': 'b1', 'data': {'at': 'new'}},
                                                         {'kind': 'board', 'key': 'b2', 'data': {'at': 'new'}}],
-                                                  sources=[{'name': 'router', 'actor': 'router:r1', 'kinds': ['job']}]))
-            router = source.Source('router:r1', build='test', docs=[{'kind': 'job', 'key': 'j1', 'data': {'state': 'queued'}}])
+                                                  sources=[{'name': 'src', 'actor': 'source:r1', 'kinds': ['job']}]))
+            src = source.Source('source:r1', build='test', docs=[{'kind': 'job', 'key': 'j1', 'data': {'state': 'queued'}}])
             links = []
 
             def link(hub):
-                one = testhub.connect(router, hub.socket('router'))
+                one = testhub.connect(src, hub.socket('src'))
                 stack.callback(one.close)
                 until(lambda: one.conn.hello, 'the hub\'s hello')
                 links.append(one)
@@ -152,10 +152,10 @@ class TestHub(unittest.TestCase):
             to_old = link(old)
             self.assertEqual((to_new.conn.spoken, to_old.conn.spoken), (2, 1))
 
-            read = router.read('board', 'b1')
+            read = src.read('board', 'b1')
             self.assertEqual(until(lambda: data(read), 'the doc'), {'at': 'new'})
             results = []
-            router.act('board', 'b1', 'set', {'n': 1}, on_result=results.append)
+            src.act('board', 'b1', 'set', {'n': 1}, on_result=results.append)
             until(lambda: results, 'the answer of the first action')
 
             # Both hubs read the source's own doc.
@@ -165,10 +165,10 @@ class TestHub(unittest.TestCase):
                          and any(ch.get('data') == {'state': 'queued'} for ch in e['got']['changes']))
 
             # The proto-2 hub drops the source: its read is unconfirmed and an action waits; none goes to proto 1.
-            new.drop('router')
+            new.drop('src')
             until(lambda: to_new.ended, 'the dropped connection to end')
             until(lambda: read.doc['cached'], 'the read doc to be unconfirmed')
-            router.act('board', 'b1', 'set', {'n': 2}, on_result=results.append)
+            src.act('board', 'b1', 'set', {'n': 2}, on_result=results.append)
             self.assertFalse(to_old.ended)
 
             link(new)
@@ -179,12 +179,12 @@ class TestHub(unittest.TestCase):
             # The proto-1 connection is again the newest, and a new read still goes to proto 2.
             to_old.close()
             link(old)
-            second = router.read('board', 'b2')
+            second = src.read('board', 'b2')
             self.assertEqual(until(lambda: data(second), 'the second doc'), {'at': 'new'})
 
-            asked = [m['type'] for m in old.got(source='router') if m['type'] in ('sub', 'unsub', 'method')]
+            asked = [m['type'] for m in old.got(source='src') if m['type'] in ('sub', 'unsub', 'method')]
             self.assertEqual(asked, [])
-            self.assertEqual([m['type'] for m in new.got(source='router') if m['type'] in ('sub', 'method')],
+            self.assertEqual([m['type'] for m in new.got(source='src') if m['type'] in ('sub', 'method')],
                              ['sub', 'method', 'sub', 'method', 'sub'])
 
 

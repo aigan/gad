@@ -97,14 +97,14 @@ describe('the Python source library and the relaying hub, joined', { skip }, () 
   it('the hub answers the welcome of the library with a hello of the same proto', async (t) => {
     const { sent, remote } = await fixture(t);
     assert.deepEqual(sent('hello'), [{ type: 'hello', proto: 2, build: 'hub-1', actor: 'hub:live' }]);
-    assert.equal(remote.owner, 'router:live');
+    assert.equal(remote.owner, 'source:live');
   });
 
   it('a tab reads a doc the source makes when it is first wanted, and the change the source makes later', async (t) => {
     const { subscribe, hooks } = await fixture(t);
     const one = await subscribe('user:a');
     const first = await one.find(tx_with((ch) => ch.key === 'j1' && ch.data), 'the doc');
-    assert.equal(first.owner, 'router:live');
+    assert.equal(first.owner, 'source:live');
     assert.deepEqual(first.changes[0].data, { state: 'queued', n: 1 });
     assert.deepEqual(one.ready.version, { ver_base: first.ver_base, ver_g: first.ver_g });
     const pushed = await one.find(tx_with((ch) => ch.patch?.state === 'running'), 'the source\'s later change');

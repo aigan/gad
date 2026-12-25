@@ -1390,7 +1390,7 @@ export class Store {
 
   // An action's answer named `versions`: a later change at one of them is
   // expected, and a doc left unacknowledged only by changes at them is
-  // acknowledged again, since the router publishes before it answers.
+  // acknowledged again, since a source publishes before it answers.
   /** @param {Version[]} versions */
   answer_versions(versions) {
     for (const version of versions) {

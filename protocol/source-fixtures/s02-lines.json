@@ -8,7 +8,7 @@
     },
     {
       "from": "server",
-      "line": "{\"type\":\"welcome\",\"ver_base\":\"r1-a\",\"build\":\"s1\",\"actor\":\"hub\",\"proto\":1,\"owner\":\"router:r1\"}\n"
+      "line": "{\"type\":\"welcome\",\"ver_base\":\"r1-a\",\"build\":\"s1\",\"actor\":\"hub\",\"proto\":1,\"owner\":\"source:r1\"}\n"
     },
     {
       "from": "client",
@@ -20,7 +20,7 @@
     },
     {
       "from": "server",
-      "line": "{\"type\":\"tx\",\"owner\":\"router:r1\",\"ver_base\":\"r1-a\",\"ver_g\":4,\"changes\":[{\"kind\":\"board\",\"key\":\"b1\",\"data\":{\"name\":\"M\\u00e5ndag\\n\\u00f6ppet\",\"cols\":3},\"flux\":null,\"viewers\":null,\"lock\":null,\"not_live\":null}]}\n"
+      "line": "{\"type\":\"tx\",\"owner\":\"source:r1\",\"ver_base\":\"r1-a\",\"ver_g\":4,\"changes\":[{\"kind\":\"board\",\"key\":\"b1\",\"data\":{\"name\":\"M\\u00e5ndag\\n\\u00f6ppet\",\"cols\":3},\"flux\":null,\"viewers\":null,\"lock\":null,\"not_live\":null}]}\n"
     },
     {
       "from": "server",
@@ -49,12 +49,12 @@
           "ver_g": 4
         },
         "cached": false,
-        "owner": "router:r1"
+        "owner": "source:r1"
       }
     }
   },
   "source": {
-    "owner": "router:r1",
+    "owner": "source:r1",
     "ver_base": "r1-a",
     "ver_g": 4,
     "proto": 1,

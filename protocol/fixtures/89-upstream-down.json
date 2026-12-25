@@ -27,7 +27,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 7,
         "changes": [
@@ -60,7 +60,7 @@
       "from": "server",
       "msg": {
         "type": "upstream",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "down": {
           "why": "source unreachable"
         }
@@ -79,7 +79,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 7,
         "changes": [
@@ -112,7 +112,7 @@
   "expect": {
     "docs": {
       "card/a": {
-        "owner": "router:r1",
+        "owner": "source:r1",
         "version": {
           "ver_base": "r1-a",
           "ver_g": 7
@@ -126,7 +126,7 @@
         }
       },
       "card/b": {
-        "owner": "router:r1",
+        "owner": "source:r1",
         "version": {
           "ver_base": "r1-a",
           "ver_g": 7
@@ -149,7 +149,7 @@
     "actor": "user:ann",
     "sources": [
       {
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 7,
         "kinds": [
@@ -177,7 +177,7 @@
       "5": [
         {
           "op": "upstream",
-          "owner": "router:r1",
+          "owner": "source:r1",
           "down": {
             "why": "source unreachable"
           }

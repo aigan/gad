@@ -335,9 +335,9 @@ describe('expected or surprise by answered versions', () => {
     live(s, list);
     const done = list.action('add', { title: 'B' });
     await Promise.resolve();
-    answers[0]({ result: 'ok', versions: [{ owner: 'router:r1', ...v(2) }] });
+    answers[0]({ result: 'ok', versions: [{ owner: 'source:r1', ...v(2) }] });
     await Promise.resolve(); await Promise.resolve();
-    change(s, list, ['a', 'b'], { by: 'router:r1', ver_g: 2, added: ['b'] });
+    change(s, list, ['a', 'b'], { by: 'source:r1', ver_g: 2, added: ['b'] });
     assert.equal(list.acknowledged, true);
     assert.deepEqual(tags(list.combined()), ['a:current', 'b:current']);
     await done;
@@ -349,10 +349,10 @@ describe('expected or surprise by answered versions', () => {
     live(s, list, s.doc('card', 'b'));
     const done = list.action('remove', { key: 'b' });
     await Promise.resolve();
-    change(s, list, ['a'], { by: 'router:r1', ver_g: 2, removed: ['b'] });
+    change(s, list, ['a'], { by: 'source:r1', ver_g: 2, removed: ['b'] });
     assert.equal(list.acknowledged, false);
     assert.equal(s.doc('card', 'b').held?.of, 'cards#all');
-    answers[0]({ result: 'ok', versions: [{ owner: 'router:r1', ...v(2) }] });
+    answers[0]({ result: 'ok', versions: [{ owner: 'source:r1', ...v(2) }] });
     await Promise.resolve(); await Promise.resolve();
     assert.equal(list.acknowledged, true);
     assert.equal(s.doc('card', 'b').held, null);
@@ -367,7 +367,7 @@ describe('expected or surprise by answered versions', () => {
     live(s, list);
     const done = list.action('add', {});
     await Promise.resolve();
-    change(s, list, ['a', 'b'], { by: 'router:r1', ver_g: 2, added: ['b'] });
+    change(s, list, ['a', 'b'], { by: 'source:r1', ver_g: 2, added: ['b'] });
     change(s, list, ['a', 'b', 'c'], { by: 'ann', ver_g: 3, added: ['c'] });
     answers[0]({ result: 'ok', versions: [v(2)] });
     await Promise.resolve(); await Promise.resolve();
@@ -585,7 +585,7 @@ describe("the reader's own addition", () => {
     s.apply(list, { members: [ref('b'), ref('a')], version: v(2), by: 'me' });
     assert.deepEqual(list.new_members, []);
     assert.deepEqual(tags(list.combined()), ['b:current', 'a:current'], 'one row, where the source put it');
-    calls[0].resolve({ result: 'ok', versions: [{ owner: 'router:r1', ...v(2) }] });
+    calls[0].resolve({ result: 'ok', versions: [{ owner: 'source:r1', ...v(2) }] });
     await turn();
     s.apply(list, { data: {}, version: v(3) });
     await done;

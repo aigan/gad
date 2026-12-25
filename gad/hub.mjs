@@ -1000,7 +1000,7 @@ export class Hub {
   get stopping() { return this.stopped !== null; }
 
   /**
-   * Attaches a source, also after the hub was made: a router that registers while the hub runs.
+   * Attaches a source, also after the hub was made: one that registers while the hub runs.
    * @param {HubSource} source
    * @returns {HubSource}
    */

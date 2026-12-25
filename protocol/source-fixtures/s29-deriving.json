@@ -3,7 +3,7 @@
   "about": "A source says it is reading a doc again with deriving: true on a change, as on the page hop: a whole doc sent while it still derives says so again, and the hub holds the doc as deriving until a change of it that does not.",
   "hop": "source",
   "source": {
-    "owner": "router:r1",
+    "owner": "source:r1",
     "ver_base": "r1-a",
     "ver_g": 4,
     "proto": 1,
@@ -78,7 +78,7 @@
         "build": "s1",
         "actor": "hub",
         "proto": 1,
-        "owner": "router:r1"
+        "owner": "source:r1"
       }
     },
     {
@@ -102,7 +102,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 4,
         "changes": [
@@ -136,7 +136,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 5,
         "changes": [
@@ -152,7 +152,7 @@
       "from": "server",
       "msg": {
         "type": "tx",
-        "owner": "router:r1",
+        "owner": "source:r1",
         "ver_base": "r1-a",
         "ver_g": 6,
         "changes": [

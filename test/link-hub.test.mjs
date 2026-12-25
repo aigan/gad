@@ -359,16 +359,16 @@ const job = (key, n = 1) => ({ kind: 'job', key, data: { n } });
 const ref = ({ kind, key }) => ({ kind, key });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// A router owning the list `cards/all` of `members` and the cards, a depot owning the jobs and their lists, one hub
+// An office owning the list `cards/all` of `members` and the cards, a depot owning the jobs and their lists, one hub
 // over both that pushes the job a card names. `swap(ver_base)` puts a new hub in its place for the connections to come.
 // `hub` are more options of each hub made.
 function lists_world(members, { cards = [], jobs = [], hub: hub_options = {} } = {}) {
-  const router = new Source({ owner: 'r1', ver_base: 'A', ver_g: 30, kinds: ['cards', 'card'],
+  const office = new Source({ owner: 'r1', ver_base: 'A', ver_g: 30, kinds: ['cards', 'card'],
     docs: [{ kind: 'cards', key: 'all', data: {}, members: members.map(ref) }, ...cards] });
   const depot = new Source({ owner: 'depot', ver_base: 'N', ver_g: 7, kinds: ['job', 'jobs'], docs: jobs, authorize: { job: open } });
-  const make = (ver_base) => new Hub({ ver_base, sources: [router, depot], relations: { card: relations_of(Card) }, auto: true, ...hub_options });
+  const make = (ver_base) => new Hub({ ver_base, sources: [office, depot], relations: { card: relations_of(Card) }, auto: true, ...hub_options });
   let hub = make('H1');
-  return { router, depot, hub: () => hub, swap: (ver_base) => (hub = make(ver_base)) };
+  return { office, depot, hub: () => hub, swap: (ver_base) => (hub = make(ver_base)) };
 }
 
 /**
@@ -438,14 +438,14 @@ describe('a collection through Store, Link and Hub', () => {
     assert.deepEqual([t.sent('sub'), t.sent('unsub')], [['cards/all'], []], 'one sub for the list, none per member');
     assert.deepEqual([...t.conns[0].subs].sort(), ['card/a', 'cards/all', 'job/j'], 'the hub feeds the list and both rows');
     w.depot.commit([{ kind: 'job', key: 'j', patch: { n: 2 } }]);
-    w.router.commit([{ kind: 'card', key: 'a', patch: { n: 3 } }]);
+    w.office.commit([{ kind: 'card', key: 'a', patch: { n: 3 } }]);
     await until(() => page.last() === 'a=3,j=2', 'each row\'s own change');
     assert.deepEqual([t.bodies('card/a'), t.bodies('job/j')], [1, 1], 'each member\'s data crossed once');
     assert.equal(t.replayed().violation, null);
     page.dispose();
   });
 
-  it("shows the reader's own addition as a new row across owners: the job settles on the depot's answer, the row waits for the router's list", async () => {
+  it("shows the reader's own addition as a new row across owners: the job settles on the depot's answer, the row waits for the office's list", async () => {
     const w = lists_world([card('a')], { cards: [card('a')], jobs: [job('j')] });
     w.depot.actions = { job: { join(params, tx) { tx.set(this, { n: 5 }); } } };
     const t = list_tab(w);
@@ -462,7 +462,7 @@ describe('a collection through Store, Link and Hub', () => {
     assert.deepEqual(j.jobs, {}, 'the job has settled');
     assert.equal(frames.at(-1), 'a=1:current,j=5:new');
     assert.ok(frames.includes('a=1:current,j=1:new'), `the row showed at once: ${frames}`);
-    w.router.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j')].map(ref) }]);
+    w.office.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j')].map(ref) }]);
     await until(() => frames.at(-1) === 'a=1:current,j=5:current', 'the stored member');
     assert.deepEqual(list.new_members, []);
     assert.equal(list.acknowledged, true);
@@ -479,7 +479,7 @@ describe('a collection through Store, Link and Hub', () => {
     await until(() => count === 2, 'the list');
     await sleep(10);
     assert.deepEqual([t.sent('sub'), t.sent('unsub')], [['cards/all'], []], 'nothing was released');
-    w.router.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j'), card('b')].map(ref) }]);
+    w.office.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j'), card('b')].map(ref) }]);
     await until(() => count === 3, 'a later membership change');
     await sleep(10);
     assert.deepEqual([...t.conns[0].subs].sort(), ['card/a', 'card/b', 'cards/all', 'job/j']);
@@ -510,7 +510,7 @@ describe('a collection through Store, Link and Hub', () => {
   it('takes the list before its member, the other order the wire allows: the row loads by itself, with no sub of its own and no repeated body', async () => {
     const w = lists_world([card('a'), job('j')], { cards: [card('a')], jobs: [job('j')] });
     const t = list_tab(w);
-    t.conns[0].fault('reorder'); // the depot tx with the pushed job comes after the router's
+    t.conns[0].fault('reorder'); // the depot tx with the pushed job comes after the office's
     const page = rows_reader(t);
     await until(() => page.last() === 'a=1,j=1' && t.link.open.size === 0, 'both rows');
     assert.ok(page.frames.some((f) => /^a=1,j=(initiating|loading)$/.test(f)), `the row was drawn loading beside the other: ${page.frames}`);
@@ -528,7 +528,7 @@ describe('a collection through Store, Link and Hub', () => {
     const head = world.repeat(() => t.store.doc('cards', 'all').data);
     await until(() => t.sent('unsub').length === 2 && t.link.open.size === 0, 'the grace to release both rows');
     assert.deepEqual([...t.conns[0].subs], ['cards/all']);
-    w.router.commit([{ kind: 'card', key: 'a', patch: { n: 2 } }]);
+    w.office.commit([{ kind: 'card', key: 'a', patch: { n: 2 } }]);
     await sleep(5);
     const a = t.store.peek('card', 'a');
     assert.deepEqual([a.data, a.live, a.cached], [{ n: 1 }, false, true], 'released: no longer fed, and marked so');
@@ -566,7 +566,7 @@ describe('a collection through Store, Link and Hub', () => {
     await until(() => page.last() === 'a=1,j=1', 'both rows');
     await reconnect(w, t, () => {
       w.depot.commit([{ kind: 'job', key: 'j', patch: { n: 2 } }]);
-      w.router.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j'), card('b'), job('k')].map(ref) }]);
+      w.office.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j'), card('b'), job('k')].map(ref) }]);
     });
     await until(() => page.last() === 'a=1,j=2,b=1,k=1', 'the changed list with its rows');
     assert.deepEqual(t.sent('sub', 2), ['card/a', 'job/j', 'cards/all'], 'one resume per held doc and no sub for a new row');
@@ -582,7 +582,7 @@ describe('a collection through Store, Link and Hub', () => {
     const t = list_tab(w, { push_grace_ms: 50, lost: (msg, conn) => conn === 1 && msg.type === 'unsub' });
     const head = world.repeat(() => t.store.doc('cards', 'all').data);
     await until(() => t.sent('unsub', 1).length === 2, 'the grace to release both rows');
-    await reconnect(w, t, () => w.router.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j'), card('b')].map(ref) }]));
+    await reconnect(w, t, () => w.office.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j'), card('b')].map(ref) }]));
     assert.deepEqual([t.sent('sub', 2), t.sent('unsub', 2).sort()], [['cards/all'], ['card/a', 'job/j']],
       'the list resumed, then each unsub again (rule 14)');
     assert.deepEqual([...t.conns[1].subs].sort(), ['card/b', 'cards/all'], 'the hub pushed all three rows with the list, then released two');
@@ -591,7 +591,7 @@ describe('a collection through Store, Link and Hub', () => {
     const page = rows_reader(t, { states: true }); // inside the grace of the rows pushed on the new connection
     await until(() => page.last() === 'a=1:normal,j=1:normal,b=1:normal' && t.link.open.size === 0, 'each row confirmed');
     assert.deepEqual([...t.conns[1].subs].sort(), ['card/a', 'card/b', 'cards/all', 'job/j'], 'the hub feeds every row the reader holds');
-    w.router.commit([{ kind: 'card', key: 'a', patch: { n: 7 } }]);
+    w.office.commit([{ kind: 'card', key: 'a', patch: { n: 7 } }]);
     w.depot.commit([{ kind: 'job', key: 'j', patch: { n: 8 } }]);
     await until(() => page.last() === 'a=7:normal,j=8:normal,b=1:normal', 'the rows\' later changes');
     assert.equal(t.replayed().violation, null);
@@ -606,7 +606,7 @@ describe('a collection through Store, Link and Hub', () => {
       { ...card('a'), owner: 'r1', version: { ver_base: 'A', ver_g: 30 } },
       { ...job('j'), owner: 'depot', version: { ver_base: 'N', ver_g: 7 } },
     ];
-    w.router.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j'), card('b')].map(ref) }]); // since the page's last visit
+    w.office.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j'), card('b')].map(ref) }]); // since the page's last visit
     const t = list_tab(w);
     t.link.restore(cache);
     const page = rows_reader(t); // a returning page draws from its cache at once
@@ -628,7 +628,7 @@ describe('a collection through Store, Link and Hub', () => {
     const reader = world.repeat(() => { frame = drawn(t.store.doc('cards', 'all')); });
     await until(() => frame === 'a=1,q[j=1]', 'the list with its nested list');
     await reconnect(w, t, () => {
-      w.router.commit([{ kind: 'cards', key: 'all', members: [card('a'), queue, card('b')].map(ref) }]);
+      w.office.commit([{ kind: 'cards', key: 'all', members: [card('a'), queue, card('b')].map(ref) }]);
       w.depot.commit([{ kind: 'job', key: 'z', patch: { n: 2 } }]);
     });
     await until(() => frame === 'a=1,q[j=1],b=1', 'the changed list');
@@ -768,7 +768,7 @@ describe('a collection through Store, Link and Hub', () => {
     const t = list_tab(w);
     const page = rows_reader(t);
     await until(() => page.last() === 'a=1,j9=missing', 'the missing row');
-    w.router.commit([{ kind: 'cards', key: 'all', members: [card('a')].map(ref) }]);
+    w.office.commit([{ kind: 'cards', key: 'all', members: [card('a')].map(ref) }]);
     await until(() => page.last() === 'a=1', 'the list without the row');
     await sleep(10); // the row's hold is released
     w.depot.commit([{ kind: 'job', key: 'j9', data: { n: 9 } }]);
@@ -776,7 +776,7 @@ describe('a collection through Store, Link and Hub', () => {
     assert.deepEqual([t.bodies('job/j9'), [...t.conns[0].subs].sort(), t.sent('unsub')], [0, ['card/a', 'cards/all'], ['job/j9']],
       'nothing the tab subscribes names it and the tab took its own sub back: not sent, not subscribed');
     assert.equal(t.store.peek('job', 'j9').data, undefined);
-    w.router.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j9')].map(ref) }]);
+    w.office.commit([{ kind: 'cards', key: 'all', members: [card('a'), job('j9')].map(ref) }]);
     await until(() => page.last() === 'a=1,j9=9', 'the row once the list names it again');
     assert.equal(t.replayed().violation, null);
     page.dispose();
@@ -935,7 +935,7 @@ describe('a doc whose source is in another process, through Store, Link, Hub and
     changes: [{ kind: 'board', key: 'b', data: { n }, flux: null, viewers: null, lock: null, not_live }] });
   const version = (ver_g) => ({ ver_base: 'A', ver_g });
 
-  // A hub over one router in another process, and the router's end of the hop as the test speaks it.
+  // A hub over one source in another process, and the source's end of the hop as the test speaks it.
   function remote_world() {
     const remote = new RemoteSource({ kinds: ['board'] });
     const hub = new Hub({ ver_base: 'H1', sources: [remote], auto: true });
@@ -956,7 +956,7 @@ describe('a doc whose source is in another process, through Store, Link, Hub and
     return { hub: () => hub, open, say, asked, drop: () => handle.closed() };
   }
 
-  // Ann holds board b at version 4, live, through a hub whose router then drops.
+  // Ann holds board b at version 4, live, through a hub whose source then drops.
   async function held() {
     const w = remote_world();
     w.open();
@@ -964,7 +964,7 @@ describe('a doc whose source is in another process, through Store, Link, Hub and
     const { id } = await w.asked();
     w.say(whole(4, 0));
     w.say({ type: 'ready', id, version: version(4) });
-    await until(() => live(ann.b), 'the doc from the router');
+    await until(() => live(ann.b), 'the doc from the source');
     assert.deepEqual([ann.b.stale, ann.b.unreachable, can_act(ann.b)], [false, null, '']);
     return { w, ann };
   }
@@ -979,7 +979,7 @@ describe('a doc whose source is in another process, through Store, Link, Hub and
     const publish = () => say({ type: 'tx', owner: 'r1', ver_base: 'A', ver_g,
       changes: [{ kind: 'board', key: 'b', ...doc, viewers: null, lock: null, not_live: null }] });
     const commit = () => { ver_g++; publish(); };
-    // The router commits a flux only when it changes a mark (source rule 12).
+    // The source commits a flux only when it changes a mark (source rule 12).
     handle = remote.connect({ send: (line) => {
       const m = decode(line);
       if (m.type === 'sub') { publish(); say({ type: 'ready', id: m.id, version: version(ver_g) }); }
@@ -1031,7 +1031,7 @@ describe('a doc whose source is in another process, through Store, Link, Hub and
   it('shows a held doc as stale with a reason while the hub cannot reach its source, and live again once the hub resumed it', async () => {
     const { w, ann } = await held();
     w.drop();
-    await until(() => ann.b.unreachable, 'the hub\'s word that the router is gone');
+    await until(() => ann.b.unreachable, 'the hub\'s word that the source is gone');
     assert.deepEqual([ann.b.stale, ann.b.stale_reason, ann.b.shown_stale], [true, 'source unreachable', true]);
     assert.equal(can_act(ann.b), 'its source is unreachable: source unreachable');
     assert.deepEqual([ann.b.data, ann.b.version, ann.b.live, ann.b.cached, ann.store.net.link], [{ n: 0 }, version(4), true, false, 'up'],
@@ -1041,27 +1041,27 @@ describe('a doc whose source is in another process, through Store, Link, Hub and
     assert.deepEqual(resume.version, version(4));
     assert.equal(ann.b.stale, true, 'not live again before the resume is answered');
     w.say({ type: 'ready', id: resume.id, version: version(4), unchanged: true });
-    await until(() => !ann.b.unreachable, 'the hub\'s word that the router is back');
+    await until(() => !ann.b.unreachable, 'the hub\'s word that the source is back');
     assert.deepEqual([ann.b.stale, can_act(ann.b), ann.b.data, ann.b.version], [false, '', { n: 0 }, version(4)]);
   });
 
-  it('takes what changed while the router was away before it shows the doc live, and stays stale by the source\'s own word', async () => {
+  it('takes what changed while the source was away before it shows the doc live, and stays stale by the source\'s own word', async () => {
     const { w, ann } = await held();
     w.drop();
-    await until(() => ann.b.unreachable, 'the router gone');
+    await until(() => ann.b.unreachable, 'the source gone');
     w.open();
     const resume = await w.asked();
     w.say(whole(5, 1, { why: 'watch refused' }));
     w.say({ type: 'ready', id: resume.id, version: version(5) });
-    await until(() => !ann.b.unreachable, 'the router back');
+    await until(() => !ann.b.unreachable, 'the source back');
     assert.deepEqual([ann.b.data, ann.b.version], [{ n: 1 }, version(5)]);
     assert.deepEqual([ann.b.stale, ann.b.stale_reason], [true, 'watch refused'], 'live again only as far as its source says');
   });
 
-  it('tells a tab that comes while the router is away, and a tab that reconnects', async () => {
+  it('tells a tab that comes while the source is away, and a tab that reconnects', async () => {
     const { w, ann } = await held();
     w.drop();
-    await until(() => ann.b.unreachable, 'the router gone');
+    await until(() => ann.b.unreachable, 'the source gone');
     const mem = in_memory(w.hub, { actor: 'user:bo' });
     const bo = tab(mem.transport);
     await until(() => bo.b.data !== undefined && bo.b.unreachable, 'the held doc, with the hub\'s word');
@@ -1073,7 +1073,7 @@ describe('a doc whose source is in another process, through Store, Link, Hub and
     w.open();
     const resume = await w.asked();
     w.say({ type: 'ready', id: resume.id, version: version(4), unchanged: true });
-    await until(() => !ann.b.unreachable && !bo.b.unreachable, 'both told the router is back');
+    await until(() => !ann.b.unreachable && !bo.b.unreachable, 'both told the source is back');
     assert.deepEqual([ann.b.stale, bo.b.stale], [false, false]);
   });
 });
@@ -1148,7 +1148,7 @@ describe('resumes through Store, Link and Hub', () => {
     await until(() => seen === '1,1' && t.link.open.size === 0, 'the card and the job it names');
     assert.deepEqual([t.sent('sub'), t.bodies('job/j')], [['card/b'], 1], 'the hub pushed the job with the card');
     await reconnect(w, t, () => {
-      w.router.commit([{ kind: 'card', key: 'b', patch: { n: 2 } }]);
+      w.office.commit([{ kind: 'card', key: 'b', patch: { n: 2 } }]);
       w.depot.commit([{ kind: 'job', key: 'z', patch: { n: 2 } }]); // the job's owner moved on; the job did not change
     });
     await until(() => seen === '2,1', 'the changed card');
@@ -1174,7 +1174,7 @@ describe('resumes through Store, Link and Hub', () => {
     await Promise.resolve();
     assert.equal(t.link.current, null, 'the link saw the close, and the next connection waits for its timer');
     w.depot.commit([{ kind: 'job', key: 'j', patch: { n: 2 } }]);
-    w.router.commit([{ kind: 'cards', key: 'all', patch: { title: 'x' } }]);
+    w.office.commit([{ kind: 'cards', key: 'all', patch: { title: 'x' } }]);
     reader = row(); // held again before the next welcome
     await until(() => seen === 2 && t.link.open.size === 0, 'the changed row');
     assert.deepEqual(t.steps.filter((x) => x.from === 'client' && x.conn === 2).map((x) => `${x.msg.type} ${x.msg.kind}/${x.msg.key}`),
@@ -1208,7 +1208,7 @@ describe('resumes through Store, Link and Hub', () => {
     const b = t.store.peek('card', 'b');
     assert.deepEqual([t.sent('sub', 2), [...t.conns[1].subs].sort(), b.live, t.link.resync], [['card/a'], ['card/a'], false, []],
       'the sub is not sent again: the hub does not subscribe the doc, and the tab does not read it live');
-    w.router.commit([{ kind: 'card', key: 'a', patch: { n: 2 } }, { kind: 'card', key: 'b', patch: { n: 2 } }]);
+    w.office.commit([{ kind: 'card', key: 'a', patch: { n: 2 } }, { kind: 'card', key: 'b', patch: { n: 2 } }]);
     await until(() => a === 2, 'the later change of the doc still read');
     assert.deepEqual([t.steps.filter((x) => x.from === 'server' && x.conn === 2).flatMap((x) => x.msg.changes ?? []).filter((c) => c.key === 'b').length, b.data],
       [0, undefined], 'no change of the released doc reaches the tab');
@@ -1237,7 +1237,7 @@ describe('resumes through Store, Link and Hub', () => {
     await until(() => t.link.conns.length === 1 && t.link.open.size === 0, 'the old connection closed, and what it left answered');
     assert.deepEqual([b, t.sent('sub', 2), [...t.conns[1].subs].sort(), t.link.resync], [1, ['card/a', 'card/b'], ['card/a', 'card/b'], []],
       'answered on the old connection, then resumed on the new one when the old closed');
-    w.router.commit([{ kind: 'card', key: 'a', patch: { n: 2 } }, { kind: 'card', key: 'b', patch: { n: 2 } }]);
+    w.office.commit([{ kind: 'card', key: 'a', patch: { n: 2 } }, { kind: 'card', key: 'b', patch: { n: 2 } }]);
     await until(() => a === 2 && b === 2, 'the later change of both');
     assert.deepEqual([t.bodies('card/b'), t.link.resent], [1, []], 'its data crossed once, and no request was sent again');
     assert.equal(t.replayed().violation, null);
@@ -1275,9 +1275,9 @@ describe('a doc sent whole shows its source\'s fields through Store, Link and Hu
     t.link.sub(a);
     await until(() => a.data?.n === 1 && a.live, 'the card');
     const blank = fields(a);
-    w.router.commit([{ kind: 'card', key: 'a', not_live: { why: 'source down' } }]);
+    w.office.commit([{ kind: 'card', key: 'a', not_live: { why: 'source down' } }]);
     await until(() => a.not_live, 'not live');
-    await reconnect(w, t, () => w.router.commit([{ kind: 'card', key: 'a', not_live: null }]));
+    await reconnect(w, t, () => w.office.commit([{ kind: 'card', key: 'a', not_live: null }]));
     assert.deepEqual([t.bodies('card/a', 2), fields(a)], [1, blank], 'sent whole, with the cleared field');
     assert.equal(t.replayed().violation, null);
   });
@@ -1288,13 +1288,13 @@ describe('a doc sent whole shows its source\'s fields through Store, Link and Hu
     const a = t.store.peek('card', 'a');
     t.link.sub(a);
     await until(() => a.data?.n === 1 && a.live, 'the card');
-    w.router.commit([{ kind: 'card', key: 'a', deriving: true }]);
+    w.office.commit([{ kind: 'card', key: 'a', deriving: true }]);
     await until(() => a.deriving, 'deriving');
     assert.deepEqual([a.data.n, a.shown_state, can_act(a)], [1, 'updating', ''], 'the value is kept and nothing is stopped');
     await reconnect(w, t, () => {});
     await until(() => a.live && !a.cached, 'resumed');
     assert.equal(a.deriving, true, 'the source still derives: the resume is answered whole and says so');
-    w.router.commit([{ kind: 'card', key: 'a', data: { n: 2 } }]);
+    w.office.commit([{ kind: 'card', key: 'a', data: { n: 2 } }]);
     await until(() => a.data.n === 2, 'the new value');
     assert.deepEqual([a.deriving, a.shown_state], [false, 'normal']);
     assert.equal(t.replayed().violation, null);
@@ -1306,11 +1306,11 @@ describe('a doc sent whole shows its source\'s fields through Store, Link and Hu
     const a = t.store.peek('card', 'a');
     t.link.sub(a);
     await until(() => a.data?.n === 1 && a.live, 'the card');
-    w.router.commit([{ kind: 'card', key: 'a', lock: { why: 'closing' } }]);
-    w.router.commit([{ kind: 'card', key: 'a', data: { n: 2 } }]);
+    w.office.commit([{ kind: 'card', key: 'a', lock: { why: 'closing' } }]);
+    w.office.commit([{ kind: 'card', key: 'a', data: { n: 2 } }]);
     await until(() => a.data.n === 2, 'the data change');
     assert.deepEqual(a.lock, { why: 'closing' });
-    w.router.commit([{ kind: 'card', key: 'a', lock: null }]);
+    w.office.commit([{ kind: 'card', key: 'a', lock: null }]);
     await until(() => a.lock === null, 'the lock cleared');
   });
 });
@@ -1748,7 +1748,7 @@ describe('a tab\'s own sub of a listed member whose push its hub still waits for
 });
 
 // A list of one owner, in the hub's process, names boards of another in its own: the hub holds a board from
-// Ann's read of it, and Bo subscribes the list while the router's answer to the resume of that board is open.
+// Ann's read of it, and Bo subscribes the list while the source's answer to the resume of that board is open.
 describe('a list naming a member whose resume its relaying hub still waits for', () => {
   const ids = ['b', 'x'];
 
@@ -1771,7 +1771,7 @@ describe('a list naming a member whose resume its relaying hub still waits for',
       await until(() => (msg = sent.findLast((m) => m.type === 'sub' && m.key === key)), `the hub's sub of ${key}`);
       return msg.id;
     };
-    // The router's answer to the hub's `sub` of a board: the doc whole at `at`, or `unchanged` with no `n`.
+    // The source's answer to the hub's `sub` of a board: the doc whole at `at`, or `unchanged` with no `n`.
     const answer = async (key, at, n) => {
       const id = await asked(key);
       if (n !== undefined) {
@@ -1784,7 +1784,7 @@ describe('a list naming a member whose resume its relaying hub still waits for',
     const ann = tab(in_memory(() => hub).transport, { hold: ids });
     await answer('b', ver_g, 1);
     await answer('x', ver_g, 1);
-    await until(() => live(ann.b) && live(ann.x), 'both boards from the router');
+    await until(() => live(ann.b) && live(ann.x), 'both boards from the source');
     const drop = () => { handle.closed(); sent.length = 0; };
 
     // Bo's page draws the list's rows. `frames` are what it showed of board b.
