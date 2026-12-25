@@ -1381,7 +1381,7 @@ export class Hub {
    * @param {Connection} conn
    * @param {WireMessage} msg
    * @param {boolean} downgrade
-   * @returns {Promise<unknown> | void}
+   * @returns {Promise<void> | void}
    */
   #handle(conn, msg, downgrade) {
     const { kind, key } = msg;
@@ -1616,10 +1616,9 @@ export class Hub {
   // or the connection would outlive the source's clearing it. A field the
   // change already carries stays.
   /**
-   * @template {Change | TxChange} C
-   * @param {C} c
+   * @param {TxChange} c
    * @param {Pick<DocRecord, 'fields' | 'deriving'>} d
-   * @returns {C}
+   * @returns {TxChange}
    */
   #with_fields(c, d) {
     for (const f of DOC_FIELDS) if (!(f in c)) c[f] = field_of(d, f);
@@ -1682,14 +1681,14 @@ export class Hub {
   // whole (`#with_fields`, `#with_stream`), then its members and the referents of its pushed
   // relations, each marked `pushed` and subscribed. One no source has adds nothing: `relay` pushes it
   // when its owner makes it, as it does a doc the tab asked for itself.
-  // `waits`, when given, collects the answers such a source still owes for what is gathered.
+  // `waits` collects the answers such a source still owes for what is gathered.
   /**
    * @param {Connection} conn
    * @param {DocId} id
    * @param {Map<HubSource, TxChange[]>} groups
    * @param {'sub' | 'pushed'} how
    * @param {Set<DocId>} seen
-   * @param {Promise<unknown>[]} [waits]
+   * @param {Promise<unknown>[]} waits
    */
   #gather(conn, id, groups, how, seen, waits) {
     if (seen.has(id)) return;
@@ -1704,7 +1703,7 @@ export class Hub {
       // A stale record is not held yet: it is pushed once its source has answered for it.
       if (source?.stale?.(id)) d = undefined;
       if (!d && source?.want) conn.missing_pushes.set(id, source);
-      if (waits && !d && typeof asked?.then === 'function') waits.push(asked);
+      if (!d && typeof asked?.then === 'function') waits.push(asked);
     }
     if (!d) return;
     // One its source cannot read goes with its fields and no body.
@@ -1727,14 +1726,14 @@ export class Hub {
    * @param {DocId} id
    * @param {Map<HubSource, TxChange[]>} groups
    * @param {Set<DocId>} seen
-   * @param {Promise<unknown>[]} [waits]
+   * @param {Promise<unknown>[]} waits
    */
   #gather_pushed(conn, id, groups, seen, waits) {
     if (!conn.subs.has(id) && !conn.released.has(id)) this.#gather(conn, id, groups, 'pushed', seen, waits);
   }
 
   // The ids of the referents of a doc's pushed relations.
-  /** @param {DocRecord | Change} d @returns {Generator<DocId>} */
+  /** @param {DocRecord} d @returns {Generator<DocId>} */
   *#referents(d) {
     for (const [field, spec] of Object.entries(this.relations[d.kind] ?? {})) {
       if (spec.push === false) continue;
