@@ -1299,7 +1299,7 @@ export class Store {
       const before = doc.doc_db;
       const was_acknowledged = doc.acknowledged;
       // The first version arrives acknowledged, whoever made it.
-      const first = before === undefined && doc.members === undefined;
+      let first = before === undefined && doc.members === undefined;
       if (change.data === undefined && change.patch === undefined && !change.gone) {
         // Membership or the version alone: the data stays as it is.
         if (!has_members && !change.version && !has_stream) throw new TypeError(`${doc.id}: a change needs data, patch, gone, members, a stream or a version`);
@@ -1316,7 +1316,9 @@ export class Store {
         if (change.data !== undefined) next = deep_freeze(change.data);
         else next = merge_patch(before ?? EMPTY, change.patch);
         if (before === undefined) {
-          // The first version, or a gone doc back again: the surprises before it are over.
+          // A pending deletion leaves the version the reader saw. Compare a
+          // surprise restore with it, but only the new surprise needs an answer.
+          if (doc.gone && !was_acknowledged && doc.doc_old !== undefined) first = false;
           this.forget_surprises(doc);
           doc.acknowledged = true;
         } else if (doc.acknowledged) {

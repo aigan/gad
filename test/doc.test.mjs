@@ -154,15 +154,38 @@ describe('three versions and acknowledgement', () => {
     assert.equal(doc.state, 'normal');
   });
 
-  it('forgets the surprises before a deleted doc returned, so an answer can acknowledge a later one', () => {
+  function restored() {
     const s = store({ agent: 'me' });
     const doc = s.doc('session', 'k');
     live(s, doc);
     s.apply(doc, { data: { title: 'A' }, version: v(1) });
     s.apply(doc, { gone: true, version: v(2), by: 'ann' });
     s.apply(doc, { data: { title: 'C' }, version: v(3), by: 'bo' });
+    return { s, doc };
+  }
+
+  it('shows a surprise restore against the version seen before deletion until acknowledged', () => {
+    const { s, doc } = restored();
+    assert.equal(doc.state, 'changed');
+    assert.equal(doc.acknowledged, false);
+    assert.equal(doc.data.title, 'C');
+    assert.equal(doc.doc_old.title, 'A');
+    assert.deepEqual(doc.old_version, v(1));
+    doc.acknowledge();
+    assert.equal(doc.state, 'normal');
+    s.apply(doc, { data: { title: 'D' }, version: v(4), by: 'ann' });
+    assert.equal(doc.doc_old.title, 'C');
+    s.answer_versions([v(4)]);
+    assert.equal(doc.state, 'normal');
+  });
+
+  it('keeps the restore pending across a later answer but forgets the deletion', () => {
+    const { s, doc } = restored();
     s.apply(doc, { data: { title: 'D' }, version: v(4), by: 'ann' });
     s.answer_versions([v(4)]);
+    assert.equal(doc.state, 'changed');
+    assert.equal(doc.doc_old.title, 'A');
+    s.answer_versions([v(3)]);
     assert.equal(doc.acknowledged, true);
     assert.equal(doc.state, 'normal');
   });
