@@ -256,7 +256,12 @@ function with_provenance(thrown, { label }) {
   const error = thrown instanceof Error ? thrown : new Error(String(thrown));
   const passed = /** @type {Partial<TracedError>} */ (error).provenance;
   const provenance = Array.isArray(passed) ? [...passed, label] : [label];
-  return Object.create(error, { provenance: { value: provenance, enumerable: true, writable: true, configurable: true } });
+  const own = { provenance: { value: provenance, enumerable: true, writable: true, configurable: true } };
+  // A DOMException's getters throw for any receiver but itself, so the fresh object carries their values.
+  if (error instanceof DOMException) {
+    for (const key of ['name', 'message', 'code']) own[key] = { value: error[key], writable: true, configurable: true };
+  }
+  return Object.create(error, own);
 }
 
 // A doc's stream after `append` (`{stream, at, end, items, more?}`, wire rule 19): its items added
@@ -284,9 +289,13 @@ function stream_after(held, append, rewind) {
 
 /**
  * Whether a doc holds data that is live and not from a cache: what a latch may take.
+ * A reader of the answer holds the doc while it waits.
  * @param {Doc} doc
  */
-export const fresh = (doc) => doc.live && !doc.cached && doc.data !== undefined;
+export const fresh = (doc) => {
+  if (doc instanceof Doc && !has_no_source(doc)) read_held(doc);
+  return doc.live && !doc.cached && doc.data !== undefined;
+};
 
 /**
  * The id a store keys its docs by, `kind#key`.
@@ -1722,6 +1731,8 @@ export function can_act(...docs) {
  * @returns {string} why no action may run on the doc, or `''` when one may
  */
 function act_reason(doc) {
+  // Before anything returns: a reader of the reason alone is to learn that a deleted doc came back.
+  if (!has_no_source(doc)) read_held(doc);
   const page = doc.store?.page.lock;
   if (page) return page.why || 'the page is moving';
   if (has_no_source(doc)) return 'it has no source';

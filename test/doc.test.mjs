@@ -283,6 +283,20 @@ describe('computed values', () => {
     assert.equal(doc.tree_name, 'main');
   });
 
+  it('rethrow a DOMException with a name and message that can be read', () => {
+    class Coded extends Doc { static kind = 'coded'; static computed = { body() { return atob('%'); } }; }
+    const doc = new Store().register(Coded).doc('coded', 'k');
+    assert.throws(() => doc.body, (e) => {
+      assert.ok(e instanceof DOMException);
+      assert.equal(e.name, 'InvalidCharacterError');
+      assert.equal(typeof e.message, 'string');
+      assert.match(String(e), /^InvalidCharacterError: /);
+      assert.equal(typeof e.code, 'number');
+      assert.deepEqual(e.provenance, ['coded#k.body']);
+      return true;
+    });
+  });
+
   it('rethrow with kind#key.name appended to the provenance path', () => {
     const doc = store().doc('session', 'k');
     assert.throws(() => doc.via_boom, (e) => {
@@ -1410,6 +1424,37 @@ describe('permitted input at the edges', () => {
     answer(s, job, { tab: 'first' });
     await flush();
     assert.equal(r.value, 'first');
+    r.dispose();
+    await three_ticks();
+  });
+
+  it('keeps a doc subscribed for a latch that waits for it to be fresh', async () => {
+    const { s, log } = lifetime_store();
+    const a = answer(s, s.doc('job', 'a'), {});
+    const r = minimal_reader(() => a.latch('other', () => {
+      const other = s.doc('job', 'other');
+      return fresh(other) ? other.data.tab : undefined;
+    }));
+    await three_ticks();
+    assert.ok(!log.includes('unsub job#other'), 'held while the latch waits');
+    answer(s, s.peek('job', 'other'), { tab: 'first' });
+    await flush();
+    assert.equal(r.value, 'first');
+    r.dispose();
+    await three_ticks();
+  });
+
+  it('keeps a deleted doc subscribed for a reader of can_act alone', async () => {
+    const { s, log } = lifetime_store();
+    const job = answer(s, s.doc('job', 'act'), { running: true });
+    const r = minimal_reader(() => can_act(job));
+    s.apply(job, { gone: true });
+    await three_ticks();
+    assert.equal(r.value, 'it is gone');
+    assert.ok(!log.includes('unsub job#act'), 'held, so it can come back');
+    answer(s, job, { running: true });
+    await flush();
+    assert.equal(r.value, '');
     r.dispose();
     await three_ticks();
   });
