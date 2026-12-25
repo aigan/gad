@@ -141,6 +141,36 @@ it('gates a removed member again once the view whose other range lists it is dis
   assert.match(can_act(a), /removed from cards#first/);
 });
 
+it('lifts the gate of an earlier removal when a view opens with another range that lists the member', () => {
+  const { store, page } = fixture();
+  page('first', ['a'], true);
+  page('next', ['a'], false);
+  const first = collection_view(store, Cards, ['first']);
+  const a = first.combined().rows[0].doc;
+  store.apply(a, { data: {} });
+  store.set_facts(a, { live: true });
+  page('first', [], true, 'someone');
+  assert.match(can_act(a), /removed from cards#first/);
+  const both = collection_view(store, Cards, ['first', 'next']);
+  assert.equal(can_act(a), '');
+  both.dispose();
+  first.dispose();
+});
+
+it('shows one current row for an addition to one range that another range already lists', async () => {
+  const { store, page } = fixture();
+  page('first', ['a'], true);
+  page('next', ['b'], false);
+  const view = collection_view(store, Cards, ['first', 'next'], { push_members: false });
+  let refuse;
+  const via = { action() { return new Promise((_resolve, reject) => { refuse = reject; }); } };
+  const done = store.peek(Cards, 'first').add({ kind: 'card', key: 'b' }, 'add', {}, { via });
+  assert.deepEqual(tags(view), ['a:current', 'b:current']);
+  refuse(new Error('declined'));
+  await assert.rejects(done, /declined/);
+  view.dispose();
+});
+
 it('refuses range keys that are not an array', () => {
   const { store } = fixture();
   assert.throws(() => collection_view(store, Cards, 'first'), { name: 'TypeError', message: /array of range keys/ });
