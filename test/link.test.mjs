@@ -1687,3 +1687,72 @@ describe('idle cached subscriptions on reconnect and handover', () => {
     await settled();
   });
 });
+
+describe('a drain that leaves a doc to another connection', () => {
+  const v = (ver_g) => ({ ver_base: 'A', ver_g });
+  const keys = (conn) => conn.sent.map((m) => [m.type, m.key]);
+
+  it('stays up when the announced connection closes before its successor is welcomed, and is down once that fails', () => {
+    const { store, conns } = setup();
+    conns[0].deliver({ type: 'offline' });
+    conns[0].close();
+    assert.equal(store.net.link, 'up');
+    conns[1].close();
+    assert.equal(store.net.link, 'down');
+  });
+
+  it('unconfirms a doc whose resume is refused after the connection that fed it closed', () => {
+    const { link, conns, tx, board, welcome } = setup();
+    const b = board('b');
+    link.sub(b);
+    tx(1, [{ kind: 'board', key: 'b', data: {} }]);
+    conns[0].deliver({ type: 'ready', id: 1, version: v(1) });
+    conns[0].deliver({ type: 'offline' });
+    welcome(conns[1]);
+    conns[0].close();
+    conns[1].deliver({ type: 'nosub', id: 2, error: { class: 'transient', why: 'source away' } });
+    assert.deepEqual([b.live, b.cached, link.resync], [false, true, ['board/b']]);
+  });
+
+  it('subscribes a gone doc its source cannot read, so a close unconfirms what the hub sent of it since', () => {
+    const { link, conns, tx, board, welcome } = setup();
+    const b = board('b');
+    link.sub(b);
+    tx(1, [{ kind: 'board', key: 'b', data: {} }]);
+    conns[0].deliver({ type: 'ready', id: 1, version: v(1) });
+    tx(2, [{ kind: 'board', key: 'b', gone: true }]);
+    conns[0].deliver({ type: 'offline' });
+    welcome(conns[1]);
+    conns[0].close();
+    tx(3, [{ kind: 'board', key: 'b', not_live: { why: 'unread' } }], conns[1]);
+    conns[1].deliver({ type: 'ready', id: conns[1].sent[0].id });
+    tx(4, [{ kind: 'board', key: 'b', data: {}, not_live: null }], conns[1]);
+    assert.equal(b.live, true);
+    conns[1].close();
+    assert.deepEqual([b.live, b.cached], [false, true]);
+  });
+
+  it('asks for a member left to a resume that is asked again and then ended unsent', () => {
+    const { link, store, conn, tx, board } = setup();
+    const member = { kind: 'board', key: 'm' };
+    link.restore([{ kind: 'boards', key: 'l', owner: 'r1', version: v(5), data: {}, members: [member] }]);
+    const list = store.peek('boards', 'l');
+    link.sub(list);
+    link.sub(board('m'));
+    tx(6, [{ kind: 'boards', key: 'l', data: {}, members: [member] }]);
+    link.unsub(list);
+    conn().deliver({ type: 'ready', id: 1, version: v(5), unchanged: true });
+    assert.deepEqual(keys(conn()), [['sub', 'l'], ['unsub', 'l'], ['sub', 'm']]);
+  });
+
+  it('releases an unread doc pushed on one connection while its own sub is open on another', async () => {
+    const { link, conns, tx, board, welcome } = setup({ push_grace_ms: 5 });
+    link.sub(board('m'));
+    link.unsub(board('m'));
+    conns[0].deliver({ type: 'offline' });
+    welcome(conns[1]);
+    tx(1, [{ kind: 'board', key: 'm', data: {}, pushed: true }], conns[1]);
+    await until(() => conns[1].sent.length > 0, 'the grace release');
+    assert.deepEqual(keys(conns[1]), [['unsub', 'm']]);
+  });
+});

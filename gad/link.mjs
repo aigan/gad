@@ -48,11 +48,11 @@ const { transaction } = world;
  */
 /** @typedef {{type: 'tx', owner: string, ver_base: string, ver_g: number, changes: Change[]}} TxMessage */
 /** @typedef {{type: 'upstream', owner: string, down: {why: string}|null}} UpstreamMessage */
-/**
- * @typedef {{type: 'ready'|'nosub'|'result', id: number, version?: Version, unchanged?: true,
- *   result?: unknown, error?: ErrorInfo, versions?: OwnerVersion[]}} Answer
- */
-/** @typedef {WelcomeMessage|TxMessage|UpstreamMessage|Answer|{type: 'offline'}|{type: 'ack'|'working', id: number}} HubMessage */
+/** @typedef {{type: 'ready', id: number, version?: Version, unchanged?: true}} ReadyAnswer */
+/** @typedef {{type: 'nosub', id: number, error: ErrorInfo}} NosubAnswer */
+/** @typedef {{type: 'result', id: number, result?: unknown, error?: ErrorInfo, versions?: OwnerVersion[]}} ResultAnswer */
+/** @typedef {ReadyAnswer|NosubAnswer|ResultAnswer} Answer */
+/** @typedef {WelcomeMessage|TxMessage|UpstreamMessage|Answer|{type: 'offline'}|{type: 'ack', id: number}|{type: 'working', id: number}} HubMessage */
 
 /** @typedef {{send: (msg: object) => void, close: (code?: number, reason?: string) => void}} Socket */
 /** @typedef {{on_message: (msg: HubMessage) => void, on_close: (e?: {code: number, reason?: string}) => void}} Handlers */
@@ -70,10 +70,11 @@ const { transaction } = world;
  * it came, `null` when answered without one. `sent` is when the method was written (ms). `mark` is
  * where the doc's stream stood when a resume was sent. `nth` numbers the `flux` and `unflux` calls
  * of the doc field. `lost` is the version of the last change that could not be applied while the sub
- * was open, a `tx` before it being lost; absent or `null` when there was none.
+ * was open, a `tx` before it being lost; absent or `null` when there was none. `unread` is set while
+ * the last word on the sub's connection is that the doc's source cannot read it, and no `gone` since.
  * @typedef {{msg: Request, doc: Doc, resolve: (answer?: MethodAnswer) => void, reject: (error: ErrorInfo) => void,
  *   conn: Conn|null, tries: number, nth?: number, mark?: {stream: string, end: number, count: number}|null,
- *   acked?: boolean|null, sent?: number, lost?: OwnerVersion|null}} Entry
+ *   acked?: boolean|null, sent?: number, lost?: OwnerVersion|null, unread?: boolean}} Entry
  */
 /**
  * What the link holds of one doc. `refs_only` counts the holds that want no members.
@@ -794,7 +795,7 @@ export class Link {
           // so that a pushed doc's sub is still sent.
           if (m.sub.conn || !m.doc.live || m.doc.gone) continue;
           m.resync = true;
-        } else if (this.wants.get(id)) { m.resync = true; owed.push(id); }
+        } else if (this.wants.get(id)) { m.resync = !m.doc.gone; owed.push(id); } // a gone doc is owed no resume (rule 14)
         else {
           m.pushed = false;
           this.store.trace?.released(m.doc);
@@ -802,9 +803,7 @@ export class Link {
         // `handover`: the hub said `offline` before this close, so the next one is expected and
         // the doc holds its shown state for the one delay (`UPDATING_AFTER_MS` in gad/doc.mjs). The facts and
         // the gate change now either way.
-        // What the source was deriving this connection will not say: `deriving` ends with it.
-        if (m.doc.data !== undefined) this.store.set_facts(m.doc, { cached: true, live: false, deriving: false, handover: conn.offline && Boolean(this.wants.get(id)) });
-        else this.store.set_facts(m.doc, { live: false, deriving: false });
+        this.#unconfirm(m.doc, { handover: conn.offline && Boolean(this.wants.get(id)) });
       }
     });
     conn.subs.clear();
@@ -816,6 +815,9 @@ export class Link {
     // welcomed connection the requests wait, and the next welcome resumes the docs.
     const rest = this.current?.welcomed ? this.#send_subs(resend, this.#unfed(owed)) : resend;
     for (const entry of rest) this.#dispatch(entry);
+    // A connection still opening here is the one an `offline` asked for. `net.link` stays `up` until
+    // it is welcomed or fails: a hub upgrade shows the page no disconnect, though the old connection
+    // closes first.
     if (!this.current) {
       if (!this.conns.some((c) => c.welcomed)) this.#net('down');
       // During a handover the host is told why no hub answers: one said it was stopping. A stopped link
@@ -950,6 +952,7 @@ export class Link {
       entry.mark = version && doc.stream ? { stream: doc.stream.id, end: doc.stream.end, count: doc.stream.items.length } : null;
       if (entry.mark) entry.msg.offset = { stream: entry.mark.stream, end: entry.mark.end };
       entry.lost = null; // what was lost before this sub went out, its answer brings
+      entry.unread = false;
     }
     this.#write(conn, { ...entry.msg, id });
     if (entry.msg.type === 'sub') this.store.trace?.sent(entry.doc);
@@ -1015,7 +1018,16 @@ export class Link {
   #retry(entry, error) {
     entry.tries++;
     entry.conn = null;
-    if (entry.msg.type === 'sub') this.#meta(entry.doc).sub = entry;
+    if (entry.msg.type === 'sub') {
+      const { doc } = entry;
+      this.#meta(doc).sub = entry;
+      // The connection that fed a live doc may have closed while this sub was open, leaving the
+      // doc to it: with the sub refused, no connection feeds the doc until it is sent again.
+      if (doc.live && !doc.gone && !this.conns.some((c) => c.subs.has(id_of(doc)))) {
+        this.#meta(doc).resync = true;
+        this.#unconfirm(doc);
+      }
+    }
     const ms = this.wait({ what: 'request', attempt: entry.tries, error });
     const again = () => { this.waiting.delete(entry); this.#dispatch(entry); };
     this.waiting.set(entry, typeof ms === 'number' ? setTimeout(again, ms) : null);
@@ -1029,13 +1041,14 @@ export class Link {
   #answer(conn, entry, msg) {
     const { doc } = entry;
     const type = entry.msg.type;
+    const error = msg.type === 'ready' ? undefined : msg.error;
     // Rule 13: a request that reached a stopping hub was not run; send it again.
-    const refused_offline = msg.error?.class === 'transient' && msg.error?.why === 'offline';
+    const refused_offline = error?.class === 'transient' && error.why === 'offline';
     if (type === 'sub') {
       const m = this.#meta(doc);
       if (m.sub === entry) m.sub = null;
       if (msg.type === 'nosub') {
-        if (refused_offline || (msg.error?.class === 'transient' && entry.tries < RETRIES && this.wants.get(id_of(doc)))) {
+        if (refused_offline || (msg.error.class === 'transient' && entry.tries < RETRIES && this.wants.get(id_of(doc)))) {
           this.#retry(entry, msg.error);
           this.#send_subs([], this.#unfed(this.#no_longer_owed()));
           return;
@@ -1046,7 +1059,7 @@ export class Link {
         this.#send_subs([], this.#unfed(this.#no_longer_owed()));
         this.#end_resume(m);
         // The hub keeps a `sub` it answered `not_found` until the `unsub` (wire rule 8).
-        if (msg.error?.class === 'not_found') {
+        if (msg.error.class === 'not_found') {
           conn.asked.add(id_of(doc));
           this.#update_member_delivery(doc);
         }
@@ -1056,31 +1069,35 @@ export class Link {
         this.store.set_facts(doc, { error: { class: msg.error.class, why: msg.error.why }, live: false });
         return;
       }
-      if (msg.unchanged && !(same(msg.version, entry.msg.version) && same(doc.version, entry.msg.version) && !doc.stream?.more)) {
+      const ready = /** @type {ReadyAnswer} */ (msg); // a `sub` is answered `nosub` or `ready`
+      if (ready.unchanged && !(same(ready.version, entry.msg.version) && same(doc.version, entry.msg.version) && !doc.stream?.more)) {
         // An unchanged answer for another version than the one held confirms nothing, nor does one
         // for a stream the doc holds only part of (rule 19).
         m.resync = true;
         this.#subscribe(doc);
+        // With no hold left that sub is ended unsent, and what was left to this one is asked for here.
+        this.#send_subs([], this.#unfed(this.#no_longer_owed()));
         return;
       }
       // Rules 3 and 19: a `tx` lost after the one that answered this sub is not in the answer, so the
       // doc is resumed once more. It shows as a change the doc never reached, or, a part of its
       // stream being lost, as a stream that still says `more` at the `ready`.
-      const behind = (!!entry.lost && !this.#reached({ held: doc.version, wanted: entry.lost })) || (!!msg.version && !doc.gone && doc.stream?.more === true);
+      const behind = (!!entry.lost && !this.#reached({ held: doc.version, wanted: entry.lost })) || (!!ready.version && !doc.gone && doc.stream?.more === true);
       transaction(() => {
         m.resync = behind;
         // `unchanged` confirms the owner still runs under the version held.
-        if (msg.unchanged && m.owner !== null) this.#learn_run({ owner: m.owner, ver_base: doc.version.ver_base });
-        if (!doc.gone) conn.subs.add(id_of(doc));
+        if (ready.unchanged && m.owner !== null) this.#learn_run({ owner: m.owner, ver_base: doc.version.ver_base });
+        // A doc held gone whose source cannot read it stays gone, and the hub subscribes it (rule 5).
+        if (!doc.gone || entry.unread) conn.subs.add(id_of(doc));
         conn.asked.add(id_of(doc));
         const facts = { subscribed: !doc.gone, live: !doc.gone };
         // A `ready` with no version confirms no data: the doc is gone, or its source cannot read it.
-        if (msg.version) facts.cached = false;
+        if (ready.version) facts.cached = false;
         if (doc.error && doc.error.from !== 'action') facts.error = null;
         this.store.set_facts(doc, facts);
       });
       this.store.recheck(doc);
-      if (msg.unchanged) this.store.trace?.data(doc);
+      if (ready.unchanged) this.store.trace?.data(doc);
       this.on_doc(doc);
       if (behind) this.#subscribe(doc);
       this.#update_member_delivery(doc);
@@ -1113,10 +1130,12 @@ export class Link {
       entry.resolve();
       return;
     }
-    if (refused_offline) { this.#retry(entry, msg.error); return; }
-    if (msg.error) { entry.reject(msg.error); return; }
-    if (type === 'method') entry.resolve({ result: msg.result, versions: msg.versions ?? [] });
-    else entry.resolve();
+    if (refused_offline) { this.#retry(entry, error); return; }
+    if (error) { entry.reject(error); return; }
+    if (type === 'method') {
+      const { result, versions = [] } = /** @type {ResultAnswer} */ (msg);
+      entry.resolve({ result, versions });
+    } else entry.resolve();
   }
 
   // Whether `id` is subscribed on, or has a sub owed to, a connection that still takes work.
@@ -1216,8 +1235,11 @@ export class Link {
     if (ch.pushed && !ch.gone) {
       conn.subs.add(id);
       this.store.trace?.pushed(doc);
-      if (!this.wants.get(id) && !m.sub) { m.pushed = true; this.#grace(doc); }
+      // A sub open on this connection answers for the push. One open on another connection says
+      // nothing of it, so the pushed doc gets its grace.
+      if (!this.wants.get(id) && m.sub?.conn !== conn) { m.pushed = true; this.#grace(doc); }
     }
+    if (m.sub?.conn === conn && (ch.gone || ch.not_live)) m.sub.unread = !ch.gone;
     // Rule 19: an append is decided by its offset, not by rule 2. It continues the stream the doc
     // holds, at the held `end` of the same stream, or repeats what the doc already holds, or neither.
     const a = ch.append;
@@ -1354,6 +1376,17 @@ export class Link {
       }
       this.store.evict(doc);
     }
+  }
+
+  // The facts of a doc whose connection no longer feeds it and whose resume is to come: its data
+  // stays, unconfirmed. What the source was deriving that connection will not say.
+  /**
+   * @param {Doc} doc
+   * @param {{handover?: boolean}} [options]
+   */
+  #unconfirm(doc, { handover = false } = {}) {
+    if (doc.data !== undefined) this.store.set_facts(doc, { cached: true, live: false, deriving: false, handover });
+    else this.store.set_facts(doc, { live: false, deriving: false });
   }
 
   // The facts of a doc no hold asks for and the hub no longer feeds this tab, as those of a doc
