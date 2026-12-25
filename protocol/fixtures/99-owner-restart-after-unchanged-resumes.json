@@ -1,0 +1,193 @@
+{
+  "name": "99-owner-restart-after-unchanged-resumes",
+  "about": "Fault: two cached docs are confirmed 'unchanged', then the source restarts. Its first tx the tab sees, under a new ver_base, leaves the doc it did not re-send unconfirmed.",
+  "start": {
+    "cache": [
+      {
+        "kind": "board",
+        "key": "b1",
+        "owner": "router:r1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "data": {
+          "name": "Main"
+        }
+      },
+      {
+        "kind": "board",
+        "key": "b2",
+        "owner": "router:r1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "data": {
+          "name": "Side"
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "board",
+        "key": "b2",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-b",
+        "ver_g": 1,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main again"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "resync": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Main again"
+        },
+        "version": {
+          "ver_base": "r1-b",
+          "ver_g": 1
+        },
+        "cached": false
+      },
+      "board/b2": {
+        "data": {
+          "name": "Side"
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "cached": true
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "board"
+        ],
+        "docs": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main"
+            }
+          },
+          {
+            "kind": "board",
+            "key": "b2",
+            "data": {
+              "name": "Side"
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "6": [
+        {
+          "op": "inject",
+          "conn": 1,
+          "tx": {
+            "type": "tx",
+            "owner": "router:r1",
+            "ver_base": "r1-b",
+            "ver_g": 1,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main again"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

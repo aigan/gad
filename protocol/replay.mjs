@@ -396,9 +396,9 @@ function apply_upstream(m, c, msg) {
 function apply_tx(m, c, tx) {
   const { docs, open, resync } = m;
   const part = c[m.key];
-  const vb_before = m.owners[tx.owner];
-  if (vb_before !== undefined && vb_before !== tx.ver_base) {
-    // The source started again: everything held of it is unconfirmed until re-sent.
+  if (m.owners[tx.owner] !== tx.ver_base) {
+    // The source started again: everything held of it is unconfirmed until re-sent. The first tx seen
+    // of it may show that too, after an `unchanged` confirmed docs of its earlier run.
     for (const d of Object.values(docs)) if (d.owner === tx.owner && d.version?.ver_base !== tx.ver_base) d.cached = true;
   }
   m.owners[tx.owner] = tx.ver_base;

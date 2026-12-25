@@ -561,9 +561,9 @@ def new_model(key, conns, rules, strict):
     def apply_tx(c, tx):
         part = c.parts[key]
         owner, vb, g = tx['owner'], tx['ver_base'], tx['ver_g']
-        before = owners.get(owner)
-        if before is not None and before != vb:
-            # The source started again: everything held of it is unconfirmed until re-sent.
+        if owners.get(owner) != vb:
+            # The source started again: everything held of it is unconfirmed until re-sent. The first tx seen
+            # of it may show that too, after an `unchanged` confirmed docs of its earlier run.
             for d in docs.values():
                 if d['owner'] == owner and (d['version'] or {}).get('ver_base') != vb:
                     d['cached'] = True
