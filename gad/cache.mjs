@@ -9,7 +9,10 @@
 // guide/16-cache.html shows a returning page drawn from the cache.
 //
 // @tt-about cache
-import { fresh } from './doc.mjs';
+import { fresh, doc_id, wire_id, parse_wire_id } from './doc.mjs';
+
+/** @typedef {import('./doc.mjs').Doc} Doc */
+/** @typedef {import('./doc.mjs').Ref} Ref */
 
 /** How long changed docs wait before they are written, so a burst is one write (ms). */
 export const FLUSH_MS = 250;
@@ -17,7 +20,14 @@ export const FLUSH_MS = 250;
 export const MAX_BYTES = 5_000_000;
 const VERSION = 1;
 
-const id_of = (ref) => `${ref.kind}/${ref.key}`;
+/** @param {Ref} ref */
+const id_of = (ref) => wire_id(ref);
+/** @param {string} id */
+const ref_of = (id) => { const [kind, key] = parse_wire_id(id); return { kind, key }; };
+// Only what a live answer confirmed: a cached doc is never written back as live.
+// Nor a tentative doc: its source holds it for this connection only, so a reload asks for a new one.
+/** @param {Doc} doc */
+const storable = (doc) => fresh(doc) && Boolean(doc.version) && !doc.tentative;
 
 /** The scope entries are written under: the page's build and its user. */
 export const scope_of = (build, user) => JSON.stringify([build, user]);
@@ -64,9 +74,8 @@ export function plan_evict(metas, max_bytes, tier = () => 0) {
     if (!listers.has(id)) listers.set(id, new Set());
     listers.get(id).add(m.id);
   }
-  const ref = (id) => { const i = id.indexOf('/'); return { kind: id.slice(0, i), key: id.slice(i + 1) }; };
   const roots = metas.filter((m) => !listers.get(m.id)?.size)
-    .map((m) => ({ m, tier: tier(ref(m.id)) }))
+    .map((m) => ({ m, tier: tier(ref_of(m.id)) }))
     .sort((a, b) => b.tier - a.tier || a.m.at - b.m.at);
   const out = [];
   const evict = (id) => {
@@ -93,11 +102,17 @@ const done = (req) => new Promise((resolve, reject) => {
   req.onsuccess = () => resolve(req.result);
   req.onerror = () => reject(req.error);
 });
+// A failed request aborts its transaction, and `tx.error` is null until the
+// abort event, so only that event settles the failure.
 const finished = (tx) => new Promise((resolve, reject) => {
   tx.oncomplete = () => resolve();
-  tx.onerror = () => reject(tx.error);
   tx.onabort = () => reject(tx.error ?? new Error('aborted'));
 });
+// An entry and its meta are only ever removed together, so they never part.
+const remove_entry = (tx, id) => {
+  tx.objectStore('docs').delete(id);
+  tx.objectStore('meta').delete(id);
+};
 
 /**
  * One tab's cache. Make it with `Cache.open`, `restore(link)` before the link
@@ -132,8 +147,6 @@ export class Cache {
     this.dirty = new Map(); // id → doc
     this.timer = null;
     this.flushing = Promise.resolve();
-    this.writes = 0; // entries written, for tests
-    this.evicted = []; // ids evicted, for tests
   }
 
   /**
@@ -145,7 +158,7 @@ export class Cache {
     const entries = (await done(tx.objectStore('docs').getAll())).filter((e) => e.scope === this.scope);
     const { keep, drop } = plan_restore(entries, (kind) => this.store.kind_of(kind));
     if (drop.length) await this.#delete(drop);
-    link.restore(keep.map(({ kind, key, owner, version, data, members }) => ({ kind, key, owner, version, data, members })));
+    link.restore(keep);
     return { restored: keep.map((e) => e.id), dropped: drop };
   }
 
@@ -154,7 +167,7 @@ export class Cache {
     this.link = link;
     link.on_doc = (doc) => this.mark(doc);
     if (typeof globalThis.addEventListener === 'function') {
-      this.on_hide = () => { if (globalThis.document?.visibilityState !== 'visible') this.flush(); };
+      this.on_hide = () => { if (globalThis.document?.visibilityState !== 'visible') this.#flush_unwaited(); };
       globalThis.addEventListener('pagehide', this.on_hide);
       globalThis.addEventListener('visibilitychange', this.on_hide);
     }
@@ -164,17 +177,35 @@ export class Cache {
   /** `doc` changed: write (or delete) it with the next flush. */
   mark(doc) {
     this.dirty.set(id_of(doc), doc);
-    this.timer ??= setTimeout(() => this.flush(), this.flush_ms);
+    this.timer ??= setTimeout(() => this.#flush_unwaited(), this.flush_ms);
   }
 
-  /** Writes what changed now, in one transaction; resolves when it is stored. */
+  /**
+   * Writes what changed now, in one transaction; resolves when it is stored.
+   * A failed write rejects and keeps its docs marked for a later flush.
+   */
   flush() {
     clearTimeout(this.timer);
     this.timer = null;
-    const docs = [...this.dirty.values()];
-    this.dirty.clear();
-    this.flushing = this.flushing.then(() => (docs.length ? this.#write(docs) : null)).catch(() => {});
-    return this.flushing;
+    // Taken only once an earlier write has settled, so what it failed to store is in this one.
+    const written = this.flushing.then(async () => {
+      const docs = [...this.dirty.values()];
+      this.dirty.clear();
+      if (docs.length === 0) return;
+      try {
+        await this.#write(docs);
+      } catch (e) {
+        for (const doc of docs) if (!this.dirty.has(id_of(doc))) this.dirty.set(id_of(doc), doc);
+        throw e;
+      }
+    });
+    this.flushing = written.catch(() => {});
+    return written;
+  }
+
+  // A flush no caller waits for: a failed one has kept its docs marked.
+  #flush_unwaited() {
+    this.flush().catch(() => {});
   }
 
   /** Stops persisting and closes the database. */
@@ -193,9 +224,10 @@ export class Cache {
   #entry(doc, at) {
     const id = id_of(doc);
     const members = doc.members ? doc.members.map(({ kind, key }) => ({ kind, key })) : undefined;
-    const owner = this.link?.meta.get(id)?.owner ?? null;
+    const owner = this.link?.owner_of(doc) ?? null;
     const entry = { id, scope: this.scope, kind: doc.kind, key: doc.key, shape: shape_of(doc.constructor),
-      owner, version: { ver_base: doc.version.ver_base, ver_g: doc.version.ver_g }, data: doc.data, ...(members ? { members } : {}) };
+      owner, version: { ver_base: doc.version.ver_base, ver_g: doc.version.ver_g }, data: doc.data, ...(members ? { members } : {}),
+      ...(doc.stream ? { stream: doc.stream } : {}) };
     const member_ids = members ? members.map(id_of) : [];
     // `listed` is what the member index reads: a member's id within this scope.
     const meta = { id, scope: this.scope, size: JSON.stringify(entry).length, at, member_ids, listed: member_ids.map((x) => this.#in_scope(x)) };
@@ -212,47 +244,58 @@ export class Cache {
     const store = tx.objectStore('docs');
     const meta = tx.objectStore('meta');
     const dropped = new Set();
-    for (const doc of docs) {
-      const id = id_of(doc);
+    // The members stored with `id`'s entry in this scope.
+    const members_of = async (id) => {
       const before = await done(meta.get(id));
-      const was = before?.scope === this.scope ? before.member_ids : [];
-      if (doc.gone || doc.data === undefined) {
-        store.delete(id);
-        meta.delete(id);
-        for (const m of was) dropped.add(m);
-        continue;
-      }
-      // Only what a live answer confirmed: a cached doc is never written back as live.
-      // Nor a tentative doc: its source holds it for this connection only, so a reload asks for a new one.
-      if (!fresh(doc) || !doc.version || doc.tentative) continue;
+      return before?.scope === this.scope ? before.member_ids : [];
+    };
+    // Writes `doc`'s entry over one that listed `was`; what it no longer lists is dropped.
+    /**
+     * @param {Doc} doc
+     * @param {string[]} was
+     */
+    const put = (doc, was) => {
       const { entry, meta: m } = this.#entry(doc, at);
       store.put(entry);
       meta.put(m);
-      this.writes++;
       for (const x of was) if (!m.member_ids.includes(x)) dropped.add(x);
-    }
-    // A member its collection dropped goes unless another stored collection
-    // lists it or a reader in this tab holds it live (then it is written instead).
-    for (const id of dropped) {
-      const listed = await done(meta.index('member').count(this.#in_scope(id)));
-      if (listed) continue;
-      const doc = this.store.docs.get(id.replace('/', '#'));
-      if (doc && this.link?.wants.get(id) && fresh(doc) && doc.version && !doc.tentative) {
-        const { entry, meta: m } = this.#entry(doc, at);
-        store.put(entry);
-        meta.put(m);
-        continue;
-      }
-      store.delete(id);
-      meta.delete(id);
-    }
-    const metas = (await done(meta.getAll())).filter((m) => m.scope === this.scope);
-    const evict = plan_evict(metas, this.max_bytes, this.tier);
-    for (const id of evict) { store.delete(id); meta.delete(id); }
-    this.evicted.push(...evict);
+    };
     try {
+      for (const doc of docs) {
+        const id = id_of(doc);
+        const was = await members_of(id);
+        if (doc.gone || doc.data === undefined) {
+          remove_entry(tx, id);
+          for (const m of was) dropped.add(m);
+          continue;
+        }
+        if (storable(doc)) put(doc, was);
+      }
+      // A member its collection dropped goes unless another stored collection
+      // lists it or a reader in this tab holds it live (then it is written instead).
+      // What a deleted or rewritten member no longer lists is dropped in turn; an
+      // id leaves the set when visited, so a later drop visits it again.
+      for (const id of dropped) {
+        dropped.delete(id);
+        const listed = await done(meta.index('member').count(this.#in_scope(id)));
+        if (listed) continue;
+        const was = await members_of(id);
+        const doc = this.store.docs.get(doc_id(ref_of(id)));
+        if (doc && this.link?.holding(doc).holds && storable(doc)) {
+          put(doc, was);
+          continue;
+        }
+        remove_entry(tx, id);
+        for (const x of was) dropped.add(x);
+      }
+      const metas = (await done(meta.getAll())).filter((m) => m.scope === this.scope);
+      const evict = plan_evict(metas, this.max_bytes, this.tier);
+      for (const id of evict) remove_entry(tx, id);
       await ended;
-    } catch (e) {
+    } catch (thrown) {
+      // A failed put shows here as the AbortError of a later request; the
+      // transaction's own error says why. One that still commits failed in this code.
+      const e = await ended.then(() => thrown, (cause) => cause);
       if (!retry || e?.name !== 'QuotaExceededError') throw e;
       // Over the browser's quota: keep half as much, then write again.
       this.max_bytes = Math.floor(this.max_bytes / 2);
@@ -264,7 +307,7 @@ export class Cache {
 
   async #delete(ids) {
     const tx = this.db.transaction(['docs', 'meta'], 'readwrite');
-    for (const id of ids) { tx.objectStore('docs').delete(id); tx.objectStore('meta').delete(id); }
+    for (const id of ids) remove_entry(tx, id);
     await finished(tx);
   }
 

@@ -91,10 +91,13 @@ async function after_reload() {
   const { b, l } = t.docs;
   const drawn = { cached: b.cached, n: b.data?.n, members: l.members?.length, card: t.store.peek('card', 'c1').data?.t,
     refused: can_act(b), state: b.state };
+  // A write would restamp its meta's `at`, so equal records mean nothing was written back.
+  const records = async () => JSON.stringify([await stored(), await stored(DB, 'meta')]);
+  const before = await records();
   t.cache.mark(b);
   t.cache.mark(l);
   await t.cache.flush();
-  const written_while_cached = t.cache.writes;
+  const written_while_cached = await records() !== before;
   t.link.start();
   // The reader of the rows holds c1: its own resume confirms it, the list's answer does not.
   const c1 = t.store.peek('card', 'c1');
@@ -104,7 +107,7 @@ async function after_reload() {
   const stored_n = (await stored()).find((e) => e.id === 'board/b')?.data.n;
   t.close();
   const ok = drawn.cached === true && drawn.n === 0 && drawn.members === 2 && drawn.card === 'one' && drawn.refused !== ''
-    && written_while_cached === 0 && after.cached === false && after.can === '' && after.list_cached === false && after.member_can === '' && stored_n === 5;
+    && !written_while_cached && after.cached === false && after.can === '' && after.list_cached === false && after.member_can === '' && stored_n === 5;
   return { ok, drawn, written_while_cached, after, stored_n };
 }
 
@@ -181,9 +184,8 @@ async function eviction() {
   await until(() => Object.values(t.docs).every(live), 'the answers');
   await t.cache.flush();
   const ids = await ids_in(db);
-  const evicted = [...t.cache.evicted].sort();
   t.close();
-  return { ok: ids.join() === 'board/chosen,tree/t' && evicted.includes('board/e1') && evicted.includes('board/e2'), ids, evicted };
+  return { ok: ids.join() === 'board/chosen,tree/t', ids };
 }
 
 /** A cache from the source's earlier start is replaced by its resume, never confirmed. */

@@ -76,6 +76,29 @@ describe('the session docs of a hub that tells devices apart', () => {
     assert.deepEqual(out, [{ device: 'cookie-1', actor: 'user:ann' }]);
   });
 
+  it('a dry run of logout ends no login and leaves the session logged in', async () => {
+    const out = [];
+    const w = world_of({ on_logout: (who) => out.push(who) });
+    const a = await tab(w);
+    await a.session.action('logout', { dry_run: true });
+    assert.deepEqual(out, []);
+    assert.equal(w.sessions.view('session', a.link.session_key).data.logged_out, false);
+  });
+
+  // story: sessions-users-capabilities#session-lifetime
+  it('a device that returns after its last tab closed finds its session as it was', async () => {
+    const w = world_of();
+    const a = await tab(w);
+    const key = a.link.session_key;
+    await a.session.logout();
+    a.link.stop();
+    await until(() => w.sessions.view('session', key).members.length === 0, 'the session doc left with no tab');
+    const b = await tab(w);
+    assert.equal(b.link.session_key, key);
+    assert.equal(b.session.data.logged_out, true);
+    assert.deepEqual(keys(b.session), [b.link.tab_key]);
+  });
+
   it('refuses another actor\'s logout and every other action', async () => {
     const w = world_of();
     const a = await tab(w);

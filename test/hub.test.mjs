@@ -280,6 +280,59 @@ describe('actions run in the source', () => {
     assert.deepEqual(late.error, { class: 'denied', why: 'stale version' }, 'a data change makes it stale');
   });
 
+  it('refuse a create whose key another run took while the action waited', async () => {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const actions = { board: {
+      async slow(_, tx) { tx.create('note', { v: 'a' }, 'x'); await gate; },
+      fast(_, tx) { tx.create('note', { v: 'b' }, 'x'); },
+    } };
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, authorize: { board: open }, docs: [board('b', {})], actions });
+    const slow = source.run('slow', 'board', 'b', {}, { actor: 'ann' });
+    await source.run('fast', 'board', 'b', {}, { actor: 'bo' });
+    release();
+    await assert.rejects(slow, { class: 'denied' });
+    assert.deepEqual(source.docs.get('note/x').data, { v: 'b' });
+  });
+
+  it('take back a flux of a doc removed since', async () => {
+    const { source, ask } = setup({ docs: [board('b', {})] });
+    await ask({ type: 'flux', kind: 'board', key: 'b', field: 'n', value: 2 });
+    source.commit([{ kind: 'board', key: 'b', gone: true }]);
+    const [result] = await ask({ type: 'unflux', kind: 'board', key: 'b', field: 'n' });
+    assert.equal(result.error, undefined);
+    assert.equal(source.fluxes.size, 0);
+  });
+
+  it('send a doc one tx changes twice as one change with both', async () => {
+    const { source, conn, ask } = setup({ docs: [board('c', {})] });
+    await ask({ type: 'sub', kind: 'board', key: 'c' });
+    source.commit([{ kind: 'board', key: 'c', patch: { a: 1 } }, { kind: 'board', key: 'c', patch: { b: 1 } }]);
+    assert.deepEqual(conn.take().flatMap((m) => m.changes), [whole({ kind: 'board', key: 'c', data: { a: 1, b: 1 } })]);
+    source.commit([{ kind: 'board', key: 'c', gone: true }, { kind: 'board', key: 'c', data: { c: 1 } }]);
+    assert.deepEqual(conn.take().flatMap((m) => m.changes), [whole({ kind: 'board', key: 'c', data: { c: 1 } })]);
+  });
+
+  it('make a doc anew that one action removes and creates, with nothing left of the removed one', async () => {
+    const x = ref('log', 'x');
+    const actions = { board: { again(_, tx) { tx.remove(x); tx.create('log', { n: 2 }, 'x'); } } };
+    const { source, ask } = setup({ actions, docs: [board('b', {}),
+      { ...x, data: { n: 1 }, members: [ref('board', 'b')], lock: { why: 'old' }, stream: { id: 's1', items: ['a'] } }] });
+    await ask({ type: 'sub', ...x });
+    const [tx] = await ask({ type: 'method', name: 'again', kind: 'board', key: 'b', params: {}, version: null });
+    assert.deepEqual(tx.changes, [whole({ ...x, data: { n: 2 }, members: null, by: 'ann' })]);
+    const d = source.docs.get('log/x');
+    assert.deepEqual([d.data, d.members, d.fields, d.stream], [{ n: 2 }, null, {}, null]);
+  });
+
+  it('share no part of a committed patch with its caller', () => {
+    const { source } = setup({ docs: [board('b', {})] });
+    const tags = ['a'];
+    source.commit([{ kind: 'board', key: 'b', patch: { tags } }]);
+    tags.push('b');
+    assert.deepEqual(source.docs.get('board/b').data, { tags: ['a'] });
+  });
+
   it('refuse a stale version, what authorize refuses, a missing doc or action, and pass a Refusal on', async () => {
     const actions = { board: { close() { throw new Refusal('transient', 'router busy'); }, boom() { throw new Error('bug'); } } };
     const authorize = { board: ({ actor, name }) => (name === 'paid' ? `${actor} may not` : true) };
@@ -990,6 +1043,38 @@ describe('presence, flux and restarts', () => {
     assert.deepEqual(conn.take()[0].changes, [{ kind: 'board', key: 'b', flux: { name: { by: 'bo', value: 'Ma' } } }]);
   });
 
+  it('keep the viewers of a doc one batch removes and makes again', async () => {
+    const { source, conn, ask } = setup({ docs: [board('b', { n: 1 })] });
+    await ask({ type: 'sub', kind: 'board', key: 'b' });
+    source.presence('board', 'b', 'bo', true);
+    source.commit();
+    conn.take();
+    source.commit([{ kind: 'board', key: 'b', gone: true }, { kind: 'board', key: 'b', data: { n: 2 } }]);
+    assert.deepEqual(conn.take()[0].changes, [whole({ kind: 'board', key: 'b', data: { n: 2 }, viewers: ['bo'] })]);
+  });
+
+  it('keep the flux a doc was given with when presence or another flux changes it', () => {
+    const flux = { name: { by: 'bo', value: 'Ma' } };
+    const { source } = setup({ docs: [{ ...board('b', {}), flux }] });
+    source.presence('board', 'b', 'ann', true);
+    source.commit();
+    assert.deepEqual(source.docs.get('board/b').fields, { viewers: ['ann'], flux });
+    source.flux('board', 'b', 'note', 'x', 'ann');
+    source.commit();
+    assert.deepEqual(source.docs.get('board/b').fields.flux, { ...flux, note: { by: 'ann', value: 'x' } });
+  });
+
+  it('publish with a restart the presence and flux still pending', () => {
+    const { source } = setup({ docs: [board('b', {})] });
+    source.presence('board', 'b', 'ann', true);
+    source.flux('board', 'b', 'name', 'Ma', 'bo');
+    source.commit();
+    source.presence('board', 'b', 'bo', true);
+    source.flux('board', 'b', 'name', undefined, 'bo');
+    source.restart('B');
+    assert.deepEqual(source.docs.get('board/b').fields, { viewers: ['ann', 'bo'], flux: null });
+  });
+
   it('re-send every held doc under the new ver_base when the source restarts', async () => {
     const { source, conn, ask } = setup({ docs: [board('b', { n: 1 }), board('c', { n: 2 }), board('d', {})] });
     await ask({ type: 'sub', kind: 'board', key: 'b' });
@@ -1312,6 +1397,22 @@ describe('requests are served as they arrive', () => {
     assert.equal(t.replayed().violation, null);
   });
 
+  it('keep the push_members of a sub whose load finds no doc, and undo it when the load fails otherwise', async () => {
+    let error = new Refusal('not_found', 'no list all');
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['list'], docs: [job('one', {})], load: () => Promise.reject(error) });
+    const t = talk([source]);
+    const list = ref('list', 'all');
+    await t.ask({ type: 'sub', ...list, push_members: false });
+    source.commit([{ ...list, data: {}, members: [ref('job', 'one')] }]);
+    assert.deepEqual(t.heard().flatMap((m) => m.changes).map((c) => c.key), ['all'], 'the member is left to the tab');
+    assert.equal(t.replayed().violation, null);
+
+    const denied = talk([source]);
+    error = new Refusal('denied', 'no');
+    await denied.ask({ type: 'sub', ...list, push_members: false });
+    assert.equal(denied.conn.without_members.size, 0);
+  });
+
   it('keep a draining connection open until a sub its source loads is answered, and refuse in its turn a late request behind it', async () => {
     const { loading, t } = slow_world();
     const loaded = Promise.withResolvers();
@@ -1502,6 +1603,30 @@ describe('the hub sends a stream by offset and in parts', () => {
     for (const p of parts) assert.ok(bytes(p.items) <= 512);
   });
 
+  for (const [when, soon] of [['as the last part is sent', (f) => f()], ['just after the last part', queueMicrotask]]) {
+    it(`sends the items appended ${when}, and answers ready after them`, async () => {
+      const { hub, source } = logs({ n: 20 });
+      const steps = [{ event: 'connect' }];
+      let appended = false;
+      const conn = hub.connect({ actor: 'ann', send: (msg) => {
+        steps.push({ from: 'server', msg });
+        const append = msg.changes?.[0].append;
+        if (!append || append.more || appended) return;
+        appended = true;
+        soon(() => source.commit([{ ...LOG, append: lines(20, 60) }]));
+      } });
+      const sub = { type: 'sub', id: 1, ...LOG };
+      steps.push({ from: 'client', msg: sub });
+      conn.receive(sub);
+      await hub.flush();
+      const got = steps.filter((s) => s.from === 'server').map((s) => s.msg);
+      assert.deepEqual(appends(got).flatMap((p) => p.items), lines(0, 60), 'every item once, in order');
+      assert.equal(got.at(-1).type, 'ready');
+      assert.equal(conn.parts.size, 0);
+      assert.equal(replay({ steps }).violation, null);
+    });
+  }
+
   it('sends a stream that starts over whole under its new id, and a doc sent again by a restarted owner with no item', async () => {
     const { hub, conn, source } = logs({ n: 3, part_bytes: 1e6 });
     conn.receive({ type: 'sub', id: 1, ...LOG });
@@ -1521,11 +1646,11 @@ describe('the hub sends a stream by offset and in parts', () => {
   it('takes back the items a rejected batch appended before its failing change', () => {
     const { source, conn } = logs({ n: 3 });
     const st = source.docs.get('log/l').stream;
-    const end = st.ends.at(-1);
+    const end = st.items.at(-1).end;
     assert.throws(() => source.commit([{ ...LOG, append: ['a'] }, { kind: 'board', key: 'b', append: ['x'] }]), /has no stream/);
-    assert.deepEqual([st.items.length, st.ends.at(-1), source.docs.get('log/l').stream, source.ver_g, conn.take()], [3, end, st, 1, []]);
+    assert.deepEqual([st.items.length, st.items.at(-1).end, source.docs.get('log/l').stream, source.ver_g, conn.take()], [3, end, st, 1, []]);
     source.commit([{ ...LOG, append: ['a'] }]);
-    assert.deepEqual([st.items.length, st.ends.at(-1)], [4, end + 2]);
+    assert.deepEqual([st.items.length, st.items.at(-1).end], [4, end + 2]);
   });
 });
 

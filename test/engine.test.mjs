@@ -91,11 +91,16 @@ describe('detached', () => {
 
   it('takes options and passes independent through', () => {
     const src = observable({ a: 1 });
+    const creator_dep = observable({ n: 0 });
+    let handle = null;
     let runs = 0;
-    const handle = detached(() => { runs++; src.a; }, { priority: 1 });
+    repeat(() => {
+      creator_dep.n;
+      handle ??= detached(() => { runs++; src.a; }, { priority: 1 });
+    });
+    creator_dep.n = 1;
     src.a = 2;
-    assert.equal(runs, 2);
-    assert.equal(handle.repeater.options.independent, true);
+    assert.equal(runs, 2, 'independent: still reacting after its creator reran');
     handle.dispose();
   });
 

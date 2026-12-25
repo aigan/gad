@@ -10,7 +10,7 @@
 // nothing, subscribes no doc and starts no prepared value.
 //
 // @tt-about devtools-formatters
-import { Doc, inspect } from './doc.mjs';
+import { Doc, declared_names, inspect } from './doc.mjs';
 
 const GAD_STYLE = 'color:#994700;font-weight:bold';
 const TABLE_STYLE = 'border:thin solid grey';
@@ -30,20 +30,13 @@ function cell(value) {
 // A value that threw, as its message and the path its provenance gives.
 function failed(thrown) {
   const path = Array.isArray(thrown?.provenance) ? thrown.provenance.join(' > ') : '';
-  return `error: ${thrown?.message ?? thrown}${path ? ` (${path})` : ''}`;
+  return `error: ${thrown?.message || thrown}${path ? ` (${path})` : ''}`;
 }
 
 // The names of a kind's computed values, prepared values and relations, the base kind's first.
 function value_names(Kind) {
-  const names = new Set();
-  const chain = [];
-  for (let k = Kind; k && k !== Doc; k = Object.getPrototypeOf(k)) chain.unshift(k);
-  for (const k of chain) {
-    for (const group of ['computed', 'prepared', 'relations']) {
-      if (Object.hasOwn(k, group)) for (const name of Object.keys(k[group])) names.add(name);
-    }
-  }
-  return [...names];
+  const base_first = declared_names(Kind).reverse().flat();
+  return [...new Set(base_first.map(([, name]) => name))];
 }
 
 const row = (name, shown) => ['tr', {}, ['td', { style: CELL_STYLE }, name], ['td', { style: CELL_STYLE }, shown]];

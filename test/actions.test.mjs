@@ -382,6 +382,29 @@ describe('interim settling', () => {
     assert.equal(jobs(doc).length, 0);
     assert.match(read(() => doc.error.why), /change not seen in 5 s/);
   });
+
+  it('waits out a deadline longer than one timer takes, for an action and a dry run', async (t) => {
+    const delays = [];
+    const real = globalThis.setTimeout;
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'endless');
+    t.mock.method(globalThis, 'setTimeout', (fn, ms) => { delays.push(ms); return real(fn, ms); });
+    const done = doc.action('slow', {}, { deadline: Infinity });
+    const dry = doc.action('slow', { dry_run: true }, { deadline: Infinity });
+    await drain();
+    assert.equal(delays.length, 2);
+    assert.ok(delays.every((ms) => ms <= 2 ** 31 - 1));
+    for (const call of src.calls) call.resolve({ result: 'ran', versions: [] });
+    assert.deepEqual(await Promise.all([done, dry]), ['ran', 'ran']);
+  });
+
+  it('fails a dry run as transient at its deadline, though its method rejects on the signal', async () => {
+    const { s } = setup();
+    const doc = live(s, 'session', 'dry-late');
+    const via = (d, n, p, { signal }) => new Promise((_, reject) => { signal.addEventListener('abort', () => reject(signal.reason)); });
+    await assert.rejects(doc.action('check', { dry_run: true }, { deadline: 5, via }),
+      (e) => e.class === 'transient' && /no answer in/.test(e.why));
+  });
 });
 
 describe('action failure', () => {
@@ -401,6 +424,17 @@ describe('action failure', () => {
     src.calls[1].resolve({ versions: [] });
     await retry;
     assert.equal(read(() => doc.error), null, 'success clears the action error');
+  });
+
+  it('keeps a read error the source wrote while the action was in flight', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'f-gone');
+    const done = doc.action('set', { x: 1 });
+    await drain();
+    s.set_facts(doc, { error: gad_error('not_found', 'gone') });
+    src.calls[0].reject({ class: 'transient', why: 'busy' });
+    await assert.rejects(done, (e) => e.why === 'busy');
+    assert.deepEqual(read(() => [doc.error.why, doc.state]), ['gone', 'missing']);
   });
 
   it('turns an unclassed throw into an internal action error', async () => {
@@ -489,11 +523,23 @@ describe('can_act', () => {
     assert.match(read(() => can_act(repo)), /being deleted/);
   });
 
+  it('stops on a delete job on one of many ancestors while another has no data', () => {
+    const { s } = setup();
+    class Pile extends Doc { static kind = 'pile'; static relations = { repos: { kind: 'repo', many: true, ancestor: true } }; }
+    s.register(Pile);
+    const repo = live(s, 'repo', 'a');
+    const pile = live(s, 'pile', 'p', { repos: ['a', 'unread'] });
+    repo.action('delete');
+    assert.equal(read(() => can_act(pile)), 'its repos a is being deleted');
+  });
+
   it('stops every doc while the page travels', () => {
     const { s } = setup();
     const doc = live(s, 'session', 'travel');
     s.page_lock('moving to the new tree');
     assert.equal(can_act(doc), 'moving to the new tree');
+    s.page_lock('');
+    assert.equal(can_act(doc), 'the page is moving', 'only null unlocks');
     s.page_lock(null);
     assert.equal(can_act(doc), '');
   });

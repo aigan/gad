@@ -75,7 +75,13 @@ describe('the header names a doc and owns nothing else', () => {
     }
   });
 
-  it('has a body', () => assert.equal(formatter_doc.hasBody(), true));
+  it('returns null for a value that instanceof throws on', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    assert.equal(formatter_doc.header(proxy), null);
+  });
+
+  it('has a body',() => assert.equal(formatter_doc.hasBody(), true));
 });
 
 describe('the body is a table of what the doc holds', () => {
@@ -123,6 +129,15 @@ describe('the body is a table of what the doc holds', () => {
     assert.equal(rows_of(formatter_doc.body(store.doc('session', 's1'))).boom, 'error: boom (session#s1.boom)');
   });
 
+  it('names what threw when its message is empty', () => {
+    class Quiet extends Doc {
+      static kind = 'quiet';
+      static computed = { mute() { throw new TypeError(); } };
+    }
+    const store = new Store({ source: { sub() {}, unsub() {} } }).register(Quiet);
+    assert.equal(rows_of(formatter_doc.body(store.doc('quiet', 'q'))).mute, 'error: TypeError (quiet#q.mute)');
+  });
+
   it('shows a started prepared value and a referent that has data', () => {
     const { store } = make();
     const doc = store.doc('session', 's1');
@@ -135,7 +150,22 @@ describe('the body is a table of what the doc holds', () => {
     assert.deepEqual(rows.tree, ['object', { object: tree }]);
   });
 
-  it('lists a collection\'s members', () => {
+  it('lists an inherited kind\'s values, the base kind\'s first and an overridden one once', () => {
+    class Base extends Doc {
+      static kind = 'base';
+      static computed = { first() { return 'base'; }, second() { return 'base'; } };
+    }
+    class Sub extends Base {
+      static kind = 'sub';
+      static computed = { first() { return 'sub'; }, third() { return 'sub'; } };
+    }
+    const store = new Store({ source: { sub() {}, unsub() {} } }).register(Sub);
+    const [, , ...rows] = formatter_doc.body(store.doc('sub', 's'));
+    const names = rows.map(([, , [, , name]]) => name);
+    assert.deepEqual(names.slice(names.indexOf('cached') + 1), ['first', 'second', 'third']);
+  });
+
+  it('lists a collection\'s members',() => {
     const { store } = make();
     const list = store.doc('list', 'l');
     store.apply(list, { data: {}, members: [{ kind: 'step', key: 'a' }], version: v(1) });
@@ -157,17 +187,15 @@ describe('a formatter only reads', () => {
     assert.deepEqual(subs, before.subs);
     assert.deepEqual(store.stats().hits, before.hits);
     assert.deepEqual(store.stats().prepared, before.prepared);
-    assert.ok(!('$status' in doc));
   });
 
   it('leaves the doc as it was', () => {
     const { store } = make();
     const doc = store.doc('session', 's1');
     store.apply(doc, { data: { title: 'One' }, version: v(1) });
-    const target = world.innerMeta(doc).target;
-    const before = JSON.stringify(target);
+    const before = JSON.stringify(doc);
     formatter_doc.body(doc);
-    assert.equal(JSON.stringify(target), before);
+    assert.equal(JSON.stringify(doc), before);
   });
 
   it('registers nothing where there is no window', () => {

@@ -11,6 +11,7 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import { afterEach, describe, it } from 'node:test';
 import { Collection } from '../gad/collection.mjs';
 import { Doc, Store, can_act, relations_of } from '../gad/doc.mjs';
@@ -22,7 +23,7 @@ import { Link, websocket_transport } from '../gad/link.mjs';
 import { track, settled } from '../gad/track.mjs';
 import { replay } from '../protocol/replay.mjs';
 import { stand_in } from './support/host.mjs';
-import { listen } from './support/ws.mjs';
+import { listen, raw, serve_hub } from './support/ws.mjs';
 import { in_memory, until, within } from './support/link.mjs';
 
 class Board extends Doc { static kind = 'board'; }
@@ -125,6 +126,21 @@ describe('links on the in-memory hub', () => {
     assert.equal(ann.b.data.n, 2, 'the job cleared with the effect shown');
     await until(n_is(bo.b, 2), 'ann\'s action in bo\'s tab');
     assert.deepEqual([ann.b.acknowledged, bo.b.acknowledged], [true, false], 'a surprise only for bo');
+  });
+
+  it('shows a mark set again by the actor\'s other tab in the first tab, and no more in the other', async () => {
+    const w = world_of();
+    const [one, two] = [tab(in_memory(w.hub).transport), tab(in_memory(w.hub).transport)];
+    await until(() => live(one.b) && live(two.b), 'both subscribed');
+    const mark = { name: { by: 'user:ann', value: 'Ma' } };
+    await one.link.flux(one.b, 'name', 'Ma');
+    await until(() => two.b.flux.name, 'the mark in the second tab');
+    assert.deepEqual([one.b.flux, two.b.flux], [{}, mark]);
+    await two.link.flux(two.b, 'name', 'Ma');
+    await until(() => one.b.flux.name, 'the mark in the first tab');
+    assert.deepEqual([one.b.flux, two.b.flux], [mark, {}]);
+    w.source.commit([{ kind: 'board', key: 'b', patch: { n: 1 } }]);
+    await until(() => n_is(one.b, 1)() && n_is(two.b, 1)(), 'the next commit in both');
   });
 
   it('recovers a dropped tx by resuming, and ignores a duplicate and a reorder', async () => {
@@ -1185,6 +1201,28 @@ describe('a doc sent whole shows its source\'s fields through Store, Link and Hu
 });
 
 describe('links over WebSocket', () => {
+  it('leaves an upgrade whose request target is no URL to other listeners', async (t) => {
+    const server = http.createServer((req, res) => res.end());
+    attach(server, new Hub({ ver_base: 'H1', sources: [], auto: true }));
+    await listen(t, server);
+    const upgraded = new Promise((resolve) => server.once('upgrade', (req, socket) => resolve([req.url, socket.writableEnded])));
+    const sock = net.connect(server.address().port, '127.0.0.1');
+    t.after(() => sock.destroy());
+    sock.write('GET // HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+    assert.deepEqual(await within(upgraded, 'the upgrade'), ['//', false]);
+    await nextTurn(); // an unhandled rejection of the listener would fail the test here
+  });
+
+  it('ends a socket whose peer never answers the close at a stop timeout under a second', async (t) => {
+    const { link, port } = await serve_hub(t);
+    await raw(t, port);
+    const from = performance.now();
+    const report = await link.stop({ timeout: 200 });
+    const took = performance.now() - from;
+    assert.equal(report.destroyed, 1);
+    assert.ok(took < 800, `stop took ${took} ms`);
+  });
+
   it('two stores and an upgrade with an action in flight, over Node\'s WebSocket client', async (t) => {
     const started = Promise.withResolvers();
     const gate = Promise.withResolvers();

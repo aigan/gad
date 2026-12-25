@@ -5,9 +5,10 @@
 // drain.test.mjs.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import net from 'node:net';
 import { describe, it } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { FrameReader, WsSocket, accept_key, encode } from '../gad/ws.mjs';
+import { FrameReader, WsSocket, accept_key, close_payload, encode, upgrade } from '../gad/ws.mjs';
 import { until, within } from './support/link.mjs';
 import { client, client_frame, close_frame, raw, serve_hub } from './support/ws.mjs';
 
@@ -15,6 +16,22 @@ import { client, client_frame, close_frame, raw, serve_hub } from './support/ws.
 function read(chunks, opts) {
   const r = new FrameReader(opts);
   return chunks.flatMap((c) => r.push(c)).map((e) => ('data' in e ? { ...e, data: Buffer.from(e.data).toString() } : e));
+}
+
+// The JSON messages in `b`, the bytes a raw client was sent after the handshake. The server's
+// frames are unmasked and whole messages: its lengths are read as they come.
+function messages(b) {
+  const out = [];
+  for (let at = 0; at + 2 <= b.length;) {
+    const short = b[at + 1] & 0x7f;
+    const head = short < 126 ? 2 : short === 126 ? 4 : 10;
+    if (at + head > b.length) break;
+    const len = short < 126 ? short : short === 126 ? b.readUInt16BE(at + 2) : Number(b.readBigUInt64BE(at + 2));
+    if (at + head + len > b.length) break;
+    if ((b[at] & 0x0f) === 0x1) { assert.ok(b[at] & 0x80, 'the hub sends no fragment'); out.push(JSON.parse(b.subarray(at + head, at + head + len).toString())); }
+    at += head + len;
+  }
+  return out;
 }
 
 const STREAM = Buffer.concat([
@@ -74,6 +91,8 @@ describe('frames', () => {
     ['UTF-8 cut between fragments and never finished', [client_frame(0x1, Buffer.from([0xc3]), { fin: false }), client_frame(0x0, '')], 1007],
     ['a close payload of one byte', [client_frame(0x8, Buffer.from([3]))], 1002],
     ['a reserved close code', [close_frame(1005)], 1002],
+    ['a close reason that is not UTF-8', [client_frame(0x8, Buffer.from([0x03, 0xe8, 0xc3, 0x28]))], 1007],
+    ['a 64-bit length with the high bit set', [Buffer.from([0x81, 0xff, 0x80, 0, 0, 0, 0, 0, 0, 0])], 1002],
     ['a message over max_message', [client_frame(0x1, 'a'.repeat(6), { fin: false }), client_frame(0x0, 'a'.repeat(6))], 1009],
   ];
   for (const [what, chunks, code] of errors) {
@@ -85,12 +104,20 @@ describe('frames', () => {
     });
   }
 
+  it('report 1005 for a close frame with an empty payload', () => {
+    assert.deepEqual(read([client_frame(0x8, '')]), [{ type: 'close', code: 1005, reason: '' }]);
+  });
+
   it('accept UTF-8 split across fragments', () => {
     const e = read([client_frame(0x1, Buffer.from([0xc3]), { fin: false }), client_frame(0x0, Buffer.from([0xa9]))]);
     assert.deepEqual(e, [{ type: 'text', text: 'é' }]);
   });
 
-  it('compute the accept key of RFC 6455 § 1.3', async () => {
+  it('cut a long close reason between characters', () => {
+    assert.equal(new TextDecoder('utf-8', { fatal: true }).decode(close_payload(1000, 'é'.repeat(62)).subarray(2)), 'é'.repeat(61));
+  });
+
+  it('compute the accept key of RFC 6455 § 1.3',async () => {
     assert.equal(await accept_key('dGhlIHNhbXBsZSBub25jZQ=='), 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=');
   });
 });
@@ -132,6 +159,28 @@ describe('the bridge with a real client', () => {
     ok.sock.destroy();
   });
 
+  it('refuse with 400 a request that is not a GET asking to upgrade to websocket with a base64 key', async () => {
+    const good = { upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13' };
+    for (const [what, method, headers] of [['a POST', 'POST', good], ['another protocol', 'GET', { ...good, upgrade: 'h2c' }], ['no upgrade token', 'GET', { ...good, connection: 'keep-alive' }], ['a key that is not base64', 'GET', { ...good, 'sec-websocket-key': '!!!' }]]) {
+      const written = [];
+      const sock = { destroyed: false, end(text) { written.push(text); }, destroy() { this.destroyed = true; } };
+      assert.equal(await upgrade({ method, headers }, sock, new Uint8Array(0)), null, what);
+      assert.match(written.join(''), /^HTTP\/1.1 400/, what);
+      assert.equal(sock.destroyed, true, what);
+    }
+  });
+
+  it('resolve to null, writing nothing, when the socket is destroyed while the accept key is computed', async () => {
+    const headers = { upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13' };
+    const written = [];
+    const sock = { destroyed: false, write(bytes) { written.push(bytes); return true; }, end(text) { written.push(text); }, destroy() { this.destroyed = true; } };
+    const upgraded = upgrade({ method: 'GET', headers }, sock, new Uint8Array(0));
+    assert.equal(sock.destroyed, false, 'the request was not refused');
+    sock.destroy();
+    assert.equal(await upgraded, null);
+    assert.deepEqual(written, []);
+  });
+
   it('welcome each connection with the build its own upgrade names, when a later upgrade connects first', async (t) => {
     let release;
     const gate = new Promise((r) => { release = r; });
@@ -163,6 +212,74 @@ describe('the bridge with a real client', () => {
       await c.until((g) => g.length >= 1, 'welcome');
       assert.deepEqual([c.got[0].type, c.got[0].build, s.hub.build], ['welcome', build, 'b0']);
     }
+  });
+
+  it('close 1001 an upgrade still waiting for its actor when stop begins', async (t) => {
+    const asked = Promise.withResolvers();
+    const actor = Promise.withResolvers();
+    t.after(() => actor.resolve('a'));
+    const s = await serve_hub(t, { ws: { actor_of: () => { asked.resolve(); return actor.promise; } } });
+    const pending = raw(t, s.port);
+    await within(asked.promise, 'the upgrade to ask for its actor');
+    const stopped = s.link.stop();
+    actor.resolve('a');
+    const r = await pending;
+    assert.match(r.head, /^HTTP\/1.1 101/);
+    const close = await until(() => r.rest().length >= 4 && r.rest(), 'the close frame');
+    assert.deepEqual([close[0], close.readUInt16BE(2), close.subarray(4, 2 + close[1]).toString()], [0x88, 1001, 'stopping']);
+    r.sock.write(close_frame(1001));
+    await r.closed;
+    assert.equal((await within(stopped, 'stop')).destroyed, 0);
+  });
+
+  it('refuse with 503, or close 1001 one waiting for its actor, an upgrade of a hub stopped by hub.stop() itself', async (t) => {
+    const asked = Promise.withResolvers();
+    const actor = Promise.withResolvers();
+    t.after(() => actor.resolve('a'));
+    const s = await serve_hub(t, { ws: { actor_of: () => { asked.resolve(); return actor.promise; } } });
+    const pending = raw(t, s.port);
+    await within(asked.promise, 'the upgrade to ask for its actor');
+    await within(s.hub.stop(), 'the hub to stop');
+    assert.match((await raw(t, s.port)).head, /^HTTP\/1.1 503/);
+    actor.resolve('a');
+    const r = await pending;
+    assert.match(r.head, /^HTTP\/1.1 101/);
+    const close = await until(() => r.rest().length >= 4 && r.rest(), 'the close frame');
+    assert.deepEqual([close[0], close.readUInt16BE(2)], [0x88, 1001]);
+    r.sock.write(close_frame(1001));
+    await r.closed;
+  });
+
+  it('serve a request over a hub that does not flush on its own', async (t) => {
+    const s = await serve_hub(t, { hub: { auto: false } });
+    const c = client(s.url);
+    await c.open;
+    c.send({ type: 'sub', id: 1, kind: 'board', key: 'b' });
+    await c.until((g) => g.some((m) => m.type === 'ready'), 'subscription ready');
+    assert.deepEqual(c.got.map((m) => m.type), ['welcome', 'tx', 'ready']);
+    c.ws.close();
+    await c.closed;
+  });
+
+  it('keep serving after a peer resets its connection while its actor is looked up', async (t) => {
+    const asked = Promise.withResolvers();
+    const actor = Promise.withResolvers();
+    t.after(() => actor.resolve('a'));
+    const s = await serve_hub(t, { ws: { actor_of: () => { asked.resolve(); return actor.promise; } } });
+    const accepted = Promise.withResolvers();
+    // Not `once` of node:events, which would listen for the socket's error itself.
+    s.server.once('connection', (socket) => socket.once('close', accepted.resolve));
+    const sock = net.connect(s.port, '127.0.0.1');
+    t.after(() => sock.destroy());
+    sock.write('GET /gad HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n');
+    await within(asked.promise, 'the upgrade to ask for its actor');
+    sock.resetAndDestroy();
+    actor.resolve('a');
+    await within(accepted.promise, "the server's end of the reset connection to close");
+    const c = client(s.url);
+    await c.until((g) => g.length >= 1, 'welcome');
+    c.ws.close();
+    await c.closed;
   });
 
   it('close 1002 on an unmasked frame and 1007 on a frame that is not a JSON message', async (t) => {
@@ -241,23 +358,8 @@ describe('a stream over a real socket', () => {
     const { sock, rest } = await raw(t, s.port);
     const sub = JSON.stringify({ type: 'sub', id: 1, ...LOG });
     sock.write(Buffer.concat([client_frame(0x1, sub.slice(0, 7), { fin: false }), client_frame(0x0, sub.slice(7, 20), { fin: false }), client_frame(0x0, sub.slice(20))]));
-    // The server's frames are unmasked and whole messages: its lengths are read as they come.
-    const messages = () => {
-      const b = rest();
-      const out = [];
-      for (let at = 0; at + 2 <= b.length;) {
-        const short = b[at + 1] & 0x7f;
-        const head = short < 126 ? 2 : short === 126 ? 4 : 10;
-        if (at + head > b.length) break;
-        const len = short < 126 ? short : short === 126 ? b.readUInt16BE(at + 2) : Number(b.readBigUInt64BE(at + 2));
-        if (at + head + len > b.length) break;
-        if ((b[at] & 0x0f) === 0x1) { assert.ok(b[at] & 0x80, 'the hub sends no fragment'); out.push(JSON.parse(b.subarray(at + head, at + head + len).toString())); }
-        at += head + len;
-      }
-      return out;
-    };
-    await until(() => messages().some((m) => m.type === 'ready'), 'the fragmented subscription to become ready');
-    const got = messages();
+    await until(() => messages(rest()).some((m) => m.type === 'ready'), 'the fragmented subscription to become ready');
+    const got = messages(rest());
     assert.deepEqual([got[0].type, got.at(-1)], ['welcome', { type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } }]);
     assert.deepEqual(got.filter((m) => m.type === 'tx').flatMap((m) => m.changes[0].append.items), items);
     sock.destroy();
@@ -266,7 +368,7 @@ describe('a stream over a real socket', () => {
 
 describe('backpressure', () => {
   it("report a full buffer from send and resolve drained() on the socket's drain", async () => {
-    const sock = Object.assign(new EventEmitter(), { writableLength: 0, destroyed: false, setNoDelay() {}, write() { this.writableLength = 10; return false; }, end() {}, destroy() {} });
+    const sock = Object.assign(new EventEmitter(), { writableLength: 0, writableNeedDrain: true, destroyed: false, setNoDelay() {}, write() { this.writableLength = 10; return false; }, end() {}, destroy() {} });
     const ws = new WsSocket(sock, null, { ping_ms: 1e6 }).start();
     assert.equal(ws.send('x'), false);
     assert.equal(ws.buffered, 10);
@@ -280,9 +382,180 @@ describe('backpressure', () => {
     assert.equal(done, true);
     sock.emit('close');
   });
+
+  it('resolve drained() when unsent bytes flush under the mark, where no drain follows', async () => {
+    let flushed;
+    const sock = Object.assign(new EventEmitter(), { writableLength: 1000, writableNeedDrain: false, writableEnded: false, write(_bytes, cb) { flushed = cb; return true; } });
+    const d = new WsSocket(sock, null).drained();
+    sock.writableLength = 0;
+    flushed?.();
+    await within(d, 'the pending writes to flush');
+  });
+
+  it('write no frame once the socket was ended, by its own end or a given one', () => {
+    for (const own of [true, false]) {
+      const written = [];
+      const sock = Object.assign(new EventEmitter(), { writableEnded: false, destroyed: false, write(bytes) { written.push(bytes); return true; }, end() { this.writableEnded = true; } });
+      // A given `end` may end the socket later, so `writableEnded` does not tell yet.
+      const ws = new WsSocket(sock, null, own ? { ping_ms: 1e6 } : { ping_ms: 1e6, end: () => {} }).start();
+      sock.emit('end');
+      assert.equal(ws.send('x'), false);
+      ws.close();
+      assert.deepEqual(written, [], own ? 'socket.end' : 'a given end');
+      sock.emit('close');
+    }
+  });
+
+  // A socket whose `close` event follows only `destroy()`, as one with a peer that keeps TCP open.
+  const lingering = () => {
+    const sock = Object.assign(new EventEmitter(), { writableEnded: false, destroyed: false, write() { return true; }, end() { this.writableEnded = true; }, destroy() { this.destroyed = true; this.emit('close'); } });
+    return sock;
+  };
+  const closes = (ws) => {
+    const got = [];
+    ws.on_close = (code, reason) => got.push([code, reason]);
+    return got;
+  };
+
+  it('report 1006 when close() comes after the socket was ended with no close frame', () => {
+    const sock = lingering();
+    const ws = new WsSocket(sock, null, { ping_ms: 1e6 });
+    const got = closes(ws);
+    ws.start();
+    sock.emit('end');
+    ws.close();
+    sock.emit('close');
+    assert.deepEqual(got, [[1006, '']]);
+  });
+
+  it('keep the recorded code when close() comes on a destroyed or already ended socket', () => {
+    for (const state of ['destroyed', 'writableEnded']) {
+      const sock = lingering();
+      const ws = new WsSocket(sock, null, { ping_ms: 1e6 });
+      const got = closes(ws);
+      ws.start();
+      sock[state] = true; // the `close` event has not arrived yet
+      ws.close();
+      sock.emit('close');
+      assert.deepEqual(got, [[1006, '']], state);
+    }
+  });
+
+  // A lingering socket that records what is written to it.
+  const recording = () => {
+    const written = [];
+    const sock = Object.assign(lingering(), { write(bytes) { written.push(bytes); return true; } });
+    return { sock, written };
+  };
+
+  it('read the frames that came with the upgrade request, before those that follow', () => {
+    const sock = lingering();
+    const split = client_frame(0x1, 'split');
+    const ws = new WsSocket(sock, Buffer.concat([client_frame(0x1, 'early'), split.subarray(0, 4)]), { ping_ms: 1e6 });
+    const got = [];
+    ws.on_message = (text) => got.push(text);
+    ws.start();
+    assert.deepEqual(got, ['early']);
+    sock.emit('data', split.subarray(4));
+    assert.deepEqual(got, ['early', 'split']);
+    sock.emit('close');
+  });
+
+  it('send nothing after close() while the socket is still open', () => {
+    const { sock, written } = recording();
+    const ws = new WsSocket(sock, null, { ping_ms: 1e6 }).start();
+    ws.close(1000);
+    assert.equal(ws.send('x'), false);
+    assert.deepEqual(written, [encode(0x8, close_payload(1000))]);
+    sock.emit('close');
+  });
+
+  it("drop a text frame after close(), and end on the peer's close reply without a second close frame or its code", () => {
+    const { sock, written } = recording();
+    const ws = new WsSocket(sock, null, { ping_ms: 1e6 });
+    const got = closes(ws);
+    const texts = [];
+    ws.on_message = (text) => texts.push(text);
+    ws.start();
+    ws.close(1013, 'busy');
+    sock.emit('data', client_frame(0x1, 'late'));
+    assert.deepEqual(texts, []);
+    assert.equal(sock.writableEnded, false, "the socket waits for the peer's close");
+    sock.emit('data', close_frame(1000, 'bye'));
+    assert.equal(sock.writableEnded, true);
+    assert.deepEqual(written, [encode(0x8, close_payload(1013, 'busy'))]);
+    sock.emit('close');
+    assert.deepEqual(got, [[1013, 'busy']]);
+  });
+
+  it('answer a ping with its payload, and a close with no code with an empty close frame', () => {
+    const { sock, written } = recording();
+    const ws = new WsSocket(sock, null, { ping_ms: 1e6 });
+    const got = closes(ws);
+    ws.start();
+    sock.emit('data', client_frame(0x9, 'p'));
+    assert.deepEqual(written, [encode(0xa, 'p')]);
+    sock.emit('data', client_frame(0x8, ''));
+    assert.deepEqual(written.slice(1), [encode(0x8)]);
+    sock.emit('close');
+    assert.deepEqual(got, [[1005, '']]);
+  });
+
+  it('resolve drained() when the socket closes with bytes unsent, writing nothing once it has ended', async () => {
+    for (const ended of [false, true]) {
+      const written = [];
+      const sock = Object.assign(new EventEmitter(), { writableLength: 10, writableNeedDrain: !ended, writableEnded: ended, write(bytes) { written.push(bytes); return true; } });
+      let done = false;
+      const d = new WsSocket(sock, null).drained().then(() => { done = true; });
+      await Promise.resolve();
+      assert.equal(done, false);
+      sock.emit('close');
+      await within(d, 'the socket close');
+      assert.deepEqual(written, []);
+    }
+  });
+
+  it("report the peer's close code when the peer keeps TCP open and silent", async () => {
+    // The close wait ends before the silence limit, then after it.
+    for (const [close_ms, silence_ms] of [[10, 1e6], [100, 10]]) {
+      const sock = lingering();
+      const ws = new WsSocket(sock, null, { ping_ms: 5, silence_ms, close_ms });
+      const got = closes(ws);
+      ws.start();
+      sock.emit('data', close_frame(1000, 'bye'));
+      await until(() => sock.destroyed, 'the socket to be destroyed');
+      assert.deepEqual(got, [[1000, 'bye']], `close_ms ${close_ms}, silence_ms ${silence_ms}`);
+    }
+  });
 });
 
 describe('a slow reader on a real socket', () => {
+  it('is sent a stream no faster than it reads it, so one far over max_buffered reaches it whole', async (t) => {
+    const MAX = 256 * 1024;
+    const LOG = { kind: 'log', key: 'l' };
+    // 16 MiB: more than the kernel holds for a client that reads nothing.
+    const items = Array.from({ length: 512 }, (_, i) => `line ${i} ${'x'.repeat(32 * 1024)}`);
+    const docs = [{ ...LOG, data: { name: 'build' }, stream: { id: 's1', items } }];
+    const s = await serve_hub(t, { docs, hub: { max_buffered: MAX, part_bytes: 64 * 1024 } });
+    const slow = await raw(t, s.port);
+    const [conn] = s.hub.conns;
+    const [ws] = s.link.sockets;
+    slow.sock.pause(); // it reads nothing from here on
+    slow.sock.write(client_frame(0x1, JSON.stringify({ type: 'sub', id: 1, ...LOG })));
+    await until(() => conn.closed || ws.buffered > 0, 'the socket to hold unsent bytes');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(conn.closed, false, 'still open while it reads nothing');
+    assert.ok(ws.buffered > 0 && ws.buffered <= MAX, `the hub waits with ${ws.buffered} bytes unsent`);
+
+    slow.sock.resume();
+    await until(() => slow.rest().subarray(-200).includes('"type":"ready"'), 'the subscription to become ready', 10_000);
+    const got = messages(slow.rest());
+    assert.deepEqual(got.filter((m) => m.type === 'tx').flatMap((m) => m.changes[0].append.items), items);
+    assert.equal(got.at(-1).type, 'ready', 'answered after the last part');
+    assert.equal(conn.closed, false);
+    slow.sock.destroy();
+  });
+
   it('is closed once its socket holds more than max_buffered unsent, while another client is sent the latest change', async (t) => {
     const MAX = 64 * 1024;
     const s = await serve_hub(t, { hub: { max_buffered: MAX }, ws: { close_ms: 50 } });

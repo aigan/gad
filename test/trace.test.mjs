@@ -7,7 +7,7 @@ import { Doc, Store } from '../gad/doc.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { Link } from '../gad/link.mjs';
 import { track, settled } from '../gad/track.mjs';
-import { reads_of } from '../gad/engine.mjs';
+import { reads_of, world } from '../gad/engine.mjs';
 import { print_subscriptions } from '../gad/devtools.mjs';
 import { stand_in } from './support/host.mjs';
 import { scripted, until } from './support/link.mjs';
@@ -67,6 +67,82 @@ const entry = (store, id) => store.subscriptions().findLast((e) => e.id === id);
 const path = (e) => e.path?.join(' > ');
 const repo_page = (store) => () => { store.doc('repos', 'r').data && store.doc('repos', 'r').mount('a'); };
 
+// An `out` for print_subscriptions that keeps its lines, indented by group.
+function printer() {
+  const lines = [];
+  let depth = 0;
+  const write = (text) => lines.push('  '.repeat(depth) + text);
+  const out = {
+    log: write,
+    group: (text) => { write(text); depth++; },
+    groupCollapsed: (text) => { write(`+ ${text}`); depth++; },
+    groupEnd: () => { depth--; },
+  };
+  return { lines, out };
+}
+
+// A plain trace entry, as `store.subscriptions()` hands them out.
+const traced_entry = (fields) => ({ path: null, after: null, round: 1, read: null, origin: 'request', released: null, ...fields });
+
+const printed = (entries) => {
+  const { lines, out } = printer();
+  print_subscriptions(entries, out);
+  return lines;
+};
+
+describe('print_subscriptions', () => {
+  it('says how to get a trace when there is none', () => {
+    assert.deepEqual(printed(undefined), ['no subscription trace: make the store with new Store({trace: true})']);
+  });
+
+  it('counts a single subscription in the singular', () => {
+    assert.equal(printed([traced_entry({ id: 'a#1', path: ['app', 'a#1'] })])[0], '+ app: 1 subscription');
+  });
+
+  it('puts a path that starts with a doc or a prepared value under no host', () => {
+    assert.deepEqual(printed([traced_entry({ id: 'tree#t', path: ['repos#r.mount', 'tree#t'] })]),
+      ['round 1: repos#r.mount > tree#t']);
+  });
+
+  it('marks what an entry followed unless nested, and what was pushed or released', () => {
+    assert.deepEqual(printed([
+      traced_entry({ id: 'a#1', after: 'gone#g', round: 2 }),
+      traced_entry({ id: 'b#1', origin: 'pushed' }),
+      traced_entry({ id: 'c#1', released: 5 }),
+      traced_entry({ id: 'd#1', after: 'c#1', round: 2 }),
+    ]), [
+      'not read: a#1 (after gone#g)',
+      'not read: b#1 [pushed]',
+      'not read: c#1 [released]',
+      '  not read: d#1',
+    ]);
+  });
+
+  it('nests every dependent of one entry under it, in order', () => {
+    const dependent = (key) => traced_entry({ id: `d#${key}`, after: 'a#1', round: 2, read: 2 });
+    assert.deepEqual(printed([traced_entry({ id: 'a#1', read: 1 }), dependent('one'), dependent('two')]), [
+      'not read: a#1',
+      '  not read: d#one',
+      '  not read: d#two',
+    ]);
+  });
+
+  it('nests a dependent under the last entry of a doc read before it', () => {
+    const dependent = (key, read) => traced_entry({ id: `d#${key}`, after: 'a#1', round: 2, read });
+    assert.deepEqual(printed([
+      traced_entry({ id: 'a#1', read: 1, released: 2 }),
+      traced_entry({ id: 'a#1', read: 3 }),
+      dependent('early', 2),
+      dependent('late', 4),
+    ]), [
+      'not read: a#1 [released]',
+      '  not read: d#early',
+      'not read: a#1',
+      '  not read: d#late',
+    ]);
+  });
+});
+
 describe('the subscription trace', () => {
   it('names each reader and hold, and counts the dependent rounds', async () => {
     const { store, answer, view } = await page();
@@ -113,15 +189,7 @@ describe('the subscription trace', () => {
     await answer('repo#a', { tree: 't' });
     await answer('tree#t', {});
 
-    const lines = [];
-    let depth = 0;
-    const write = (text) => lines.push('  '.repeat(depth) + text);
-    const out = {
-      log: write,
-      group: (text) => { write(text); depth++; },
-      groupCollapsed: (text) => { write(`+ ${text}`); depth++; },
-      groupEnd: () => { depth--; },
-    };
+    const { lines, out } = printer();
     const state = () => {
       const { hits, observed, idle, docs } = store.stats();
       const held = store.subscriptions().map((e) => [e.id, e.readers, e.holds]);
@@ -157,6 +225,170 @@ describe('the subscription trace', () => {
     assert.deepEqual([path(mount), mount.cause.from, mount.after, mount.round], ['app-mounts > mount#t', 'tree#t', 'tree#t', 4]);
   });
 
+  it('does not put a rerun down to the value\'s own write', async () => {
+    const { store, answer, view } = await page();
+    const filter = world.observable({ text: 'a' });
+    view('app-repo', () => {
+      const repo = store.doc('repo', 'a');
+      if (repo.data) repo.prepared('shout', () => {
+        // Read by the rerun alone, so its entry has the rerun's cause.
+        if (filter.text === 'b') store.doc('mount', 'b').data;
+        return `${repo.data.name} ${filter.text}`;
+      });
+    });
+    await answer('repo#a', { name: 'r' });
+    filter.text = 'b';
+    await settled();
+    assert.deepEqual(entry(store, 'mount#b').cause, { reason: 'change' });
+  });
+
+  it('puts a rerun down to a doc applied outside any transaction', async () => {
+    const { store, answer, view } = await page();
+    view('app-repo', () => {
+      const repo = store.doc('repo', 'a');
+      if (repo.data) repo.prepared('label', () => {
+        const label = store.doc('tree', 't').data?.label;
+        if (label) store.doc('mount', label).data;
+        return label;
+      });
+    });
+    await answer('repo#a', {});
+    await answer('tree#t', { label: 'a' });
+    store.apply(store.doc('tree', 't'), { data: { label: 'b' } });
+    await settled();
+    assert.deepEqual(entry(store, 'mount#b').cause, { reason: 'change', from: 'tree#t' });
+  });
+
+  it('puts a rerun down to the doc changed last of those it read', async () => {
+    const { store, answer, view } = await page();
+    view('app-repo', () => {
+      const repo = store.doc('repo', 'a');
+      if (repo.data) repo.prepared('both', () => {
+        const labels = `${store.doc('tree', 'a').data?.label}-${store.doc('tree', 'b').data?.label}`;
+        store.doc('mount', labels).data;
+        return labels;
+      });
+    });
+    await answer('repo#a', {});
+    await answer('tree#a', { label: 'a' });
+    await answer('tree#b', { label: 'b' });
+    const change = async (keys, label) => {
+      world.transaction(() => {
+        for (const key of keys) store.apply(store.doc('tree', key), { data: { label } });
+      });
+      await settled();
+    };
+    await change(['b', 'a'], 'c');
+    assert.deepEqual(entry(store, 'mount#c-c').cause, { reason: 'change', from: 'tree#a' });
+    await change(['a', 'b'], 'd');
+    assert.deepEqual(entry(store, 'mount#d-d').cause, { reason: 'change', from: 'tree#b' });
+  });
+
+  it('puts a read the draw makes after latch_set down to the latched doc', async () => {
+    const { store, answer, view } = await page();
+    view('app-latch', () => {
+      const repo = store.doc('repo', 'a');
+      if (repo.data && repo.latch('tab', () => store.doc('tree', 't').data?.label) === 'b') store.doc('mount', 'm').data;
+    });
+    await answer('repo#a', {});
+    await answer('tree#t', { label: 'a' });
+    store.doc('repo', 'a').latch_set('tab', 'b');
+    await settled();
+    assert.equal(entry(store, 'mount#m').cause.from, 'repo#a');
+  });
+
+  it('puts a rerun down to a doc staged, unstaged or acknowledged', async () => {
+    const { store, answer, view } = await page();
+    let runs = 0;
+    view('app-draft', () => {
+      const repo = store.doc('repo', 'a');
+      if (repo.data) repo.prepared('draft', () => {
+        store.doc('mount', `run${++runs}`).data;
+        return `${repo.doc_new?.name} ${repo.acknowledged}`;
+      });
+    });
+    await answer('repo#a', {});
+    store.apply(store.doc('repo', 'a'), { data: { name: 'b' }, by: 'other' });
+    await settled();
+    const repo = store.doc('repo', 'a');
+    for (const write of [() => repo.stage({ name: 'c' }), () => repo.unstage(), () => repo.acknowledge()]) {
+      const before = runs;
+      write();
+      await settled();
+      assert.ok(runs > before);
+      assert.deepEqual(entry(store, `mount#run${runs}`).cause, { reason: 'change', from: 'repo#a' });
+    }
+  });
+
+  it('names a local doc\'s prepared value as a reader, until it is torn down', async () => {
+    class Pane extends Doc {
+      static kind = 'pane';
+      static prepared = { label() { return this.store.doc('tree', this.data.k).data?.label; } };
+    }
+    const { store, view } = await page();
+    const pane = store.register(Pane).local('pane', 'p', { k: '1' });
+    const host = view('app-pane', () => { pane.label; });
+    const { readers, holds } = entry(store, 'tree#1');
+    assert.deepEqual([readers.map(({ path: p }) => p.join(' > ')), holds.filter(({ what }) => what === 'observer')], [['app-pane > pane#p.label'], []]);
+    host.disconnect();
+    await settled();
+    const after = entry(store, 'tree#1');
+    assert.deepEqual([after.readers, after.released], [[], null]);
+  });
+
+  it('names a host that holds a doc only through its state watch', async () => {
+    const { store, view } = await page();
+    view('app-status', () => { store.doc('mount', 'm').error; });
+    await settled();
+    const { readers, holds } = entry(store, 'mount#m');
+    assert.deepEqual([readers.map(({ path: p }) => p.join(' > ')), holds.filter(({ what }) => what === 'observer')], [['app-status'], []]);
+  });
+
+  it('names the host that reads a doc through a reference it held', async () => {
+    const { store, view } = await page();
+    const doc = store.peek('mount', 'm');
+    view('app-held', () => { doc.data; });
+    await settled();
+    const held = entry(store, 'mount#m');
+    assert.equal(path(held), 'app-held > mount#m');
+    assert.ok(held.read !== null);
+  });
+
+  it('keeps the origin of a sent sub when the hub pushes the doc before answering', async () => {
+    const { store, conn, view } = await page();
+    view('app-mount', () => { store.doc('mount', 'm').data; });
+    await until(() => conn.sent.find((m) => m.type === 'sub' && m.key === 'm'), 'the sub');
+    conn.deliver({ type: 'tx', owner: 'o', ver_base: 1, ver_g: 1, changes: [{ kind: 'mount', key: 'm', data: {}, pushed: true }] });
+    await settled();
+    const mount = entry(store, 'mount#m');
+    assert.equal(mount.origin, 'request');
+    assert.ok(mount.sent !== null);
+  });
+
+  it('counts the holds of the link beyond the views and the store', async () => {
+    const { store, link, view } = await page();
+    const doc = store.peek('mount', 'm');
+    view('app-mount', () => { store.doc('mount', 'm').data; });
+    const release = store.watch_collection(doc);
+    link.sub(doc);
+    link.sub(doc);
+    await settled();
+    assert.deepEqual(entry(store, 'mount#m').holds, [{ what: 'view', count: 1 }, { what: 'link', count: 2 }]);
+    link.unsub(doc);
+    link.unsub(doc);
+    release();
+  });
+
+  it('names a release still being checked, and then an observer it cannot name', async () => {
+    const { store } = await page();
+    const observer = world.invalidateOnChange(() => store.doc('mount', 'watched').data, () => {});
+    store.doc('mount', 'glanced');
+    assert.deepEqual(entry(store, 'mount#glanced').holds, [{ what: 'release-pending' }]);
+    await settled();
+    assert.deepEqual(entry(store, 'mount#watched').holds, [{ what: 'observer' }]);
+    observer.dispose();
+  });
+
   it('starts a new entry when a released doc is held again, and says when the idle cache holds one', async () => {
     const { store, answer, view } = await page();
     const read = () => { store.doc('mount', 'm').data; };
@@ -172,6 +404,47 @@ describe('the subscription trace', () => {
     const all = store.subscriptions().filter((e) => e.id === 'mount#m');
     assert.equal(all.length, 2);
     assert.deepEqual([path(all[1]), all[1].released, all[1].data], ['app-again > mount#m', null, null]);
+  });
+
+  it('ends the entry of a push that crossed an unsub', async () => {
+    const { store, conn, answer, view } = await page();
+    const host = view('app-mount', () => { store.doc('mount', 'm').data; });
+    await answer('mount#m', {});
+    host.disconnect();
+    await settled();
+    store.evict_idle();
+    const unsub = await until(() => conn.sent.find((m) => m.type === 'unsub'), 'the unsub');
+    conn.deliver({ type: 'tx', owner: 'o', ver_base: 1, ver_g: 9, changes: [{ kind: 'mount', key: 'm', data: {}, pushed: true }] });
+    conn.deliver({ type: 'ok', id: unsub.id });
+    await settled();
+    assert.ok(entry(store, 'mount#m').released !== null);
+  });
+
+  it('puts a rerun down to a latch that failed, and whose failure ended', async () => {
+    const { store, answer, view } = await page();
+    let runs = 0;
+    view('app-latch', () => {
+      const repo = store.doc('repo', 'a');
+      if (!repo.data) return;
+      repo.prepared('state', () => {
+        store.doc('mount', `run${++runs}`).data;
+        try {
+          return repo.latch('tab', () => {
+            if (store.doc('tree', 't').data?.label === 'bad') throw new Error('bad');
+          }) ?? 'waiting';
+        } catch { return 'failed'; }
+      });
+    });
+    await answer('repo#a', {});
+    await answer('tree#t', { label: 'a' });
+    const repo = store.doc('repo', 'a');
+    for (const label of ['bad', 'c']) {
+      const before = runs;
+      store.apply(store.doc('tree', 't'), { data: { label } });
+      await settled();
+      assert.ok(runs > before);
+      assert.deepEqual(entry(store, `mount#run${runs}`).cause, { reason: 'change', from: 'repo#a' });
+    }
   });
 
   it('is off by default, and reading it asks for nothing', async () => {

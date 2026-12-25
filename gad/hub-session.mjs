@@ -35,12 +35,14 @@ export class SessionSource extends Source {
     });
     Object.assign(this, { on_logout, now, new_key });
     this.devices = new Map(); // device → its session doc's key
-    this.device_by_key = new Map(); // session key → device
     const self = this;
     this.actions = {
       session: {
         logout(params, tx) {
-          if (params?.dry_run !== true) self.on_logout({ device: self.device_by_key.get(this.key), actor: this.data.actor });
+          if (params?.dry_run !== true) {
+            const [device] = [...self.devices].find(([, key]) => key === this.key) ?? [];
+            self.on_logout({ device, actor: this.data.actor });
+          }
           tx.set(this, { logged_out: true });
         },
       },
@@ -62,7 +64,6 @@ export class SessionSource extends Source {
     if (!session) {
       key = this.new_key();
       this.devices.set(conn.device, key);
-      this.device_by_key.set(key, conn.device);
       changes.push({ kind: 'session', key, data: { actor: conn.actor, created: this.now(), logged_out: false }, members: [tab] });
     } else {
       changes.push({ kind: 'session', key, members: [...session.members, tab],

@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { detached, reads_of, world } from '../gad/engine.mjs';
-import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING, IDLE_MS, can_act, gad_of } from '../gad/doc.mjs';
+import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING, IDLE_MS, can_act, gad_of, merge_patch } from '../gad/doc.mjs';
 import { track, settled } from '../gad/track.mjs';
 
 const { repeat, isObservable } = world;
@@ -151,6 +151,27 @@ describe('three versions and acknowledgement', () => {
     s.apply(doc, { version: v(3), by: 'other' });
     assert.equal(doc.acknowledged, false);
     assert.equal(doc.doc_old.title, 'B');
+    assert.equal(doc.state, 'normal');
+  });
+
+  it('forgets the surprises before a deleted doc returned, so an answer can acknowledge a later one', () => {
+    const s = store({ agent: 'me' });
+    const doc = s.doc('session', 'k');
+    live(s, doc);
+    s.apply(doc, { data: { title: 'A' }, version: v(1) });
+    s.apply(doc, { gone: true, version: v(2), by: 'ann' });
+    s.apply(doc, { data: { title: 'C' }, version: v(3), by: 'bo' });
+    s.apply(doc, { data: { title: 'D' }, version: v(4), by: 'ann' });
+    s.answer_versions([v(4)]);
+    assert.equal(doc.acknowledged, true);
+    assert.equal(doc.state, 'normal');
+  });
+
+  it("does not show a readable doc as missing after an action's not_found refusal", () => {
+    const s = store();
+    const doc = live(s, s.doc('session', 'k'));
+    s.apply(doc, { data: { title: 'A' }, version: v(1) });
+    s.set_facts(doc, { error: gad_error('not_found', 'no action', 'action') });
     assert.equal(doc.state, 'normal');
   });
 
@@ -1232,5 +1253,248 @@ describe('subscription cache', () => {
     assert.throws(() => new Store({ max_idle: Number.NaN }), RangeError);
     assert.throws(() => new Store({ idle_ms: -5 }), RangeError);
     assert.throws(() => new Store({ idle_ms: Number.NaN }), RangeError);
+  });
+});
+
+describe('permitted input at the edges', () => {
+  it('installs the statics a registered kind inherits', () => {
+    class Base extends Doc { static kind = 'base_of_sum'; static computed = { total() { return 1; } }; }
+    class Sum extends Base { static kind = 'sum'; }
+    const s = new Store().register(Sum);
+    assert.equal(s.doc('sum', 'a').total, 1);
+    assert.equal(s.doc('sum', 'a').explain('total').value, 1);
+  });
+
+  it('keeps a __proto__ key of a patch as an own key', () => {
+    const merged = merge_patch({}, JSON.parse('{"__proto__":{"x":1},"a":{"__proto__":1}}'));
+    assert.equal(Object.getPrototypeOf(merged), Object.prototype);
+    assert.equal(JSON.stringify(merged), '{"__proto__":{"x":1},"a":{"__proto__":1}}');
+  });
+
+  it('refuses data as a relation or a prepared name', () => {
+    class Related extends Doc { static kind = 'data_rel'; static relations = { data: { kind: 'data_rel' } }; }
+    class Ready extends Doc { static kind = 'data_prep'; static prepared = { data() { return 1; } }; }
+    assert.throws(() => new Store().register(Related), /shadows Doc's own data/);
+    assert.throws(() => new Store().register(Ready), /shadows Doc's own data/);
+  });
+
+  it('refuses a name a doc stores', () => {
+    class Stored extends Doc { static kind = 'stored'; static computed = { version() { return 1; } }; }
+    assert.throws(() => new Store().register(Stored), /shadows Doc's own version/);
+  });
+
+  it('waits out an idle_ms longer than one timer takes', async (t) => {
+    const delays = [];
+    const real = globalThis.setTimeout;
+    t.mock.method(globalThis, 'setTimeout', (fn, ms) => { delays.push(ms); return real(fn, ms); });
+    class Kept extends Doc { static kind = 'kept_long'; }
+    const s = new Store({ idle_ms: 30 * 24 * 3600_000 }).register(Kept);
+    s.doc('kept_long', 'a');
+    await new Promise((resolve) => real(resolve, 10));
+    assert.ok(delays.length > 0 && delays.every((ms) => ms <= 2 ** 31 - 1));
+    s.evict_idle();
+  });
+
+  it('settles an action sent by via in a store with no source', async () => {
+    class Act extends Doc { static kind = 'act_alone'; }
+    const s = new Store().register(Act);
+    const doc = s.doc('act_alone', 'a');
+    s.apply(doc, { data: {}, version: { ver_base: 'b', ver_g: 1 } });
+    s.set_facts(doc, { live: true });
+    const done = doc.action('set', {}, { via: async () => ({ result: 1, versions: [] }) });
+    assert.equal(await done, 1);
+    const unseen = doc.action('set', {}, { via: async () => ({ result: 2 }) });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    s.apply(doc, { data: { n: 1 }, version: { ver_base: 'b', ver_g: 2 } });
+    assert.equal(await unseen, 2);
+  });
+
+  it('shows the load of a derived doc once the docs it waits for show theirs', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    class Label extends Doc { static kind = 'label'; static computed = { data() { return this.store.doc('job', this.key).tree_label; } }; }
+    const { s } = lifetime_store();
+    s.register(Label);
+    const count = s.doc('count', 'd1');
+    const label = s.doc('label', 'd1');
+    const shown = [];
+    const reader = repeat(() => { shown.push(`${count.shown_state} ${label.shown_state}`); });
+    const job = s.doc('job', 'd1');
+    s.set_facts(job, { subscribed: true });
+    t.mock.timers.tick(UPDATING_AFTER_MS - 1);
+    assert.deepEqual([count.state, count.shown_state, label.shown_state], ['loading', 'initiating', 'initiating']);
+    t.mock.timers.tick(1);
+    assert.equal(job.shown_state, 'loading');
+    assert.equal(shown.at(-1), 'loading loading', 'the reader is told');
+    answer(s, job, { tree: 'd1' });
+    assert.deepEqual([count.shown_state, label.shown_state], ['normal', 'initiating'], 'the branch behind the prepared value starts its own load');
+    s.set_facts(s.doc('branch', 'd1'), { subscribed: true });
+    t.mock.timers.tick(UPDATING_AFTER_MS);
+    assert.equal(shown.at(-1), 'normal loading');
+    world.retractRepeater(reader);
+    t.mock.timers.runAll();
+  });
+
+  it('shows the load of a local doc after the delay', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = store();
+    const pane = s.local('pane', 'empty');
+    assert.deepEqual([pane.state, pane.shown_state], ['loading', 'initiating']);
+    t.mock.timers.tick(UPDATING_AFTER_MS);
+    assert.equal(pane.shown_state, 'loading');
+    s.apply(pane, { data: { tab: 'x' } });
+    assert.deepEqual([pane.shown_state, pane.waited], ['normal', false]);
+  });
+
+  it('keeps a load shown when an action error reaches the doc', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = store();
+    s.net.link = 'up';
+    const doc = s.doc('session', 'add');
+    const reader = repeat(() => doc.data);
+    s.set_facts(doc, { subscribed: true });
+    t.mock.timers.tick(UPDATING_AFTER_MS);
+    s.set_facts(doc, { error: gad_error('transient', 'addition not seen in 5 s', 'action') });
+    assert.deepEqual([doc.state, doc.shown_state], ['loading', 'loading']);
+    world.retractRepeater(reader);
+    t.mock.timers.runAll();
+  });
+
+  it('ends a latch failure once its function no longer throws', async () => {
+    class Tabs extends Doc {
+      static kind = 'tabs';
+      get tab() { return this.latch('tab', () => { if (this.data.bad) throw new Error('bad'); return this.data.tab; }); }
+    }
+    const s = new Store().register(Tabs);
+    const doc = answer(s, s.doc('tabs', 'a'), { bad: true });
+    const r = minimal_reader(() => doc.tab);
+    assert.equal(r.error.message, 'bad');
+    s.apply(doc, { data: { bad: false } });
+    await flush();
+    assert.deepEqual([r.error, r.value], [undefined, undefined]);
+    s.apply(doc, { data: { bad: true } });
+    await flush();
+    assert.equal(r.error.message, 'bad');
+    s.set_facts(doc, { live: false });
+    await flush();
+    assert.equal(r.error, undefined, 'nor does a failure outlast the live data it came from');
+    s.apply(doc, { data: { tab: 'x' } });
+    s.set_facts(doc, { live: true });
+    await flush();
+    assert.equal(r.value, 'x');
+    r.dispose();
+    await three_ticks();
+  });
+
+  it('keeps a doc subscribed for a latch that waits for it', async () => {
+    const { s, log } = lifetime_store();
+    const r = minimal_reader(() => s.doc('job', 'waiting').tab);
+    await three_ticks();
+    assert.deepEqual(log, ['sub job#waiting']);
+    answer(s, s.doc('job', 'waiting'), { tab: 'first' });
+    await flush();
+    assert.equal(r.value, 'first');
+    r.dispose();
+    await three_ticks();
+    assert.equal(log.at(-1), 'unsub job#waiting');
+  });
+
+  it('subscribes a released doc again for a latch that waits for it', async () => {
+    const { s, log } = lifetime_store();
+    const job = s.doc('job', 'kept');
+    await three_ticks();
+    assert.deepEqual(log, ['sub job#kept', 'unsub job#kept']);
+    const r = minimal_reader(() => job.tab);
+    assert.equal(log.at(-1), 'sub job#kept');
+    await three_ticks();
+    assert.equal(log.length, 3, 'and holds it while it waits');
+    answer(s, job, { tab: 'first' });
+    await flush();
+    assert.equal(r.value, 'first');
+    r.dispose();
+    await three_ticks();
+  });
+
+  it('keeps a missing, deleted or deleting doc subscribed for a reader of its state alone', async () => {
+    const { s, log } = lifetime_store();
+    const r = minimal_reader(() => s.doc('job', 'state').state);
+    const job = s.peek('job', 'state');
+    s.set_facts(job, { subscribed: true, error: gad_error('not_found', 'no such job') });
+    await three_ticks();
+    assert.deepEqual([r.value, log], ['missing', ['sub job#state']]);
+    answer(s, job, { running: true });
+    await flush();
+    assert.equal(r.value, 'normal', 'the reader learns that it came');
+    s.set_facts(job, { jobs: { 1: { kind: 'delete', label: 'delete', deadline: null } } });
+    await three_ticks();
+    assert.deepEqual([r.value, log], ['deleting', ['sub job#state']]);
+    s.set_facts(job, { jobs: {} });
+    s.apply(job, { gone: true });
+    await three_ticks();
+    assert.deepEqual([r.value, log], ['deleted', ['sub job#state']]);
+    r.dispose();
+    await three_ticks();
+    assert.equal(log.at(-1), 'unsub job#state');
+  });
+
+  it('gives each throw of one shared error a path of its own', () => {
+    const UNSET = new Error('unset');
+    class Sized extends Doc {
+      static kind = 'sized';
+      static computed = { size() { throw UNSET; }, area() { return this.size * 2; } };
+      static prepared = { depth() { throw UNSET; } };
+    }
+    const s = new Store().register(Sized);
+    const [a, b] = [s.local('sized', 'a', {}), s.local('sized', 'b', {})];
+    const path = (read) => { try { read(); } catch (e) { assert.ok(e instanceof Error && e.message === 'unset'); return e.provenance; } };
+    for (let i = 0; i < 2; i++) {
+      assert.deepEqual(path(() => a.area), ['sized#a.size', 'sized#a.area']);
+      assert.deepEqual(path(() => b.size), ['sized#b.size']);
+      assert.deepEqual(path(() => a.depth), ['sized#a.depth']);
+      assert.deepEqual(path(() => b.depth), ['sized#b.depth']);
+    }
+    assert.deepEqual(b.explain('size').provenance, ['sized#b.size']);
+    assert.equal('provenance' in UNSET, false, 'the thrown error is not written');
+  });
+
+  it('compares the data with the accepted version however deep it is', () => {
+    const s = store({ agent: 'me' });
+    const doc = live(s, s.doc('session', 'deep'));
+    const tree = (depth, leaf) => (depth === 0 ? { leaf } : { children: [tree(depth - 1, leaf)] });
+    s.apply(doc, { data: tree(20, 'a') });
+    s.apply(doc, { data: tree(20, 'b'), by: 'other' });
+    assert.equal(doc.state, 'changed');
+    s.apply(doc, { data: tree(20, 'a'), by: 'other' });
+    assert.deepEqual([doc.acknowledged, doc.state], [false, 'normal']);
+  });
+
+  it('keeps a surprise without a version past an answer that names a later one', () => {
+    const s = store({ agent: 'me' });
+    const doc = s.doc('session', 'unversioned');
+    s.apply(doc, { data: { n: 1 } });
+    s.apply(doc, { data: { n: 2 }, by: 'other' });
+    s.apply(doc, { data: { n: 3 }, by: 'other', version: v(5) });
+    s.answer_versions([v(5)]);
+    assert.equal(doc.acknowledged, false);
+    doc.acknowledge();
+    s.apply(doc, { data: { n: 4 }, by: 'other', version: v(6) });
+    s.answer_versions([v(6)]);
+    assert.equal(doc.acknowledged, true, 'accepting the doc forgets it');
+  });
+
+  it('counts in stats a doc whose state throws, and reads nothing on for a derived one', async () => {
+    class Total extends Doc { static kind = 'total'; static computed = { data() { return this.store.doc('job', this.key).data.n; } }; }
+    const { s, log } = lifetime_store();
+    s.register(Total);
+    s.doc('total', 'a');
+    s.doc('count', 'a');
+    s.doc('job', 'a');
+    await three_ticks();
+    const before = s.stats();
+    const after = s.stats();
+    assert.deepEqual(after.kinds.total.states, { failed: 1 });
+    assert.deepEqual(after.kinds.count.states, { loading: 1 });
+    assert.deepEqual([after.hits, after.computed], [before.hits, before.computed]);
+    assert.equal(after.hits['job#a'], 1);
+    assert.deepEqual(log, ['sub job#a', 'unsub job#a'], 'nothing is subscribed again');
   });
 });

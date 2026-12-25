@@ -323,7 +323,8 @@ def test_a_tool_reads_the_board():
   socket's connections, for a test of reconnection: connect again with a new `testhub.connect`.
 - **What it saw.** `hub.events` lists what the hub reported, in order: `{source, got}` for each line
   a source sent, `{source, sent}` for each line the hub sent it, `{source, state}` for `up` and
-  `down` and `offline`, and `{tab, got}` for each message a tab got. `hub.wait(test)` returns the first event
+  `down` and `offline`, `{tab, got}` for each message a tab got, and `{tab, closed: {code, why}}` when
+  the hub closed a tab's connection, after which `hub.tab` on that name raises. `hub.wait(test)` returns the first event
   `test` accepts and raises `TimeoutError` after `timeout`. `hub.got(source=name)` lists the
   messages a source sent.
 - **`testhub.connect(source, path)`** hosts one connection as *A source in Python* does, with a

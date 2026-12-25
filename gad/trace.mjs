@@ -5,18 +5,65 @@
 // long as the store, so tracing is for diagnosis and tests.
 //
 // @tt-about gad-doc
-import { world } from './engine.mjs';
+import { observed_by, world } from './engine.mjs';
+
+/** @typedef {import('./doc.mjs').Doc} Doc */
+/** @typedef {import('./doc.mjs').Store} Store */
+
+/**
+ * Why a reader runs: `reason`, and for a `change` the doc written (`from`, as
+ * `kind#key`) and its key (`field`). `draw` numbers the host's draw.
+ * @typedef {{reason: string, draw?: number, from?: string, field?: string}} Cause
+ */
+/**
+ * A track handle, as far as the trace reads it.
+ * @typedef {{name: string, connected: boolean, recorder: object | null, watches: Map<Doc, unknown>}} Handle
+ */
+/** @typedef {{path: readonly string[], cause: Cause | null, handle?: Handle}} Frame A reader that runs. */
+/**
+ * One life of a subscription; `Store.subscriptions()` in `gad/doc.mjs` says what
+ * the fields hold. Times are ms since the trace was made, null until they happen.
+ * @typedef {object} Entry
+ * @property {Doc} doc
+ * @property {string} id
+ * @property {'request' | 'pushed'} origin
+ * @property {readonly string[] | null} path
+ * @property {Cause | null} cause
+ * @property {string | null} after
+ * @property {number | null} round
+ * @property {number | null} read
+ * @property {number | null} sent
+ * @property {number | null} pushed
+ * @property {number | null} data
+ * @property {number | null} released
+ */
+/**
+ * What follows one prepared or latched value.
+ * @typedef {object} Follower
+ * @property {readonly string[]} path
+ * @property {Cause | null} cause
+ * @property {<T>(fn: () => T) => T} run
+ * @property {(repeater: object) => void} saw
+ */
+/** @typedef {{what: 'view' | 'idle' | 'grace' | 'link' | 'release-pending' | 'observer', count?: number}} Hold */
 
 /** True once any trace exists: until then no reader is followed. */
 export let traced = false;
 
-// The reader that runs now: `{path, cause, handle?}`, or null outside any.
+// The reader that runs now, or null outside any.
+/** @type {Frame | null} */
 let current = null;
 
 /** Internal to Gad's modules. The reader that runs now. */
 export const frame = () => current;
 
-/** Internal to Gad's modules. Run `fn` as the reader `next`: `{path, cause, handle?}`. */
+/**
+ * Internal to Gad's modules. Run `fn` as the reader `next`.
+ * @template T
+ * @param {Frame} next
+ * @param {() => T} fn
+ * @returns {T}
+ */
 export function within(next, fn) {
   const outer = current;
   current = next;
@@ -24,23 +71,33 @@ export function within(next, fn) {
 }
 
 const now = () => globalThis.performance?.now() ?? Date.now();
+/** @type {(doc: Doc) => string} */
 const id_of = (doc) => world.withoutRecording(() => doc.id);
 // The docs a recorder holds: those whose `doc_db` it read, which is what keeps a subscription.
-const held_by = (recorder) => world.sourcesOf(recorder).filter(({ key }) => key === 'doc_db').map(({ object }) => object);
+/** @type {(recorder: object) => Doc[]} */
+const held_by = (recorder) =>world.sourcesOf(recorder).filter(({ key }) => key === 'doc_db').map(({ object }) => object);
 
 /** Internal to Gad's modules. What one store records; `gad/doc.mjs`, `link.mjs` and `track.mjs` report to it. */
 export class Trace {
   constructor() {
     traced = true;
     this.start = now();
+    /** @type {Entry[]} */
     this.entries = [];
-    this.open = new Map(); // doc id → the entry of the subscription that lives now
-    this.hosts = new Set(); // the track handles that read a doc of this store
-    this.changes = new WeakMap(); // doc → the number of its last change
+    /** @type {Map<string, Entry>} doc id → the entry of the subscription that lives now */
+    this.open = new Map();
+    /** @type {Set<Handle>} the track handles that read a doc of this store */
+    this.hosts = new Set();
+    /** @type {WeakMap<Doc, number>} doc → the number of its last change */
+    this.changes = new WeakMap();
     this.count = 0;
   }
 
-  /** A hold, a `sub` or a push of `doc`: its entry, made now when none lives. */
+  /**
+   * A hold, a `sub` or a push of `doc`: its entry, made now when none lives.
+   * @param {Doc} doc
+   * @returns {Entry}
+   */
   hold(doc) {
     const id = id_of(doc);
     let entry = this.open.get(id);
@@ -52,19 +109,23 @@ export class Trace {
     return entry;
   }
 
+  /** @param {Doc} doc */
   sent(doc) { this.hold(doc).sent ??= this.#time(); }
 
+  /** @param {Doc} doc */
   pushed(doc) {
     const entry = this.hold(doc);
     entry.pushed ??= this.#time();
     if (entry.sent === null) entry.origin = 'pushed';
   }
 
+  /** @param {Doc} doc */
   data(doc) {
     const entry = this.open.get(id_of(doc));
     if (entry) entry.data ??= this.#time();
   }
 
+  /** @param {Doc} doc */
   released(doc) {
     const id = id_of(doc);
     const entry = this.open.get(id);
@@ -73,7 +134,11 @@ export class Trace {
     this.open.delete(id);
   }
 
-  /** A read of `doc` by `reader` (the one running by default); the first one is kept. */
+  /**
+   * A read of `doc` by `reader` (the one running by default); the first one is kept.
+   * @param {Doc} doc
+   * @param {Frame | null} [reader]
+   */
   read(doc, reader = current) {
     if (reader?.handle) this.hosts.add(reader.handle);
     const entry = this.open.get(id_of(doc));
@@ -87,42 +152,62 @@ export class Trace {
     entry.read = this.#time();
   }
 
-  /** `doc` changed: what a prepared value's rerun is put down to. */
+  /**
+   * `doc` changed: what a prepared value's rerun is put down to.
+   * @param {Doc} doc
+   */
   changed(doc) { this.changes.set(doc, ++this.count); }
 
   /**
    * Follow one prepared or latched value named `label`: `run(fn)` around each of
    * its runs, `saw(repeater)` after one. Its first run has the cause of the reader
-   * that started it, a rerun the last changed doc among those it read.
+   * that started it, a rerun the last changed doc among those it read, its own
+   * write apart.
+   * @param {string} label
+   * @returns {Follower}
    */
   follow(label) {
     const path = Object.freeze([...(current?.path ?? []), label]);
     let cause = current?.cause ?? null;
+    /** @type {object[] | null} */
     let reads = null;
     let seen = 0;
+    // The number of the last change when a run ended, which is the value's write of its own doc.
+    let own = 0;
     return {
       path,
       get cause() { return cause; },
       run: (fn) => {
-        if (reads !== null) cause = this.#woken(reads, seen);
+        if (reads !== null) cause = this.#woken(reads, { seen, own });
         seen = this.count;
-        return within({ path, cause }, fn);
+        try { return within({ path, cause }, fn); } finally { own = this.count; }
       },
-      saw: (repeater) => { reads = world.sourcesOf(repeater).map(({ object }) => object); },
+      saw: (repeater) => { reads = observed_by(repeater); },
     };
   }
 
-  #woken(reads, seen) {
+  /**
+   * The cause of a rerun of a value that read `reads`: the doc changed last since
+   * change number `seen`, the change numbered `own` apart.
+   * @param {object[]} reads
+   * @param {{seen: number, own: number}} run
+   * @returns {Cause}
+   */
+  #woken(reads, { seen, own }) {
     let last = null;
     for (const object of reads) {
-      if ((this.changes.get(object) ?? 0) > (last === null ? seen : this.changes.get(last))) last = object;
+      const number = this.changes.get(object) ?? 0;
+      if (number !== own && number > (last === null ? seen : this.changes.get(last))) last = object;
     }
     return Object.freeze(last === null ? { reason: 'change' } : { reason: 'change', from: id_of(last) });
   }
 
   #time() { return now() - this.start; }
 
-  /** The entries as plain data, read without recording: no hold is taken and nothing is subscribed. */
+  /**
+   * The entries as plain data, read without recording: no hold is taken and nothing is subscribed.
+   * @param {Store} store
+   */
   snapshot(store) {
     return world.withoutRecording(() => {
       const readers = this.#readers(store);
@@ -140,9 +225,14 @@ export class Trace {
     });
   }
 
-  // doc → the paths of the readers that hold it now.
+  /**
+   * doc → the paths of the readers that hold it now.
+   * @param {Store} store
+   */
   #readers(store) {
+    /** @type {Map<Doc, (readonly string[])[]>} */
     const readers = new Map();
+    /** @type {(docs: Doc[], path: readonly string[]) => void} */
     const add = (docs, path) => {
       for (const doc of new Set(docs)) {
         if (!readers.has(doc)) readers.set(doc, []);
@@ -159,10 +249,17 @@ export class Trace {
   }
 }
 
-// Why `doc` is subscribed besides the readers the trace names.
+/**
+ * Why `doc` is subscribed besides the readers the trace names.
+ * @param {Store} store
+ * @param {Doc} doc
+ * @param {boolean} has_reader
+ * @returns {Hold[]}
+ */
 function holds_of(store, doc, has_reader) {
   const { views, held, checking } = store.holds(doc);
   const link = store.source?.holding?.(doc);
+  /** @type {Hold[]} */
   const holds = [];
   if (views) holds.push({ what: 'view', count: views });
   if (store.idle.has(doc)) holds.push({ what: 'idle' });

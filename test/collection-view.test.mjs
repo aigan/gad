@@ -40,13 +40,14 @@ it('draws the arriving ranges in requested order and reports continuation from t
   assert.deepEqual(seen.at(-1), [['a:current', 'b:current', 'c:current'], false]);
   assert.deepEqual(calls, [['sub', 'cards#0:2', false], ['sub', 'cards#1:3', false]]);
   assert.equal(store.docs.size, 2);
-  assert.equal(world.hasObservers(store.peek(Cards, '0:2'), 'doc_db'), false);
-  assert.equal(host.watches.size, 0);
+  assert.equal(store.stats().kinds.cards.observed, 0);
+  store.set_facts(store.peek(Cards, '0:2'), { lock: { why: 'closing' } });
+  await settled();
+  assert.equal(host.state, '', 'the draw watches no page doc');
   host.disconnect();
   view.dispose();
   view.dispose();
   await settled();
-  assert.equal(world.hasObservers(store.peek(Cards, '0:2'), 'members'), false);
   assert.deepEqual(calls.slice(2), [['unsub', 'cards#0:2', false], ['unsub', 'cards#1:3', false]]);
 });
 
@@ -95,6 +96,73 @@ it('keeps a removed member gated until every range that still shows its removal 
   assert.equal(can_act(a), '');
   first.dispose();
   both.dispose();
+});
+
+it('gates a removed member once the only other range listing it is gone', () => {
+  const { store, page } = fixture();
+  page('first', ['a'], true);
+  page('next', ['a'], false);
+  const view = collection_view(store, Cards, ['first', 'next']);
+  const a = view.combined().rows[0].doc;
+  store.apply(a, { data: {} });
+  store.set_facts(a, { live: true });
+  page('first', [], true, 'someone');
+  assert.equal(can_act(a), '');
+  store.apply(store.peek(Cards, 'next'), { gone: true });
+  assert.match(can_act(a), /removed from cards#first/);
+  view.dispose();
+});
+
+it('gates a removed member no longer once a range of the view first arrives listing it', () => {
+  const { store, page } = fixture();
+  page('first', ['a'], true);
+  const view = collection_view(store, Cards, ['first', 'next']);
+  const a = view.combined().rows[0].doc;
+  store.apply(a, { data: {} });
+  store.set_facts(a, { live: true });
+  page('first', [], true, 'someone');
+  assert.match(can_act(a), /removed from cards#first/);
+  page('next', ['a'], false);
+  assert.equal(can_act(a), '');
+  view.dispose();
+});
+
+it('gates a removed member again once the view whose other range lists it is disposed', () => {
+  const { store, page } = fixture();
+  page('first', ['a'], true);
+  page('next', ['a'], false);
+  const view = collection_view(store, Cards, ['first', 'next']);
+  const a = view.combined().rows[0].doc;
+  store.apply(a, { data: {} });
+  store.set_facts(a, { live: true });
+  page('first', [], true, 'someone');
+  assert.equal(can_act(a), '');
+  view.dispose();
+  assert.match(can_act(a), /removed from cards#first/);
+});
+
+it('refuses range keys that are not an array', () => {
+  const { store } = fixture();
+  assert.throws(() => collection_view(store, Cards, 'first'), { name: 'TypeError', message: /array of range keys/ });
+});
+
+it('refuses a kind that is not a collection', () => {
+  const { store } = fixture();
+  assert.throws(() => collection_view(store, Card, ['x']), { name: 'TypeError', message: /needs a collection kind/ });
+});
+
+it('releases the ranges already watched when a later range cannot be watched', () => {
+  const calls = [];
+  const source = {
+    sub(doc) {
+      if (doc.id === 'cards#next') throw new Error('no next');
+      calls.push(['sub', doc.id]);
+    },
+    unsub(doc) { calls.push(['unsub', doc.id]); },
+  };
+  const store = new Store({ agent: 'me', source }).register(Cards, Card);
+  assert.throws(() => collection_view(store, Cards, ['first', 'next']), /no next/);
+  assert.deepEqual(calls, [['sub', 'cards#first'], ['unsub', 'cards#first']]);
 });
 
 it('keeps independent identity-only pointer holds, including the action window, without asking for members', () => {
@@ -175,6 +243,16 @@ it('keeps the first pointer snapshot on focus and counts a surprise removal once
     view.dispose();
     mock.timers.reset();
   }
+});
+
+it('counts a gone range as answered, with no rows of its own', () => {
+  const { store, page } = fixture();
+  page('first', ['a'], false);
+  const view = collection_view(store, Cards, ['first'], { push_members: false });
+  assert.deepEqual(tags(view), ['a:current']);
+  store.apply(store.peek(Cards, 'first'), { gone: true });
+  assert.deepEqual(tags(view), []);
+  view.dispose();
 });
 
 it('can adopt its first readable snapshot when the pointer entered before the range arrived', () => {

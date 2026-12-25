@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
 import { world } from '../gad/engine.mjs';
 import { Doc, Store, can_act, merge_patch, ANSWERED_KEPT } from '../gad/doc.mjs';
-import { Collection, ACTION_WINDOW_MS } from '../gad/collection.mjs';
+import { Collection, ACTION_WINDOW_MS, collection_view } from '../gad/collection.mjs';
 
 const { repeat, transaction } = world;
 
@@ -82,6 +82,23 @@ describe('membership', () => {
     assert.deepEqual(list.member_docs.map((d) => d.key), ['a', 'b']);
   });
 
+  it('gives member_docs as undefined before the membership arrives, and empty for a list without members', () => {
+    const s = store();
+    const list = s.doc('cards', 'all');
+    assert.equal(list.member_docs, undefined);
+    s.apply(list, { data: {}, members: [], version: v(1) });
+    assert.deepEqual(list.member_docs, []);
+  });
+
+  it('holds no member a gone list drops when it comes back acknowledged', () => {
+    const s = store();
+    const list = board(s, ['a', 'b']);
+    s.apply(list, { gone: true, version: v(2), by: 'other' });
+    s.apply(list, { data: {}, members: [ref('a')], version: v(3), by: 'me' });
+    assert.equal(list.acknowledged, true);
+    assert.equal(s.doc('card', 'b').held, null);
+  });
+
   it('takes a membership change with no body and keeps its data', () => {
     const s = store();
     const list = board(s, ['a']);
@@ -129,7 +146,8 @@ describe('membership', () => {
     const seen = [];
     const reader = repeat(() => { seen.push(list.combined(viewer).rows.map((r) => r.doc.data?.title ?? '…').join()); });
     viewer.hold();
-    assert.deepEqual(viewer.adopted.map((r) => r.key), ['a', 'b'], 'the loading row is adopted with the others');
+    const adopted = list.combined(viewer);
+    assert.deepEqual([adopted.rows.map((r) => r.doc.key), adopted.held], [['a', 'b'], 0], 'the loading row is adopted with the others');
     s.apply(s.doc('card', 'b'), { data: { title: 'B' }, version: v(1) });
     reader.dispose();
     viewer.dispose();
@@ -264,6 +282,31 @@ describe('the held fact', () => {
     assert.equal(b.held, null);
   });
 
+  it('passes over a removed member of a kind the store has not registered', () => {
+    const s = store();
+    const list = s.doc('cards', 'all');
+    s.apply(list, { data: {}, members: [ref('a'), { kind: 'ghost', key: 'g' }], version: v(1) });
+    s.apply(list, { members: [], version: v(2), by: 'ann' });
+    assert.equal(s.doc('card', 'a').held?.of, 'cards#all');
+    assert.equal(s.docs.has('ghost#g'), false);
+  });
+
+  it('hands the fact to another list that still shows the removal when its writer is acknowledged', () => {
+    const s = store();
+    const first = s.doc('cards', 'first');
+    const next = s.doc('cards', 'next');
+    for (const list of [first, next]) s.apply(list, { data: {}, members: [ref('a')], version: v(1) });
+    const a = s.doc('card', 'a');
+    s.apply(a, { data: {}, version: v(1) });
+    live(s, a);
+    s.apply(first, { members: [], version: v(2), by: 'ann' });
+    s.apply(next, { members: [], version: v(3), by: 'ann' });
+    next.acknowledge();
+    assert.equal(can_act(a), 'it was removed from cards#first');
+    first.acknowledge();
+    assert.equal(can_act(a), '');
+  });
+
   it('leaves a fact another collection wrote', () => {
     const s = store();
     const list = board(s, ['a', 'b']);
@@ -396,10 +439,56 @@ describe("a viewer's pointer hold", () => {
     change(s, list, ['a', 'b'], { by: 'me', ver_g: 2, added: ['b'] });
     assert.deepEqual(tags(list.combined(viewer)), ['a:current', 'b:current']);
     mock.timers.tick(ACTION_WINDOW_MS);
-    assert.equal(viewer.acting, false);
     change(s, list, ['a', 'b', 'c'], { by: 'me', ver_g: 3, added: ['c'] });
     assert.deepEqual(tags(list.combined(viewer)), ['a:current', 'b:current']);
     assert.equal(list.combined(viewer).held, 1);
+    viewer.dispose();
+  });
+
+  it('keeps showing changes when the pointer or focus enters again during the action window', () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const s = store();
+    const list = board(s, ['a']);
+    const viewer = list.viewer();
+    viewer.hold();
+    viewer.mark_action();
+    viewer.hold();
+    change(s, list, ['a', 'b'], { by: 'me', ver_g: 2, added: ['b'] });
+    assert.deepEqual(tags(list.combined(viewer)), ['a:current', 'b:current']);
+    assert.equal(list.combined(viewer).held, 0);
+    mock.timers.tick(ACTION_WINDOW_MS);
+    change(s, list, ['a', 'b', 'c'], { by: 'me', ver_g: 3, added: ['c'] });
+    assert.equal(list.combined(viewer).held, 1);
+    viewer.dispose();
+  });
+
+  it('does not hold again after the action window when the reader left during it', () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const s = store();
+    const list = board(s, ['a']);
+    const viewer = list.viewer();
+    viewer.hold();
+    viewer.mark_action();
+    viewer.release();
+    mock.timers.tick(ACTION_WINDOW_MS);
+    change(s, list, ['a', 'b'], { by: 'me', ver_g: 2, added: ['b'] });
+    assert.deepEqual(tags(list.combined(viewer)), ['a:current', 'b:current']);
+    assert.equal(list.combined(viewer).held, 0);
+    viewer.dispose();
+  });
+
+  it('counts the action window from the last action', () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const s = store();
+    const list = board(s, ['a']);
+    const viewer = list.viewer();
+    viewer.hold();
+    viewer.mark_action();
+    mock.timers.tick(ACTION_WINDOW_MS / 2);
+    viewer.mark_action();
+    mock.timers.tick(ACTION_WINDOW_MS * 3 / 4);
+    change(s, list, ['a', 'b'], { by: 'me', ver_g: 2, added: ['b'] });
+    assert.deepEqual(tags(list.combined(viewer)), ['a:current', 'b:current']);
     viewer.dispose();
   });
 
@@ -408,7 +497,9 @@ describe("a viewer's pointer hold", () => {
     const list = s.doc('cards', 'all');
     const viewer = list.viewer();
     viewer.hold();
-    assert.equal(viewer.adopted, null);
+    s.apply(list, { data: {}, members: [ref('a'), ref('b')], version: v(1) });
+    const shown = list.combined(viewer);
+    assert.deepEqual([tags(shown), shown.held], [['a:current', 'b:current'], 0]);
   });
 });
 
@@ -502,6 +593,103 @@ describe("the reader's own addition", () => {
     assert.deepEqual({ ...list.error }, { class: 'transient', why: 'addition not seen in 0 s', from: 'action' });
   });
 
+  it('takes no error and keeps the row of an answered add the list shows before its deadline', async () => {
+    const { s, calls } = acting_store();
+    const list = board(s, ['a']);
+    live(s, list);
+    const done = list.add(card(s, 'b'), 'add', { key: 'b' }, { deadline: 20 });
+    await turn();
+    calls[0].resolve({ result: 'ok', versions: [] });
+    await done;
+    s.apply(list, { members: [ref('a'), ref('b')], version: v(2), by: 'me' });
+    await sleep(60);
+    assert.deepEqual(tags(list.combined()), ['a:current', 'b:current']);
+    assert.equal(list.error, null);
+  });
+
+  it('stops the deadline of an answered add while the member is added again', async () => {
+    const { s, calls } = acting_store();
+    const list = board(s, ['a']);
+    live(s, list);
+    const b = card(s, 'b');
+    const first = list.add(b, 'add', { key: 'b' }, { deadline: 20 });
+    await turn();
+    calls[0].resolve({ result: 'ok', versions: [] });
+    await first;
+    const second = list.add(b, 'add', { key: 'b' }, { deadline: 20 });
+    const refused = assert.rejects(second, { class: 'denied' });
+    await sleep(60);
+    assert.deepEqual(tags(list.combined()), ['a:current', 'b:new']);
+    assert.equal(list.error, null);
+    calls[1].reject({ class: 'denied', why: 'duplicate' });
+    await refused;
+    await turn();
+    assert.deepEqual(tags(list.combined()), ['a:current', 'b:new']);
+    await sleep(60);
+    assert.deepEqual(tags(list.combined()), ['a:current']);
+    assert.equal(list.error.class, 'transient');
+  });
+
+  it("holds the doc of the reader's own new row for a reader of combined()", async () => {
+    const log = [];
+    let refuse;
+    const method = () => new Promise((resolve, reject) => { refuse = reject; });
+    const source = { sub: (doc) => log.push(`sub ${doc.id}`), unsub: (doc) => log.push(`unsub ${doc.id}`), method };
+    const s = new Store({ agent: 'me', source, max_idle: 0 }).register(Card, Cards);
+    const list = s.doc('cards', 'all');
+    let ids;
+    const reader = drawing(() => { ids = s.doc('cards', 'all').combined()?.rows.map((r) => r.id); });
+    s.apply(s.peek('cards', 'all'), { data: {}, members: [], version: v(1) });
+    live(s, list);
+    await sleep(5);
+    const refused = assert.rejects(list.add(ref('c'), 'add', { key: 'c' }), { class: 'denied' });
+    await sleep(5);
+    assert.deepEqual(ids, ['card#c']);
+    assert.deepEqual(log.filter((l) => l.endsWith('card#c')), ['sub card#c']);
+    reader.dispose();
+    refuse({ class: 'denied', why: 'test' });
+    await refused;
+  });
+
+  it('keeps the row of an answered add whose deadline is over the timer maximum', async () => {
+    const { s, calls } = acting_store();
+    const list = board(s, ['a']);
+    live(s, list);
+    const done = list.add(card(s, 'b'), 'add', { key: 'b' }, { deadline: Infinity });
+    await turn();
+    calls[0].resolve({ result: 'ok', versions: [] });
+    await done;
+    await sleep(60);
+    assert.deepEqual(tags(list.combined()), ['a:current', 'b:new']);
+    assert.equal(list.error, null);
+    // Listing the member clears the wait, so no timer outlives the test.
+    s.apply(list, { members: [ref('a'), ref('b')], version: v(2), by: 'me' });
+  });
+
+  for (const order of [[0, 1], [1, 0]]) {
+    it(`keeps an accepted addition when a second add of it is refused, answers in order ${order}`, async () => {
+      const { s, calls } = acting_store();
+      const list = board(s, ['a']);
+      live(s, list);
+      const b = card(s, 'b');
+      const first = list.add(b, 'add', { key: 'b' }, { deadline: 20 });
+      const second = list.add(b, 'add', { key: 'b' }, { deadline: 20 });
+      const refused = assert.rejects(second, { class: 'denied' });
+      await turn();
+      const answer = [() => calls[0].resolve({ result: 'ok', versions: [] }), () => calls[1].reject({ class: 'denied', why: 'duplicate' })];
+      for (const i of order) {
+        answer[i]();
+        await turn();
+      }
+      await first;
+      await refused;
+      assert.deepEqual(tags(list.combined()), ['a:current', 'b:new']);
+      await sleep(60);
+      assert.deepEqual(tags(list.combined()), ['a:current']);
+      assert.equal(list.error.class, 'transient');
+    });
+  }
+
   it('shows the row in the action window of a holding viewer and keeps its place when confirmed', async () => {
     const { s, calls } = acting_store();
     const list = board(s, ['a', 'c']);
@@ -522,6 +710,34 @@ describe("the reader's own addition", () => {
 
 describe('membership rows', () => {
   const keys = (shown) => shown.rows.map((r) => `${r.key}:${r.tag}${r.held ? '*' : ''}`);
+
+  it('gives one row, tagged new, for a removed member the reader adds again', async () => {
+    let refuse;
+    const source = { sub() {}, unsub() {}, read() {}, method: () => new Promise((resolve, reject) => { refuse = reject; }) };
+    const s = store({ agent: 'me', source });
+    const list = board(s, ['a', 'b']);
+    live(s, list);
+    change(s, list, ['a'], { by: 'ann', ver_g: 2, removed: ['b'] });
+    const view = collection_view(s, 'cards', ['all']);
+    const done = list.add(ref('b'), 'add', { key: 'b' });
+    assert.deepEqual(keys(list.membership()), ['a:current', 'b:new']);
+    assert.deepEqual(keys(view.combined()), ['a:current', 'b:new']);
+    view.dispose();
+    await Promise.resolve();
+    refuse({ class: 'denied', why: 'test' });
+    await done.catch(() => {});
+  });
+
+  it('holds a removed member whose doc the store did not have yet', () => {
+    const s = store();
+    const list = s.doc('cards', 'all');
+    s.apply(list, { data: {}, members: [ref('b')], version: v(1) });
+    list.membership();
+    s.apply(list, { members: [], version: v(2), by: 'ann' });
+    assert.equal(s.doc('card', 'b').held?.of, 'cards#all');
+    list.acknowledge();
+    assert.equal(s.doc('card', 'b').held, null);
+  });
 
   it("gives combined's rows without docs: added, removed, the reader's own new and held rows", async () => {
     let refuse;

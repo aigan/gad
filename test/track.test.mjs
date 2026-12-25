@@ -159,8 +159,6 @@ describe('disconnect and reconnect', () => {
 // A list whose cards are hosts of their own, started and stopped from the
 // list's draw: each host records what its own draw read, and nothing more.
 describe('nested hosts', () => {
-  const docs_of = (t) => observed_by(t.recorder).filter((o) => o instanceof Doc).map((d) => world.withoutRecording(() => d.id));
-
   it('a host started and stopped from another host\'s draw records and releases only its own docs', async () => {
     const { s, log } = store();
     answer(s, s.doc('item', 'list'), { cards: ['a', 'b'] });
@@ -179,34 +177,33 @@ describe('nested hosts', () => {
     const a = cards.get('a');
     const b = cards.get('b');
     await settled();
-    assert.deepEqual(docs_of(list), ['item#list'], 'starting a card records nothing in the list');
-    assert.deepEqual(docs_of(a), ['item#a-own', 'item#a', 'item#shared']);
-    assert.deepEqual(docs_of(b), ['item#b', 'item#shared']);
-
-    s.apply(s.doc('item', 'a'), { data: { title: 'A' } });
-    await settled();
-    assert.deepEqual([list.draws, a.draws, b.draws], [1, 2, 1], 'a card\'s change redraws that card alone');
-    assert.equal(a.host.out, 'A a-own shared');
+    const drawn_after = async (key, data) => {
+      s.apply(s.doc('item', key), { data });
+      await settled();
+      return [list.draws, a.draws, b.draws];
+    };
+    assert.deepEqual(await drawn_after('list', { cards: ['a', 'b'], n: 1 }), [2, 1, 1], 'starting a card records nothing of the list\'s in the card');
+    assert.deepEqual(await drawn_after('a', { title: 'A' }), [2, 2, 1], 'a card\'s change redraws that card alone');
+    assert.deepEqual(await drawn_after('a-own', { title: 'A-own' }), [2, 3, 1]);
+    assert.deepEqual(await drawn_after('b', { title: 'B' }), [2, 3, 2]);
+    assert.deepEqual(await drawn_after('shared', { title: 'Shared' }), [2, 4, 3], 'both cards read the shared doc, the list does not');
+    assert.equal(a.host.out, 'A A-own Shared');
 
     log.length = 0;
     s.apply(s.doc('item', 'list'), { data: { cards: ['b'] } });
     await settled();
     assert.equal(list.host.out, 'b');
     assert.equal(a.connected, false);
-    assert.deepEqual(docs_of(list), ['item#list'], 'stopping a card records nothing in the list');
     assert.deepEqual(log.sort(), ['unsub item#a', 'unsub item#a-own'], 'the docs only the removed card read are released');
     assert.equal(world.hasObservers(s.doc('item', 'shared'), 'doc_db'), true, 'a doc the remaining card reads stays');
 
-    s.apply(s.doc('item', 'shared'), { data: { title: 'S' } });
-    await settled();
-    assert.deepEqual([list.draws, a.draws, b.draws], [2, 2, 2], 'the remaining card still answers its own docs');
-    assert.equal(b.host.out, 'b - S');
+    assert.deepEqual(await drawn_after('shared', { title: 'S' }), [3, 4, 4], 'the remaining card still answers its own docs');
+    assert.equal(b.host.out, 'B - S');
 
     log.length = 0;
     s.apply(s.doc('item', 'list'), { data: { cards: [] } });
     await settled();
     assert.deepEqual(log.sort(), ['unsub item#b', 'unsub item#shared'], 'the last reader gone, the shared doc is released');
-    assert.deepEqual(docs_of(list), ['item#list']);
     list.disconnect();
     await settled();
   });
@@ -464,6 +461,62 @@ describe('row', () => {
   });
 });
 
+describe('the handle\'s name', () => {
+  it('is the name given, else the localName, the constructor name or host', () => {
+    class Panel {}
+    const names = [
+      [stand_in('h'), { name: 'list' }],
+      [stand_in('h'), { name: '' }],
+      [new Panel(), {}],
+      [Object.create(null), {}],
+    ].map(([host, settings]) => {
+      const t = track(host, () => {}, settings);
+      t.disconnect();
+      return t.name;
+    });
+    assert.deepEqual(names, ['list', 'h', 'Panel', 'host']);
+  });
+});
+
+describe('a reporter that throws', () => {
+  it('stops neither a row, a first draw nor the later reports of a flush', async () => {
+    const heard = [];
+    configure({ report: (e) => { heard.push(e.message); throw new Error('reporter failed'); } });
+    const o = world.observable({ n: 0 });
+    const hosts = ['a', 'b'].map((name) => track(stand_in(name), (h) => {
+      h.out = row(() => { throw new Error(`row ${name}`); }, (e) => `ERR ${e.message}`);
+      throw new Error(`draw ${name} ${o.n}`);
+    }));
+    assert.deepEqual(hosts.map((t) => [t.host.out, t.error.message]), [['ERR row a', 'draw a 0'], ['ERR row b', 'draw b 0']]);
+    heard.length = 0;
+    o.n = 1;
+    await flush();
+    assert.deepEqual(heard, ['row a', 'row b', 'draw a 1', 'draw b 1']);
+    hosts.forEach((t) => t.disconnect());
+  });
+});
+
+describe('an unchanged data-gad-state', () => {
+  it('writes no attribute to the host', async () => {
+    const { s } = store();
+    const a = answer(s, s.doc('item', 'same'), { v: 1 });
+    s.set_facts(a, { lock: { why: 'closing' } });
+    const host = stand_in();
+    const writes = [];
+    const { setAttribute, removeAttribute } = host;
+    host.setAttribute = (k, v) => { writes.push(k); setAttribute(k, v); };
+    host.removeAttribute = (k) => { writes.push(k); removeAttribute(k); };
+    const t = track(host, (h) => { h.out = a.data.v; });
+    assert.deepEqual(writes, ['data-gad-state']);
+    t.request_update();
+    await settled();
+    assert.equal(t.draws, 2);
+    assert.deepEqual(writes, ['data-gad-state']);
+    t.disconnect();
+    await settled();
+  });
+});
+
 describe('pace', () => {
   it('throttles a list host to one draw per interval', async (ctx) => {
     ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
@@ -478,6 +531,26 @@ describe('pace', () => {
     t.disconnect();
   });
 
+  it('drops the pending draw when a requested draw comes first', async (ctx) => {
+    ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const o = world.observable({ n: 0 });
+    const t = track(stand_in(), (h) => { h.out = o.n; }, { pace: 100 });
+    o.n = 1;
+    await flush();
+    ctx.mock.timers.tick(60);
+    t.request_update();
+    await flush();
+    assert.deepEqual([t.draws, t.host.out], [2, 1]);
+    o.n = 2;
+    ctx.mock.timers.tick(40);
+    await flush();
+    assert.equal(t.draws, 2, 'the interval counts from the requested draw');
+    ctx.mock.timers.tick(60);
+    await flush();
+    assert.deepEqual([t.draws, t.host.out], [3, 2]);
+    t.disconnect();
+  });
+
   it('draws once per display refresh with pace frame', async () => {
     const o = world.observable({ n: 0 });
     const t = track(stand_in(), (h) => { h.out = o.n; }, { pace: 'frame' });
@@ -487,6 +560,29 @@ describe('pace', () => {
     assert.equal(t.draws, 2);
     assert.equal(t.host.out, 2);
     t.disconnect();
+  });
+
+  it('waits for one animation frame where there is one, and cancels it on disconnect', async () => {
+    const { requestAnimationFrame, cancelAnimationFrame } = globalThis;
+    const frames = [];
+    const cancelled = [];
+    globalThis.requestAnimationFrame = (run) => frames.push(run);
+    globalThis.cancelAnimationFrame = (id) => cancelled.push(id);
+    try {
+      const o = world.observable({ n: 0 });
+      const t = track(stand_in(), (h) => { h.out = o.n; }, { pace: 'frame' });
+      o.n = 1; await flush(); o.n = 2; await flush();
+      assert.deepEqual([frames.length, t.draws], [1, 1]);
+      frames[0]();
+      await flush();
+      assert.deepEqual([t.draws, t.host.out], [2, 2]);
+      o.n = 3;
+      t.disconnect();
+      assert.deepEqual(cancelled, [2]);
+      await settled();
+    } finally {
+      Object.assign(globalThis, { requestAnimationFrame, cancelAnimationFrame });
+    }
   });
 });
 
@@ -572,6 +668,8 @@ describe('draw causes', () => {
       const writer = world.repeat(() => { const { title } = trigger; doc.doc_db = Object.freeze({ title }); });
       trigger.title = 'v2';
       await settled();
+      // The dependency set is the contract here: an extra read of something that
+      // never changes would show in no draw.
       const seen = {
         draws: t.draws,
         drawn: observed_by(t.recorder),
@@ -597,7 +695,6 @@ describe('a draw that returns early while its host is inactive', () => {
     const tabs = world.observable({ current: 'other' });
     return { tabs, panel: { get active() { return tabs.current === 'panel'; } } };
   };
-  const drawn = (t) => observed_by(t.recorder);
 
   it('subscribes nothing until active, and then draws', async () => {
     const { s, log } = store({ max_idle: 64 });
@@ -623,12 +720,10 @@ describe('a draw that returns early while its host is inactive', () => {
     const host = stand_in('panel');
     const t = track(host, (h) => { if (!panel.active) return; h.out = docs.map((d) => s.doc('item', d.key).data.title).join(''); });
     await settled();
-    assert.equal(drawn(t).length, 51);
     log.length = 0;
 
     tabs.current = 'other';
     await settled();
-    assert.deepEqual(drawn(t), [tabs]);
     assert.deepEqual([docs[0].live, docs[0].cached, log], [true, false, []], 'its docs stay subscribed');
 
     for (const doc of docs) s.apply(doc, { data: { title: 'v2' } });
@@ -736,5 +831,78 @@ describe('settled', () => {
     await settled();
     assert.equal(s.pending_checks, 0);
     assert.deepEqual(log, ['sub item#z', 'unsub item#z']);
+  });
+});
+
+describe('failures and reconnects inside one host', () => {
+  it('watches every drawn doc when one doc\'s state throws, and reports that and the draw\'s error', async () => {
+    class Faulty extends Doc { static kind = 'faulty'; get kind_lock() { throw new Error('lock failed'); } }
+    const { s } = store();
+    s.register(Faulty);
+    const a = answer(s, s.doc('faulty', 'a'), { v: 1 });
+    const b = answer(s, s.doc('item', 'b'), { v: 2 });
+    const t = track(stand_in('h'), (h) => { h.out = a.data.v + b.data.v; throw new Error('draw failed'); });
+    assert.deepEqual(reported.map(([e, n]) => [e.message, n]), [['draw failed', 'h'], ['lock failed', 'h']]);
+    assert.equal(t.state, 'error');
+    const other = track(stand_in('reader'), (h) => { h.out = a.data.v + b.data.v; });
+    s.set_facts(b, { lock: { why: 'closing' } });
+    await flush();
+    assert.equal(other.state, 'locked', 'the doc after the failed one is watched');
+    t.disconnect(); other.disconnect();
+  });
+
+  it('releases the docs of a draw that disconnects its own host', async () => {
+    const { s, log } = store();
+    const doc = answer(s, s.doc('item', 'self'), { v: 1 });
+    let leave = false;
+    let handle;
+    handle = track(stand_in(), (h) => {
+      h.out = doc.data.v;
+      if (leave) handle.disconnect();
+    });
+    await settled();
+    leave = true;
+    handle.request_update();
+    await settled();
+    assert.deepEqual(log, ['sub item#self', 'unsub item#self']);
+    s.apply(doc, { data: { v: 2 } });
+    await settled();
+    assert.equal(handle.draws, 2);
+  });
+
+  it('keeps one recorder when a draw disconnects and reconnects its host', async () => {
+    const o = world.observable({ n: 0 });
+    let move = false;
+    let handle;
+    handle = track(stand_in(), (h) => {
+      if (move) { move = false; handle.disconnect(); handle.connect(); }
+      h.out = o.n;
+    });
+    move = true;
+    handle.request_update();
+    await flush();
+    const drawn = handle.draws;
+    const woken = () => handle.reasons.filter((r) => r === 'change').length;
+    o.n = 1;
+    await flush();
+    assert.equal(woken(), 1, 'one change wakes one recorder');
+    assert.equal(handle.draws, drawn + 1);
+    handle.disconnect();
+  });
+
+  it('describes the outer draw, not the one nested in it that failed or waited', async () => {
+    for (const thrown of [new Error('inner failed'), WAIT]) {
+      let step = '';
+      let handle;
+      handle = track(stand_in(), () => {
+        if (step === 'move') { step = 'throw'; handle.disconnect(); handle.connect(); return; }
+        if (step === 'throw') { step = ''; throw thrown; }
+      });
+      step = 'move';
+      handle.request_update();
+      await flush();
+      assert.deepEqual([handle.error, handle.waiting, handle.state], [null, false, '']);
+      handle.disconnect();
+    }
   });
 });

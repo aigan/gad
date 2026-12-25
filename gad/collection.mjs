@@ -12,17 +12,17 @@
 //
 // @tt-about collection
 import { world } from './engine.mjs';
-import { ACTION_DEADLINE_MS, Doc, gad_error, gad_of, reserve_names } from './doc.mjs';
+import { ACTION_DEADLINE_MS, MAX_TIMER_MS, Doc, data_changed, doc_id, gad_error, gad_of, report_change, reserve_names } from './doc.mjs';
 
 const { observable, transaction, withoutRecording } = world;
 
 /** How long after a reader's own action its changes show while it holds the list. */
 export const ACTION_WINDOW_MS = 1000;
 
-const id_of = (ref) => `${ref.kind}#${ref.key}`;
+const id_of = (ref) => doc_id(ref);
 // A reader holds a doc by reading its `doc_db`: the store releases a doc nothing reads it from.
 const hold = (doc) => doc.doc_db;
-const member_tag = (doc) => !doc.acknowledged && doc.doc_old !== undefined && doc.doc_old !== doc.doc_db ? 'changed' : 'current';
+const member_tag = (doc) => data_changed(doc) ? 'changed' : 'current';
 
 // What a collection keeps that no reader depends on is in Gad's untracked
 // record (`gad_of`): per range, `held_ids`, the ids of the docs on which it
@@ -31,7 +31,8 @@ const member_tag = (doc) => !doc.acknowledged && doc.doc_old !== undefined && do
 // another range of the same view, and `projection`, its facts for draws; per
 // member doc, `holding`, the ids of the ranges that hold it; per collection,
 // `adding`, the additions that wait for the source's membership, row id to
-// `{timer}`; per viewer, `action_timer`, its action-window timer.
+// `{timer, unanswered, deadline}`; per viewer, `action_timer`, its action-window
+// timer.
 const NONE = Object.freeze([]);
 
 /**
@@ -57,57 +58,68 @@ export class Collection extends Doc {
    * Add `member` (a doc or `{kind, key}`) to this list by action `name` on
    * `via`, this list unless another doc runs it. The row shows at once, tagged
    * `new`, and stays until the source's membership lists the member, whatever
-   * owner answers the action. A refused action takes the row away, its error on
-   * `via`; an answered one the list still does not show after the action's
-   * deadline takes it away with a `transient` error on this list. Returns the
-   * action's promise.
+   * owner answers the action. A refused action has its error on `via`, and takes
+   * the row away unless another add of the member is unanswered or answered. An
+   * answered one the list still does not show after the action's deadline,
+   * counted from when no add of the member is unanswered, takes it away with a
+   * `transient` error on this list. Returns the action's promise.
    */
   add(member, name, params = {}, { via = this, ...options } = {}) {
     const ref = Object.freeze({ kind: member.kind, key: member.key });
     const id = id_of(ref);
     const pending = (gad_of(this).adding ??= new Map());
-    clearTimeout(pending.get(id)?.timer);
-    const entry = { timer: null };
     const listed = withoutRecording(() => this.members?.some((m) => id_of(m) === id) ?? false);
+    // Every add of a member that waits shares one entry: the row goes only when all are refused.
+    const entry = pending.get(id) ?? { timer: null, unanswered: 0, deadline: null };
+    clearTimeout(entry.timer);
     if (listed) pending.delete(id);
     else {
+      entry.unanswered += 1;
       pending.set(id, entry);
       transaction(() => {
         this.new_members = Object.freeze([...this.new_members.filter((m) => id_of(m) !== id), ref]);
+        report_change(this);
         this.update_range_metadata();
       });
     }
     const drop = (error) => {
-      if (pending.get(id) !== entry) return;
       pending.delete(id);
       transaction(() => {
         this.new_members = Object.freeze(this.new_members.filter((m) => id_of(m) !== id));
+        report_change(this);
         this.update_range_metadata();
         if (error) this.store.set_facts(this, { error });
       });
     };
     const deadline = options.deadline ?? ACTION_DEADLINE_MS;
     const done = via.action(name, params, options);
-    done.then(() => {
-      if (pending.get(id) !== entry) return;
-      entry.timer = setTimeout(() => drop(gad_error('transient', `addition not seen in ${Math.round(deadline / 1000)} s`, 'action')), deadline);
-      entry.timer.unref?.();
-    }, () => drop());
+    // Once no add is unanswered: an answered one gives the list its deadline, else the row goes.
+    const settle = (/** @type {boolean} */ answered) => {
+      if (listed || pending.get(id) !== entry) return;
+      if (answered) entry.deadline = deadline;
+      entry.unanswered -= 1;
+      if (entry.unanswered > 0) return;
+      const wait = entry.deadline;
+      if (wait === null) drop();
+      else {
+        entry.timer = setTimeout(() => drop(gad_error('transient', `addition not seen in ${Math.round(wait / 1000)} s`, 'action')), Math.min(MAX_TIMER_MS, wait));
+        entry.timer.unref?.();
+      }
+    };
+    done.then(() => settle(true), () => settle(false));
     return done;
   }
 
   // The source's membership lists these: they are stored members now, no longer new.
   confirm_new(next) {
     if (this.new_members.length === 0) return;
-    const ids = new Set(next.map(id_of));
-    const left = this.new_members.filter((m) => !ids.has(id_of(m)));
+    const left = removed_from(this.new_members, next);
     if (left.length === this.new_members.length) return;
     const pending = gad_of(this).adding;
-    for (const m of this.new_members) {
+    for (const m of removed_from(this.new_members, left)) {
       const id = id_of(m);
-      if (!ids.has(id)) continue;
-      clearTimeout(pending?.get(id)?.timer);
-      pending?.delete(id);
+      clearTimeout(pending.get(id)?.timer);
+      pending.delete(id);
     }
     this.new_members = Object.freeze(left);
   }
@@ -130,7 +142,9 @@ export class Collection extends Doc {
     if (was_acknowledged) this.old_members = before;
     this.members = next;
     const accepted = was_acknowledged ? before : this.old_members ?? before;
-    const shown_removed = surprise || !was_acknowledged ? removed_from(accepted, next) : [];
+    // `this.acknowledged`, not `was_acknowledged`: a list that comes back after being gone
+    // is acknowledged by `apply`, and then shows no removed row to hold.
+    const shown_removed = surprise || !this.acknowledged ? removed_from(accepted, next) : [];
     this.write_held(new Set(shown_removed.map(id_of)));
   }
 
@@ -210,11 +224,7 @@ export class Collection extends Doc {
     const store = this.store;
     for (const m of this.members) hold(store.doc(m.kind, m.key));
     for (const m of this.new_members) hold(store.doc(m.kind, m.key));
-    const rows = shown.rows.map((r) => {
-      const doc = store.doc(r.kind, r.key);
-      return Object.freeze({ id: r.id, doc, tag: r.tag === 'current' ? member_tag(doc) : r.tag, held: r.held });
-    });
-    return Object.freeze({ rows: Object.freeze(rows), held: shown.held });
+    return with_docs(store, shown, ({ id, held }, doc, tag) => ({ id, doc, tag, held }));
   }
 
   /** A pointer hold for one reader of this collection, to pass to `combined`. */
@@ -286,20 +296,35 @@ function snapshot(collection) {
 
 // A collection's rows before a viewer's hold, as identity rows: the accepted
 // and current lists merged while unacknowledged, then the reader's own additions.
+// A removed member the reader adds again has the one row, tagged new.
 function member_rows(collection) {
   const { members, old_members: accepted } = collection;
   const current = new Set(members.map(id_of));
   let rows;
   if (collection.acknowledged || accepted === undefined) rows = members.map((ref) => identity_row(ref, 'current'));
-  else {
-    const old_ids = new Set(accepted.map(id_of));
-    rows = merge_in_place(accepted, members).map((ref) => {
-      const id = id_of(ref);
-      return identity_row(ref, !current.has(id) ? 'removed' : old_ids.has(id) ? 'current' : 'added');
-    });
+  else rows = merged_rows(accepted, members, current);
+  return with_new(rows, collection.new_members, current);
+}
+
+// The accepted and current lists merged, each ref tagged removed, current or
+// added. `current` has the ids of `members`.
+function merged_rows(accepted, members, current) {
+  const accepted_ids = new Set(accepted.map(id_of));
+  return merge_in_place(accepted, members).map((ref) => {
+    const id = id_of(ref);
+    return identity_row(ref, !current.has(id) ? 'removed' : accepted_ids.has(id) ? 'current' : 'added');
+  });
+}
+
+// `rows` and after them a row tagged new for each of `added` that `current`
+// lacks, in place of the removed row such a ref had.
+function with_new(rows, added, current) {
+  const fresh = new Map();
+  for (const ref of added) {
+    const id = id_of(ref);
+    if (!current.has(id)) fresh.set(id, identity_row(ref, 'new'));
   }
-  for (const ref of collection.new_members) if (!current.has(id_of(ref))) rows.push(identity_row(ref, 'new'));
-  return rows;
+  return [...rows.filter((r) => !fresh.has(r.id)), ...fresh.values()];
 }
 
 // Preserve the viewer's adopted positions. Both a missing row and an accepted-only
@@ -341,8 +366,12 @@ function apply_held(range, ids) {
   }
   for (const id of ids) {
     if (was.has(id)) continue;
-    const doc = store.docs.get(id);
-    if (!doc) continue;
+    // A member nothing has read yet is made here, so it is held when first read.
+    // A member of a kind this store lacks can have no doc.
+    const at = id.indexOf('#');
+    const kind = id.slice(0, at);
+    if (!store.kinds.has(kind)) continue;
+    const doc = store.peek(kind, id.slice(at + 1));
     (gad_of(doc).holding ??= new Set()).add(range.id);
     store.set_facts(doc, { held: reason(range.id) });
   }
@@ -375,6 +404,8 @@ function range_rows(ranges) {
   const current = new Map(), accepted = new Map(), added = new Map();
   let loaded = ranges.length === 0;
   for (const range of ranges) {
+    // A gone range has answered: it is loaded and lists nothing.
+    if (range.gone) { loaded = true; continue; }
     const members = range.members;
     if (members === undefined) continue;
     loaded = true;
@@ -383,17 +414,22 @@ function range_rows(ranges) {
     for (const ref of range.new_members) added.set(id_of(ref), ref);
   }
   if (!loaded) return undefined;
-  const rows = merge_in_place([...accepted.values()], [...current.values()]).map((ref) => {
-    const id = id_of(ref);
-    const tag = !current.has(id) ? 'removed' : accepted.has(id) ? 'current' : 'added';
-    return identity_row(ref, tag);
+  const rows = merged_rows([...accepted.values()], [...current.values()], current);
+  return with_new(rows, added.values(), current);
+}
+
+// `shown`, `{rows, held}`, with each row rebuilt by `shape(row, doc, tag)`: its
+// member's doc, and its tag, where a current member is changed or current.
+function with_docs(store, shown, shape) {
+  const rows = shown.rows.map((r) => {
+    const doc = store.doc(r.kind, r.key);
+    return Object.freeze(shape(r, doc, r.tag === 'current' ? member_tag(doc) : r.tag));
   });
-  for (const [id, ref] of added) if (!current.has(id) && !accepted.has(id)) rows.push(identity_row(ref, 'new'));
-  return rows;
+  return Object.freeze({ rows: Object.freeze(rows), held: shown.held });
 }
 
 function identity_row({ kind, key }, tag, held = false) {
-  return Object.freeze({ id: `${kind}#${key}`, kind, key, tag, held });
+  return Object.freeze({ id: id_of({ kind, key }), kind, key, tag, held });
 }
 
 // Each projection shares the range's frozen membership arrays by reference.
@@ -449,12 +485,10 @@ export function collection_view(store, kind, rangeKeys, { push_members = true } 
       if (rows === undefined) return undefined;
       const shown = held_rows(rows, viewer.adopted, (ref) => identity_row(ref, 'removed', true));
       if (!push_members) return shown;
-      const with_docs = shown.rows.map((r) => {
-        const doc = store.doc(r.kind, r.key);
+      return with_docs(store, shown, (r, doc, tag) => {
         hold(doc);
-        return Object.freeze({ ...r, doc, tag: r.tag === 'current' ? member_tag(doc) : r.tag });
+        return { ...r, doc, tag };
       });
-      return Object.freeze({ rows: Object.freeze(with_docs), held: shown.held });
     },
     acknowledge() { transaction(() => { for (const range of ranges) range.acknowledge(); }); },
     hold() { viewer.hold(); },

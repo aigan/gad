@@ -3,7 +3,7 @@
 // one hub connection, each text frame one JSON message. `stop` gives the hub a
 // deadline one second shorter than its own, leaves that last second to the
 // sockets' close handshakes, and ends what is left at its own deadline.
-import { upgrade } from './ws.mjs';
+import { refuse, upgrade } from './ws.mjs';
 
 /**
  * Serves `hub` on `server`'s upgrades to `path`. `actor_of(req)` names the
@@ -21,18 +21,14 @@ export function attach(server, hub, { path = '/gad', actor_of = () => 'anonymous
   let stopping = false;
   let empty = () => {};
 
-  const reject = (socket, status, text) => {
-    socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
-    socket.destroy();
-  };
-
   const on_upgrade = async (req, socket, head) => {
-    if (new URL(req.url, 'http://x').pathname !== path) return;
+    // A target such as `//` is no URL: it is not our path, and a throw here would go unhandled.
+    if (!URL.canParse(req.url, 'http://x') || new URL(req.url, 'http://x').pathname !== path) return;
     socket.on('error', () => {});
     // Wire rule 13: a hub that has said `offline` welcomes no new connection, here and below.
-    if (stopping || hub.stopping) return reject(socket, 503, 'Service Unavailable');
+    if (stopping || hub.stopping) return refuse(socket, 503, 'Service Unavailable');
     const actor = await actor_of(req);
-    if (actor == null) return reject(socket, 403, 'Forbidden');
+    if (actor == null) return refuse(socket, 403, 'Forbidden');
     const device = await device_of(req) ?? null;
     const build = await build_of(req) ?? null;
     const ws = await upgrade(req, socket, head, ws_opts);
@@ -55,7 +51,7 @@ export function attach(server, hub, { path = '/gad', actor_of = () => 'anonymous
     ws.on_message = (text) => {
       let msg;
       try { msg = JSON.parse(text); } catch { msg = null; }
-      if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.type !== 'string') {
+      if (typeof msg?.type !== 'string') {
         hub.close(conn, { code: 1007, why: 'not a JSON message' });
         return;
       }
@@ -84,8 +80,9 @@ export function attach(server, hub, { path = '/gad', actor_of = () => 'anonymous
       // The sockets' close handshakes get what remains of this level.
       if (sockets.size) {
         await new Promise((resolve) => {
-          const t = setTimeout(resolve, 1000);
-          t.unref?.();
+          // A timeout under that second left the hub none, so all of it is what remains.
+          const t = setTimeout(resolve, Math.min(1000, timeout));
+          t.unref();
           empty = () => { clearTimeout(t); resolve(); };
         });
       }

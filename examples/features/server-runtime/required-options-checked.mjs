@@ -3,7 +3,7 @@
 import { Hub, Source } from '../../../gad/hub.mjs';
 
 const TRIES = [
-  ['new Hub()', () => new Hub()],
+  ['new Hub({})', () => new Hub({})],
   ["new Hub({ ver_base: 'H1' })", () => new Hub({ ver_base: 'H1' })],
   ["new Source({ owner: 'demo' })", () => new Source({ owner: 'demo' })],
   ["new Source({ owner: 'demo', ver_base: 'A' })", () => new Source({ owner: 'demo', ver_base: 'A' })],

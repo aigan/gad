@@ -17,33 +17,56 @@
 // listens. Each stdin line is one command with an `id`, answered with that id:
 // `{id, commit: [changes]}` commits to the in-memory source, `{id, tab, actor?,
 // send: msg}` sends a message as a tab connection of that name, opened by its
-// first command, and `{id, drop: name}` ends that source's connections, as a
-// hub that lost them. Every message a tab gets is reported `{tab, got}`, every
-// line a source sends `{source, got}`, every line the hub sends it
-// `{source, sent}`, and each change of a source's link
-// `{source, state}`. The end of stdin, SIGTERM or SIGINT closes every socket,
-// which removes the socket files, and ends the process.
+// first command; a send to one the hub closed is answered with an error.
+// `{id, drop: name}` ends that source's connections, as a hub that lost them.
+// Every message a tab gets is reported `{tab, got}`, the hub closing its
+// connection `{tab, closed: {code, why}}`, every line a source sends
+// `{source, got}`, every line the hub sends it `{source, sent}`, and each change
+// of a source's link `{source, state}`. The end of stdin, SIGTERM or SIGINT
+// closes every socket, which removes the socket files, and ends the process. A
+// stdin line over 16 MiB or not UTF-8 is reported `{error}` and ends it the same
+// way.
 //
 // It imports no Node module by name, so gad/ stays a copy that reaches nothing
 // outside itself; `net` comes from `process.getBuiltinModule` (Node 22.3).
 import { Hub, Source } from './hub.mjs';
 import { RemoteSource, decode, lines } from './hub-source.mjs';
 
-/** Serves a hub as the config says. `out(event)` takes each report. Returns `{hub, command, close}`; `close()` resolves when every server closed. */
+/** @typedef {{ destroy: () => unknown }} Socket what `close` needs of each open connection */
+/** @typedef {ReturnType<Hub['connect']>} Connection */
+/** One stdin command, as the header describes it.
+ *  @typedef {{id: number | string, commit?: {kind: string, key: string, [field: string]: unknown}[],
+ *    tab?: string, actor?: string, send?: object, drop?: string}} Command */
+
+/** Serves a hub as the config says. `out(event)` takes each report. Returns `{hub, command, close}`; `close()` resolves when every server closed.
+ *  @param {{dir: string, docs?: {kind: string, key: string, data: unknown}[],
+ *    sources?: {name: string, actor?: string | null, kinds?: string[]}[],
+ *    ver_base?: string, owner?: string, build?: string}} config
+ *  @param {(event: object) => void} out */
 export async function serve({ dir, docs = [], sources = [], ver_base = 'test-hub', owner = 'hub:test', build = 'test-hub' }, out) {
   const net = process.getBuiltinModule('node:net');
-  const kinds = [...new Set(docs.map((d) => d.kind))];
-  const memory = new Source({ owner, ver_base, ver_g: docs.length ? 1 : 0, docs: docs.map((d) => ({ ver_g: 1, ...d })), kinds,
-    authorize: Object.fromEntries(kinds.map((k) => [k, () => true])) });
+  const memory = new Source({ owner, ver_base, ver_g: docs.length ? 1 : 0, docs: docs.map((d) => ({ ver_g: 1, ...d })) });
+  /** Lets every actor act on each kind the in-memory source holds. Run again after a commit, which may add a kind. */
+  const allow_all = () => { memory.authorize = Object.fromEntries([...memory.kinds].map((k) => [k, () => true])); };
+  allow_all();
+  /** @type {Map<string, RemoteSource>} */
   const remotes = new Map();
   for (const s of sources) {
     remotes.set(s.name, new RemoteSource({ kinds: s.kinds ?? [], actor: s.actor ?? null, build,
       on_state: (state) => out({ source: s.name, state }) }));
   }
   const hub = new Hub({ ver_base, build, auto: true, sources: [memory, ...remotes.values()] });
+  /** @type {Set<Socket>} */
   const sockets = new Set();
   const servers = [];
-  const ready = {};
+  /** Each source's socket path. No prototype, so that any name, `__proto__` too, is an entry.
+   *  @type {Record<string, string>} */
+  const ready = Object.create(null);
+  const close = () => {
+    for (const remote of remotes.values()) remote.close();
+    for (const sock of sockets) sock.destroy();
+    return Promise.all(servers.map((s) => new Promise((resolve) => { s.close(resolve); })));
+  };
   for (const [name, remote] of remotes) {
     const server = net.createServer((sock) => {
       sockets.add(sock);
@@ -51,41 +74,66 @@ export async function serve({ dir, docs = [], sources = [], ver_base = 'test-hub
         send: (line) => { out({ source: name, sent: decode(line) }); sock.write(line); },
         close: () => sock.destroy(),
       });
-      const split = lines((line) => {
+      const report = lines((line) => {
         let msg = null;
         try { msg = decode(line); } catch { /* the remote source ends the connection for it */ }
         if (msg) out({ source: name, got: msg });
-        link.receive(line);
       });
+      // The link takes the bytes, not the lines: each chunk of a long line shows that the source is alive.
+      // They go a line at a time, so that each line is reported before what the hub does with it.
+      const receive = (/** @type {Uint8Array} */ chunk) => {
+        for (let from = 0; from < chunk.length;) {
+          const at = chunk.indexOf(10, from);
+          const part = chunk.subarray(from, at < 0 ? chunk.length : at + 1);
+          report(part);
+          link.receive_bytes(part);
+          from += part.length;
+        }
+      };
       // A line too long or not UTF-8 breaks the transport itself (source.md, Transport).
-      sock.on('data', (chunk) => { try { split(chunk); } catch { sock.destroy(); } });
+      sock.on('data', (chunk) => { try { receive(chunk); } catch { sock.destroy(); } });
       sock.on('error', () => {});
       sock.on('close', () => { sockets.delete(sock); link.closed(); });
     });
     const path = `${dir}/${name}.sock`;
-    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(path, resolve); });
+    try {
+      await new Promise((resolve, reject) => { server.once('error', reject); server.listen(path, resolve); });
+    } catch (e) {
+      await close(); // the caller gets no close() to call, and the servers already listening would stay open
+      throw e;
+    }
     servers.push(server);
     ready[name] = path;
   }
   out({ ready });
 
+  /** @type {Map<string, Connection>} */
   const tabs = new Map();
-  const tab = (name, actor) => {
-    if (!tabs.has(name)) tabs.set(name, hub.connect({ actor: actor ?? `tab:${name}`, send: (msg) => out({ tab: name, got: msg }) }));
-    return tabs.get(name);
+  const tab = (/** @type {{name: string, actor?: string}} */ { name, actor }) => {
+    if (!tabs.has(name)) {
+      tabs.set(name, hub.connect({ actor: actor ?? `tab:${name}`, send: (msg) => out({ tab: name, got: msg }),
+        on_close: (code, why) => out({ tab: name, closed: { code, why } }) }));
+    }
+    return /** @type {Connection} */ (tabs.get(name));
   };
 
   /** Runs one command and returns its answer. */
-  const command = (cmd) => {
+  const command = (/** @type {Command | null} */ cmd) => {
+    // A stdin line may be `null`, the one JSON value with no fields to read.
+    if (cmd === null) return { error: 'a command is commit, tab or drop' };
     const { id } = cmd;
     try {
       if (cmd.commit) {
         const tx = memory.commit(cmd.commit);
+        allow_all();
         hub.flush();
         return { id, ver_g: tx?.ver_g ?? memory.ver_g };
       }
       if (cmd.tab) {
-        tab(cmd.tab, cmd.actor).receive(cmd.send);
+        const conn = tab({ name: cmd.tab, actor: cmd.actor });
+        // The hub drops what a closed connection sends.
+        if (conn.closed) return { id, error: `the hub closed tab ${cmd.tab}` };
+        conn.receive(cmd.send);
         return { id };
       }
       if (cmd.drop) {
@@ -97,19 +145,17 @@ export async function serve({ dir, docs = [], sources = [], ver_base = 'test-hub
       }
       return { id, error: 'a command is commit, tab or drop' };
     } catch (e) {
-      return { id, error: String(e?.message ?? e) };
+      return { id, error: String(e?.message || e) };
     }
   };
 
-  const close = () => {
-    for (const remote of remotes.values()) remote.close();
-    for (const sock of sockets) sock.destroy();
-    return Promise.all(servers.map((s) => new Promise((resolve) => { s.close(resolve); })));
-  };
   return { hub, command, close };
 }
 
-const main = process.argv[1] && import.meta.url === process.getBuiltinModule('node:url').pathToFileURL(process.argv[1]).href;
+// import.meta.url has symlinks resolved and argv[1] does not. Under `node -e`, argv[1] need not be a file.
+const fs = process.getBuiltinModule('node:fs');
+const main = process.argv[1] && fs.existsSync(process.argv[1])
+  && import.meta.url === process.getBuiltinModule('node:url').pathToFileURL(fs.realpathSync(process.argv[1])).href;
 if (main) {
   const write = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
   const { command, close } = await serve(JSON.parse(process.argv[2]), write);
@@ -118,21 +164,27 @@ if (main) {
     if (ending) return;
     ending = true;
     await close();
-    process.exit(0);
+    // A pipe is written asynchronously, and exiting drops what is still queued.
+    process.stdout.write('', () => process.exit(0));
   };
   process.on('SIGTERM', end);
   process.on('SIGINT', end);
-  let held = '';
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', (text) => {
-    const parts = (held + text).split('\n');
-    held = parts.pop();
-    for (const line of parts) {
-      if (!line.trim()) continue;
-      let cmd;
-      try { cmd = JSON.parse(line); } catch { write({ error: `not JSON: ${line}` }); continue; }
-      write(command(cmd));
+  const run = (/** @type {string} */ line) => {
+    if (!line.trim()) return;
+    let cmd;
+    try { cmd = JSON.parse(line); } catch { write({ error: `not JSON: ${line}` }); return; }
+    write(command(cmd));
+  };
+  const push = lines((line) => run(line.slice(0, -1)));
+  /** Runs the commands that end in `chunk`. A line `lines` refuses is reported and ends the process. */
+  const feed = (/** @type {Uint8Array} */ chunk) => {
+    try { push(chunk); } catch (e) {
+      write({ error: e.message });
+      process.stdin.destroy();
+      end();
     }
-  });
-  process.stdin.on('end', end);
+  };
+  process.stdin.on('data', feed);
+  // The last line may end without a line feed; after one that did, this adds an empty line, which `run` skips.
+  process.stdin.on('end', () => { feed(Uint8Array.of(10)); end(); });
 }
