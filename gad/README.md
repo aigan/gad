@@ -298,10 +298,11 @@ Three facts that are easy to get wrong:
   card drawn as locked by a claim refuses its other writes too.
 - A kind chooses the names of its computed values, prepared values and relations, and
   `Store.register` throws a `TypeError` for a name it refuses. It refuses a name the kind gives
-  to two of them, the name of a getter or method that `Doc` has other than `data` (or that
-  `Collection` has, for a collection kind), and `cascadeMetadataObject` and
-  `cascadeTimelinesObject`, the two property names under which cascade keeps its own records
-  on every observable.
+  to two of them, the name of a getter, method or stored field (`live`, `version`, `doc_db`,
+  `key`, `jobs`, ...) that `Doc` has — except a computed `data`, which makes a derived doc —
+  or that a library base such as `Collection` has (for a kind extending it), and
+  `cascadeMetadataObject` and `cascadeTimelinesObject`, the two property names under which
+  cascade keeps its own records on every observable.
 
 ### Read a live range
 
