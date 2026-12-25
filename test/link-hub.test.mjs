@@ -1676,6 +1676,132 @@ describe('a tab\'s own sub of a listed member whose push its hub still waits for
   });
 });
 
+// A list of one owner, in the hub's process, names boards of another in its own: the hub holds a board from
+// Ann's read of it, and Bo subscribes the list while the router's answer to the resume of that board is open.
+describe('a list naming a member whose resume its relaying hub still waits for', () => {
+  const ids = ['b', 'x'];
+
+  async function held({ ver_g = 4 } = {}) {
+    const lists = new Source({ owner: 'lists', ver_base: 'L', ver_g: 1, kinds: ['cards'],
+      docs: [{ kind: 'cards', key: 'all', data: {}, members: ids.map((key) => ({ kind: 'board', key })) }] });
+    const remote = new RemoteSource({ kinds: ['board'] });
+    const hub = new Hub({ ver_base: 'H1', sources: [lists, remote], auto: true });
+    const sent = [];
+    let handle = null;
+    let run = null;
+    const open = (ver_base = 'r1-a') => {
+      run = ver_base;
+      handle = remote.connect({ send: (line) => sent.push(decode(line)) });
+      handle.receive(encode({ type: 'welcome', ver_base, build: 's', actor: 'hub', proto: 1, owner: 'r1' }));
+    };
+    const say = (msg) => handle.receive(encode(msg));
+    const asked = async (key) => {
+      let msg;
+      await until(() => (msg = sent.findLast((m) => m.type === 'sub' && m.key === key)), `the hub's sub of ${key}`);
+      return msg.id;
+    };
+    // The router's answer to the hub's `sub` of a board: the doc whole at `at`, or `unchanged` with no `n`.
+    const answer = async (key, at, n) => {
+      const id = await asked(key);
+      if (n !== undefined) {
+        say({ type: 'tx', owner: 'r1', ver_base: run, ver_g: at,
+          changes: [{ kind: 'board', key, data: { n }, flux: null, viewers: null, lock: null, not_live: null }] });
+      }
+      say({ type: 'ready', id, version: { ver_base: run, ver_g: at }, ...(n === undefined ? { unchanged: true } : {}) });
+    };
+    open();
+    const ann = tab(in_memory(() => hub).transport, { hold: ids });
+    await answer('b', ver_g, 1);
+    await answer('x', ver_g, 1);
+    await until(() => live(ann.b) && live(ann.x), 'both boards from the router');
+    const drop = () => { handle.closed(); sent.length = 0; };
+
+    // Bo's page draws the list's rows. `frames` are what it showed of board b.
+    const bo = () => {
+      const store = new Store().register(Board, Cards);
+      const link = new Link({ store, transport: in_memory(() => hub, { actor: 'user:bo' }).transport, retry_ms: 1 });
+      links.push(link);
+      link.start();
+      const frames = [];
+      const reader = detached(() => {
+        const n = store.doc('cards', 'all').combined()?.rows.find((r) => r.doc.key === 'b')?.doc.data?.n;
+        if (n !== undefined && n !== frames.at(-1)) frames.push(n);
+      });
+      const list = store.doc('cards', 'all');
+      return { frames, list, b: () => store.peek('board', 'b'), dispose: () => reader.dispose() };
+    };
+    return { open, drop, answer, bo };
+  }
+
+  // The list has reached Bo, and the hub has had time to send the member it holds.
+  const listed_to = async (page) => {
+    await until(() => page.list.data !== undefined, 'the list');
+    await nextTurn();
+  };
+
+  it('pushes the new run\'s data after its source restarted', async () => {
+    const w = await held();
+    w.drop();
+    w.open('r1-b');
+    const bo = w.bo();
+    await listed_to(bo);
+    assert.deepEqual(bo.frames, [], 'nothing of the old run');
+    await w.answer('b', 1, 2);
+    await w.answer('x', 1, 1);
+    await until(() => bo.frames.length, 'board b');
+    await nextTurn();
+    assert.deepEqual([bo.frames, bo.b().version], [[2], { ver_base: 'r1-b', ver_g: 1 }]);
+    bo.dispose();
+  });
+
+  it('pushes the changed data after a reconnect where another resume has raised the owner\'s version', async () => {
+    const w = await held();
+    w.drop();
+    w.open();
+    await w.answer('x', 12, 2);
+    const bo = w.bo();
+    await listed_to(bo);
+    assert.deepEqual(bo.frames, [], 'nothing from before the drop');
+    await w.answer('b', 11, 2);
+    await until(() => bo.frames.length, 'board b');
+    await nextTurn();
+    assert.deepEqual(bo.frames, [2]);
+    bo.dispose();
+  });
+
+  it('pushes the held data once the resume is answered unchanged', async () => {
+    const w = await held();
+    w.drop();
+    w.open();
+    const bo = w.bo();
+    await listed_to(bo);
+    assert.deepEqual(bo.frames, []);
+    await w.answer('x', 4);
+    await w.answer('b', 4);
+    await until(() => bo.frames.length, 'board b');
+    assert.deepEqual([bo.frames, bo.b().version], [[1], { ver_base: 'r1-a', ver_g: 4 }]);
+    bo.dispose();
+  });
+
+  it('waits for the next connection when one closed on the resume after the owner had moved on', async () => {
+    const w = await held();
+    w.drop();
+    w.open();
+    await w.answer('x', 12, 2);
+    w.drop();
+    const bo = w.bo();
+    await listed_to(bo);
+    assert.deepEqual(bo.frames, [], 'the held board may be older than what the hub would stamp it');
+    w.open();
+    await w.answer('x', 12);
+    await w.answer('b', 11, 2);
+    await until(() => bo.frames.length, 'board b');
+    await nextTurn();
+    assert.deepEqual(bo.frames, [2]);
+    bo.dispose();
+  });
+});
+
 describe('a relayed list change that names a member its hub must ask for', () => {
   it('reaches the tab in one tx with the member, and the action that made it is answered after', async () => {
     const remote = new RemoteSource({ kinds: ['jobs', 'job'] });

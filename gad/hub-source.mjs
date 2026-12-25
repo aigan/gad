@@ -67,8 +67,8 @@ export const LINE_MAX = 16 * 1024 * 1024;
  */
 /**
  * The one request of a doc. `promise` and its two functions stand while it is being asked for,
- * and are null once it is answered.
- * @typedef {{kind: Kind, key: Key, entry: RequestEntry | null,
+ * and are null once it is answered. `since` is the owner's `ver_g` when that asking began.
+ * @typedef {{kind: Kind, key: Key, entry: RequestEntry | null, since?: number,
  *   promise: Promise<void> | null, resolve: (() => void) | null, reject: ((error: Error) => void) | null}} DocRequest
  */
 /**
@@ -451,10 +451,24 @@ export class RemoteSource {
     this.wants.get(id).add(client);
   }
 
-  // While no connection is up, a doc held from the source's last run is answered from `docs`.
+  /**
+   * Whether the doc held may be older than the version a hub would send it at: one of an earlier
+   * run, or one awaited. A resume cut off with its connection leaves the doc as good as it was
+   * until the owner's `ver_g` passes what it was when the doc was asked for.
+   * @param {string} id
+   */
+  stale(id) {
+    const d = this.docs.get(id);
+    if (!d) return false;
+    if (d.ver_base !== this.ver_base) return true;
+    const r = this.reqs.get(id);
+    return this.#awaited(r) && (this.conn !== null || this.ver_g > r.since);
+  }
+
+  // While no connection is up, a doc held and not stale is answered from `docs`.
   /** @param {string} id */
   #held_while_away(id) {
-    return !this.conn && this.docs.get(id)?.ver_base === this.ver_base;
+    return !this.conn && this.docs.has(id) && !this.stale(id);
   }
 
   // The first request for a doc: one `sub`, whatever number of readers follow (source rule 6).
@@ -477,18 +491,32 @@ export class RemoteSource {
   /** @param {DocRequest} r */
   #asking(r) {
     if (r.promise !== null) return;
+    r.since = this.ver_g;
     r.promise = new Promise((resolve, reject) => { r.resolve = resolve; r.reject = reject; });
     // A reader the hub subscribed itself awaits nothing.
     r.promise.catch(() => {});
   }
 
-  /** @param {DocRequest} r */
-  #settled(r) {
+  /**
+   * @param {DocRequest} r
+   * @param {boolean} [unbrought] no `tx` brought the doc since it was asked for
+   */
+  #settled(r, unbrought = false) {
     const { resolve } = r;
     Object.assign(r, { entry: null, promise: null, resolve: null, reject: null });
     // Before anything that awaited the answer: the kept tx goes out ahead of the `ready` it holds back.
     this.#release();
+    if (unbrought) this.#push_owed(r);
     resolve?.();
+  }
+
+  // The hub sent nothing of the doc while it was awaited, and no `tx` will: each connection still
+  // owed it is relayed a change that names it alone, which pushes it whole from `docs`.
+  /** @param {DocRequest} r */
+  #push_owed({ kind, key }) {
+    const id = id_of(kind, key);
+    const tx = { type: 'tx', owner: this.owner, ver_base: this.ver_base, ver_g: this.ver_g, changes: [{ kind, key }] };
+    for (const hub of this.hubs) hub.relay(this, tx, [...hub.conns].filter((c) => c.missing_pushes.get(id) === this));
   }
 
   // The kept txs go out once no member they wait for is still being asked for: as one tx of whole
@@ -745,7 +773,11 @@ export class RemoteSource {
     c.spoken = Math.min(this.proto, w.proto);
     this.owner = w.owner;
     // A source that started again counts its transactions from the start.
-    if (w.ver_base !== this.ver_base) { this.ver_base = w.ver_base; this.ver_g = 0; }
+    if (w.ver_base !== this.ver_base) {
+      this.ver_base = w.ver_base;
+      this.ver_g = 0;
+      for (const r of this.reqs.values()) r.since = 0;
+    }
     this.conn = c;
     this.#write(c, { type: 'hello', proto: this.proto, build: this.build, ...(c.spoken >= 2 ? { actor: this.actor } : {}) });
     if (c.spoken >= 2) {
@@ -864,7 +896,7 @@ export class RemoteSource {
     if ((msg.type === 'ready' || not_found) && msg.version) this.#seen(msg.version);
     if (!live) return;
     if (msg.type === 'ready') {
-      this.#settled(r);
+      this.#settled(r, !e.carried);
       return;
     }
     // `not_found` leaves the request standing: the source pushes the doc when its owner makes it

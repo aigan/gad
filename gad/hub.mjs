@@ -100,6 +100,7 @@ import { merge_patch, wire_id, parse_wire_id, UPDATING_AFTER_MS } from './doc.mj
  * @property {(kind: Kind, key: Key, field: Field, value: unknown, actor: Actor) => (void | Promise<unknown>)} flux
  * @property {(kind: Kind, key: Key, actor: Actor, on: boolean) => void} presence
  * @property {(client: object) => void} release
+ * @property {(id: DocId) => boolean} [stale] whether the doc held may be older than the version it would be sent at
  * @property {(kind: Kind, key: Key) => void} unreserve
  * @property {() => unknown} commit_pending
  * @property {() => void} [take_ver_g]
@@ -1695,13 +1696,14 @@ export class Hub {
     seen.add(id);
     const [kind, key] = split(id);
     const source = this.#source_of(kind, key);
-    const d = source?.docs.get(id);
+    let d = source?.docs.get(id);
     // Source rule 7: a hub subscribes each doc its tabs are owed with a `sub` of its own. A source
     // in another process is told here that this connection is owed the doc, held or not.
     if (how === 'pushed') {
-      // A doc held meanwhile, while its source is asked for it again, is pushed as held.
-      if (!d && source?.want) conn.missing_pushes.set(id, source);
       const asked = source?.want?.(kind, key, conn);
+      // A stale record is not held yet: it is pushed once its source has answered for it.
+      if (source?.stale?.(id)) d = undefined;
+      if (!d && source?.want) conn.missing_pushes.set(id, source);
       if (waits && !d && typeof asked?.then === 'function') waits.push(asked);
     }
     if (!d) return;
