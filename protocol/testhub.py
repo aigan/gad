@@ -14,11 +14,14 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 
 PROGRAM = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'gad', 'test-hub.mjs')
+# The longest Unix socket path in bytes. A longer one is cut short, so two sockets can get one address.
+SOCKET_PATH_MAX = 107 if sys.platform.startswith('linux') else 103
 
 
 class Hub:
@@ -28,6 +31,9 @@ class Hub:
     (a hub that names no actor), and `kinds` are the kinds it owns, none for a reader. `program`
     is the path of `gad/test-hub.mjs`, by default the one beside this directory. `timeout` bounds
     each wait, in seconds.
+
+    The sockets are in a new directory under the temporary directory, or under `/tmp` when a path
+    there would be over `SOCKET_PATH_MAX`.
 
     Use it as a context manager. Leaving it, also by an exception, ends the process (killed when it
     does not end within `timeout`) and removes its socket directory."""
@@ -56,7 +62,7 @@ class Hub:
 
     def start(self):
         """Starts the process and returns once every socket listens."""
-        self.dir = tempfile.mkdtemp(prefix='gad-hub-')
+        self.dir = self._socket_dir()
         try:
             config = json.dumps({**self.config, 'dir': self.dir})
             self.proc = subprocess.Popen([self.node, self.program, config], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -69,6 +75,19 @@ class Hub:
         except BaseException:
             self.close()
             raise
+
+    def _socket_dir(self):
+        """returns a new directory in which every source's socket path fits
+        raises ValueError when a path is too long also under `/tmp`."""
+        longest = max((f'{s["name"]}.sock' for s in self.config['sources']), key=lambda n: len(os.fsencode(n)), default='')
+        for parent in (None, '/tmp'):
+            folder = tempfile.mkdtemp(prefix='gad-hub-', dir=parent)
+            path = os.path.join(folder, longest)
+            size = len(os.fsencode(path))
+            if size <= SOCKET_PATH_MAX:
+                return folder
+            os.rmdir(folder)
+        raise ValueError(f'the socket path {path} is {size} bytes, over the limit of {SOCKET_PATH_MAX}')
 
     def close(self):
         """Ends the process and removes its sockets. Calling it again does nothing."""

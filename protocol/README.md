@@ -313,7 +313,8 @@ def test_a_tool_reads_the_board():
             link.close()
 ```
 
-- **`Hub(docs, sources)`** starts the process in a new temporary directory and returns once every
+- **`Hub(docs, sources)`** starts the process with its sockets in a new temporary directory, under
+  `/tmp` when a socket path under `$TMPDIR` would be too long for a Unix socket, and returns once every
   socket listens; the process says so, so nothing sleeps. Each of `sources`, `{name, actor, kinds}`,
   is one socket, `hub.socket(name)`: `actor` is the reader's actor, or `None` for a hub that speaks
   `proto` 1, and `kinds` are the kinds a source on it owns. Leaving the `with`, also by an

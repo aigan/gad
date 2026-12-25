@@ -9,9 +9,11 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 COPY = Path(os.environ.get('GAD_EXPORT') or Path(__file__).parent.parent)
 sys.path.insert(0, str(COPY))
@@ -66,6 +68,25 @@ class TestHub(unittest.TestCase):
     def test_a_hub_that_cannot_start_says_why(self):
         hub = testhub.Hub(program=str(COPY / 'gad' / 'no-such-program.mjs'))
         with self.assertRaises(RuntimeError):
+            hub.start()
+        self.assertIsNone(hub.dir)
+
+    def test_a_long_temporary_directory_still_starts(self):
+        with tempfile.TemporaryDirectory() as base:
+            long = os.path.join(base, 'x' * 100)
+            os.mkdir(long)
+            with mock.patch.object(tempfile, 'tempdir', long):
+                with testhub.Hub(sources=[{'name': 'svc', 'actor': 'tool:svc'},
+                                          {'name': 'reader', 'actor': 'tool:reader'}]) as hub:
+                    paths = [hub.socket('svc'), hub.socket('reader')]
+                    self.assertTrue(all(os.path.exists(p) for p in paths))
+                    self.assertEqual({os.path.dirname(os.path.dirname(p)) for p in paths}, {'/tmp'})
+                    self.assertNotEqual(*paths)
+            self.assertEqual(os.listdir(long), [])
+
+    def test_a_socket_path_too_long_anywhere_is_named(self):
+        hub = testhub.Hub(sources=[{'name': 'n' * 120, 'actor': 'tool:reader'}])
+        with self.assertRaisesRegex(ValueError, f'n{{120}}\\.sock.*{testhub.SOCKET_PATH_MAX}'):
             hub.start()
         self.assertIsNone(hub.dir)
 
