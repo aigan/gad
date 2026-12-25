@@ -121,8 +121,15 @@ const scenarios = {
     const shown = li(w.a, 't1').querySelector('.flux')?.textContent;
     await w.bo.link.unflux(t1, 'name');
     await until(() => li(w.a, 't1')?.getAttribute('data-state') === 'normal', 'flux gone');
+    const other = w.world.tab('ann2', w.ann.actor);
+    const second = mount(other);
+    await until(() => drawn(second), 'another tab for ann');
+    await other.link.flux(other.store.doc('todo', 't1'), 'name', 'Buy m');
+    await until(() => li(w.a, 't1')?.querySelector('.flux'), 'ann sees her other edit');
+    const reminder = li(w.a, 't1').querySelector('.flux').textContent;
+    second.remove();
     done(w);
-    return { ok: shown === '✎ name by user:bo', shown };
+    return { ok: shown === '✎ name by user:bo' && reminder === 'You’re editing name in another tab.', shown, reminder };
   },
 
   // Failure per value: t4's label throws; its row shows the error, its

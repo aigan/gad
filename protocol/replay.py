@@ -621,6 +621,9 @@ def new_model(key, conns, rules, strict):
             if not subscribed(i) and not pending_sub(i) and not gone_again:
                 fail('unsubscribed_change', f'tx changes {i}, which this tab has not subscribed')
             if dropped:
+                if (not rules and not c.offline and not d['cached'] and i not in resync and g == ver['ver_g']
+                        and ch.keys() == {'kind', 'key', 'flux'}):
+                    d['flux'] = ch['flux']
                 if gone_again:
                     part.subs.discard(i)
                 # Duplicate or older. A pushed doc sent whole at exactly the version held confirms a cached one.

@@ -8,6 +8,7 @@
 // its source still loads it ends subscribed, a request slower than the silence
 // limit keeps its connection while the hub says `working`, and the
 // conversation each tab had is replayed through the reference replayer.
+import { performance } from 'node:perf_hooks';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -58,6 +59,34 @@ function world_of({ docs = [{ kind: 'board', key: 'b', data: { n: 0 } }], action
 
 const live = (doc) => doc.live && !doc.cached && doc.data !== undefined;
 const n_is = (doc, n) => () => doc.data?.n === n && live(doc);
+
+async function simultaneous(hub, commit) {
+  const [one, two] = [tab(in_memory(hub).transport), tab(in_memory(hub).transport)];
+  await until(() => live(one.b) && live(two.b), 'both subscribed');
+  const mark = { name: { by: 'user:ann', value: 'Ma' } };
+  const views = () => [one.b.flux, two.b.flux];
+  await one.link.flux(one.b, 'name', 'Ma');
+  await until(() => two.b.flux.name, 'the mark in the second tab');
+  const version = two.b.version;
+  assert.deepEqual(views(), [{}, mark]);
+  await two.link.flux(two.b, 'name', 'Ma');
+  await nextTurn();
+  assert.deepEqual(views(), [mark, mark]);
+  await one.link.unflux(one.b, 'name');
+  await nextTurn();
+  assert.deepEqual(views(), [mark, {}]);
+  await one.link.flux(one.b, 'name', 'Ma');
+  await one.link.unflux(one.b, 'name');
+  await nextTurn();
+  assert.deepEqual(views(), [mark, {}]);
+  assert.deepEqual([one.b.version, two.b.version], [version, version]);
+  commit();
+  await until(() => n_is(one.b, 1)() && n_is(two.b, 1)(), 'the next commit in both');
+  assert.deepEqual(views(), [mark, {}]);
+  await two.link.unflux(two.b, 'name');
+  await nextTurn();
+  assert.deepEqual(views(), [{}, {}]);
+}
 
 describe('a staged save beside another tab’s edit', () => {
   it('is refused until the change is acknowledged, and then writes only the staged field', async () => {
@@ -128,19 +157,26 @@ describe('links on the in-memory hub', () => {
     assert.deepEqual([ann.b.acknowledged, bo.b.acknowledged], [true, false], 'a surprise only for bo');
   });
 
-  it('shows a mark set again by the actor\'s other tab in the first tab, and no more in the other', async () => {
+  it('keeps both edits of the same field until each tab ends its own', async () => {
     const w = world_of();
-    const [one, two] = [tab(in_memory(w.hub).transport), tab(in_memory(w.hub).transport)];
-    await until(() => live(one.b) && live(two.b), 'both subscribed');
-    const mark = { name: { by: 'user:ann', value: 'Ma' } };
+    await simultaneous(w.hub, () => w.source.commit([{ kind: 'board', key: 'b', patch: { n: 1 } }]));
+  });
+
+  it('refreshes the other edit after an unchanged resume', async () => {
+    const w = world_of();
+    const at = in_memory(w.hub);
+    const one = tab(at.transport);
+    const two = tab(in_memory(w.hub).transport);
+    await until(() => live(one.b) && live(two.b), 'both tabs');
     await one.link.flux(one.b, 'name', 'Ma');
-    await until(() => two.b.flux.name, 'the mark in the second tab');
-    assert.deepEqual([one.b.flux, two.b.flux], [{}, mark]);
     await two.link.flux(two.b, 'name', 'Ma');
-    await until(() => one.b.flux.name, 'the mark in the first tab');
-    assert.deepEqual([one.b.flux, two.b.flux], [mark, {}]);
-    w.source.commit([{ kind: 'board', key: 'b', patch: { n: 1 } }]);
-    await until(() => n_is(one.b, 1)() && n_is(two.b, 1)(), 'the next commit in both');
+    await until(() => one.b.flux.name && two.b.flux.name, 'both editing');
+    w.hub().close(at.conns[0], { code: 1006 });
+    await two.link.unflux(two.b, 'name');
+    await until(() => at.conns.length === 2 && live(one.b), 'first tab resumed');
+    await nextTurn();
+    assert.deepEqual(one.b.flux, {});
+    assert.equal(two.b.flux.name.value, 'Ma');
   });
 
   it('recovers a dropped tx by resuming, and ignores a duplicate and a reorder', async () => {
@@ -913,7 +949,7 @@ describe('a doc whose source is in another process, through Store, Link, Hub and
     return { w, ann };
   }
 
-  it('leaves a tab that reconnects no mark of its own, and each tab the other\'s', async () => {
+  function editing_world() {
     const remote = new RemoteSource({ kinds: ['board'] });
     const hub = new Hub({ ver_base: 'H1', sources: [remote], auto: true });
     const doc = { data: { a: 1, b: 1 }, flux: {} };
@@ -927,12 +963,27 @@ describe('a doc whose source is in another process, through Store, Link, Hub and
     handle = remote.connect({ send: (line) => {
       const m = decode(line);
       if (m.type === 'sub') { publish(); say({ type: 'ready', id: m.id, version: version(ver_g) }); }
+      if (m.type === 'unflux') {
+        delete doc.flux[m.field];
+        commit();
+        say({ type: 'result', id: m.id });
+      }
       if (m.type !== 'flux') return;
       const mark = { by: m.actor, value: m.value };
       if (JSON.stringify(doc.flux[m.field]) !== JSON.stringify(mark)) { doc.flux = { ...doc.flux, [m.field]: mark }; commit(); }
       say({ type: 'result', id: m.id });
     } });
     say({ type: 'welcome', ver_base: 'A', build: 's', actor: 'hub', proto: 1, owner: 'r1' });
+    return { hub, doc, commit };
+  }
+
+  it('keeps simultaneous edits when the owner commits nothing for the second tab', async () => {
+    const { hub, doc, commit } = editing_world();
+    await simultaneous(() => hub, () => { doc.data = { n: 1 }; commit(); });
+  });
+
+  it('leaves a tab that reconnects no mark of its own, and each tab the other\'s', async () => {
+    const { hub, doc, commit } = editing_world();
     const at = in_memory(() => hub);
     const ann = tab(at.transport);
     const bo = tab(in_memory(() => hub, { actor: 'user:bo' }).transport);

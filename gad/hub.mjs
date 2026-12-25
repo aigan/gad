@@ -103,7 +103,6 @@ import { merge_patch, wire_id, parse_wire_id, UPDATING_AFTER_MS } from './doc.mj
  * @property {(id: DocId) => boolean} [stale] whether the doc held may be older than the version it would be sent at
  * @property {(kind: Kind, key: Key) => void} unreserve
  * @property {() => unknown} commit_pending
- * @property {() => void} [take_ver_g]
  * @property {(hub: Hub) => void} [attach]
  * @property {(kind: Kind, key: Key) => boolean} [serves]
  * @property {Load} [load]
@@ -685,9 +684,6 @@ export class Source {
     return version;
   }
 
-  /** Takes the next `ver_g` and publishes nothing: what a hub sends next, though no doc changed, is above what a tab holds (rule 2). */
-  take_ver_g() { this.ver_g++; }
-
   // Reserving and releasing each take a `ver_g` and publish nothing: a `gone` that later answers a
   // resume of the tentative doc is then above the version it was sent at, so a tab applies it (rule 2).
   /** @param {Reservation[]} list @param {Actor} actor @param {object} [client] */
@@ -780,6 +776,10 @@ export class Source {
     return { result, versions: version_out ? [version_out] : [], ...(tentative.length ? { tentative } : {}) };
   }
 }
+
+/** @typedef {{conn: Connection, mark: {by: Actor, value: unknown}}} Edit */
+/** @param {Edit[]} edits @param {Connection} conn */
+const other_edit = (edits, conn) => edits.find((e) => e.conn !== conn)?.mark;
 
 const REQUESTS = new Set(['sub', 'unsub', 'method', 'flux', 'unflux']);
 // What a source sends of its own on the source hop (source.md, A source that reads).
@@ -938,8 +938,7 @@ class Connection {
  * reading one. `release(client)` ends everything of a closed connection, and
  * the optional `joined(client)` is told of each new one before its `welcome`.
  * The optional `wanted_by(kind, key, client)` tells `demand` whether the source
- * counts a connection among a doc's readers. The optional `take_ver_g()` takes a
- * version for a message that changes no doc, in a source of the hub's own process.
+ * counts a connection among a doc's readers.
  */
 export class Hub {
   /** @type {string} */ ver_base;
@@ -955,7 +954,7 @@ export class Hub {
   /** @type {number} */ ids;
   /** @type {number} */ connected;
   /** @type {Set<Connection>} */ conns;
-  /** @type {Map<string, Connection>} */ fluxers;
+  /** @type {Map<string, Edit[]>} */ fluxers;
   /** @type {[Connection, WireMessage, boolean][]} */ queue;
   /** @type {number} */ work;
   /** @type {Promise<void> | null} */ running;
@@ -987,7 +986,7 @@ export class Hub {
     this.connected = 0; // the last `serial` given to a connection
     for (const s of sources) this.add(s);
     this.conns = new Set();
-    this.fluxers = new Map(); // `${doc id}\n${field}` → the connection whose flux on that field stands
+    this.fluxers = new Map(); // `${doc id}\n${field}` → standing edits, newest first
     this.queue = [];
     this.work = 0; // requests being served that take time: actions, and subs their source loads
     this.running = null; // while `work` is not 0, the promise that settles when the hub is idle again
@@ -1298,7 +1297,7 @@ export class Hub {
     conn.open_subs.clear();
     // Its presence and flux end one delay after the close (`#left`): a tab that reconnects within it
     // says `viewed` and its standing flux again (gad/link.mjs), and no other tab sees a change.
-    const fluxed = [...this.fluxers].filter(([, c]) => c === conn).map(([f]) => f);
+    const fluxed = [...this.fluxers].filter(([, edits]) => edits.some((e) => e.conn === conn)).map(([f]) => f);
     if (conn.viewing.size || fluxed.length) setTimeout(() => this.#left(conn, fluxed), this.leaving_ms).unref?.();
     // The tentative docs it reserved and nobody added end with it.
     for (const s of this.sources) s.release(conn);
@@ -1307,8 +1306,7 @@ export class Hub {
     this.#settled();
   }
 
-  // Ends a closed connection's presence, and each flux of it no connection has sent again since, and
-  // commits that. A transport's close may come when no hub pass follows, so this commits itself.
+  // A transport's close may have no hub pass after it. Commit the end of presence and edits here.
   /** @param {Connection} conn @param {string[]} fluxed the keys of `fluxers` */
   #left(conn, fluxed) {
     /** @type {Set<HubSource>} */
@@ -1321,13 +1319,12 @@ export class Hub {
       sources.add(source);
     }
     for (const f of fluxed) {
-      if (this.fluxers.get(f) !== conn) continue;
-      this.fluxers.delete(f);
+      if (!this.fluxers.get(f)?.some((e) => e.conn === conn)) continue;
       const [id, field] = /** @type {[DocId, Field]} */ (f.split('\n'));
       const [kind, key] = split(id);
       const source = this.#source_of(kind, key);
       if (!source) continue;
-      try { source.flux(kind, key, field, undefined, conn.actor)?.catch?.(() => {}); } catch { continue; } // a source that refuses to take it back
+      try { this.#edit(source, conn, kind, key, field, undefined)?.catch(() => {}); } catch { continue; } // a source that refuses to take it back
       sources.add(source);
     }
     for (const s of sources) s.commit_pending();
@@ -1427,25 +1424,8 @@ export class Hub {
       const answer = (/** @type {WireError | undefined} */ error = undefined) => this.#answer(conn, { type: 'result', id: msg.id, ...(error ? { error } : {}) });
       try {
         if (!source) throw new Refusal('not_found', `no ${kind} ${key}`);
-        const sent = source.flux(kind, key, msg.field, msg.type === 'flux' ? msg.value : undefined, conn.actor);
-        const mark = `${id}\n${msg.field}`;
-        const before = this.fluxers.get(mark);
-        // Set before the owner has answered: the `tx` it sends first is already filtered by this mark.
-        const mine = msg.type === 'flux' ? conn : undefined;
-        if (mine) this.fluxers.set(mark, mine); else this.fluxers.delete(mark);
-        const reflux = () => { if (mine && before && before !== conn) this.#reflux(source, kind, key, [before, conn]); };
-        // A source in another process answers when its owner has: the request stays open until then.
-        if (typeof sent?.then === 'function') {
-          return sent.then(() => { reflux(); answer(); }, (e) => {
-            // Refused: the mark is as it was, unless it has moved again since.
-            if (this.fluxers.get(mark) === mine) {
-              if (before && !before.closed) this.fluxers.set(mark, before); else this.fluxers.delete(mark);
-            }
-            answer(error_of(e));
-          });
-        }
-        source.commit_pending();
-        reflux();
+        const sent = this.#edit(source, conn, kind, key, msg.field, msg.type === 'flux' ? msg.value : undefined);
+        if (sent) return sent.then(() => answer(), (e) => answer(error_of(e)));
         return answer();
       } catch (e) { return answer(error_of(e)); }
     }
@@ -1557,12 +1537,18 @@ export class Hub {
     // It names the version this answer sent the doc whole at.
     // A doc sent with no data names none: the answer confirms nothing the tab holds.
     const ready = { type: 'ready', id: msg.id, ...(d.data === undefined ? {} : { version: at }), ...(unchanged ? { unchanged: true } : {}) };
-    if (!waits.length) return this.#answer(conn, ready);
+    const finish = () => {
+      this.#answer(conn, ready);
+      // Another edit may have ended while this tab was away without changing the owner version.
+      // Send the view after ready, when the receiver can apply a bodyless change.
+      if (unchanged && !conn.reader && source.docs.get(id)?.fields.flux) this.#send_flux(source, kind, key, [conn]);
+    };
+    if (!waits.length) return finish();
     return (async () => {
       await Promise.allSettled(waits);
       // What was appended since the last part may have begun another transfer.
       while (conn.parts.has(id)) await conn.parts.get(id);
-      if (!conn.closed) this.#answer(conn, ready);
+      if (!conn.closed) finish();
     })();
   }
 
@@ -1800,31 +1786,73 @@ export class Hub {
     }
   }
 
-  // A connection is told of the flux marks others sent, never of its own.
+  // One mark per field crosses the source hop. Keep the others here so ending one edit
+  // reveals the previous one, and each writer can see the newest edit besides its own.
+  /**
+   * @param {HubSource} source
+   * @param {Connection} conn
+   * @param {Kind} kind
+   * @param {Key} key
+   * @param {Field} field
+   * @param {unknown} value
+   */
+  #edit(source, conn, kind, key, field, value) {
+    const id = id_of(kind, key);
+    const f = `${id}\n${field}`;
+    const before = this.fluxers.get(f) ?? [];
+    const edits = before.filter((e) => e.conn !== conn);
+    if (value !== undefined) {
+      // A reconnect resends the standing edit before subscribing (rule 22).
+      const old = edits.findIndex((e) => e.conn.closed && e.mark.by === conn.actor && same(e.mark.value, value));
+      if (old >= 0) edits[old] = { conn, mark: edits[old].mark };
+      else edits.unshift({ conn, mark: { by: conn.actor, value } });
+    }
+    const latest = edits[0];
+    const previous = before[0];
+    // Withdrawing an older edit leaves the owner's mark alone.
+    const sent = latest && latest === previous ? undefined
+      : source.flux(kind, key, field, latest?.mark.value, latest?.mark.by ?? conn.actor);
+    // Filter the owner's tx before the result arrives.
+    if (edits.length) this.fluxers.set(f, edits); else this.fluxers.delete(f);
+    const accepted = () => {
+      if (!latest || !previous || !same(previous.mark, latest.mark)) return;
+      // The owner committed nothing. Only the old and new writers can see a difference.
+      const writers = new Set([previous.conn, latest.conn]);
+      const changed = [...writers].filter((c) => !same(other_edit(before, c), other_edit(edits, c)));
+      if (changed.length) this.#send_flux(source, kind, key, changed);
+    };
+    if (sent) return sent.then(accepted, (error) => {
+      // A refusal restores the prior writers, unless another request has replaced them.
+      if (this.fluxers.get(f) === (edits.length ? edits : undefined)) {
+        const standing = before.filter((e) => !e.conn.closed);
+        if (standing.length) this.fluxers.set(f, standing); else this.fluxers.delete(f);
+      }
+      throw error;
+    });
+    if (!conn.closed) source.commit_pending(); // #left commits the closed tab’s fields together
+    accepted();
+  }
+
+  /** @param {HubSource} source @param {Kind} kind @param {Key} key @param {Connection[]} connections */
+  #send_flux(source, kind, key, connections) {
+    const d = source.docs.get(id_of(kind, key));
+    if (!d) return;
+    const changes = [{ kind, key, flux: d.fields.flux ?? null }];
+    this.relay(source, { type: 'tx', owner: source.owner, ver_base: source.ver_base, ver_g: source.ver_g, changes }, connections);
+  }
+
   /** @param {Connection} conn @param {TxChange} c @returns {TxChange} */
   #others_flux(conn, c) {
     if (!c.flux) return c;
     const id = id_of(c.kind, c.key);
-    const others = Object.entries(c.flux).filter(([field]) => this.fluxers.get(`${id}\n${field}`) !== conn);
-    return { ...c, flux: others.length ? Object.fromEntries(others) : null };
-  }
-
-  // A mark that changed hands may be the same mark, which commits nothing: the two connections
-  // it moved between are told what each now sees, at a `ver_g` of its own, since a tab drops a
-  // change at the version it holds (rule 2). An owner in another process alone numbers its
-  // versions, so a tab that holds the doc at that owner's last one still drops this.
-  /**
-   * @param {HubSource} source
-   * @param {Kind} kind
-   * @param {Key} key
-   * @param {Connection[]} connections
-   */
-  #reflux(source, kind, key, connections) {
-    const d = source.docs.get(id_of(kind, key));
-    if (!d) return;
-    source.take_ver_g?.();
-    const changes = [{ kind, key, flux: /** @type {DocFields['flux']} */ (field_of(d, 'flux')) }];
-    this.relay(source, { type: 'tx', owner: source.owner, ver_base: source.ver_base, ver_g: source.ver_g, changes }, connections);
+    const flux = { ...c.flux };
+    for (const field of Object.keys(flux)) {
+      const edits = this.fluxers.get(`${id}\n${field}`);
+      if (!edits || edits[0].conn !== conn) continue;
+      const other = other_edit(edits, conn);
+      if (other) flux[field] = other; else delete flux[field];
+    }
+    return { ...c, flux: Object.keys(flux).length ? flux : null };
   }
 
   /** @param {Connection} conn @param {TxMessage} tx */

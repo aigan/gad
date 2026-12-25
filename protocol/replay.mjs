@@ -442,6 +442,8 @@ function apply_tx(m, c, tx) {
     // Rule 8, tested before the change is applied: a gone change ends the subscription it is tested against.
     if (!subscribed(m, id) && !pending_sub(m, id) && !gone_again) fail('unsubscribed_change', `tx changes ${id}, which this tab has not subscribed`);
     if (dropped) {
+      if (!m.source && !c.offline && !d.cached && !resync.has(id) && tx.ver_g === d.version.ver_g &&
+          'flux' in ch && Object.keys(ch).length === 3) d.flux = ch.flux;
       if (gone_again) part.subs.delete(id);
       // Duplicate or older. A pushed doc sent whole at exactly the version held confirms a cached one.
       if (ch.pushed && 'data' in ch && tx.ver_g === d.version.ver_g) { d.cached = false; resync.delete(id); }

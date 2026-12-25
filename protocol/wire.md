@@ -167,7 +167,9 @@ replaces its previous value in full:
   always a list, `[]` for an empty collection, and carries nothing of a member: a member's data
   and version come in the member's own change (rule 6);
 - `flux: {field: {by, value}}` — fields other connections are about to change, `by` naming each
-  one's actor; the receiving connection's own marks are left out; `null` clears it;
+  one's actor. For each field show the most recent standing edit from another connection.
+  Each tab keeps its edit independently, even when two tabs of one actor send the same value.
+  Ending one reveals any remaining edit. `null` clears the map;
 - `viewers: [actor, …]` — who else is looking at the doc, from presence; `null` clears it;
 - `lock: {why}` — the source or a gate locked the doc; `null` clears it;
 - `not_live: {why}` — the source says it cannot keep the doc live; `null` clears it. A change with
@@ -234,8 +236,13 @@ replaces its previous value in full:
    Transactions from different owners have no required order: one owner's `tx` and another's may come either way round, and the tab accepts both.
    That holds for a pushed doc and the doc that names it: either one's `tx` may come first. A
    hub sends the pushed doc's first where it can (rule 6).
-2. A tab applies a change only when its `tx`'s `ver_g` is above the doc's held `ver_g` under the
-   same `ver_base`. An older or equal one is dropped. A repeated `tx` therefore changes nothing.
+2. Under the same `ver_base`, a tab applies changes above the doc's held `ver_g` and drops
+   older changes. At equality it drops the change except as specified below.
+   At exactly the held version, a tab accepts a change containing just `kind`, `key`
+   and `flux` on a connection that has not said `offline`, for a current doc as defined below.
+   Only the map of other tabs' edits is replaced. A second tab starting or ending an identical
+   edit can change that map without changing the owner's document or taking a version.
+   This exception does not apply on the source hop.
    A doc sent whole at exactly the held `ver_g` still says whether it is `deriving`: no data
    changes, and the tab takes the mark or its absence.
    A change with no body — no `data`, `patch` or `gone` — names no version it builds on, so it
@@ -338,7 +345,7 @@ replaces its previous value in full:
      held is asked for when it is read, which costs one repeated body for each member that
      list's answer pushes.
 7. A `sub` with the tab's held `version` is a **resume**. The hub answers:
-   - `ready {id, version, unchanged: true}` with no `tx`, only when `version` is exactly the one
+   - `ready {id, version, unchanged: true}` with no preceding `tx` for the doc, only when `version` is exactly the one
      the tab sent and still holds (`unchanged_mismatch` otherwise, so data from an old
      `ver_base` is never confirmed this way), and, for a doc with a stream, only when the
      `offset` the tab sent is the stream's end (rule 19);
@@ -620,10 +627,13 @@ replaces its previous value in full:
     `welcome`, the tab sends `viewed` for each doc it views and `flux` for each field it fluxed
     and has not unfluxed. It sends each `flux` before any `sub` on that connection. The hub
     takes a mark as that connection's when the `flux` arrives (rule 17), so the answer to a
-    resume does not send the tab its own mark. When a connection closes, the hub ends its presence, and each flux it
-    was the last to send, one delay (1 s) after the close. A flux some connection sent again in
-    that time stands. So a tab that reconnects within the delay changes no doc's `viewers` or
-    `flux`, and one that does not reconnect leaves neither behind.
+    resume does not send the tab its own mark. After an unchanged `ready` for a doc with
+    standing edits, the hub sends the tab its current view of `flux` (rule 2). Another edit
+    may have ended while the tab was away without changing the version.
+    One delay (1 s) after close the hub ends the connection's presence and outstanding edits.
+    A matching edit resent by the same actor within that delay replaces one closed connection's
+    edit in place and leaves live connections' edits intact. A tab that reconnects within the
+    delay changes no doc's `viewers` or `flux`, and one that does not reconnect leaves neither behind.
 
 **Peers of another build.** `welcome.build` is the protocol's version: a tab of another build
 reloads, and a tab's cache is kept per build. A tab therefore holds a stream only from a hub of
@@ -795,6 +805,9 @@ below):
   is not sent again, and the tab still holds it as confirmed (rule 4);
 - `93` a tab sends a `method` for a doc whose kind the source has no handler for. The source
   refuses it as `denied` and sends no `tx`, and the doc is as it was.
+
+Fixture `100` accepts a flux-only change at the current version and drops both an older
+one and an equal-version change that also carries viewers.
 
 Fixtures `40`–`65`, `69`, `71`–`72` and `83`–`86` are conversations a replayer must refuse, each for one violation. `45` is a
 member's data in its list's `tx` without the `pushed` mark (`unsubscribed_change`). `56` is

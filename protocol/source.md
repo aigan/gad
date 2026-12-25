@@ -133,9 +133,11 @@ Use the messages defined in `wire.md`, with the changes below.
     once. So a resume of such a doc after the close is answered with the doc whole, not
     `unchanged`.
 12. The hub forwards each tab's `viewed` and `leaving`, one for one. When a tab's connection
-    closes, the hub sends `leaving` for each count that tab still held, and `unflux` for each
-    field whose `flux` it sent last and no connection has sent again since. It sends them one
-    delay (1 s) after the close, so a tab that reconnects within it and sends its `viewed` and
+    closes, the hub sends `leaving` for each count that tab still held and withdraws its edits
+    after one delay (1 s). For each field the hub forwards the newest standing edit with its
+    actor. When that edit ends, the hub sends the previous standing `flux` if any, otherwise
+    `unflux`. Ending an older edit leaves the owner's mark alone. A tab that reconnects
+    within the delay and sends its `viewed` and
     standing `flux` again (wire rule 22) changes no doc. After every `welcome` of a source, the
     hub sends its tabs' standing `viewed` again, after sending its subscriptions.
 

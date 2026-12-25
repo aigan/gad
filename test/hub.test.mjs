@@ -996,7 +996,7 @@ describe('presence, flux and restarts', () => {
     second.receive({ ...mark, id: 2 });
     await hub.flush();
     assert.deepEqual(marks(conn), [seen]);
-    assert.deepEqual(marks(second), [null]);
+    assert.deepEqual(marks(second), [], "the first tab’s edit stays visible");
     assert.deepEqual(marks(bo), []);
 
     // A reconnecting tab subscribes before it sends its mark again.
@@ -1007,7 +1007,18 @@ describe('presence, flux and restarts', () => {
     assert.deepEqual(marks(again), [seen]);
     again.receive({ ...mark, id: 2 });
     await hub.flush();
-    assert.deepEqual(marks(again), [null]);
+    assert.deepEqual(marks(again), [], "only the closed tab’s edit was reclaimed");
+    again.receive({ ...mark, id: 3, value: 'Max' });
+    await hub.flush();
+    const newer = { name: { by: 'ann', value: 'Max' } };
+    assert.deepEqual(marks(conn), [newer]);
+    assert.deepEqual(marks(bo), [newer]);
+    assert.deepEqual(marks(again), [seen]);
+    again.receive({ type: 'unflux', id: 4, kind: 'board', key: 'b', field: 'name' });
+    await hub.flush();
+    assert.deepEqual(marks(conn), [null]);
+    assert.deepEqual(marks(bo), [seen]);
+    assert.deepEqual(marks(again), [seen]);
   });
 
   it('let a tab that reconnects and views again within leaving_ms change no doc\'s viewers', async () => {

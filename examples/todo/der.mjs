@@ -20,7 +20,8 @@ function was(todo) {
 
 function editing(todo) {
   const flux = Object.entries(todo.flux ?? {});
-  if (flux.length) return h('span', { class: 'flux' }, flux.map(([field, f]) => `✎ ${field} by ${f.by}`).join(', '));
+  if (flux.length) return h('span', { class: 'flux' }, flux.map(([field, { by }]) =>
+    by === todo.store.agent ? `You’re editing ${field} in another tab.` : `✎ ${field} by ${by}`).join(', '));
 }
 
 class El extends HTMLElement {

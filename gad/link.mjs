@@ -1266,8 +1266,14 @@ export class Link {
     const repeats = !!a && s !== null && s.id === a.stream && a.end <= s.end && !continues;
     const held = doc.version;
     if (held && held.ver_base === tx.ver_base && tx.ver_g <= held.ver_g) {
-      // Rule 2: a change older than, or equal to, what the doc holds is dropped. A pushed doc
-      // sent whole at exactly the version held confirms a cached one (rule 15).
+      // Another tab can start or end the same edit without a new owner version.
+      if (tx.ver_g === held.ver_g && !conn.offline && !doc.cached && !m.resync &&
+          'flux' in ch && Object.keys(ch).length === 3) {
+        this.store.set_facts(doc, { flux: ch.flux ?? EMPTY });
+        this.on_doc(doc);
+        return;
+      }
+      // A pushed doc sent whole at exactly the version held confirms a cached one (rule 15).
       if (ch.pushed && 'data' in ch && tx.ver_g === held.ver_g && doc.cached) {
         m.resync = false;
         this.store.set_facts(doc, { cached: false, live: !conn.closed });

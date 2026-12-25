@@ -1,0 +1,238 @@
+{
+  "name": "100-simultaneous-flux",
+  "about": "Only a flux snapshot can change what other tabs see at the held version.",
+  "start": {
+    "build": "b1"
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "flux": {
+              "name": {
+                "by": "user:ann",
+                "value": "Ma"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 3,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "flux": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "flux": null,
+            "viewers": [
+              "user:ann"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "reload": false,
+    "actor": "user:ann",
+    "open": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Main",
+          "cols": 3
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "cached": false,
+        "owner": "router:r1",
+        "flux": {
+          "name": {
+            "by": "user:ann",
+            "value": "Ma"
+          }
+        },
+        "viewers": null
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "router:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "board"
+        ],
+        "docs": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "5": [
+        {
+          "op": "inject",
+          "conn": 1,
+          "tx": {
+            "type": "tx",
+            "owner": "router:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "flux": {
+                  "name": {
+                    "by": "user:ann",
+                    "value": "Ma"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "6": [
+        {
+          "op": "inject",
+          "conn": 1,
+          "tx": {
+            "type": "tx",
+            "owner": "router:r1",
+            "ver_base": "r1-a",
+            "ver_g": 3,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "flux": null
+              }
+            ]
+          }
+        }
+      ],
+      "7": [
+        {
+          "op": "inject",
+          "conn": 1,
+          "tx": {
+            "type": "tx",
+            "owner": "router:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "flux": null,
+                "viewers": [
+                  "user:ann"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
