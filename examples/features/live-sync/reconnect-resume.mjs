@@ -62,6 +62,8 @@ export async function check(stage, { click, text, texts, until, sleep, lines }) 
   const sent = lines().length;
   click('#back');
   ok = await step('☐ Milk · normal Tick / ☐ Rye bread · normal Tick / link up') === 'false,false' && ok;
+  // The rows are live before the last "ready" is in: tick once the resume is over, so its lines stay together.
+  await until(() => lines().length >= sent + 6, 'the end of the resume');
   click(stage.querySelector('#rows button'));
   ok = await step('☑ Milk · normal Tick / ☐ Rye bread · normal Tick / link up') === 'false,false' && ok;
   const wire = lines().slice(sent, sent + 6);

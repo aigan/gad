@@ -11,18 +11,24 @@ export default function demo(stage) {
   stage.innerHTML = `
     <div class="row"><button id="lock">The source locks it</button><button id="unlock">The source unlocks it</button>
       <button id="page">Lock the page</button><button id="unpage">Unlock the page</button>
-      <button id="finish">The source finishes the delete</button></div>
+      <button id="finish" disabled>The source finishes the delete</button></div>
     <section class="tab" id="row"><h4>bo</h4>
       <p><span class="value" id="todo"></span> <button id="rename">Rename</button> <button id="delete">Delete</button></p>
       <p class="muted">can_act: "<output id="gate"></output>" · lock_reason: "<output id="reason"></output>"</p>
       <p class="error" id="error" aria-live="polite"></p>
     </section>`;
-  let finish = () => {};
+  const finish = stage.querySelector('#finish');
   const world = make_world({
     kinds: [Todo],
     docs: [{ kind: 'todo', key: 't1', data: { name: 'Sow carrots' } }],
     // This delete waits until the button above ends it, so the job stays long enough to see.
-    actions: { todo: { delete() { return new Promise((resolve) => { finish = resolve; }); } } },
+    // The button is enabled only while the source holds a delete to end.
+    actions: { todo: { delete() {
+      return new Promise((resolve) => {
+        finish.disabled = false;
+        finish.onclick = () => { finish.disabled = true; resolve(); };
+      });
+    } } },
     authorize: { todo: ({ name }) => name === 'delete' || 'bo may not rename' },
   });
   const { store } = world.tab('bo');
@@ -32,7 +38,6 @@ export default function demo(stage) {
   on('#unlock', () => world.source.commit([{ kind: 'todo', key: 't1', lock: null }]));
   on('#page', () => store.page_lock('the page is moving to another view'));
   on('#unpage', () => store.page_lock(null));
-  on('#finish', () => finish());
   const refused = (refusal) => { stage.querySelector('#error').textContent = `${refusal.class}: ${refusal.why}`; };
   on('#rename', () => todo().action('set', { name: 'Sow beans' }).catch(refused));
   on('#delete', () => todo().action('delete').catch(refused));   // the name `delete` makes it a delete job
@@ -61,6 +66,7 @@ export async function check(stage, { click, text, until }) {
   saw.page = await step('#page', 'the page is moving to another view');
   saw.unpage = await step('#unpage', '');
   saw.deleting = await step('#delete', 'it is being deleted');
+  await until(() => !stage.querySelector('#finish').disabled, 'the source holding the delete');
   saw.finished = await step('#finish', '');
   click('#rename');
   saw.denied = await until(() => text('#error'), 'the rename refused');
