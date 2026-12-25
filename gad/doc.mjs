@@ -558,8 +558,12 @@ export class Doc {
           counts.errors++;
           value = new Failed(with_provenance(thrown, { label }));
         }
+        const { trace } = book.store;
+        const stored = () => world.withoutRecording(() => doc['$' + name]);
+        const before = trace && stored();
         doc['$' + name] = value;
-        book.store.trace?.changed(doc);
+        // The engine keeps what is there when the new value is equal, and wakes no reader.
+        if (trace && !Object.is(stored(), before)) trace.changed(doc, '$' + name);
       });
       book.store.check_prepared(this, name);
     }
@@ -593,6 +597,7 @@ export class Doc {
       // A failure, or its end, written and reported as one change.
       const write_failure = (failure) => transaction(() => {
         doc['$' + name] = failure;
+        book.store.trace?.changed(doc, '$' + name);
         report_change(doc);
       });
       entry.handle = detached_reader(book.store, label, entry, () => {
@@ -614,7 +619,7 @@ export class Doc {
         }
         entry.latched = true;
         doc['$' + name] = deep_freeze(value);
-        book.store.trace?.changed(doc);
+        book.store.trace?.changed(doc, '$' + name);
         queueMicrotask(() => stop(book.store, entry));
       });
       if (!entry.latched) book.store.check_prepared(this, name);
@@ -640,6 +645,7 @@ export class Doc {
     entry.follow = undefined;
     transaction(() => {
       this['$' + name] = deep_freeze(value);
+      book.store.trace?.changed(this, '$' + name);
       report_change(this);
     });
   }

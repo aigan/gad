@@ -242,6 +242,41 @@ describe('the subscription trace', () => {
     assert.deepEqual(entry(store, 'mount#b').cause, { reason: 'change' });
   });
 
+  // A traced page whose `repo#a` has a prepared value running `read`.
+  const prepared_page = async (read) => {
+    const made = await page();
+    made.view('app-repo', () => {
+      const repo = made.store.doc('repo', 'a');
+      if (repo.data) repo.prepared('outer', () => read(made.store));
+    });
+    await made.answer('repo#a', {});
+    return made;
+  };
+
+  it('puts a rerun down to the changed doc, not to a prepared value that stayed equal', async () => {
+    const { store, answer } = await prepared_page((s) => {
+      const first = s.doc('repos', 'r').prepared('first', () => s.doc('tree', 't').data?.label[0]);
+      const label = s.doc('tree', 't').data?.label;
+      if (label) s.doc('mount', label).data;
+      return `${first} ${label}`;
+    });
+    await answer('tree#t', { label: 'aa' });
+    store.apply(store.doc('tree', 't'), { data: { label: 'ab' } });
+    await settled();
+    assert.deepEqual(entry(store, 'mount#ab').cause, { reason: 'change', from: 'tree#t' });
+  });
+
+  it('does not put a rerun down to a prepared value started by the run before', async () => {
+    const filter = world.observable({ text: 'a' });
+    const { store } = await prepared_page((s) => {
+      s.doc('repos', 'r').prepared('one', () => 1);
+      if (filter.text === 'b') s.doc('mount', 'b').data;
+    });
+    filter.text = 'b';
+    await settled();
+    assert.deepEqual(entry(store, 'mount#b').cause, { reason: 'change' });
+  });
+
   it('puts a rerun down to a doc applied outside any transaction', async () => {
     const { store, answer, view } = await page();
     view('app-repo', () => {

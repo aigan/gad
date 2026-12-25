@@ -5,7 +5,7 @@
 // long as the store, so tracing is for diagnosis and tests.
 //
 // @tt-about gad-doc
-import { observed_by, world } from './engine.mjs';
+import { world } from './engine.mjs';
 
 /** @typedef {import('./doc.mjs').Doc} Doc */
 /** @typedef {import('./doc.mjs').Store} Store */
@@ -88,7 +88,7 @@ export class Trace {
     this.open = new Map();
     /** @type {Set<Handle>} the track handles that read a doc of this store */
     this.hosts = new Set();
-    /** @type {WeakMap<Doc, number>} doc → the number of its last change */
+    /** @type {WeakMap<object, Map<string, number>>} doc → `$name` of a value, or '' for the doc's state → the number of its last change */
     this.changes = new WeakMap();
     this.count = 0;
   }
@@ -155,49 +155,55 @@ export class Trace {
   /**
    * `doc` changed: what a prepared value's rerun is put down to.
    * @param {Doc} doc
+   * @param {string} [key] `$name` of the prepared or latched value written, or '' for the doc's state
    */
-  changed(doc) { this.changes.set(doc, ++this.count); }
+  changed(doc, key = '') {
+    let keys = this.changes.get(doc);
+    if (keys === undefined) this.changes.set(doc, keys = new Map());
+    keys.set(key, ++this.count);
+  }
 
   /**
    * Follow one prepared or latched value named `label`: `run(fn)` around each of
    * its runs, `saw(repeater)` after one. Its first run has the cause of the reader
-   * that started it, a rerun the last changed doc among those it read, its own
-   * write apart.
+   * that started it, a rerun the doc changed last among what it had read since
+   * the run before ended: that run's own write and the values it started are no cause.
    * @param {string} label
    * @returns {Follower}
    */
   follow(label) {
     const path = Object.freeze([...(current?.path ?? []), label]);
     let cause = current?.cause ?? null;
-    /** @type {object[] | null} */
+    /** @type {{object: object, key: unknown}[] | null} */
     let reads = null;
+    // The number of the last change when the latest run ended.
     let seen = 0;
-    // The number of the last change when a run ended, which is the value's write of its own doc.
-    let own = 0;
     return {
       path,
       get cause() { return cause; },
       run: (fn) => {
-        if (reads !== null) cause = this.#woken(reads, { seen, own });
-        seen = this.count;
-        try { return within({ path, cause }, fn); } finally { own = this.count; }
+        if (reads !== null) cause = this.#woken(reads, seen);
+        try { return within({ path, cause }, fn); } finally { seen = this.count; }
       },
-      saw: (repeater) => { reads = observed_by(repeater); },
+      saw: (repeater) => { reads = world.sourcesOf(repeater); },
     };
   }
 
   /**
    * The cause of a rerun of a value that read `reads`: the doc changed last since
-   * change number `seen`, the change numbered `own` apart.
-   * @param {object[]} reads
-   * @param {{seen: number, own: number}} run
+   * change number `seen`. A read of `$name` is of that value alone, a read of
+   * another property is of the doc's state.
+   * @param {{object: object, key: unknown}[]} reads
+   * @param {number} seen
    * @returns {Cause}
    */
-  #woken(reads, { seen, own }) {
+  #woken(reads, seen) {
     let last = null;
-    for (const object of reads) {
-      const number = this.changes.get(object) ?? 0;
-      if (number !== own && number > (last === null ? seen : this.changes.get(last))) last = object;
+    let latest = seen;
+    for (const { object, key } of reads) {
+      if (typeof key !== 'string') continue;
+      const number = this.changes.get(object)?.get(key.startsWith('$') ? key : '') ?? 0;
+      if (number > latest) { latest = number; last = object; }
     }
     return Object.freeze(last === null ? { reason: 'change' } : { reason: 'change', from: id_of(last) });
   }
