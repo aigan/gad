@@ -369,17 +369,22 @@ test('a dropped member a reader in this tab holds is written, not removed', asyn
   assert.deepEqual([...db.tables.docs.keys()].sort(), ['card/c', 'list/l']);
 });
 
-test('a dropped member held only as cached or not yet live is removed', async () => {
+test('a dropped member is removed when no reader holds it, or it is held only as cached or not yet live', async () => {
   const card = doc_of('card', 'c');
-  for (const facts of [{ cached: true }, { live: false, version: null, data: undefined }]) {
+  const cases = [
+    { holds: 1, facts: { cached: true } },
+    { holds: 1, facts: { live: false, version: null, data: undefined } },
+    { holds: 0, facts: {} },
+  ];
+  for (const { holds, facts } of cases) {
     const db = memory_db();
-    const cache = cache_over(db).attach(link_as('u1', 1));
+    const cache = cache_over(db).attach(link_as('u1', holds));
     await flush_docs(cache, [card, doc_of('list', 'l', [{ kind: 'card', key: 'c' }])]);
     assert.deepEqual([...db.tables.docs.keys()].sort(), ['card/c', 'list/l']);
     cache.store.docs.set(doc_id({ kind: 'card', key: 'c' }), { ...card, ...facts });
     await flush_docs(cache, [doc_of('list', 'l', [])]);
-    assert.deepEqual([...db.tables.docs.keys()], ['list/l'], JSON.stringify(facts));
-    assert.deepEqual([...db.tables.meta.keys()], ['list/l'], JSON.stringify(facts));
+    assert.deepEqual([...db.tables.docs.keys()], ['list/l'], JSON.stringify({ holds, facts }));
+    assert.deepEqual([...db.tables.meta.keys()], ['list/l'], JSON.stringify({ holds, facts }));
   }
 });
 
