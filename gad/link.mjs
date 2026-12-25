@@ -654,20 +654,29 @@ export class Link {
     // Drop unused cached subscriptions before resuming so a reconnect or handover does not
     // resubscribe idle docs.
     this.#drop_idle();
-    // The subs go first: a resume of each held doc that is on no working connection, and the subs
+    // Every flux goes first (rule 22). The hub holds a standing mark under the closed connection
+    // until the flux arrives, and a resume served before that sends the tab its own mark.
+    const backlog = this.backlog.splice(0);
+    this.#send_flux(backlog.filter((e) => e.msg.type === 'flux'));
+    // Then the subs: a resume of each held doc that is on no working connection, and the subs
     // that waited, each with the unsubs of its doc that waited ahead of it. Then presence, then the
     // other requests that waited, in their order.
-    const rest = this.#send_subs(this.backlog.splice(0), this.#unfed(this.wants.keys()));
+    const rest = this.#send_subs(backlog.filter((e) => e.msg.type !== 'flux'), this.#unfed(this.wants.keys()));
     for (const id of this.viewing.keys()) {
       const [kind, key] = parse_wire_id(id);
       this.#write(conn, { type: 'viewed', kind, key });
     }
-    // A standing flux goes again, unless its own flux or a later unflux is among the requests that waited.
-    const waiting = new Set(rest.filter((e) => (e.msg.type === 'flux' || e.msg.type === 'unflux') && !this.#superseded(e)).map((e) => `${id_of(e.doc)}\n${e.msg.field}`));
-    for (const [f, { doc, field, value }] of this.fluxing) {
-      if (!waiting.has(f)) this.#request({ type: 'flux', kind: doc.kind, key: doc.key, field, value }, doc);
-    }
     for (const entry of rest) this.#dispatch(entry);
+  }
+
+  // Sends the `flux` requests that waited, and again each standing flux that none of them carries.
+  /** @param {Entry[]} waiting */
+  #send_flux(waiting) {
+    const carried = new Set(waiting.filter((e) => !this.#superseded(e)).map((e) => `${id_of(e.doc)}\n${e.msg.field}`));
+    for (const entry of waiting) this.#dispatch(entry);
+    for (const [f, { doc, field, value }] of this.fluxing) {
+      if (!carried.has(f)) this.#request({ type: 'flux', kind: doc.kind, key: doc.key, field, value }, doc);
+    }
   }
 
   // The order of subs, in one place. Sends a resume of each doc in `resumes` and each sub among

@@ -913,6 +913,50 @@ describe('a doc whose source is in another process, through Store, Link, Hub and
     return { w, ann };
   }
 
+  it('leaves a tab that reconnects no mark of its own, and each tab the other\'s', async () => {
+    const remote = new RemoteSource({ kinds: ['board'] });
+    const hub = new Hub({ ver_base: 'H1', sources: [remote], auto: true });
+    const doc = { data: { a: 1, b: 1 }, flux: {} };
+    let ver_g = 1;
+    let handle = null;
+    const say = (msg) => queueMicrotask(() => handle.receive(encode(msg)));
+    const publish = () => say({ type: 'tx', owner: 'r1', ver_base: 'A', ver_g,
+      changes: [{ kind: 'board', key: 'b', ...doc, viewers: null, lock: null, not_live: null }] });
+    const commit = () => { ver_g++; publish(); };
+    // The router commits a flux only when it changes a mark (source rule 12).
+    handle = remote.connect({ send: (line) => {
+      const m = decode(line);
+      if (m.type === 'sub') { publish(); say({ type: 'ready', id: m.id, version: version(ver_g) }); }
+      if (m.type !== 'flux') return;
+      const mark = { by: m.actor, value: m.value };
+      if (JSON.stringify(doc.flux[m.field]) !== JSON.stringify(mark)) { doc.flux = { ...doc.flux, [m.field]: mark }; commit(); }
+      say({ type: 'result', id: m.id });
+    } });
+    say({ type: 'welcome', ver_base: 'A', build: 's', actor: 'hub', proto: 1, owner: 'r1' });
+    const at = in_memory(() => hub);
+    const ann = tab(at.transport);
+    const bo = tab(in_memory(() => hub, { actor: 'user:bo' }).transport);
+    await until(() => live(ann.b) && live(bo.b), 'both tabs');
+    await ann.link.flux(ann.b, 'a', 2);
+    await bo.link.flux(bo.b, 'b', 3);
+    const anns = { a: { by: 'user:ann', value: 2 } };
+    const bos = { b: { by: 'user:bo', value: 3 } };
+    await until(() => ann.b.flux.b && bo.b.flux.a, 'each tab the other\'s mark');
+    const reconnect_ann = async (away) => {
+      const n = at.conns.length;
+      hub.close(at.conns.at(-1), { code: 1006 });
+      away();
+      await until(() => at.conns.length > n && ann.link.current?.welcomed && ann.link.open.size === 0, 'ann back');
+      await nextTurn();
+    };
+    await reconnect_ann(() => { doc.data = { a: 1, b: 2 }; commit(); });
+    await until(() => ann.b.data.b === 2 && live(ann.b), 'what changed while away');
+    assert.deepEqual([ann.b.flux, bo.b.flux], [bos, anns]);
+    await reconnect_ann(() => {});
+    await until(() => live(ann.b), 'the unchanged doc');
+    assert.deepEqual([ann.b.flux, bo.b.flux], [bos, anns]);
+  });
+
   it('shows a held doc as stale with a reason while the hub cannot reach its source, and live again once the hub resumed it', async () => {
     const { w, ann } = await held();
     w.drop();

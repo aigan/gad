@@ -618,7 +618,9 @@ replaces its previous value in full:
       `working` for it (rule 18).
 22. A tab's presence and flux outlive its connection. On each new connection, after its
     `welcome`, the tab sends `viewed` for each doc it views and `flux` for each field it fluxed
-    and has not unfluxed. When a connection closes, the hub ends its presence, and each flux it
+    and has not unfluxed. It sends each `flux` before any `sub` on that connection. The hub
+    takes a mark as that connection's when the `flux` arrives (rule 17), so the answer to a
+    resume does not send the tab its own mark. When a connection closes, the hub ends its presence, and each flux it
     was the last to send, one delay (1 s) after the close. A flux some connection sent again in
     that time stands. So a tab that reconnects within the delay changes no doc's `viewers` or
     `flux`, and one that does not reconnect leaves neither behind.

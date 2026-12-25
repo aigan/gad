@@ -406,10 +406,10 @@ describe('connections come and go', () => {
     assert.equal(conns.length, 2, 'a new connection opened at once');
     const flux = link.flux(b, 'name', 'x');
     welcome(conns[1]);
-    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.id]), [['sub', 3], ['flux', 4]]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.id]), [['flux', 3], ['sub', 4]]);
     conns[0].deliver({ type: 'result', id: 2, versions: [] });
     assert.deepEqual(await answer, { result: undefined, versions: [] });
-    conns[1].deliver({ type: 'result', id: 4 });
+    conns[1].deliver({ type: 'result', id: 3 });
     await flux;
     assert.equal(conns[0].sent.length, 2, 'nothing more on the old connection');
     assert.equal(conn(), conns[1]);
