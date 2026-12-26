@@ -1160,7 +1160,7 @@ describe('what the hub keeps and drops of a source', () => {
       const [again] = w.take('sub');
       w.feed({ type: 'ready', id: again.id, version: { ver_base: 'r1-a', ver_g: 4 }, unchanged: true });
       await tick();
-      assert.deepEqual(changes_of(b, 'l').map((c) => c.data), [{ name: 'All' }], `at ${ver_g}`);
+      assert.deepEqual(changes_of(b, 'l').map((c) => [c.data, c.not_live]), [[{ name: 'All' }, null]], `at ${ver_g}`);
     }
   });
 

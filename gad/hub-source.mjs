@@ -95,8 +95,10 @@ export const LINE_MAX = 16 * 1024 * 1024;
  * change of the doc, and what is held is known at its own version only, until a later `sub` brings
  * the doc or is answered `ready`. `members` is `[]` for a list its source cleared, and undefined for
  * a doc it never named members of. `unread` marks a resume answered as unreadable.
+ * `not_live_read` is then the `not_live` the data held had before that answer, `null` for none.
  * @typedef {{kind: Kind, key: Key, data: unknown, members: {kind: Kind, key: Key}[] | undefined, fields: DocFields,
- *   ver_base: string, ver_g: number, stream: null, deriving: boolean, refused?: boolean, unread?: boolean}} HeldDoc
+ *   ver_base: string, ver_g: number, stream: null, deriving: boolean, refused?: boolean, unread?: boolean,
+ *   not_live_read?: DocFields['not_live']}} HeldDoc
  */
 /**
  * What one hub connection waits for: the txs held, the requests they wait on, and the docs
@@ -1022,12 +1024,19 @@ export class RemoteSource {
       const confirmed = (d?.refused === true || d?.unread === true) && unbrought && msg.version !== undefined;
       if (d && msg.version !== undefined) d.refused = d.unread = false;
       if (d && unread) {
+        // What a `ready` that confirms the data puts back. A repeated such answer keeps the first.
+        const not_live_read = d.not_live_read !== undefined ? d.not_live_read : d.fields.not_live ?? null;
         this.#take_fields(d, unread);
+        d.not_live_read = not_live_read;
         d.refused = false;
         d.unread = true;
         for (const client of this.wants.get(e.doc) ?? []) client.hub.unread(this, unread, client);
       }
-      if (confirmed) this.#relay_withheld(d);
+      if (confirmed) {
+        if (d.not_live_read !== undefined) d.fields.not_live = d.not_live_read;
+        delete d.not_live_read;
+        this.#relay_withheld(d);
+      }
       this.#settled(r, unbrought);
       return;
     }
@@ -1108,6 +1117,7 @@ export class RemoteSource {
   #take_fields(d, ch) {
     if ('members' in ch) d.members = ch.members;
     for (const f of DOC_FIELDS) if (f in ch) d.fields[f] = ch[f];
+    if ('not_live' in ch) delete d.not_live_read; // the source's newer word
     d.deriving = ch.deriving === true;
   }
 
