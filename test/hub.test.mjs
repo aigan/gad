@@ -1584,25 +1584,23 @@ describe('presence, flux and restarts', () => {
     assert.deepEqual(source.docs.get('board/b').fields.flux, { ...flux, note: { by: 'ann', value: 'x' } });
   });
 
-  it('publish an update of a doc and the presence and flux pending on it as one change', async () => {
-    const { source, conn, ask } = setup({ docs: [board('b', { n: 1 })] });
-    await ask({ type: 'sub', kind: 'board', key: 'b' });
+  it('publish an update of a doc and the presence and flux pending on it as one change', (t) => {
+    const { source, hub } = setup({ docs: [board('b', { n: 1 })] });
+    const relay = t.mock.method(hub, 'relay');
     source.presence('board', 'b', 'bo', true);
     source.flux('board', 'b', 'name', { value: 'Ma', actor: 'bo' });
-    conn.take();
     source.commit([{ kind: 'board', key: 'b', data: { n: 2 } }]);
-    assert.deepEqual(conn.take().flatMap((m) => m.changes),
+    assert.deepEqual(relay.mock.calls[0].arguments[1].changes,
       [{ kind: 'board', key: 'b', data: { n: 2 }, viewers: ['bo'], flux: { name: { by: 'bo', value: 'Ma' } } }]);
     assert.equal(source.commit_pending(), null);
   });
 
-  it('remove a doc with a viewer pending on it as one deletion', async () => {
-    const { source, conn, ask } = setup({ docs: [board('b', { n: 1 })] });
-    await ask({ type: 'sub', kind: 'board', key: 'b' });
+  it('remove a doc with a viewer pending on it as one deletion', (t) => {
+    const { source, hub } = setup({ docs: [board('b', { n: 1 })] });
+    const relay = t.mock.method(hub, 'relay');
     source.presence('board', 'b', 'bo', true);
-    conn.take();
     source.commit([{ kind: 'board', key: 'b', gone: true }]);
-    assert.deepEqual(conn.take().flatMap((m) => m.changes), [{ kind: 'board', key: 'b', gone: true }]);
+    assert.deepEqual(relay.mock.calls[0].arguments[1].changes, [{ kind: 'board', key: 'b', gone: true }]);
     assert.equal(source.docs.has('board/b'), false);
     assert.equal(source.commit_pending(), null);
   });
@@ -3061,6 +3059,23 @@ describe('the hub sends a stream by offset and in parts', () => {
     assert.equal(appends(out).flatMap((p) => p.items).length, 100, 'and that sub was served whole');
   });
 
+  it('sends no further part of an append after it answers an unsub that came between parts', async () => {
+    const { source, hub } = logs({ n: 0 });
+    let room = Promise.resolve();
+    const conn = hub.connect({ actor: 'bo', drained: () => room });
+    await ask_log(hub, conn, { id: 1 });
+    const gate = Promise.withResolvers();
+    room = gate.promise;
+    source.commit([{ ...LOG, append: lines(0, 100) }]);
+    assert.equal(appends(conn.take())[0].more, true, 'the first part went, with more to come');
+    conn.receive({ type: 'unsub', id: 2, ...LOG });
+    const idle = hub.flush();
+    assert.deepEqual(conn.take().map((m) => [m.type, m.id]), [['ready', 2]]);
+    gate.resolve();
+    await idle;
+    assert.deepEqual(conn.take(), []);
+  });
+
   it('goes on from the offset a resume carries, and from the start for one it does not have', async () => {
     const { hub, conn, source } = logs({ n: 4, part_bytes: 1e6 });
     const end = 4 * (line(0).length + 1);
@@ -3530,6 +3545,20 @@ describe('a tab that reads slower than its docs change', () => {
     assert.deepEqual(seen, Array.from({ length: n }, (_, i) => i + 1), 'the other connection was sent every change, in order');
     release();
     await hub.flush();
+  });
+
+  it('close with 1013 on the ack of a method: its id is abandoned, no job is left and the action never runs', async () => {
+    let ran = 0;
+    const source = new Source({ owner: 'r1', ver_base: 'A', docs: [board('b', {})], authorize: { board: open },
+      actions: { board: { count() { ran += 1; } } } });
+    const hub = new Hub({ ver_base: 'H', sources: [source], max_buffered: 100 });
+    let unsent = 0;
+    const conn = hub.connect({ actor: 'ann', buffered: () => unsent });
+    unsent = 101;
+    conn.receive({ id: 1, ...method('count', 'b') });
+    assert.deepEqual([conn.take().at(-1).type, conn.closed, [...conn.jobs], conn.abandoned], ['ack', true, [], [1]]);
+    await hub.flush();
+    assert.equal(ran, 0);
   });
 
   it('answer the resume of a tab closed as a slow reader with the current doc, on no patch base', async () => {
