@@ -70,12 +70,12 @@ nothing by name.</p>
   <p><b>Try</b> Read the lines, then press <em>The source commits</em>.</p>
   <p><b>Expect</b> <em>running in</em> says <code>a browser tab</code> and the hub in this page is
   <code>H1</code>. The note shows <code>written by the source</code>, read through that hub, and after the
-  press <code>commit 1 of the source</code>. <code>13 of 14</code> modules of <code>gad/</code> load in the tab,
+  press <code>commit 1 of the source</code>. <code>18 of 19</code> modules of <code>gad/</code> load in the tab,
   and the one not loaded is <code>gad/test-hub.mjs</code>.</p>
 </gad-demo>
 <p>For the Node half, run <code>node --test test/consumer-gate.test.mjs</code>. It loads
-<code>gad/engine.mjs</code> and <code>gad/doc.mjs</code> in a fresh Node process by file URL, and checks that
-every import under <code>gad/</code> is relative and stays inside it.</p>
+<code>gad/engine.mjs</code>, <code>gad/doc.mjs</code> and <code>gad/store.mjs</code> by file URL in fresh Node processes,
+and checks that every import under <code>gad/</code> is relative and stays inside it.</p>
 </section>
 
 <section class="feature" id="strict-csp">

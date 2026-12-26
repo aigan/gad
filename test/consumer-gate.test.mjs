@@ -45,6 +45,13 @@ describe('gad/ as a consumer copies it', () => {
     assert.deepEqual(out, [[null, 'T'], 'normal'], 'JSON carries the first, undefined, read as null');
   });
 
+  it('has every module listed in the isomorphic imports demo, which a browser cannot derive', () => {
+    const demo = fs.readFileSync(path.join(ROOT, 'examples/features/no-build-platform/isomorphic-imports.mjs'), 'utf8');
+    const list = demo.match(/^const MODULES = \[([^\]]*)\]/m)[1];
+    const listed = [...list.matchAll(/'([^']+)'/g)].map((match) => `${match[1]}.mjs`);
+    assert.deepEqual(listed.sort(), modules(GAD).map((file) => path.relative(GAD, file)).sort());
+  });
+
   it('imports only relative paths that stay inside gad/, but for the engine beside it', () => {
     const problems = [];
     let found = 0;
