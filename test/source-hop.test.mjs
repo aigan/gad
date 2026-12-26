@@ -1116,6 +1116,15 @@ describe('what the hub keeps and drops of a source', () => {
     assert.deepEqual(w.remote.docs.get('board/l').data, { name: 'All' });
   });
 
+  it('refuses a tx with a change that is no object, and changes no doc by it', async () => {
+    for (const bad of [null, 1, 'x', []]) {
+      const w = await listed();
+      w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 5, changes: [{ kind: 'board', key: 'l', patch: { x: 1 }, base: 4 }, bad] });
+      assert.equal(w.link.ended?.code, 'shape', JSON.stringify(bad));
+      assert.deepEqual(w.remote.docs.get('board/l').data, { name: 'All' });
+    }
+  });
+
   it('takes the changes between a doc and the ready of its sub, a first one or a resume', async () => {
     const patch = (ver_g, base, fields) => ({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g, changes: [{ kind: 'board', key: 'l', patch: fields, base }] });
     const w = world();

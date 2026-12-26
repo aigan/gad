@@ -975,6 +975,9 @@ export class RemoteSource {
     if (!Number.isInteger(msg.ver_g) || !Array.isArray(msg.changes)) throw new Violation('shape', 'a tx without ver_g or changes');
     const tx = /** @type {SourceTx} */ (msg);
     // Checked before any change is applied: a refused tx is not relayed, so it may change no doc.
+    if (tx.changes.some((ch) => ch === null || typeof ch !== 'object' || Array.isArray(ch))) {
+      throw new Violation('shape', 'a change that is no object');
+    }
     if (tx.changes.some((ch) => 'tentative' in ch || 'append' in ch)) {
       throw new Violation('shape', 'tentative docs and streams do not cross this hop');
     }
