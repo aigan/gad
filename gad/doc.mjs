@@ -571,12 +571,6 @@ export class Doc {
     return started_value(this, name, ({ entry, label }) => {
       let failed = false;
       const key = prepared_key(name);
-      // A failure, or its end, written and reported as one change.
-      const write_failure = (failure) => transaction(() => {
-        doc[key] = failure;
-        book.store.trace?.changed(doc, key);
-        report_change(doc);
-      });
       return () => {
         if (entry.latched) return;
         // Before anything returns: the latch holds the doc while it waits, when no one else reads it.
@@ -587,12 +581,12 @@ export class Doc {
           if (doc.live && !doc.cached) value = deep_freeze(fn.call(doc));
         } catch (thrown) {
           failed = true;
-          write_failure(new Failed(with_provenance(thrown, { label })));
+          write_latched(doc, key, new Failed(with_provenance(thrown, { label })));
           return;
         }
         if (value === undefined) {
           // The failure of an earlier run is over.
-          if (failed) { failed = false; write_failure(undefined); }
+          if (failed) { failed = false; write_latched(doc, key, undefined); }
           return;
         }
         entry.latched = true;
@@ -620,12 +614,7 @@ export class Doc {
     stop(book.store, entry);
     // The cause of the run that latched is not why this value changed.
     entry.follow = undefined;
-    transaction(() => {
-      const key = prepared_key(name);
-      this[key] = frozen;
-      book.store.trace?.changed(this, key);
-      report_change(this);
-    });
+    write_latched(this, prepared_key(name), frozen);
   }
 
   /**
@@ -730,9 +719,14 @@ function stop(store, entry) {
   entry.handle = null;
 }
 
-// What `stats()` counts a prepared value under: its arguments share one count.
+// The id `stats()` counts a computed or prepared value under, and the kind read back from it.
 /** @type {(kind: string, name: string) => string} */
-const prepared_id = (kind, name) => `${kind}.${name.split(':')[0]}`;
+const count_id = (kind, name) => `${kind}.${name}`;
+/** @type {(id: string) => string} */
+const kind_of_count = (id) => id.slice(0, id.indexOf('.'));
+// The arguments of a prepared value share one count.
+/** @type {(kind: string, name: string) => string} */
+const prepared_id = (kind, name) => count_id(kind, name.split(':')[0]);
 
 /**
  * @param {string} kind
@@ -740,7 +734,7 @@ const prepared_id = (kind, name) => `${kind}.${name.split(':')[0]}`;
  * @returns {ComputedCounts}
  */
 function computed_counts_of(kind, name) {
-  const id = `${kind}.${name}`;
+  const id = count_id(kind, name);
   let counts = computed_counts.get(id);
   if (counts === undefined) computed_counts.set(id, counts = { reads: 0, errors: 0 });
   return counts;
@@ -1013,8 +1007,8 @@ export class Store {
       // Each class's own statics go on its own prototype, so a subclass inherits and overrides as JavaScript does.
       for (let level = Kind; level !== Doc; level = Object.getPrototypeOf(level)) {
         if (Object.hasOwn(level, 'computed')) install_computed(level, Kind.kind);
-        if (Object.hasOwn(level, 'prepared')) install_prepared(level);
-        if (Object.hasOwn(level, 'relations')) install_relations(level);
+        if (Object.hasOwn(level, 'prepared')) install_prepared(level, Kind.kind);
+        if (Object.hasOwn(level, 'relations')) install_relations(level, Kind.kind);
       }
       this.kinds.set(Kind.kind, Kind);
     }
@@ -1612,7 +1606,7 @@ export class Store {
     }, delay);
     // A staged change carries the accepted version, so the source refuses it over an unseen one.
     const version = world.withoutRecording(() => (staged !== undefined && !doc.acknowledged ? doc.old_version : doc.version));
-    call(() => (via ? via(doc, name, params, { version }) : this.source.method(doc, name, params, { version }))).then((answer) => {
+    this.#call_method(doc, { name, params, options: { version }, via }).then((answer) => {
       if (settled) return;
       answered = true;
       // A late answer's change gets a wait of its own before it reports as unseen.
@@ -1636,6 +1630,16 @@ export class Store {
     }, (thrown) => settle(action_error(thrown), false));
   }
 
+  // An action's call: by `via` when it has one, else the source's `method`.
+  /**
+   * @param {Doc} doc
+   * @param {{name: string, params: Record<string, unknown>, options: {version: unknown, signal?: AbortSignal}, via?: Method}} action
+   * @returns {Promise<any>}
+   */
+  #call_method(doc, { name, params, options, via }) {
+    return call(() => (via ? via(doc, name, params, options) : this.source.method(doc, name, params, options)));
+  }
+
   // A dry run changes nothing: no job, no queue, and its body is its caller's.
   /**
    * @param {Doc} doc
@@ -1657,7 +1661,7 @@ export class Store {
     });
     const version = world.withoutRecording(() => doc.version);
     const options = { version, signal: abort.signal };
-    const answer = call(() => (via ? via(doc, name, params, options) : this.source.method(doc, name, params, options)));
+    const answer = this.#call_method(doc, { name, params, options, via });
     return Promise.race([answer, late]).then(
       (reply) => reply?.result,
       (thrown) => { throw thrown?.from === 'action' ? thrown : action_error(thrown); },
@@ -1715,7 +1719,7 @@ export class Store {
     /** @type {Record<string, T>} */
     const out = {};
     for (const [name, count] of counts) {
-      if (this.kinds.get(name.slice(0, name.indexOf('.'))) !== undefined) out[name] = { ...count };
+      if (this.kinds.get(kind_of_count(name)) !== undefined) out[name] = { ...count };
     }
     return out;
   }
@@ -1766,6 +1770,20 @@ function action_error(thrown) {
  */
 export function report_change(doc) {
   book_of(doc)?.store.trace?.changed(doc);
+}
+
+// Write latched field `key` and report it and its doc as one change.
+/**
+ * @param {Doc} doc
+ * @param {string} key
+ * @param {unknown} value
+ */
+function write_latched(doc, key, value) {
+  transaction(() => {
+    doc[key] = value;
+    book_of(doc).store.trace?.changed(doc, key);
+    report_change(doc);
+  });
 }
 
 // Add, replace or (with `undefined`) remove job `id` in `doc.jobs`.

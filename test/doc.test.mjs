@@ -101,6 +101,14 @@ describe('identity: one observable per (kind, key)', () => {
     assert.throws(() => s.register(Broken), { name: 'TypeError', message: 'broken.n is not a function' });
     assert.equal(s.kinds.has('broken'), false, 'nor is a kind refused for a value that is no function');
   });
+
+  it('names the registered kind when an entry of a base class without its own kind is refused', () => {
+    for (const [group, value, fault] of [['computed', 1, 'is not a function'], ['prepared', 1, 'is not a function'], ['relations', {}, 'names no kind']]) {
+      class Base extends Doc { static [group] = { n: value }; }
+      class Child extends Base { static kind = 'child'; }
+      assert.throws(() => new Store().register(Child), { name: 'TypeError', message: `child.n ${fault}` }, group);
+    }
+  });
 });
 
 describe('three versions and acknowledgement', () => {
