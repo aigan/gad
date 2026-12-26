@@ -83,9 +83,10 @@ export const LINE_MAX = 16 * 1024 * 1024;
  * A doc held, as `Source` holds one. `refused`: the source refused its last `sub`, so it sends no
  * change of the doc, and what is held is known at its own version only, until a later `sub` brings
  * the doc or is answered `ready`. `members` is `[]` for a list its source cleared, and undefined for
- * a doc it never named members of: a tab takes `members` for a collection only.
+ * a doc it never named members of: a tab takes `members` for a collection only. `refused` is set
+ * while the last resume was refused, and `unread` once one was answered as unreadable.
  * @typedef {{kind: Kind, key: Key, data: unknown, members: {kind: Kind, key: Key}[] | undefined, fields: DocFields,
- *   ver_base: string, ver_g: number, stream: null, deriving: boolean, refused?: boolean}} HeldDoc
+ *   ver_base: string, ver_g: number, stream: null, deriving: boolean, refused?: boolean, unread?: boolean}} HeldDoc
  */
 /**
  * What one hub connection waits for: the txs held, the requests they wait on, and the docs
@@ -560,10 +561,10 @@ export class RemoteSource {
 
   /**
    * Relays kept txs from `docs`, as one tx at the source's present version. `#release` calls it only
-   * when no doc in them is still awaited, so each one held is current or `refused`, and each one
-   * missing is `gone`. A `refused` one is withheld: sent at the present version, it would make the
-   * tab drop the doc its source answers the next resume with (wire rule 2). That answer brings the
-   * doc, or confirms it and `#relay_withheld` sends it.
+   * when no doc in them is still awaited, so each one held is current, `refused` or `unread`, and
+   * each one missing is `gone`. A `refused` or `unread` one is withheld: sent at the present
+   * version, its data would pass for current, and the tab would drop an answer at an older one
+   * (wire rule 2). A later answer brings the doc, or confirms it and `#relay_withheld` sends it.
    * @param {HubConnection} client
    * @param {SourceTx[]} kept
    */
@@ -575,8 +576,8 @@ export class RemoteSource {
         const id = id_of(ch.kind, ch.key);
         const d = this.docs.get(id);
         // A doc no reader wants any more was dropped, not removed: nothing is relayed of it. Nor of
-        // one whose resume was refused, held from an earlier run or from this one.
-        if (d ? d.ver_base !== this.ver_base || d.refused === true : !this.reqs.has(id)) { changes.delete(id); continue; }
+        // one held from an earlier run, or whose resume was refused or answered as unreadable.
+        if (d ? d.ver_base !== this.ver_base || d.refused === true || d.unread === true : !this.reqs.has(id)) { changes.delete(id); continue; }
         // The list held goes with it, `[]` once cleared, also when no change here names its members:
         // the one that did may have been withheld.
         const c = d ? { kind: ch.kind, key: ch.key, ...(d.data === undefined ? {} : { data: d.data }), ...(d.members === undefined ? {} : { members: d.members }), ...d.fields,
@@ -592,8 +593,8 @@ export class RemoteSource {
   }
 
   // A resume confirmed the doc held, and no `tx` brought it. What `#relay_kept` withheld of it while
-  // it was `refused` is current after all: each connection behind the version held is sent it whole,
-  // its list too, a cleared one as `members: []`.
+  // it was `refused` or `unread` is current after all: each connection behind the version held is
+  // sent it whole, its list too, a cleared one as `members: []`.
   /** @param {HeldDoc} d */
   #relay_withheld(d) {
     const { kind, key } = d;
@@ -929,8 +930,8 @@ export class RemoteSource {
     const d = this.docs.get(e.doc);
     if (msg.type === 'ready') {
       // A `ready` with no version confirms nothing of the data held.
-      const confirmed = d?.refused === true && !e.carried && msg.version !== undefined;
-      if (d) d.refused = false;
+      const confirmed = (d?.refused === true || d?.unread === true) && !e.carried && msg.version !== undefined;
+      if (d && msg.version !== undefined) d.refused = d.unread = false;
       if (confirmed) this.#relay_withheld(d);
       this.#settled(r, !e.carried);
       return;
@@ -1049,7 +1050,9 @@ export class RemoteSource {
     // Such a `not_live` that answers a resume of a doc of this run: it names no version, so the one held stays.
     if (resuming && same_run && ch.not_live && !('patch' in ch)) {
       d.fields.not_live = ch.not_live;
-      return true;
+      d.unread = true;
+      for (const client of this.wants.get(id) ?? []) client.hub.unread(this, ch, client);
+      return false;
     }
     if (!same_run || resuming || tx.ver_g <= d.ver_g) return false;
     if ('patch' in ch && d.data === undefined) {

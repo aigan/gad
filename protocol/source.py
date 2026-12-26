@@ -1324,6 +1324,10 @@ class Source:
                     self.behind.discard(i)
                 if ch.get('gone') and d['gone'] and g == ver['ver_g']:
                     c.read_subs.discard(i)
+                # Its source cannot read the doc and committed nothing: it says so at the version held.
+                if unread and g == ver['ver_g']:
+                    d['not_live'] = ch['not_live']
+                    changed.append(i)
                 continue
             if not whole:
                 # A patch or a change of fields builds on what is held. With nothing held, or a tx known lost,

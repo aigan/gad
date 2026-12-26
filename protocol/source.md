@@ -182,6 +182,13 @@ that doc from an earlier start of the source, it drops it: the data is no longer
 The hub then holds no data, answers its tabs' `sub`s the same way, and asks for the doc without a
 `version` on the next connection. A tab that holds the doc keeps what it holds.
 
+The answer commits nothing and takes no `ver_g` of its own: its `tx` names the source's current
+one. Once the source reads the doc again it sends it whole at a later `ver_g`.
+
+A hub that holds data of the doc from this start of the source keeps it, unconfirmed. It passes the
+`not_live` to each tab at the version that tab holds (wire rule 2), answers a later `sub` of the doc
+as wire rule 5 says, and sends none of the held data until the source confirms or replaces it.
+
 ### What the hub tells its tabs
 
 27. **A hub says when it cannot reach a source** (`wire.md`, rule 21). This rule adds no message

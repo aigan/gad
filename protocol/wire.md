@@ -244,6 +244,9 @@ replaces its previous value in full:
    Only the map of other tabs' edits is replaced. A second tab starting or ending an identical
    edit can change that map without changing the owner's document or taking a version.
    This exception does not apply on the source hop.
+   A change with no body that sets `not_live` to other than `null` also applies at exactly the held
+   version, and only its `not_live` is taken: a source that cannot read a doc commits nothing
+   (rule 5). One below the held version is dropped.
    A doc sent whole at exactly the held `ver_g` still says whether it is `deriving`: no data
    changes, and the tab takes the mark or its absence.
    A change with no body — no `data`, `patch` or `gone` — names no version it builds on, so it
@@ -285,7 +288,8 @@ replaces its previous value in full:
    started again: a `tx` with the change `{kind, key, not_live: {why}}`, no body, then
    `ready {id}` with no `version`. It answers a `sub` with or without `version`. The tab sets
    `not_live` and nothing else: held data stays shown, `cached` if it was, at the version held;
-   a doc the tab holds no data of has none. It is not `gone`, and not an empty `data`, which
+   a doc the tab holds no data of has none. The answer commits nothing, so its `tx` may name the
+   held version (rule 2). It is not `gone`, and not an empty `data`, which
    replaces what the tab holds. The connection subscribes the doc, and once the source reads it,
    sends it whole, with `not_live: null`.
 6. A collection's `members` is a list of pointers. The answer for the list
@@ -810,6 +814,8 @@ below):
 
 Fixture `100` accepts a flux-only change at the current version and drops both an older
 one and an equal-version change that also carries viewers.
+
+Fixture `101` applies a `not_live` alone at the version held and drops an older one.
 
 Fixtures `40`–`65`, `69`, `71`–`72` and `83`–`86` are conversations a replayer must refuse, each for one violation. `45` is a
 member's data in its list's `tx` without the `pushed` mark (`unsubscribed_change`). `56` is

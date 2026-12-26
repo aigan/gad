@@ -705,6 +705,43 @@ describe('what the hub keeps and drops of a source', () => {
     assert.deepEqual(w.take('sub').map((m) => [m.key, m.version]), [['l', version]]);
   });
 
+  it('withholds a kept list whose resume is answered unreadable, and relays it once confirmed', async () => {
+    for (const refused of [false, true]) {
+      const w = await listed();
+      w.add(5);
+      const [member] = w.take('sub');
+      w.link.handle.closed();
+      w.open();
+      let sent = w.take('sub');
+      const id = (key) => sent.find((m) => m.key === key).id;
+      if (refused) {
+        w.feed({ type: 'nosub', id: id('l'), error: { class: 'denied', why: 'no' } });
+        await tick();
+        w.link.handle.closed();
+        w.open();
+        sent = w.take('sub');
+      }
+      w.a.take();
+      w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'l', not_live: { why: 'gone dark' } }] });
+      w.feed({ type: 'ready', id: id('l') });
+      w.feed(w.doc('m', { name: 'M' }, 6));
+      w.feed({ type: 'ready', id: id('m') ?? member.id, version: { ver_base: 'r1-a', ver_g: 6 } });
+      await tick();
+      const txs = w.a.take().filter((m) => m.type === 'tx' && m.changes.some((c) => c.key === 'l'));
+      assert.deepEqual(txs.map((m) => [m.ver_g, m.changes.find((c) => c.key === 'l')]),
+        [[4, { kind: 'board', key: 'l', not_live: { why: 'gone dark' } }]], `refused: ${refused}`);
+
+      w.link.handle.closed();
+      w.open();
+      sent = w.take('sub');
+      w.feed({ type: 'ready', id: id('l'), version: { ver_base: 'r1-a', ver_g: 5 }, unchanged: true });
+      w.feed({ type: 'ready', id: id('m'), version: { ver_base: 'r1-a', ver_g: 6 }, unchanged: true });
+      await tick();
+      assert.deepEqual(changes_of(w.a, 'l').map((c) => [c.data, c.members]),
+        [[{ name: 'All' }, [{ kind: 'board', key: 'm' }]]], `refused: ${refused}`);
+    }
+  });
+
   it('relays not_live that answers a resume of a doc held from the same run', async () => {
     const w = await listed();
     w.link.handle.closed();

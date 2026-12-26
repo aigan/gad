@@ -1458,7 +1458,10 @@ export class Link {
     const continues = rewinds || (!!a && s !== null && s.id === a.stream && a.at === s.end);
     const repeats = !!a && s !== null && s.id === a.stream && a.end <= s.end && !continues;
     const held = doc.version;
+    const bodyless = !('data' in ch) && !('patch' in ch) && !ch.gone;
     if (held && held.ver_base === tx.ver_base && tx.ver_g <= held.ver_g) {
+      // A source that cannot read the doc commits nothing, so it says so at the version held too.
+      if (tx.ver_g === held.ver_g && bodyless && ch.not_live) this.#unreadable(doc, m, tx.owner, ch.not_live);
       // Another tab can start or end the same edit without a new owner version.
       if (tx.ver_g === held.ver_g && !conn.offline && !doc.cached && !m.resync &&
           'flux' in ch && Object.keys(ch).length === 3) {
@@ -1487,13 +1490,8 @@ export class Link {
     // moves on: else the answer at that version would be dropped and stale data confirmed as current.
     // Only an append that continues its stream is added (rule 19), and a `not_live` that is set, which
     // says of the source that it cannot read the doc and names no version either.
-    if (!('data' in ch) && !('patch' in ch) && !ch.gone && (!held || doc.cached || m.resync)) {
-      if (ch.not_live) {
-        m.owner = tx.owner;
-        this.#mark(m);
-        // Nothing is on its way, so a handover ends here.
-        this.store.set_facts(doc, { not_live: ch.not_live, handover: false });
-      }
+    if (bodyless && (!held || doc.cached || m.resync)) {
+      if (ch.not_live) this.#unreadable(doc, m, tx.owner, ch.not_live);
       if (continues) { this.store.apply(doc, append()); this.on_doc(doc); }
       return;
     }
@@ -1538,6 +1536,20 @@ export class Link {
     // hold wants is asked for, after the `gone` is applied so that it carries no version.
     if (ch.gone && this.wants.get(id) && !m.sub && !this.#live_has('asked', id)) this.#subscribe(doc);
     this.on_doc(doc);
+  }
+
+  // The source says it cannot read the doc. Nothing else of it changes, its version included.
+  /**
+   * @param {Doc} doc
+   * @param {Meta} m
+   * @param {string} owner
+   * @param {{why: string}} not_live
+   */
+  #unreadable(doc, m, owner, not_live) {
+    m.owner = owner;
+    this.#mark(m);
+    // Nothing is on its way, so a handover ends here.
+    this.store.set_facts(doc, { not_live, handover: false });
   }
 
   // A change of `tx` could not be applied: one before it was lost. An open sub of the doc may have been

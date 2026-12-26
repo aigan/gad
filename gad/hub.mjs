@@ -53,6 +53,7 @@ export { KEEP_REQS, Source } from './memory-source.mjs';
  * @property {number} data_g
  * @property {Stream | null} stream
  * @property {boolean} [deriving]
+ * @property {boolean} [unread] set by a source in another process that could not read the doc it holds
  */
 /**
  * @typedef {Ref & DocFields & {data?: DocData, patch?: Patch, base?: number, members?: Ref[] | null,
@@ -453,6 +454,23 @@ export class Hub {
         if ([...conn.subs].some((id) => source.docs.has(id))) this.#tell(conn, source);
       } else if (conn.told.delete(source)) conn.deliver({ type: 'upstream', owner: source.owner, down: null });
     }
+  }
+
+  /**
+   * Passes on that a source in another process cannot read a doc: `not_live` alone, at the version
+   * the connection holds, so it takes nothing else of the doc and keeps that version (wire rules 2
+   * and 5). `relay` would name the source's present version. A connection sent nothing of the doc
+   * is told nothing.
+   * @param {HubSource} source
+   * @param {TxChange} ch with its `not_live` set
+   * @param {Connection} conn
+   */
+  unread(source, { kind, key, not_live }, conn) {
+    const id = id_of(kind, key);
+    const at = conn.held.get(id);
+    if (!at || !conn.subs.has(id) || conn.closed || conn.quiet) return;
+    this.#tell(conn, source);
+    conn.deliver({ type: 'tx', owner: source.owner, ...at, changes: [{ kind, key, not_live }] });
   }
 
   // Tells a tab connection, once, that the hub cannot reach a source it is about to hear of.
@@ -1029,7 +1047,7 @@ export class Hub {
     if (parts) waits.push(parts);
     // It names the version this answer sent the doc whole at.
     // A doc sent with no data names none: the answer confirms nothing the tab holds.
-    const ready = { type: 'ready', id: msg.id, ...(d.data === undefined ? {} : { version: at }), ...(unchanged ? { unchanged: true } : {}) };
+    const ready = { type: 'ready', id: msg.id, ...(unreadable(d) ? {} : { version: at }), ...(unchanged ? { unchanged: true } : {}) };
     const finish = () => {
       this.#answer(conn, ready);
       // Another edit may have ended while this tab was away without changing the owner version.
@@ -1082,8 +1100,8 @@ export class Hub {
     if (version.ver_base !== source.ver_base || version.ver_g > source.ver_g || version.ver_g < d.ver_g) return false;
     // Nor for a doc its source is reading again: the tab dropped `deriving` with its connection.
     if (d.deriving) return false;
-    // Nor for a doc with no data: its source cannot read it, so it confirms nothing.
-    if (d.data === undefined) return false;
+    // Nor for a doc its source cannot read: it confirms nothing.
+    if (unreadable(d)) return false;
     // Nor for a stream the tab holds less of than its source has (rule 19).
     if (d.stream && conn.streams.get(id_of(d.kind, d.key))?.end !== stream_end(d.stream)) return false;
     const h = conn.held.get(id_of(d.kind, d.key));
@@ -1191,10 +1209,10 @@ export class Hub {
     if (!d || (conn.reader && d.stream)) return;
     // One its source cannot read goes with its fields and no body.
     /** @type {TxChange} */
-    const c = { kind, key, ...(d.data === undefined ? {} : { data: d.data }) };
+    const c = { kind, key, ...(unreadable(d) ? {} : { data: d.data }) };
     if (d.members) c.members = d.members;
     this.#with_fields(c, d);
-    this.#with_stream(conn, c, d);
+    if (!unreadable(d)) this.#with_stream(conn, c, d);
     if (how === 'pushed') c.pushed = true;
     if (!groups.has(source)) groups.set(source, []);
     groups.get(source).push(c);
@@ -1531,6 +1549,11 @@ export class Hub {
     for (const [conn, groups] of out) if (!conn.closed) this.#send_groups(conn, groups);
   }
 }
+
+// A doc with no data, or one a source in another process answered a resume of as unreadable: what
+// is held of it is not the source's word, and goes to nobody (wire rule 5).
+/** @param {DocRecord} d */
+function unreadable(d) { return d.data === undefined || d.unread === true; }
 
 /** @param {unknown} e @returns {WireError} */
 function error_of(e) {

@@ -1054,6 +1054,25 @@ describe('a doc whose source is in another process, through Store, Link, Hub and
     assert.deepEqual([ann.b.stale, ann.b.stale_reason], [true, 'watch refused'], 'live again only as far as its source says');
   });
 
+  it('shows a held doc stale when its resume is answered unreadable, until its source reads it again', async () => {
+    const { w, ann } = await held();
+    w.drop();
+    await until(() => ann.b.unreachable, 'the source gone');
+    w.open();
+    const resume = await w.asked();
+    w.say({ type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 4, changes: [{ kind: 'board', key: 'b', not_live: { why: 'watch refused' } }] });
+    w.say({ type: 'ready', id: resume.id });
+    await until(() => !ann.b.unreachable, 'the source back');
+    assert.deepEqual([ann.b.stale, ann.b.stale_reason, ann.b.data, ann.b.version, ann.b.cached], [true, 'watch refused', { n: 0 }, version(4), false]);
+    const bo = tab(in_memory(w.hub, { actor: 'user:bo' }).transport);
+    await until(() => bo.b.not_live, 'the source\'s word');
+    assert.deepEqual([bo.b.data, bo.b.version], [undefined, null], 'the hub sends nobody what the source did not confirm');
+    w.say(whole(5, 1));
+    await until(() => !ann.b.not_live && bo.b.data !== undefined, 'the doc read again');
+    assert.deepEqual([ann.b.stale, ann.b.data, ann.b.version], [false, { n: 1 }, version(5)]);
+    assert.deepEqual([bo.b.stale, bo.b.data], [false, { n: 1 }]);
+  });
+
   it('tells a tab that comes while the source is away, and a tab that reconnects', async () => {
     const { w, ann } = await held();
     w.drop();
