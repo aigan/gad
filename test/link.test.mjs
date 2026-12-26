@@ -1774,7 +1774,7 @@ describe('a hub that stops before its successor starts', () => {
 
   it('closes a connection that is not welcomed in time, with no request open, and tries again under the policy', async () => {
     const { asked, wait } = asking(0);
-    const { link, conns, welcome } = setup({ wait, welcome_ms: 20 });
+    const { conns, welcome } = setup({ wait, welcome_ms: 20 });
     await pause(50);
     assert.deepEqual([conns.length, conns[0].closed], [1, false], 'a welcomed connection that idles is not expired');
     conns[0].close();
