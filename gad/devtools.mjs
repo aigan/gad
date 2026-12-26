@@ -90,7 +90,7 @@ export const formatter_doc = {
 const host_of = (entry) => entry.host;
 
 // The entry among `entries` whose arrival led to `entry`, or undefined. A doc held
-// again after a release has several entries: the last one read before `entry` counts.
+// again after a release has several entries: the one that lived when `entry` was read.
 /**
  * @param {Listed[]} entries
  * @param {Listed} entry
@@ -98,10 +98,25 @@ const host_of = (entry) => entry.host;
  */
 function followed(entries, entry) {
   if (entry.after === null) return undefined;
-  // An entry with an `after` has been read, so it has a `round` and a `read` time.
-  const round = /** @type {number} */ (entry.round);
+  // An entry with an `after` has been read, so it has a `read` time.
   const read = /** @type {number} */ (entry.read);
-  return entries.findLast((e) => e.id === entry.after && (e.round ?? 0) === round - 1 && !(/** @type {number} */ (e.read) > read));
+  return entries.find((e) => e.id === entry.after && (e.released === null || e.released >= read));
+}
+
+// The entry each one is printed under. A doc first read after its own arrival led
+// to another can follow that other one, so the links are made in read order and
+// one that would close a circle is left out.
+/** @param {Listed[]} entries */
+function parents_of(entries) {
+  /** @type {Map<Listed, Listed>} */
+  const parents = new Map();
+  for (const entry of entries.toSorted((a, b) => (a.read ?? 0) - (b.read ?? 0))) {
+    const before = followed(entries, entry);
+    let up = before;
+    while (up !== undefined && up !== entry) up = parents.get(up);
+    if (before !== undefined && up === undefined) parents.set(entry, before);
+  }
+  return parents;
 }
 
 /**
@@ -125,8 +140,9 @@ function print_tree(entries, out) {
   const roots = [];
   /** @type {Map<Listed, Listed[]>} */
   const dependents = new Map();
+  const parents = parents_of(entries);
   for (const entry of entries) {
-    const before = followed(entries, entry);
+    const before = parents.get(entry);
     if (before === undefined) roots.push(entry);
     else if (dependents.has(before)) dependents.get(before)?.push(entry);
     else dependents.set(before, [entry]);

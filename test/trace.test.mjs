@@ -137,9 +137,44 @@ describe('print_subscriptions', () => {
       '  not read: d#late',
     ]);
   });
+
+  it('prints both of two docs that follow each other, the one read first under the other', () => {
+    assert.deepEqual(printed([
+      traced_entry({ id: 'a#1', after: 'b#1', round: 2, read: 2 }),
+      traced_entry({ id: 'b#1', after: 'a#1', read: 1 }),
+    ]), [
+      'not read: a#1 (after b#1)',
+      '  not read: b#1',
+    ]);
+  });
 });
 
 describe('the subscription trace', () => {
+  it('prints a dependent under a doc that is first read after it', async () => {
+    const { store, answer, view } = await page();
+    const shown = world.observable({ tree: false });
+    view('app-repo', () => {
+      const repo = store.doc('repo', 'a');
+      // Held through `peek`: subscribed, and not read until the draw shows it.
+      if (repo.data) repo.prepared('late', () => {
+        const label = store.peek('tree', 't').data?.label;
+        if (label) store.doc('mount', label).data;
+      });
+      if (shown.tree) store.doc('tree', 't').data;
+    });
+    await answer('repo#a', {});
+    await answer('tree#t', { label: 'm' });
+    assert.deepEqual([entry(store, 'mount#m').after, entry(store, 'tree#t').read], ['tree#t', null]);
+    shown.tree = true;
+    await settled();
+    assert.deepEqual(printed(store.subscriptions()), [
+      '+ app-repo: 3 subscriptions',
+      '  round 1: app-repo > repo#a',
+      '  round 1: app-repo > tree#t',
+      '    round 1: app-repo > repo#a.late > mount#m',
+    ]);
+  });
+
   it('names each reader and hold, and counts the dependent rounds', async () => {
     const { store, answer, view } = await page();
     const release = store.watch_collection(store.peek('list', 'other'));
