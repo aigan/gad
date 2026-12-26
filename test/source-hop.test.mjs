@@ -698,6 +698,27 @@ describe('two sources of one kind', () => {
     assert.deepEqual(w.take('unsub').map((m) => m.key), ['x']);
   });
 
+  it('counts a view at the other source when the one that counted it removes the doc', async () => {
+    const x = { kind: 'board', key: 'x', data: {} };
+    const first = mem([x]);
+    const second = new Source({ owner: 'two', ver_base: 't-a', kinds: ['board'], authorize: open_to_all, docs: [x] });
+    const hub = new Hub({ ver_base: 'hub-1', sources: [first, second] });
+    const a = hub.connect({ actor: 'user:ann' });
+    const viewers = () => [first, second].map((s) => s.docs.get('board/x')?.fields.viewers ?? null);
+    a.receive({ type: 'viewed', kind: 'board', key: 'x' });
+    await hub.flush();
+    assert.deepEqual(viewers(), [['user:ann'], null]);
+    remove(first);
+    await tick();
+    assert.deepEqual(viewers(), [null, ['user:ann']]);
+    a.receive({ type: 'leaving', kind: 'board', key: 'x' });
+    await hub.flush();
+    assert.deepEqual(viewers(), [null, null]);
+    make(first, {});
+    first.commit();
+    assert.deepEqual(viewers(), [null, null], 'the first source counts no view');
+  });
+
   it('sends the doc another source holds when the source that sent it removes it', async () => {
     const other = mem();
     const w = await subscribed(other);

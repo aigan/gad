@@ -879,20 +879,22 @@ export class Hub {
     view.source = source;
   }
 
-  // Views of a doc `source` came to hold, counted where no doc is, move to it.
+  // Views counted where no doc is move to a source that holds it: to `source` when it came to hold
+  // the doc, and from it to another holder when it removed the doc.
   /** @param {HubSource} source @param {TxChange[]} changes */
   #follow_views(source, changes) {
     /** @type {Set<HubSource>} */
     const moved = new Set();
     for (const { kind, key } of changes) {
       const id = id_of(kind, key);
-      if (!source.docs.has(id)) continue;
+      const holder = source.docs.has(id) ? source : this.#holder_beside(source, id);
+      if (!holder) continue;
       for (const conn of this.conns) {
         const view = conn.viewing.get(id);
-        if (!view || view.source === source || view.source?.docs.has(id)) continue;
+        if (!view || view.source === holder || view.source?.docs.has(id)) continue;
         if (view.source) moved.add(view.source);
-        moved.add(source);
-        this.#move_view(conn, id, view, source);
+        moved.add(holder);
+        this.#move_view(conn, id, view, holder);
       }
     }
     // Not from here: the source may be in the middle of the commit this relays.
