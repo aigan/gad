@@ -183,11 +183,12 @@ The hub then holds no data, answers its tabs' `sub`s the same way, and asks for 
 `version` on the next connection. A tab that holds the doc keeps what it holds.
 
 The answer commits nothing and takes no `ver_g` of its own: its `tx` names the source's current
-one. Once the source reads the doc again it sends it whole at a later `ver_g`.
+one. Once the source reads the doc again it sends it whole at a later `ver_g`. Until it has sent it
+whole or `gone`, it never answers a resume of it `unchanged`.
 
 A hub that holds data of the doc from this start of the source keeps it, unconfirmed. It passes the
 `not_live` to each tab at the version that tab holds (wire rule 2), answers a later `sub` of the doc
-as wire rule 5 says, and sends none of the held data until the source confirms or replaces it.
+as wire rule 5 says, and sends none of the held data until a `tx` brings the doc whole or `gone`.
 
 ### What the hub tells its tabs
 
