@@ -599,6 +599,41 @@ describe('derived and local docs', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 
+  it('a derived doc over a prepared value that awaits its rerun is not fresh, and latches the rerun result', async () => {
+    for (const { todos, expected } of [{ todos: ['x', 'y', 'z'], expected: 3 }, { todos: ['y'], expected: 1 }]) {
+      class Tally extends Doc {
+        static kind = 'tally';
+        static prepared = { count() { return this.store.doc('session', 'a').data?.todos.length ?? 0; } };
+        static computed = { data() { return { count: this.count }; } };
+      }
+      const s = store();
+      s.register(Tally);
+      const a = s.doc('session', 'a');
+      answer(s, a, { todos: ['x'] });
+      s.set_facts(a, { cached: true });
+      const tally = s.doc('tally', 'k');
+      let seen;
+      const reader = detached(() => { seen = fresh(tally); void tally.data; });
+      await flush();
+      assert.equal(seen, false);
+      let inside, first, own;
+      world.transaction(() => {
+        s.set_facts(a, { cached: false, live: true });
+        s.apply(a, { data: { todos } });
+        inside = fresh(tally);
+        own = detached(() => { first = tally.latch('first', function () { return this.data.count; }); });
+        assert.equal(first, undefined);
+      });
+      await flush();
+      assert.equal(inside, false, `${expected}`);
+      assert.equal(seen, true, `${expected}: a reader of fresh is told`);
+      assert.equal(first, expected);
+      own.dispose();
+      reader.dispose();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  });
+
   it('a latch that waits on a derived doc reruns when its data reads other inputs', async () => {
     const settings = world.observable({ id: 'a' });
     class Picked extends Doc { static kind = 'picked'; static computed = { data() { return this.store.doc('session', settings.id).data; } }; }

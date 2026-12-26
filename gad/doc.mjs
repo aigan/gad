@@ -43,7 +43,7 @@ export const ERROR_CLASSES = Object.freeze(/** @type {const} */ (['not_found', '
 /** @typedef {{kind?: Job['kind'], label?: string, deadline?: number, staged?: object, via?: Method, queue?: boolean}} ActionOptions */
 /**
  * @typedef {{handle: ReturnType<typeof detached>|null, checking: boolean, latched: boolean,
- *   follow?: ReturnType<import('./trace.mjs').Trace['follow']>, inputs?: {object: Doc, key: string}[]}} PreparedEntry
+ *   follow?: ReturnType<import('./trace.mjs').Trace['follow']>, inputs?: {object: Doc, key: string}[], awaited?: boolean}} PreparedEntry
  */
 /**
  * @typedef {{store: import('./store.mjs').Store, local: boolean, timer: ReturnType<typeof setTimeout>|null, held: boolean, checking: boolean,
@@ -670,8 +670,8 @@ const is_input_read = (read) => read.object instanceof Doc && (read.key === 'doc
 /** @type {(repeater: object) => {object: Doc, key: string}[]} */
 const inputs_of = (repeater) => /** @type {{object: Doc, key: string}[]} */ (world.sourcesOf(repeater).filter(is_input_read));
 
-// After a rerun. An equal result wakes no reader, so a change of inputs is written beside it:
-// a caller that walked through this value walks again.
+// After a rerun. An equal result wakes no reader, so a change of inputs is written beside it,
+// as is the end of a wait that a caller saw: a caller that walked through this value walks again.
 /**
  * @param {Doc} doc
  * @param {string} name
@@ -682,7 +682,9 @@ function note_inputs(doc, name, entry, repeater) {
   const inputs = inputs_of(repeater);
   const before = entry.inputs;
   entry.inputs = inputs;
-  if (before.length === inputs.length && inputs.every(({ object, key }, i) => object === before[i].object && key === before[i].key)) return;
+  const { awaited } = entry;
+  entry.awaited = false;
+  if (!awaited && before.length === inputs.length && inputs.every(({ object, key }, i) => object === before[i].object && key === before[i].key)) return;
   const rewired = rewired_key(name);
   // Read unrecorded: the repeater that writes the count must not depend on it.
   doc[rewired] = (world.withoutRecording(() => doc[rewired]) ?? 0) + 1;
@@ -878,7 +880,7 @@ const SOURCE_MODES = {
         // `data`: a collection may hold its membership alone.
         current &&= input.has_data() && live_uncached(input);
         return false;
-      });
+      }, () => { current = false; }); // a value that awaits its rerun holds the old inputs' result
       // Such inputs may still give no data. Data that throws over them throws here, to the caller.
       return current && doc.data !== undefined;
     },
@@ -939,9 +941,10 @@ export function waits(doc) {
 }
 
 // Whether `test` holds for a doc that derived `doc`'s data reads, itself or through a prepared
-// value. What the walk and `test` read is recorded by the caller.
-/** @type {(doc: Doc, test: (input: Doc) => boolean) => boolean} */
-function some_input(doc, test) {
+// value. What the walk and `test` read is recorded by the caller. `pending` is called for each
+// prepared or latched value on the way that awaits its rerun; the caller is told when it has rerun.
+/** @type {(doc: Doc, test: (input: Doc) => boolean, pending?: () => void) => boolean} */
+function some_input(doc, test, pending) {
   /** @type {Set<NonNullable<PreparedEntry['handle']>>} */
   const seen = new Set(); // two prepared values may read each other
   /** @type {(reads: {object: object, key: string|symbol|null}[]) => boolean} */
@@ -957,7 +960,10 @@ function some_input(doc, test) {
     // The read of the value brought it up to date, except inside a transaction: it then has no
     // sources until its rerun, and its last run's inputs stand for them.
     const sources = world.sourcesOf(entry.handle.repeater);
-    return found(sources.length > 0 ? sources : entry.inputs);
+    if (sources.length > 0 || entry.inputs.length === 0) return found(sources);
+    entry.awaited = true;
+    pending?.();
+    return found(entry.inputs);
   });
   return found(reads_of(() => doc.data).reads);
 }
