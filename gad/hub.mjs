@@ -804,6 +804,34 @@ export class Hub {
     return this.sources.find((s) => s.kinds.has(kind));
   }
 
+  // A source other than `source` that holds the doc.
+  /** @param {HubSource} source @param {DocId} id @returns {HubSource | undefined} */
+  #holder_beside(source, id) { return this.sources.find((s) => s !== source && s.docs.has(id)); }
+
+  // Whether another source holds a doc `source` removed and may serve it to this connection: a
+  // reading source is served neither its own docs nor a doc with a stream.
+  /** @param {Connection} conn @param {HubSource} source @param {DocId} id */
+  #stays(conn, source, id) {
+    const holder = this.#holder_beside(source, id);
+    return !!holder && !(conn.reader && (holder === conn.reader || holder.docs.get(id).stream));
+  }
+
+  // Sends a doc another source removed as its holder has it, unless the connection was sent that
+  // already, or the holder has no current data of it: its own `tx` brings that.
+  /**
+   * @param {Connection} conn
+   * @param {DocId} id
+   * @param {{groups: Map<HubSource, TxChange[]>, seen: Set<DocId>, waits: Promise<unknown>[]}} walk
+   */
+  #gather_holder(conn, id, walk) {
+    const [kind, key] = split(id);
+    const holder = this.#source_of(kind, key);
+    const d = holder.docs.get(id);
+    const at = conn.held.get(id);
+    if (holder.stale?.(id) || unreadable(d) || (at?.ver_base === holder.ver_base && at.ver_g >= d.ver_g)) return;
+    this.#gather(conn, id, 'sub', walk);
+  }
+
   // Source rule 22 ("Each doc comes under its own owner's version"), its second sentence: a source
   // reads only docs of other owners, so its `sub` or `method` of a doc it serves itself is `denied`.
   /** @param {Connection} conn @param {HubSource | undefined} source @returns {WireError | null} */
@@ -1481,6 +1509,8 @@ export class Hub {
    *   connection does not subscribe: its `sub` was answered `not_found`, or
    *   the doc went `gone` since.
    * - the members and pushed referents a change here names.
+   * A `gone` of a doc another source holds is not passed on: a connection that subscribes the doc
+   * keeps it, and is sent the holder's (`#gather_holder`).
    * A change's `append` is cut to one part for the connection, and the rest
    * follows in parts (wire rule 20). A doc the tx changes more than once goes
    * as one change (`#one_per_doc`).
@@ -1491,7 +1521,10 @@ export class Hub {
   relay(source, tx, connections = [...this.conns]) {
     this.#follow_views(source, tx.changes);
     // Before `#one_per_doc`, which sends a doc removed and made anew in one tx without its `gone`.
-    for (const ch of tx.changes) if (ch.gone) this.#forget_edits(id_of(ch.kind, ch.key));
+    for (const ch of tx.changes) {
+      const id = id_of(ch.kind, ch.key);
+      if (ch.gone && !this.#holder_beside(source, id)) this.#forget_edits(id);
+    }
     tx = { ...tx, changes: this.#one_per_doc(source, tx.changes) };
     const by = new Map(tx.changes.filter((ch) => 'by' in ch).map((ch) => [id_of(ch.kind, ch.key), ch.by]));
     const out = [];
@@ -1503,9 +1536,11 @@ export class Hub {
       const changes = [];
       /** @type {Set<DocId>} */
       const seen = new Set();
+      const held_elsewhere = [];
       for (const ch of tx.changes) {
         const id = id_of(ch.kind, ch.key);
         if (!conn.subs.has(id)) continue;
+        if (ch.gone && this.#stays(conn, source, id)) { held_elsewhere.push(id); continue; }
         const d = source.docs.get(id);
         // A doc that gained a stream leaves a reading source, which may not hold one (source.md, *Left out*).
         const c = conn.reader && d?.stream ? { kind: ch.kind, key: ch.key, gone: true, ...('by' in ch ? { by: ch.by } : {}) } : { ...ch };
@@ -1528,6 +1563,7 @@ export class Hub {
       }
       const direct = changes.length;
       const groups = new Map([[source, changes]]);
+      for (const id of held_elsewhere) this.#gather_holder(conn, id, { groups, seen, waits });
       let named = null; // what this connection's subscribed docs name, worked out when first needed
       for (const ch of tx.changes) {
         const id = id_of(ch.kind, ch.key);

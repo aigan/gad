@@ -640,6 +640,65 @@ async function listed() {
 
 const changes_of = (conn, key) => conn.take().flatMap((m) => m.changes ?? []).filter((c) => c.key === key);
 
+describe('two sources of one kind', () => {
+  const open_to_all = { board: () => true };
+  const mem = (docs = []) => new Source({ owner: 'mem', ver_base: 'm-a', kinds: ['board'], authorize: open_to_all, docs });
+  const make = (other, data) => other.commit([{ kind: 'board', key: 'x', data }]);
+  const remove = (other) => other.commit([{ kind: 'board', key: 'x', gone: true }]);
+  const not_found = (w, id) => w.feed({ type: 'nosub', id, error: { class: 'not_found', why: 'no board x' }, version: { ver_base: 'r1-a', ver_g: 1 } });
+  const sent = (conn) => conn.take().filter((m) => m.type === 'tx').map((m) => [m.owner, m.changes[0].gone ? 'gone' : m.changes[0].data ?? m.changes[0].patch]);
+
+  async function subscribed(other) {
+    const w = world({ others: [other] });
+    w.open();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    a.take();
+    tab_sub(a, 1, 'x');
+    await tick();
+    return { ...w, a };
+  }
+
+  it('keeps a doc another source holds when the source asked for it answers not_found', async () => {
+    const other = mem();
+    const w = await subscribed(other);
+    not_found(w, w.take('sub')[0].id);
+    await tick();
+    w.a.take();
+    make(other, { n: 1 });
+    w.hub.flush();
+    assert.deepEqual(sent(w.a), [['mem', { n: 1 }]]);
+    w.link.handle.closed();
+    w.open();
+    not_found(w, w.take('sub')[0].id);
+    await tick();
+    assert.deepEqual(sent(w.a), []);
+    other.commit([{ kind: 'board', key: 'x', patch: { n: 2 } }]);
+    w.hub.flush();
+    assert.deepEqual(sent(w.a), [['mem', { n: 2 }]]);
+    remove(other);
+    w.hub.flush();
+    assert.deepEqual(sent(w.a), [['mem', 'gone']]);
+    w.feed(w.doc('x', { n: 3 }, 2, { pushed: true }));
+    assert.deepEqual(sent(w.a), [['source:r1', { n: 3 }]]);
+  });
+
+  it('sends the doc another source holds when the source that sent it removes it', async () => {
+    const other = mem();
+    const w = await subscribed(other);
+    const [asked] = w.take('sub');
+    w.feed(w.doc('x', { from: 'r1' }, 2));
+    w.feed({ type: 'ready', id: asked.id, version: { ver_base: 'r1-a', ver_g: 2 } });
+    await tick();
+    make(other, { from: 'mem' });
+    w.hub.flush();
+    // The first source's later change is what the tab holds when the doc is removed there.
+    w.feed(w.doc('x', { from: 'r1' }, 3));
+    w.a.take();
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 4, changes: [{ kind: 'board', key: 'x', gone: true }] });
+    assert.deepEqual(sent(w.a), [['mem', { from: 'mem' }]]);
+  });
+});
+
 describe('what the hub keeps and drops of a source', () => {
   it('copies the unfinished tail of a Buffer the transport fills again', () => {
     const got = [];
