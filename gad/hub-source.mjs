@@ -69,9 +69,7 @@ export const LINE_MAX = 16 * 1024 * 1024;
 /**
  * The one request of a doc. `promise` and its two functions stand while it is being asked for,
  * and are null once it is answered. `since` is the owner's `ver_g` when that asking began.
- * `unread`: a tab may show the doc although it is not held, since a `hello` dropped it, held without
- * data, or made the request anew after a refusal. So a `not_found` still says it `gone`.
- * @typedef {{kind: Kind, key: Key, entry: RequestEntry | null, since?: number, unread?: boolean,
+ * @typedef {{kind: Kind, key: Key, entry: RequestEntry | null, since?: number,
  *   promise: Promise<void> | null, resolve: (() => void) | null, reject: ((error: Error) => void) | null}} DocRequest
  */
 /**
@@ -817,8 +815,6 @@ export class RemoteSource {
     for (const [id, d] of this.docs) {
       if (d.data !== undefined) continue;
       this.docs.delete(id);
-      const r = this.reqs.get(id);
-      if (r) r.unread = true;
     }
     /** @type {RequestEntry[]} */
     const subs = [];
@@ -832,7 +828,7 @@ export class RemoteSource {
     for (const id of this.wants.keys()) {
       if (this.reqs.has(id)) continue;
       const [kind, key] = /** @type {[Kind, Key]} */ (parse_wire_id(id));
-      this.reqs.set(id, { kind, key, entry: null, unread: !this.docs.has(id), promise: null, resolve: null, reject: null });
+      this.reqs.set(id, { kind, key, entry: null, promise: null, resolve: null, reject: null });
     }
     for (const id of this.docs.keys()) again(id, this.reqs.get(id));
     for (const [id, r] of this.reqs) if (!this.docs.has(id)) again(id, r);
@@ -943,14 +939,12 @@ export class RemoteSource {
     }
     // `not_found` leaves the request standing: the source pushes the doc when its owner makes it
     // (source rules 7 and 9). A doc held here came by a `tx` of the request before this one, already
-    // on its way at its `unsub`. The source has removed it since, so whoever was sent it is told.
+    // on its way at its `unsub`. The source has removed it since. A connection sent the doc before,
+    // with data or as not live, is told it is gone, held or not; the relay reaches no other.
     if (not_found) {
-      const held = this.docs.delete(e.doc);
-      if (held || r.unread) {
-        const gone = { type: 'tx', owner: this.owner, ver_base: this.ver_base, ver_g: this.ver_g, changes: [{ kind: r.kind, key: r.key, gone: true }] };
-        for (const hub of this.hubs) hub.relay(this, gone);
-      }
-      r.unread = false;
+      this.docs.delete(e.doc);
+      const gone = { type: 'tx', owner: this.owner, ver_base: this.ver_base, ver_g: this.ver_g, changes: [{ kind: r.kind, key: r.key, gone: true }] };
+      for (const hub of this.hubs) hub.relay(this, gone);
       this.#settled(r);
       return;
     }
@@ -993,7 +987,6 @@ export class RemoteSource {
       const r = this.reqs.get(id);
       if (!r) continue;
       if (!this.#apply(id, r, ch, tx)) continue;
-      r.unread = false; // what the tabs are sent now is current again
       // `pushed` was the source's word to the hub. The hub marks what it pushes its own readers.
       const change = { ...ch };
       delete change.pushed;

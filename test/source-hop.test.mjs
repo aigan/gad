@@ -939,6 +939,30 @@ describe('what the hub keeps and drops of a source', () => {
     }
   });
 
+  it('says gone when another tab asks, on the same connection, for a refused doc its source then has not', async () => {
+    const w = world();
+    w.open();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    const other = w.hub.connect({ actor: 'user:cyd' });
+    tab_sub(a, 1, 'b9');
+    const [asked] = w.take('sub');
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 4, changes: [{ kind: 'board', key: 'b9', not_live: { why: 'locked' } }] });
+    w.feed({ type: 'ready', id: asked.id });
+    await tick();
+    w.link.handle.closed();
+    w.open();
+    w.feed({ type: 'nosub', id: w.take('sub')[0].id, error: { class: 'transient', why: 'busy' } });
+    await tick();
+    a.take();
+    const b = w.hub.connect({ actor: 'user:bob' });
+    tab_sub(b, 1, 'b9');
+    const [again] = w.take('sub');
+    w.feed({ type: 'nosub', id: again.id, error: { class: 'not_found', why: 'no board b9' }, version: { ver_base: 'r1-a', ver_g: 5 } });
+    await tick();
+    assert.deepEqual(changes_of(a, 'b9').map((c) => c.gone), [true]);
+    assert.deepEqual(changes_of(other, 'b9'), []);
+  });
+
   it('never says gone of a list its source could not read and is asked for again', async () => {
     const b = { ver_base: 'r1-b' };
     const w = await listed();
