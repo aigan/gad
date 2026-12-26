@@ -1584,6 +1584,29 @@ describe('presence, flux and restarts', () => {
     assert.deepEqual(source.docs.get('board/b').fields.flux, { ...flux, note: { by: 'ann', value: 'x' } });
   });
 
+  it('publish an update of a doc and the presence and flux pending on it as one change', async () => {
+    const { source, conn, ask } = setup({ docs: [board('b', { n: 1 })] });
+    await ask({ type: 'sub', kind: 'board', key: 'b' });
+    source.presence('board', 'b', 'bo', true);
+    source.flux('board', 'b', 'name', { value: 'Ma', actor: 'bo' });
+    conn.take();
+    source.commit([{ kind: 'board', key: 'b', data: { n: 2 } }]);
+    assert.deepEqual(conn.take().flatMap((m) => m.changes),
+      [{ kind: 'board', key: 'b', data: { n: 2 }, viewers: ['bo'], flux: { name: { by: 'bo', value: 'Ma' } } }]);
+    assert.equal(source.commit_pending(), null);
+  });
+
+  it('remove a doc with a viewer pending on it as one deletion', async () => {
+    const { source, conn, ask } = setup({ docs: [board('b', { n: 1 })] });
+    await ask({ type: 'sub', kind: 'board', key: 'b' });
+    source.presence('board', 'b', 'bo', true);
+    conn.take();
+    source.commit([{ kind: 'board', key: 'b', gone: true }]);
+    assert.deepEqual(conn.take().flatMap((m) => m.changes), [{ kind: 'board', key: 'b', gone: true }]);
+    assert.equal(source.docs.has('board/b'), false);
+    assert.equal(source.commit_pending(), null);
+  });
+
   it('publish with a restart the presence and flux still pending', () => {
     const { source } = setup({ docs: [board('b', {})] });
     source.presence('board', 'b', 'ann', true);
@@ -1815,6 +1838,29 @@ describe('presence, flux and restarts', () => {
     assert.equal(requests.length, 3, 'the owner is given the older mark again');
     requests[1].refuse();
     await turn();
+    assert.deepEqual(marks(ann), [null]);
+  });
+
+  it('clear a refused mark from the other writer\'s view when its tab closed and the mark left is accepted with no tx', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { source, hub, ann, send, marks } = await two_hubs();
+    const requests = answer_later(source);
+    const bo = hub.connect({ actor: 'bo' });
+    send(ann, { type: 'flux', field: 'name', value: 'Ma' });
+    send(bo, { type: 'flux', field: 'name', value: 'Bo' });
+    await turn();
+    requests[0].accept();
+    await turn();
+    assert.deepEqual(marks(ann), [{ name: { by: 'bo', value: 'Bo' } }]);
+    hub.close(bo);
+    t.mock.timers.tick(20);
+    assert.equal(requests.length, 3, 'the owner is given the mark of ann again');
+    requests[1].refuse();
+    await turn();
+    const g = source.ver_g;
+    requests[2].accept();
+    await turn();
+    assert.equal(source.ver_g, g, 'the owner holds that mark already');
     assert.deepEqual(marks(ann), [null]);
   });
 
