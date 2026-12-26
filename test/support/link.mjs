@@ -64,3 +64,9 @@ export async function within(promise, what, ms = 2000) {
   try { return await Promise.race([promise, deadline]); }
   finally { clearTimeout(timer); }
 }
+
+/** What `hub.demand` says of `conn` for the doc `id` (`kind/key`), or `undefined` when it holds it in no way. */
+export const demand_of = (conn, id) => conn.hub.demand(...id.split('/')).find((h) => h.connection === conn.serial);
+
+/** Those of the docs `ids` that `hub.demand` says the hub subscribes for `conn`, in the order given. */
+export const subscribed_of = (conn, ids) => ids.filter((id) => demand_of(conn, id)?.subscribed);

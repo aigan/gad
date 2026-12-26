@@ -9,7 +9,7 @@ import { Doc, Store } from '../gad/doc.mjs';
 import { Hub, Source } from '../gad/hub.mjs';
 import { Link } from '../gad/link.mjs';
 import { track, settled, configure } from '../gad/track.mjs';
-import { in_memory, until } from './support/link.mjs';
+import { in_memory, subscribed_of, until } from './support/link.mjs';
 import { stand_in } from './support/host.mjs';
 
 /**
@@ -34,7 +34,7 @@ function page(kinds, docs, { store: store_opts = { max_idle: 0 } } = {}) {
   return {
     source, hub, store, link, conns,
     sent: (type) => messages.filter((m) => m.type === type).map((m) => `${m.kind}/${m.key}`),
-    hub_subs: () => [...conns[0].subs].sort(),
+    hub_subs: () => subscribed_of(conns[0], docs.map((d) => `${d.kind}/${d.key}`)).sort(),
     wanted: () => docs.filter((d) => link.holding(store.peek(d.kind, d.key)).holds).map((d) => `${d.kind}/${d.key}`).sort(),
   };
 }

@@ -573,6 +573,7 @@ describe('a slow reader on a real socket', () => {
     await until(() => [...s.hub.conns][0]?.subs.has('board/b'), 'the slow client subscribed');
     const conn = [...s.hub.conns][0];
     const ws = [...s.link.sockets][0];
+    const [{ connection: slow_number }] = s.hub.demand('board', 'b');
     slow.sock.pause(); // it reads nothing from here on
     const c = client(s.url);
     await c.open;
@@ -588,10 +589,10 @@ describe('a slow reader on a real socket', () => {
       await setImmediate();
     }
     assert.ok(conn.closed, `still open after ${n} changes of 256 KiB`);
-    assert.equal(s.hub.conns.has(conn), false);
     assert.ok(most > MAX && most <= MAX + 2 * pad.length, `at most the bound and the message that passed it were unsent: ${most} bytes`);
     await c.until((g) => g.some((m) => m.type === 'tx' && m.changes[0].patch?.n === n), 'the latest patch at the reading client');
-    assert.equal(s.hub.conns.size, 1, 'the client that reads stays connected');
+    const holders = s.hub.demand('board', 'b').map((h) => h.connection);
+    assert.deepEqual([holders.length, holders.includes(slow_number)], [1, false], 'the client that reads stays connected, the slow one is gone');
     slow.sock.resume();
     await slow.closed;
     await until(() => s.link.sockets.size === 1, 'the slow socket is ended');

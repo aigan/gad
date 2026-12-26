@@ -6,7 +6,7 @@ import { detached } from '../gad/engine.mjs';
 import { RemoteSource, decode, encode } from '../gad/hub-source.mjs';
 import { Hub, Source } from '../gad/hub.mjs';
 import { Link } from '../gad/link.mjs';
-import { in_memory, until } from './support/link.mjs';
+import { in_memory, subscribed_of, until } from './support/link.mjs';
 
 class Matches extends Collection { static kind = 'matches'; }
 class Diff extends Doc { static kind = 'diff'; }
@@ -323,6 +323,6 @@ it('keeps the current query on screen when an earlier range answers after it was
   await until(() => tab.upstream.some((m) => m.type === 'unsub' && m.key === slow_key) && !tab.link.open.size, 'the late answer and release complete');
   assert.deepEqual(changes(tab.downstream).map((c) => c.key), [current_key, slow_key]);
   for (const frame of frames) assert.deepEqual(frame, ['diff#current.js']);
-  assert.deepEqual([...tab.conns[0].subs], [`matches/${current_key}`]);
+  assert.deepEqual(subscribed_of(tab.conns[0], [`matches/${slow_key}`, `matches/${current_key}`]), [`matches/${current_key}`]);
   assert.deepEqual([subs(tab.upstream, 'diff'), bodies(tab.received)], [[], []]);
 });
