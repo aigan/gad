@@ -15,6 +15,7 @@
 // @tt-about remote-source
 import { merge_patch, parse_wire_id } from './wire.mjs';
 import { DOC_FIELDS, Refusal } from './hub.mjs';
+import { id_of } from './hub-common.mjs';
 
 /** The version of protocol/source.md this hub speaks, and every one below it (source rule 1). */
 export const PROTO = 2;
@@ -95,7 +96,6 @@ export const LINE_MAX = 16 * 1024 * 1024;
 const READS = new Set(['sub', 'unsub', 'method']);
 const ANSWERS = Object.freeze({ sub: ['ready', 'nosub'], unsub: ['ready'], method: ['result'], flux: ['result'], unflux: ['result'] });
 const ANSWER_TYPES = new Set(Object.values(ANSWERS).flat());
-const id_of = (/** @type {Kind} */ kind, /** @type {Key} */ key) => /** @type {DocId} */ (`${kind}/${key}`);
 const utf8 = new TextEncoder();
 
 /** What a source did that source.md forbids: `code` is the replayers' name for it. It ends the connection. */
