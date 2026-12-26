@@ -853,7 +853,7 @@ export function data_changed(doc) {
 
 // What differs by where a doc's data comes from. `sourced`: a source sends it, so the doc takes
 // actions. `hold`: what a read of the doc's facts does to hold it. `current`: its data may be
-// latched. `stale_reason`, and `no_data`, the state of a doc with no data. `waits`: the doc times
+// latched. `stale_reason`: why held data is stale. `no_data`: the state with none. `waits`: the doc times
 // a delay of its own. `is_input`: a derived doc that reads it waits for that delay. A local doc's
 // load runs from when it is made; a derived doc's is that of the docs it reads. An action's error
 // ends no load.

@@ -172,7 +172,7 @@ export const PART_BYTES = 64 * 1024;
 // so the largest message sent to an idle tab stays within it.
 export const MAX_BUFFERED = 16 * 1024 * 1024;
 
-// What `Connection.held` has of a doc sent without its data, as its source could not read it: a version
+// What `Connection.held` has of a doc sent without its data, as when its source could not read it: a version
 // of no source, so whoever compares it sends the doc whole once there is data to send.
 /** @type {Version} */
 const NO_DATA = Object.freeze({ ver_base: '', ver_g: 0 });

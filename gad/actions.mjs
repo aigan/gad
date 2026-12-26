@@ -31,7 +31,8 @@ const job_ids = new WeakMap();
  * asks for. An action unanswered at its deadline may still run: its job stays,
  * marked `late`, and the answer settles it whenever it comes. Nothing reports
  * it as failed, so nobody sends it again under a new `req`. An answered action
- * whose change the doc never shows reports at the deadline counted from then.
+ * whose change the doc never shows reports at that deadline, or as long after
+ * an answer that came late.
  * With `queue` it is sent once the doc's earlier queued actions settled;
  * without, at once.
  * @param {Store} store

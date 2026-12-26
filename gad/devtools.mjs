@@ -10,6 +10,8 @@
 // @tt-about devtools-formatters
 import { Doc, declared_names, inspect } from './doc.mjs';
 
+export { print_subscriptions } from './trace-print.mjs'; // exported from here in 0.0.3
+
 /** @typedef {import('./doc.mjs').TracedError} TracedError */
 /** @typedef {string | ['object', {object: unknown}]} Shown A value as `cell` hands it to Chrome. */
 

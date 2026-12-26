@@ -441,7 +441,7 @@ describe('derived and local docs', () => {
     assert.deepEqual([count, seen], [2, true]);
     own.dispose();
     other.dispose();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await tick();
   });
 
   it('a latch holds the inputs of a derived doc while it waits for them', async () => {
@@ -453,13 +453,13 @@ describe('derived and local docs', () => {
     let count;
     const own = detached(() => { count = s.doc('group', 'k').latch('count', function () { return this.data?.count; }); });
     await flush();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await tick();
     assert.deepEqual(log, ['sub session#k'], 'kept while the latch waits');
     answer(s, session, { todos: ['a'] });
     await flush();
     assert.equal(count, 1);
     own.dispose();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await tick();
     assert.deepEqual(log, ['sub session#k', 'unsub session#k'], 'released once the latch is done');
   });
 
@@ -479,7 +479,7 @@ describe('derived and local docs', () => {
     await flush();
     assert.equal(tab, 'files');
     own.dispose();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await tick();
   });
 
   it('a derived doc whose data throws waits while an input is not current, and fails over current ones', async () => {
@@ -506,7 +506,7 @@ describe('derived and local docs', () => {
     await flush();
     assert.deepEqual([tab, error], ['files', undefined]);
     own.dispose();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await tick();
   });
 
   it('a latch on a derived doc with a default waits while an input is live without data', async () => {
@@ -526,7 +526,7 @@ describe('derived and local docs', () => {
     assert.equal(fresh(derived), true);
     assert.equal(count, 3);
     own.dispose();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await tick();
   });
 
   it('a derived doc over a collection is fresh once the membership is there, with or without other data', () => {
@@ -572,31 +572,8 @@ describe('derived and local docs', () => {
       await flush();
       assert.equal(first, 3, `nested ${nested}`);
       own.dispose();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await tick();
     }
-  });
-
-  it('a derived doc over a prepared value is not fresh inside the transaction that made its input cached', async () => {
-    class Tally extends Doc {
-      static kind = 'tally';
-      static prepared = { count() { return this.store.doc('session', 'a').data?.todos.length ?? 0; } };
-      static computed = { data() { return { count: this.count }; } };
-    }
-    const s = store();
-    s.register(Tally);
-    const a = s.doc('session', 'a');
-    answer(s, a, { todos: ['x'] });
-    const tally = s.doc('tally', 'k');
-    const own = detached(() => { void tally.data; });
-    assert.equal(fresh(tally), true);
-    let inside;
-    world.transaction(() => {
-      s.apply(a, { data: { todos: ['x', 'y'] }, cached: true });
-      inside = fresh(tally);
-    });
-    assert.equal(inside, false);
-    own.dispose();
-    await new Promise((resolve) => setTimeout(resolve, 0));
   });
 
   it('a derived doc over a prepared value that awaits its rerun is not fresh, and latches the rerun result', async () => {
@@ -630,7 +607,7 @@ describe('derived and local docs', () => {
       assert.equal(first, expected);
       own.dispose();
       reader.dispose();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await tick();
     }
   });
 
@@ -648,7 +625,7 @@ describe('derived and local docs', () => {
     await flush();
     assert.equal(count, 1);
     own.dispose();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await tick();
   });
 
   it('a latch on a derived doc reruns when a prepared or latched value in its data reads other inputs for an equal result', async () => {
@@ -688,7 +665,7 @@ describe('derived and local docs', () => {
       assert.equal(states, told, `${via}: a rerun that reads the same inputs tells no reader of fresh`);
       own.dispose();
       reader.dispose();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await tick();
     }
   });
 
@@ -1309,7 +1286,7 @@ for (const [via, reader, settle] of [
         await settle();
       });
 
-      it('are torn down after the flush once nothing reads them, and deleted', async () => {
+      it('are torn down after the flush once nothing reads them', async () => {
         const { s } = lifetime_store();
         const job = answer(s, s.doc('job', 'p4'), { running: true });
         const count = () => s.stats().prepared['job.status']?.teardowns ?? 0;

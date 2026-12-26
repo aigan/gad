@@ -111,7 +111,7 @@ export class Collection extends Doc {
         refresh_range_holds(this);
         report_change(this);
         this.update_range_metadata();
-        // As `store.send`: an action's error never replaces a read error.
+        // As `send` in actions.mjs: an action's error never replaces a read error.
         const was = withoutRecording(() => this.error);
         if (error && (was === null || was.from === 'action')) this.store.set_facts(this, { error });
       });

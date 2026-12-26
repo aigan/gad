@@ -1,6 +1,8 @@
 // `print_subscriptions` prints a traced store's subscriptions as a tree by host,
 // through console groups, which need no setting. It reads the plain entries of
 // gad/trace.mjs only.
+//
+// @tt-about gad-doc
 
 /** @typedef {Omit<import('./trace.mjs').Entry, 'doc'>} Listed An entry as `store.subscriptions()` lists it. */
 
