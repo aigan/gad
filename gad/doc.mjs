@@ -43,7 +43,7 @@ export const ERROR_CLASSES = Object.freeze(/** @type {const} */ (['not_found', '
 /** @typedef {{kind?: Job['kind'], label?: string, deadline?: number, staged?: object, via?: Method, queue?: boolean}} ActionOptions */
 /**
  * @typedef {{handle: ReturnType<typeof detached>|null, checking: boolean, latched: boolean,
- *   follow?: ReturnType<import('./trace.mjs').Trace['follow']>}} PreparedEntry
+ *   follow?: ReturnType<import('./trace.mjs').Trace['follow']>, inputs?: {object: Doc, key: string}[]}} PreparedEntry
  */
 /**
  * @typedef {{store: import('./store.mjs').Store, local: boolean, timer: ReturnType<typeof setTimeout>|null, held: boolean, checking: boolean,
@@ -126,9 +126,12 @@ const new_entry = ({ latched = false, follow } = {}) => ({ handle: null, checkin
 // The field of a doc that holds its prepared or latched value `name`, and the
 // name such a field holds the value of, or null for any other field.
 /** @type {(name: string) => string} */
-export const prepared_key = (name) => `$${name}`;
+const prepared_key = (name) => `$${name}`;
 /** @type {(key: string|symbol|null) => string|null} */
 const prepared_name = (key) => (typeof key === 'string' && key.startsWith('$') ? key.slice(1) : null);
+// The field of a doc that changes when the value in `$name` reads other inputs, equal result or not.
+/** @type {(name: string) => string} */
+const rewired_key = (name) => `~${name}`;
 
 // Library base classes whose own names a kind may not take: Doc's, and Collection's.
 /** @type {Set<Doc>} */
@@ -189,14 +192,22 @@ function with_provenance(thrown, { label }) {
   return Object.create(error, own);
 }
 
+// Live and not from a cache.
+/** @type {(doc: {live: boolean, cached: boolean}) => boolean} */
+const live_uncached = (doc) => doc.live && !doc.cached;
+
 /**
  * Whether a doc holds data that is live and not from a cache: what a latch may take.
- * A reader of the answer holds the doc while it waits.
- * @param {Doc} doc
+ * A derived doc does once it has data and the docs its data reads do, a collection
+ * among them also with its membership alone. A reader of the answer holds
+ * the doc while it waits. A plain object with a doc's facts is judged by them alone.
+ * @param {Doc | {live: boolean, cached: boolean, data: unknown}} doc
  */
 export const fresh = (doc) => {
-  if (doc instanceof Doc && !has_no_source(doc)) read_held(doc);
-  return doc.live && !doc.cached && doc.data !== undefined;
+  if (!(doc instanceof Doc)) return live_uncached(doc) && doc.data !== undefined;
+  const mode = mode_of(doc);
+  mode.hold(doc);
+  return mode.current(doc) && doc.data !== undefined;
 };
 
 /**
@@ -309,16 +320,7 @@ export class Doc {
   get stale() { return this.stale_reason !== ''; }
 
   /** Why the held data is stale, or `''`: an unreachable owner, the source's `not_live`, a source error, no live subscription. */
-  get stale_reason() {
-    if (has_no_source(this)) return '';
-    if (this.doc_db === undefined) return '';
-    if (this.unreachable) return this.unreachable.why || 'source unreachable';
-    if (this.not_live) return this.not_live.why || 'not live';
-    const error = this.error;
-    if (error !== null && error.from !== 'action') return error.why || error.class;
-    if (!this.live) return 'not live';
-    return '';
-  }
+  get stale_reason() { return mode_of(this).stale_reason(this); }
 
   /**
    * Whether to show the doc as stale: `stale`, except inside the delay of an
@@ -409,10 +411,8 @@ export class Doc {
    * @returns {Promise<unknown>}
    */
   action(name, params = {}, options = {}) {
-    if (has_no_source(this)) {
-      const which = this.constructor.derived ? 'derived' : 'local';
-      return Promise.reject(new Error(`${this.id}: a ${which} doc has no source and refuses action ${name}`));
-    }
+    const mode = mode_of(this);
+    if (!mode.sourced) return Promise.reject(new Error(`${this.id}: a ${mode.name} doc has no source and refuses action ${name}`));
     const reason = world.withoutRecording(() => can_act(this));
     if (reason) return Promise.reject(Object.assign(new Error(`${this.id}: ${reason}`), { reason }));
     return this.store.act(this, name, { ...options, params });
@@ -472,7 +472,7 @@ export class Doc {
 
   /**
    * A latched value: `fn`'s first result other than `undefined` while this doc
-   * is live and uncached, held until `latch_set` replaces it, whether or not
+   * is live and uncached (a derived doc: while it is `fresh`), held until `latch_set` replaces it, whether or not
    * anything still reads it. An `fn` that reads other docs returns `undefined`
    * until they are `fresh`. Written from its own detached repeater, never from
    * the reader's recording; it stops once it has latched.
@@ -490,11 +490,12 @@ export class Doc {
       return () => {
         if (entry.latched) return;
         // Before anything returns: the latch holds the doc while it waits, when no one else reads it.
-        read_held(doc);
+        const mode = mode_of(doc);
+        mode.hold(doc);
         let value;
         try {
           // A value that cannot be frozen fails like one `fn` threw.
-          if (doc.live && !doc.cached) value = deep_freeze(fn.call(doc));
+          if (mode.current(doc)) value = deep_freeze(fn.call(doc));
         } catch (thrown) {
           write_latched(doc, key, new Failed(with_provenance(thrown, { label })));
           return;
@@ -546,7 +547,7 @@ export class Doc {
     if (book === undefined) return;
     if (key === 'doc_db') { book.store.check_release(this); return; }
     const name = prepared_name(key);
-    if (name !== null) book.store.check_prepared(this, name);
+    if (name !== null) check_prepared(this, name);
   }
 
   /**
@@ -581,37 +582,110 @@ function started_value(doc, name, start) {
     const entry = new_entry({ follow: book.store.trace?.follow(label) });
     book.prepared.set(name, entry);
     try {
-      entry.handle = detached_reader(book.store, label, entry, start({ entry, label }));
+      entry.handle = detached_reader(doc, name, { label, entry, run: start({ entry, label }) });
     } catch (thrown) {
       // A latch whose subscribe threw: no entry is left, so the next read starts it again.
       book.prepared.delete(name);
       book.store.followed.delete(entry);
       throw thrown;
     }
-    book.store.check_prepared(doc, name);
-  }
+    check_prepared(doc, name);
+  } else if (!inspecting) bring_up_to_date(book.prepared.get(name), new Set());
   const value = doc[prepared_key(name)];
   if (value instanceof Failed) rethrow(value.error);
   return value;
 }
 
+// Rerun now what waits for its rerun: a reader that the same write woke may run first, and would
+// take the old result. The values this one read go before it, since their results may invalidate it.
+// Inside a transaction nothing reruns yet, and the old result stands until it ends.
+/**
+ * @param {PreparedEntry} entry
+ * @param {Set<PreparedEntry>} seen two prepared values may read each other
+ */
+function bring_up_to_date(entry, seen) {
+  // No handle: still in its first run, or latched.
+  if (entry.handle === null || seen.has(entry)) return;
+  seen.add(entry);
+  for (const { object, key } of entry.inputs) {
+    const name = prepared_name(key);
+    const read = name === null ? undefined : book_of(object)?.prepared.get(name);
+    if (read !== undefined) bring_up_to_date(read, seen);
+  }
+  const { repeater } = entry.handle;
+  // Through `reads_of`: the rerun records what it reads also when the caller has paused recording.
+  const { error } = reads_of(() => world.refreshIfNeeded(repeater));
+  if (error !== undefined) throw error;
+}
+
+// The teardown check of a prepared value, queued in its doc's store to run after the flush, as the release check.
+/**
+ * @param {Doc} doc
+ * @param {string} name
+ */
+function check_prepared(doc, name) {
+  const { store, prepared } = book_of(doc);
+  const entry = prepared.get(name);
+  if (entry === undefined || entry.latched) return;
+  store.queue_check(entry, () => {
+    const key = prepared_key(name);
+    if (entry.latched || world.hasObservers(doc, key)) return;
+    stop(store, entry);
+    prepared.delete(name);
+    count_teardown(doc, name);
+    transaction(() => {
+      delete doc[key];
+      delete doc[rewired_key(name)];
+    });
+  });
+}
+
 // The repeater of a prepared or latched value, its runs followed when the store traces.
 /**
- * @param {import('./store.mjs').Store} store
- * @param {string} label
- * @param {PreparedEntry} entry
- * @param {() => void} run
+ * @param {Doc} doc
+ * @param {string} name
+ * @param {{label: string, entry: PreparedEntry, run: () => void}} reader
  */
-function detached_reader(store, label, entry, run) {
+function detached_reader(doc, name, { label, entry, run }) {
   const { follow } = entry;
-  if (follow === undefined) return detached(label, run);
-  store.followed.add(entry);
+  if (follow !== undefined) book_of(doc).store.followed.add(entry);
   const handle = detached(label, () => {
-    follow.run(run);
-    if (entry.handle) follow.saw(entry.handle.repeater);
+    if (follow === undefined) run();
+    else follow.run(run);
+    // The first run has no handle yet: what it read is taken below.
+    if (entry.handle === null) return;
+    follow?.saw(entry.handle.repeater);
+    note_inputs(doc, name, entry, entry.handle.repeater);
   });
-  follow.saw(handle.repeater);
+  follow?.saw(handle.repeater);
+  entry.inputs = inputs_of(handle.repeater);
   return handle;
+}
+
+// Whether `some_input` walks on from a read: that of a doc's data, or of a prepared or latched value.
+/** @type {(read: {object: object, key: string|symbol|null}) => read is {object: Doc, key: string}} */
+const is_input_read = (read) => read.object instanceof Doc && (read.key === 'doc_db' || prepared_name(read.key) !== null);
+
+// The reads of a repeater that `some_input` walks on from.
+/** @type {(repeater: object) => {object: Doc, key: string}[]} */
+const inputs_of = (repeater) => /** @type {{object: Doc, key: string}[]} */ (world.sourcesOf(repeater).filter(is_input_read));
+
+// After a rerun. An equal result wakes no reader, so a change of inputs is written beside it:
+// a caller that walked through this value walks again.
+/**
+ * @param {Doc} doc
+ * @param {string} name
+ * @param {PreparedEntry} entry
+ * @param {object} repeater
+ */
+function note_inputs(doc, name, entry, repeater) {
+  const inputs = inputs_of(repeater);
+  const before = entry.inputs;
+  entry.inputs = inputs;
+  if (before.length === inputs.length && inputs.every(({ object, key }, i) => object === before[i].object && key === before[i].key)) return;
+  const rewired = rewired_key(name);
+  // Read unrecorded: the repeater that writes the count must not depend on it.
+  doc[rewired] = (world.withoutRecording(() => doc[rewired]) ?? 0) + 1;
 }
 
 /**
@@ -627,7 +701,7 @@ export function prepared_cause(doc, name) {
  * @param {import('./store.mjs').Store} store
  * @param {PreparedEntry} entry
  */
-export function stop(store, entry) {
+function stop(store, entry) {
   store.followed.delete(entry);
   if (entry.handle === null) return;
   entry.handle.dispose();
@@ -687,12 +761,12 @@ function computed_owner(doc, name) {
   throw new Error(`${doc.id}: no computed value ${name}`);
 }
 
+// Count the teardown of prepared value `name` of `doc`.
 /**
- * Internal to Gad's modules. Count the teardown of prepared value `name` of `doc`.
  * @param {Doc} doc
  * @param {string} name
  */
-export function count_teardown(doc, name) {
+function count_teardown(doc, name) {
   const counts = prepared_counts.get(doc.kind)?.get(prepared_count_name(name));
   if (counts !== undefined) counts.teardowns++;
 }
@@ -733,7 +807,7 @@ export function inspect(fn) {
 
 /** @param {Doc} doc */
 export function has_no_source(doc) {
-  return is_local(doc) || doc.constructor.derived;
+  return !mode_of(doc).sourced;
 }
 
 /** @type {(doc: Doc) => boolean} */
@@ -747,21 +821,16 @@ const is_local = (doc) => book_of(doc)?.local === true;
  * @returns {DocState}
  */
 function derive_state(doc, delay) {
+  const mode = mode_of(doc);
   // Before anything returns: a reader of the state alone is to learn that a missing or deleted doc came back.
-  if (!has_no_source(doc)) read_held(doc);
+  mode.hold(doc);
   const error = doc.error;
   const error_state = error && error.from !== 'action' ? ERROR_POLICY[error.class]?.state : undefined;
   if (error_state !== undefined) return error_state;
   if (doc.gone) return 'deleted';
   if (has_delete_job(doc)) return 'deleting';
   const update_job = Object.keys(doc.jobs).length > 0;
-  if (doc.data === undefined) {
-    if (has_no_source(doc)) return delay && load_of(doc).in_delay(doc) ? 'initiating' : 'loading';
-    const link = doc.store?.net.link;
-    if ((error && error.from !== 'action') || link === 'down' || doc.not_live) return 'unavailable';
-    if (!doc.subscribed || link !== 'up') return 'initiating';
-    return delay ? 'initiating' : 'loading';
-  }
+  if (doc.data === undefined) return mode.no_data(doc, delay);
   if (doc.lock_reason) return 'locked';
   if (Object.keys(doc.flux).length) return 'flux';
   // A `cached` doc its source cannot keep live has nothing on its way.
@@ -780,23 +849,84 @@ export function data_changed(doc) {
   return !doc.acknowledged && doc.doc_old !== undefined && !world.sameAsPreviousDeep(doc.doc_old, doc.doc_db, Infinity);
 }
 
-// How the load of a doc with no data is delayed, by where the doc's data comes from. `waits`:
-// the doc times a delay of its own. `is_input`: a derived doc that reads it waits for that delay.
-// `in_delay`, for a doc with no source: its load is still inside the delay, given that it has not
-// `waited`. A local doc's load runs from when it is made; a derived doc's is that of the docs it
-// reads. An action's error ends no load.
-/** @typedef {{waits: (doc: Doc) => boolean, is_input: boolean, in_delay?: (doc: Doc) => boolean}} Load */
-/** @type {Record<'derived'|'local'|'sourced', Load>} */
-const LOADS = {
-  derived: { waits: () => false, is_input: false, in_delay: (doc) => input_in_delay(doc) },
-  local: { waits: () => true, is_input: true, in_delay: () => true },
-  sourced: { waits: (doc) => doc.subscribed && (!doc.error || doc.error.from === 'action'), is_input: true },
+// What differs by where a doc's data comes from. `sourced`: a source sends it, so the doc takes
+// actions. `hold`: what a read of the doc's facts does to hold it. `current`: its data may be
+// latched. `stale_reason`, and `no_data`, the state of a doc with no data. `waits`: the doc times
+// a delay of its own. `is_input`: a derived doc that reads it waits for that delay. A local doc's
+// load runs from when it is made; a derived doc's is that of the docs it reads. An action's error
+// ends no load.
+/**
+ * @typedef {{name: string, sourced: boolean, hold: (doc: Doc) => void, current: (doc: Doc) => boolean,
+ *   stale_reason: (doc: Doc) => string, no_data: (doc: Doc, delay: boolean) => DocState,
+ *   waits: (doc: Doc) => boolean, is_input: boolean}} SourceMode
+ */
+/** @type {Record<'derived'|'local'|'sourced', SourceMode>} */
+const SOURCE_MODES = {
+  derived: {
+    name: 'derived',
+    sourced: false,
+    hold: () => {},
+    // Every input is read as held, so a latch that waits keeps each one subscribed. The data is
+    // read in the caller's recording too, so that it reruns when the data reads other inputs.
+    current: (doc) => {
+      // A throw waits until the inputs are current: the walk below looks at what was read up to it.
+      try { void doc.data; } catch {}
+      let current = true;
+      some_input(doc, (input) => {
+        read_held(input);
+        // An input that is live before its data came gives a default at most. `has_data`, not
+        // `data`: a collection may hold its membership alone.
+        current &&= input.has_data() && live_uncached(input);
+        return false;
+      });
+      // Such inputs may still give no data. Data that throws over them throws here, to the caller.
+      return current && doc.data !== undefined;
+    },
+    stale_reason: () => '',
+    no_data: (doc, delay) => (delay && input_in_delay(doc) ? 'initiating' : 'loading'),
+    waits: () => false,
+    is_input: false,
+  },
+  local: {
+    name: 'local',
+    sourced: false,
+    hold: () => {},
+    current: live_uncached,
+    stale_reason: () => '',
+    no_data: (doc, delay) => (delay ? 'initiating' : 'loading'),
+    waits: () => true,
+    is_input: true,
+  },
+  sourced: {
+    name: 'sourced',
+    sourced: true,
+    hold: read_held,
+    current: live_uncached,
+    stale_reason: (doc) => {
+      if (doc.doc_db === undefined) return '';
+      if (doc.unreachable) return doc.unreachable.why || 'source unreachable';
+      if (doc.not_live) return doc.not_live.why || 'not live';
+      const error = doc.error;
+      if (error !== null && error.from !== 'action') return error.why || error.class;
+      if (!doc.live) return 'not live';
+      return '';
+    },
+    no_data: (doc, delay) => {
+      const error = doc.error;
+      const link = doc.store?.net.link;
+      if ((error && error.from !== 'action') || link === 'down' || doc.not_live) return 'unavailable';
+      if (!doc.subscribed || link !== 'up') return 'initiating';
+      return delay ? 'initiating' : 'loading';
+    },
+    waits: (doc) => doc.subscribed && (!doc.error || doc.error.from === 'action'),
+    is_input: true,
+  },
 };
 
 /** @param {Doc} doc */
-function load_of(doc) {
-  if (doc.constructor.derived) return LOADS.derived;
-  return is_local(doc) ? LOADS.local : LOADS.sourced;
+function mode_of(doc) {
+  if (doc.constructor.derived) return SOURCE_MODES.derived;
+  return is_local(doc) ? SOURCE_MODES.local : SOURCE_MODES.sourced;
 }
 
 // Whether a doc is waiting on a load or the hub that comes after an announced stop, which is
@@ -805,26 +935,38 @@ function load_of(doc) {
 export function waits(doc) {
   if (doc.cached && doc.handover) return true;
   if (doc.doc_db !== undefined || doc.gone) return false;
-  return load_of(doc).waits(doc);
+  return mode_of(doc).waits(doc);
 }
 
-// Whether a doc that derived `doc`'s data waits for, read by it or by a prepared value it read, is
-// still inside its own delay. A reader of this is told when that doc's shown state changes.
-/** @param {Doc} doc */
-function input_in_delay(doc) {
+// Whether `test` holds for a doc that derived `doc`'s data reads, itself or through a prepared
+// value. What the walk and `test` read is recorded by the caller.
+/** @type {(doc: Doc, test: (input: Doc) => boolean) => boolean} */
+function some_input(doc, test) {
   /** @type {Set<NonNullable<PreparedEntry['handle']>>} */
   const seen = new Set(); // two prepared values may read each other
   /** @type {(reads: {object: object, key: string|symbol|null}[]) => boolean} */
-  const waiting = (reads) => reads.some(({ object, key }) => {
-    if (!(object instanceof Doc) || typeof key !== 'string') return false;
-    if (key === 'doc_db') return load_of(object).is_input && object.doc_db === undefined && object.shown_state === 'initiating';
-    const name = prepared_name(key);
-    const handle = name === null ? null : book_of(object)?.prepared.get(name)?.handle;
-    if (!handle || seen.has(handle)) return false;
-    seen.add(handle);
-    return waiting(world.sourcesOf(handle.repeater));
+  const found = (reads) => reads.some((read) => {
+    if (!is_input_read(read)) return false;
+    const { object, key } = read;
+    if (key === 'doc_db') return test(object);
+    const name = /** @type {string} */ (prepared_name(key));
+    void object[rewired_key(name)]; // recorded: the caller reruns when the value reads other inputs
+    const entry = book_of(object)?.prepared.get(name);
+    if (!entry?.handle || seen.has(entry.handle)) return false;
+    seen.add(entry.handle);
+    // The read of the value brought it up to date, except inside a transaction: it then has no
+    // sources until its rerun, and its last run's inputs stand for them.
+    const sources = world.sourcesOf(entry.handle.repeater);
+    return found(sources.length > 0 ? sources : entry.inputs);
   });
-  return waiting(reads_of(() => doc.data).reads);
+  return found(reads_of(() => doc.data).reads);
+}
+
+// Whether a doc that derived `doc`'s data waits for is still inside its own delay. A reader of
+// this is told when that doc's shown state changes.
+/** @param {Doc} doc */
+function input_in_delay(doc) {
+  return some_input(doc, (input) => mode_of(input).is_input && input.doc_db === undefined && input.shown_state === 'initiating');
 }
 
 /**
@@ -876,11 +1018,12 @@ export function can_act(...docs) {
  * @returns {string} why no action may run on the doc, or `''` when one may
  */
 function act_reason(doc) {
+  const mode = mode_of(doc);
   // Before anything returns: a reader of the reason alone is to learn that a deleted doc came back.
-  if (!has_no_source(doc)) read_held(doc);
+  mode.hold(doc);
   const page = doc.store?.page.lock;
   if (page) return page.why || 'the page is moving';
-  if (has_no_source(doc)) return 'it has no source';
+  if (!mode.sourced) return 'it has no source';
   if (doc.gone) return 'it is gone';
   if (doc.data === undefined) return 'it is not read yet';
   if (doc.cached) return 'it is drawn from memory and not yet confirmed';

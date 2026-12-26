@@ -1,14 +1,15 @@
 // The store: makes each doc (doc.mjs) once, subscribes it through its source while
-// it is observed, applies what the source sends and runs the docs' actions.
+// it is observed and applies what the source sends.
 //
 // @tt-about gad-doc
 import { world, deep_freeze } from './engine.mjs';
 import { Trace } from './trace.mjs';
 import { DOC_FIELDS, UPDATING_AFTER_MS, merge_patch } from './wire.mjs';
 import {
-  ACTION_DEADLINE_MS, ERROR_CLASSES, EMPTY, MAX_TIMER_MS, Doc, gad_error, gad_of, book_of, in_use, prepared_key,
-  computed_counts, prepared_counts, doc_id, stop, count_teardown, inspecting, inspect, has_no_source, waits, report_change, install_kind,
+  EMPTY, MAX_TIMER_MS, Doc, gad_of, book_of, in_use, computed_counts, prepared_counts, doc_id, inspecting, inspect,
+  has_no_source, waits, report_change, install_kind,
 } from './doc.mjs';
+import { run_action } from './actions.mjs';
 
 const { observable, transaction } = world;
 
@@ -23,7 +24,6 @@ const { observable, transaction } = world;
 /** @typedef {import('./doc.mjs').ActionOptions} ActionOptions */
 /** @typedef {import('./doc.mjs').PreparedEntry} PreparedEntry */
 /** @typedef {import('./doc.mjs').Book} Book */
-/** @typedef {import('./doc.mjs').ErrorClass} ErrorClass */
 /** @typedef {import('./doc.mjs').ComputedCounts} ComputedCounts */
 /** @typedef {import('./doc.mjs').PreparedCounts} PreparedCounts */
 
@@ -43,7 +43,7 @@ export const IDLE_MS = 10 * 60_000;
 
 // `queue` chains the doc's queued actions (`save()`, `{queue: true}`), each sent once the
 // queued one before it settled; an action without `queue` is sent at once;
-// `answered` holds, per job, what settles it on the next applied version.
+// `answered` holds, per job, what settles it on the next applied version (both: actions.mjs).
 // `surprises` holds the version keys of the surprises since the doc was last acknowledged, and
 // `UNVERSIONED` when one had no version.
 /** @type {(store: Store, local: boolean) => Book} */
@@ -156,7 +156,6 @@ export class Store {
     this.net = observable({ link: /** @type {'connecting'|'up'|'down'} */ ('connecting') });
     /** The page: `lock` `{why}` while it travels, which every `can_act` reads. */
     this.page = observable({ lock: /** @type {Readonly<{why: string}>|null} */ (null) });
-    this.job_ids = 0;
     // Versions this store's actions were answered with, oldest first, and the docs a surprise
     // at a version not yet answered left unacknowledged: both match an own change to a surprise.
     /** @type {Set<string>} */
@@ -367,7 +366,7 @@ export class Store {
       active = false;
       book.views--;
       this.source?.unsub(doc, options);
-      if (!book.views && !book.held) this.#released(doc);
+      if (!book.views && !book.held) this.released(doc);
     };
   }
 
@@ -376,15 +375,15 @@ export class Store {
   /** @param {Doc} doc */
   check_release(doc) {
     if (has_no_source(doc)) return;
-    this.#queue_check(book_of(doc), () => this.release(doc));
+    this.queue_check(book_of(doc), () => this.release(doc));
   }
 
-  // Run `check` in the next macrotask, unless one is already queued for `target`.
   /**
+   * Internal to Gad's modules. Run `check` in the next macrotask, unless one is already queued for `target`.
    * @param {{checking: boolean}} target
    * @param {() => void} check
    */
-  #queue_check(target, check) {
+  queue_check(target, check) {
     if (target.checking) return;
     target.checking = true;
     this.pending_checks++;
@@ -485,11 +484,16 @@ export class Store {
     if (!book?.held) return;
     book.held = false;
     this.source?.unsub(doc);
-    if (!book.views) this.#released(doc);
+    if (!book.views) this.released(doc);
   }
 
-  /** @param {Doc} doc */
-  #released(doc) {
+  /**
+   * Internal to Gad's modules. Write the facts of `doc` once no hold asks for it and nothing
+   * feeds it: its data stays, unconfirmed. Its trace entry ends here too. The link calls it
+   * when the last subscription of such a doc ends after the hold did.
+   * @param {Doc} doc
+   */
+  released(doc) {
     this.trace?.released(doc);
     transaction(() => {
       // Confirmed when an announced restart began: asked for again before that ends, it is handed over.
@@ -501,24 +505,6 @@ export class Store {
       report_change(doc);
     });
     this.time_wait(doc);
-  }
-
-  // The teardown check of a prepared value, after the flush as the release check.
-  /**
-   * @param {Doc} doc
-   * @param {string} name
-   */
-  check_prepared(doc, name) {
-    const entry = book_of(doc).prepared.get(name);
-    if (entry === undefined || entry.latched) return;
-    this.#queue_check(entry, () => {
-      const key = prepared_key(name);
-      if (entry.latched || world.hasObservers(doc, key)) return;
-      stop(this, entry);
-      book_of(doc).prepared.delete(name);
-      count_teardown(doc, name);
-      transaction(() => { delete doc[key]; });
-    });
   }
 
   /**
@@ -735,159 +721,15 @@ export class Store {
   }
 
   /**
-   * Run action `name` on `doc` through the source's `method(doc, name, params,
-   * {version})`, which resolves `{result, versions}` or throws (a dry run also
-   * gets a `signal`, aborted at its deadline). `via` is another path of the
-   * same shape for this one action; its answer did not come on the doc's
-   * connection, so `settled` is told `{outside: true}`. `doc.action`
-   * is the way in; it has checked `can_act`. A job clears on an answer whose
-   * `versions` is empty; else when the source's `settled(doc, versions)` says
-   * the doc shows them (the link), or, for a doc no source settles, with the
-   * first version applied after the answer, which the store asks for. An action
-   * unanswered at its deadline may still run: its job stays, marked `late`, and
-   * the answer settles it whenever it comes. Nothing reports it as failed, so
-   * nobody sends it again under a new `req`. An answered action whose change
-   * the doc never shows reports at the deadline counted from then. With `queue`
-   * it is sent once the doc's earlier queued actions settled; without, at once.
+   * `Doc.action`'s way in, once `can_act` allowed it: `run_action` (actions.mjs) says how the job runs.
    * @param {Doc} doc
    * @param {string} name
    * @param {ActionOptions & {params: Record<string, unknown>}} action
    * @returns {Promise<unknown>}
    */
-  act(doc, name, { params, kind, label = name, deadline = ACTION_DEADLINE_MS, staged, via, queue = false }) {
-    const source = this.source;
-    if (typeof (via ?? source?.method) !== 'function') {
-      return Promise.reject(new Error(`${doc.id}: the source has no method path for action ${name}`));
-    }
-    params = deep_freeze({ ...params });
-    if (params.dry_run === true) return this.dry_run(doc, name, params, { deadline, via });
-    const book = book_of(doc);
-    const id = String(++this.job_ids);
-    const job = { kind: kind ?? (name === 'delete' ? 'delete' : 'update'), label, deadline: null };
-    write_job(doc, id, job);
-    return new Promise((resolve, reject) => {
-      const send = () => new Promise((done) => {
-        /** @type {(error: DocError|null, ok: boolean, result: unknown) => void} */
-        const finish = (error, ok, result) => {
-          if (ok) resolve(result); else reject(error);
-          done();
-        };
-        this.send(doc, name, params, { id, job, deadline, staged, via, finish });
-      });
-      if (queue) book.queue = book.queue.then(send);
-      else send();
-    });
+  act(doc, name, action) {
+    return run_action(this, doc, name, action);
   }
-
-  // Send one queued job and settle it: `finish(error, ok, result)` once.
-  /**
-   * @param {Doc} doc
-   * @param {string} name
-   * @param {Record<string, unknown>} params
-   * @param {{id: string, job: Job, deadline: number, staged?: object, via?: Method,
-   *   finish: (error: DocError|null, ok: boolean, result: unknown) => void}} options `id` is the job's id
-   */
-  send(doc, name, params, { id, job, deadline, staged, via, finish }) {
-    const book = book_of(doc);
-    const seconds = Math.round(deadline / 1000);
-    const delay = Math.min(MAX_TIMER_MS, deadline);
-    let answered = false;
-    let settled = false;
-    let result;
-    let timer;
-    /** @type {(error: DocError|null, ok: boolean) => void} */
-    const settle = (error, ok) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      book.answered.delete(id);
-      transaction(() => {
-        write_job(doc, id, undefined);
-        // An action's error never replaces a read error: the source alone clears that.
-        if (error) { if (doc.error === null || doc.error.from === 'action') doc.error = error; }
-        else {
-          if (doc.error?.from === 'action') doc.error = null;
-          if (staged !== undefined && doc.doc_new === staged) doc.doc_new = undefined;
-        }
-      });
-      finish(error, ok, result);
-    };
-    const due = Date.now() + deadline;
-    const unseen = () => settle(gad_error('transient', `change not seen in ${seconds} s`, 'action'), true);
-    let late = false;
-    write_job(doc, id, { ...job, deadline: due });
-    timer = setTimeout(() => {
-      if (answered) return unseen();
-      // Unanswered, the action may still run: the job stays and says so.
-      late = true;
-      write_job(doc, id, { ...job, deadline: due, late: true });
-    }, delay);
-    // A staged change carries the accepted version, so the source refuses it over an unseen one.
-    const version = world.withoutRecording(() => (staged !== undefined && !doc.acknowledged ? doc.old_version : doc.version));
-    this.#call_method(doc, { name, params, options: { version }, via }).then((answer) => {
-      if (settled) return;
-      answered = true;
-      // A late answer's change gets a wait of its own before it reports as unseen.
-      if (late) timer = setTimeout(unseen, delay);
-      result = answer?.result;
-      const versions = answer?.versions;
-      if (Array.isArray(versions)) this.answer_versions(versions);
-      if (Array.isArray(versions) && versions.length === 0) return settle(null, true);
-      // A source that settles on the answer's versions (the link) says when the
-      // doc shows the action's effect: true, false until then, or undefined for
-      // a doc it does not feed, which keeps the interim rule. An answer that
-      // came by `via` is outside the doc's connection, and the source is told.
-      // A store with no source sends by `via` alone.
-      const shows = typeof this.source?.settled === 'function'
-        ? () => this.source.settled(doc, Array.isArray(versions) ? versions : [], { outside: via !== undefined }) : () => undefined;
-      const verdict = shows();
-      if (verdict === true) return settle(null, true);
-      if (verdict === false) { book.answered.set(id, () => { if (shows()) settle(null, true); }); return; }
-      book.answered.set(id, () => settle(null, true));
-      this.read_again(doc);
-    }, (thrown) => settle(action_error(thrown), false));
-  }
-
-  // An action's call: by `via` when it has one, else the source's `method`.
-  /**
-   * @param {Doc} doc
-   * @param {{name: string, params: Record<string, unknown>, options: Parameters<Method>[3], via?: Method}} action
-   * @returns {ReturnType<Method>}
-   */
-  #call_method(doc, { name, params, options, via }) {
-    return call(() => (via ? via(doc, name, params, options) : this.source.method(doc, name, params, options)));
-  }
-
-  // A dry run changes nothing: no job, no queue, and its body is its caller's.
-  /**
-   * @param {Doc} doc
-   * @param {string} name
-   * @param {Record<string, unknown>} params
-   * @param {{deadline: number, via?: Method}} options
-   * @returns {Promise<unknown>}
-   */
-  dry_run(doc, name, params, { deadline, via }) {
-    const abort = new AbortController();
-    let timer;
-    const late = new Promise((_, reject) => {
-      timer = setTimeout(() => {
-        // Rejected before the abort: a method that rejects on the signal would win the race.
-        reject(gad_error('transient', `no answer in ${Math.round(deadline / 1000)} s`, 'action'));
-        abort.abort();
-      }, Math.min(MAX_TIMER_MS, deadline));
-    });
-    const version = world.withoutRecording(() => doc.version);
-    const options = { version, signal: abort.signal };
-    const answer = this.#call_method(doc, { name, params, options, via });
-    return Promise.race([answer, late]).then(
-      (reply) => reply?.result,
-      (thrown) => { throw thrown?.from === 'action' ? thrown : action_error(thrown); },
-    ).finally(() => clearTimeout(timer));
-  }
-
-  // Ask for the doc's next version, through the source's `read` when it has one.
-  /** @param {Doc} doc */
-  read_again(doc) { this.source?.read?.(doc); }
 
   /**
    * What the store holds, as the yardstick: docs by kind with their states,
@@ -957,42 +799,3 @@ function ceiling_warning({ docs, ceiling, counts }) {
 }
 
 const FACTS = new Set(['cached', 'handover', 'live', 'subscribed', 'deriving', 'error', 'unreachable', 'jobs', 'held', 'tentative', ...DOC_FIELDS]);
-
-// Call `fn`, turning a synchronous throw into a rejection.
-/**
- * @template T
- * @param {() => T|Promise<T>} fn
- * @returns {Promise<T>}
- */
-function call(fn) {
-  try { return Promise.resolve(fn()); } catch (thrown) { return Promise.reject(thrown); }
-}
-
-// An action's failure as the doc's action error: its own class when it names one, else internal.
-/**
- * @param {unknown} thrown
- * @returns {DocError}
- */
-function action_error(thrown) {
-  const named = /** @type {{class?: ErrorClass, why?: string, message?: string}} */ (thrown);
-  if (thrown !== null && typeof thrown === 'object' && ERROR_CLASSES.includes(/** @type {ErrorClass} */ (named.class))) {
-    return gad_error(named.class, named.why || named.message || named.class, 'action');
-  }
-  return gad_error('internal', thrown instanceof Error ? thrown.message : String(thrown), 'action');
-}
-
-// Add, replace or (with `undefined`) remove job `id` in `doc.jobs`.
-/**
- * @param {Doc} doc
- * @param {string} id
- * @param {Job|undefined} job
- */
-function write_job(doc, id, job) {
-  transaction(() => {
-    const jobs = { ...world.withoutRecording(() => doc.jobs) };
-    if (job === undefined) delete jobs[id];
-    else jobs[id] = Object.freeze(job);
-    doc.jobs = Object.freeze(jobs);
-    report_change(doc);
-  });
-}

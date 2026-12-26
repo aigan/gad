@@ -1604,6 +1604,43 @@ describe('a host decides when the link tries again', () => {
     assert.equal(conns[0].sent.length, 2, 'a second event sends nothing more');
   });
 
+  it('owes no resume to a doc released while its refused sub waits for the host', async () => {
+    const { link, conns, board, welcome, tx } = setup({ wait: on_wake });
+    const b = board('b');
+    link.sub(b);
+    tx(4, [{ kind: 'board', key: 'b', data: { n: 1 } }]);
+    conns[0].deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 4 } });
+    conns[0].close();
+    link.wake();
+    welcome(conns[1]);
+    conns[1].deliver({ type: 'nosub', id: 2, error: busy });
+    assert.deepEqual(link.resync, ['board/b']);
+    link.unsub(b);
+    assert.deepEqual([link.resync, b.subscribed], [[], false]);
+    link.wake();
+    await pause();
+    assert.deepEqual(conns[1].sent.map((m) => m.type), ['sub', 'unsub'], 'the refused sub is not sent again');
+  });
+
+  it('ends a sub refused `offline` after its doc was released, and asks anew for the next hold', async () => {
+    // A request refused `offline` waits for the host too, where `on_wake` would give it a time.
+    const { link, conns, board, welcome, tx } = setup({ wait: () => null });
+    const b = board('b');
+    link.sub(b);
+    tx(4, [{ kind: 'board', key: 'b', data: { n: 1 } }]);
+    conns[0].deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 4 } });
+    conns[0].close();
+    link.wake();
+    welcome(conns[1]);
+    link.unsub(b);
+    conns[1].deliver({ type: 'nosub', id: 2, error: { class: 'transient', why: 'offline' } });
+    assert.deepEqual([link.resync, b.subscribed], [[], false], 'no resume is owed');
+    link.sub(b);
+    assert.deepEqual(conns[1].sent.map((m) => m.type), ['sub', 'unsub', 'sub'], 'the next hold is asked for at once');
+    link.wake();
+    assert.equal(conns[1].sent.length, 3, 'the refused sub is not sent again');
+  });
+
   it('sends again an action a stopping hub refused unrun, under its req, with no event from the host', async () => {
     const { link, conns, board, welcome } = setup({ wait: on_wake });
     const answer = link.method(board('b'), 'set', { n: 1 }, { version: null });
@@ -1933,7 +1970,7 @@ describe('a doc let go of and asked for again during a handover', () => {
     ready(conns[0], 1);
     conns[0].close();
     const again = read();
-    assert.deepEqual(facts(a), [true, ...handed_over.slice(1)]);
+    assert.deepEqual(facts(a), handed_over);
     again.disconnect();
   });
 
@@ -1962,6 +1999,63 @@ describe('a doc let go of and asked for again during a handover', () => {
     tx(2, []);
     const reader = read();
     assert.deepEqual([a.cached, a.handover, a.shown_stale], [true, false, true]);
+    reader.disconnect();
+  });
+
+  it('marks no pushed doc when the old connection closes after the successor delivered', () => {
+    const { conns, tx, board, link, welcome } = setup({ wait: () => 5 });
+    tx(1, [{ kind: 'board', key: 'a', data: { n: 1 }, pushed: true }]);
+    conns[0].deliver({ type: 'offline' });
+    welcome(conns[1]);
+    tx(2, [], conns[1]);
+    conns[0].close();
+    link.sub(board('a'));
+    assert.deepEqual([board('a').cached, board('a').handover], [true, false]);
+  });
+
+  for (const over of [false, true]) {
+    it(`${over ? 'marks no' : 'hands over a'} released doc whose sub is unanswered when the old connection closes ${over ? 'after' : 'before'} the successor delivers`, () => {
+      const { link, conns, board, welcome, tx } = setup({ wait: () => 5 });
+      const a = board('a');
+      link.sub(a);
+      tx(1, [{ kind: 'board', key: 'a', data: { n: 1 } }]);
+      conns[0].deliver({ type: 'offline' });
+      link.unsub(a);
+      if (over) { welcome(conns[1]); tx(2, [], conns[1]); }
+      conns[0].close();
+      assert.deepEqual([a.cached, a.handover], [true, !over]);
+      link.sub(a);
+      assert.deepEqual([a.handover, a.stale], [!over, true]);
+    });
+  }
+
+  it('keeps the version of a resuming list with members through a change without them', () => {
+    const { link, store, conn, tx } = setup();
+    const list = store.peek('boards', 'l');
+    link.sub(list);
+    const full = { kind: 'boards', key: 'l', flux: null, viewers: null, lock: null, not_live: null };
+    const members = [{ kind: 'board', key: 'm' }];
+    tx(7, [{ ...full, data: { n: 0 }, members }]);
+    conn().deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 7 } });
+    tx(9, [{ kind: 'boards', key: 'l', patch: { n: 2 }, base: 8 }]); // tx 8 was lost: the link resumes from 7
+    tx(10, [{ ...full, data: { n: 1 } }]);
+    assert.deepEqual([list.data, list.version.ver_g, link.resync], [{ n: 0 }, 7, ['boards/l']]);
+    tx(10, [{ ...full, data: { n: 1 }, members }]);
+    assert.deepEqual([list.data, list.version.ver_g, link.resync], [{ n: 1 }, 10, []]);
+  });
+
+  it('confirms the resume of a list never given members', async () => {
+    const { store, conns, welcome, tx } = setup({ wait: () => 5 });
+    const list = store.peek('boards', 'l');
+    const reader = track(stand_in('l'), () => store.doc('boards', 'l').data);
+    const whole = { kind: 'boards', key: 'l', flux: null, viewers: null, lock: null, not_live: null };
+    tx(1, [{ ...whole, data: { n: 1 } }]);
+    conns[0].deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } });
+    conns[0].close();
+    await until(() => conns.length === 2, 'reconnect');
+    welcome(conns[1]);
+    tx(2, [{ ...whole, data: { n: 2 } }], conns[1]);
+    assert.deepEqual([list.data.n, list.cached], [2, false]);
     reader.disconnect();
   });
 

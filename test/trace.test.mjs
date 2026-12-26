@@ -9,7 +9,7 @@ import { Collection } from '../gad/collection.mjs';
 import { Link } from '../gad/link.mjs';
 import { track, settled } from '../gad/track.mjs';
 import { reads_of, world } from '../gad/engine.mjs';
-import { print_subscriptions } from '../gad/devtools.mjs';
+import { print_subscriptions } from '../gad/trace-print.mjs';
 import { stand_in } from './support/host.mjs';
 import { scripted, until } from './support/link.mjs';
 
@@ -136,6 +136,20 @@ describe('print_subscriptions', () => {
       '  not read: d#early',
       'not read: a#1',
       '  not read: d#late',
+    ]);
+  });
+
+  it('does not nest under a later entry when the one followed is under another host', () => {
+    assert.deepEqual(printed([
+      traced_entry({ id: 'a#1', host: 'g', read: 1, released: 3 }),
+      traced_entry({ id: 'b#1', host: 'h', after: 'a#1', round: 2, read: 2 }),
+      traced_entry({ id: 'a#1', host: 'h', read: 4 }),
+    ]), [
+      '+ g: 1 subscription',
+      '  not read: a#1 [released]',
+      '+ h: 2 subscriptions',
+      '  not read: b#1 (after a#1)',
+      '  not read: a#1',
     ]);
   });
 

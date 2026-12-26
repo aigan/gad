@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { detached, reads_of, world } from '../gad/engine.mjs';
 import { Doc, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, can_act, gad_of } from '../gad/doc.mjs';
+import { Collection } from '../gad/collection.mjs';
 import { Store, DOC_CEILING, IDLE_MS } from '../gad/store.mjs';
 import { merge_patch, parse_wire_id, relation_keys, wire_id } from '../gad/wire.mjs';
 import { track, settled } from '../gad/track.mjs';
@@ -420,6 +421,240 @@ describe('derived and local docs', () => {
     assert.equal(group.state, 'normal');
     assert.equal(group.stale, false);
     await assert.rejects(group.action('set', {}), /derived doc has no source/);
+  });
+
+  it('a derived doc is fresh, and latches, once the docs its data reads are live and uncached', async () => {
+    const s = store();
+    const session = s.doc('session', 'k');
+    const group = s.doc('group', 'k');
+    let count, seen;
+    const own = detached(() => { count = group.latch('count', function () { return this.data.count; }); });
+    const other = detached(() => { seen = s.local('pane', 'p').latch('seen', () => (fresh(group) ? true : undefined)); });
+    s.apply(session, { data: { todos: ['a', 'b'] } });
+    s.set_facts(session, { live: true, cached: true });
+    await flush();
+    assert.equal(fresh(group), false, 'its input is drawn from a cache');
+    assert.deepEqual([count, seen], [undefined, undefined]);
+    s.set_facts(session, { cached: false });
+    await flush();
+    assert.equal(fresh(group), true);
+    assert.deepEqual([count, seen], [2, true]);
+    own.dispose();
+    other.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it('a latch holds the inputs of a derived doc while it waits for them', async () => {
+    const log = [];
+    const source = { sub(doc) { log.push(`sub ${doc.id}`); }, unsub(doc) { log.push(`unsub ${doc.id}`); } };
+    const s = store({ idle_ms: 0, source });
+    s.net.link = 'up';
+    const session = s.doc('session', 'k');
+    let count;
+    const own = detached(() => { count = s.doc('group', 'k').latch('count', function () { return this.data?.count; }); });
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(log, ['sub session#k'], 'kept while the latch waits');
+    answer(s, session, { todos: ['a'] });
+    await flush();
+    assert.equal(count, 1);
+    own.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(log, ['sub session#k', 'unsub session#k'], 'released once the latch is done');
+  });
+
+  it('a latch on a derived doc waits while its data is undefined over live inputs', async () => {
+    class Current extends Doc { static kind = 'current'; static computed = { data() { return this.store.doc('session', 'k').data?.current; } }; }
+    const s = store();
+    s.register(Current);
+    const session = s.doc('session', 'k');
+    answer(s, session, {});
+    const current = s.doc('current', 'k');
+    let tab;
+    const own = detached(() => { tab = current.latch('tab', function () { return this.data?.tab ?? 'overview'; }); });
+    await flush();
+    assert.equal(fresh(current), false);
+    assert.equal(tab, undefined);
+    answer(s, session, { current: { tab: 'files' } });
+    await flush();
+    assert.equal(tab, 'files');
+    own.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it('a derived doc whose data throws waits while an input is not current, and fails over current ones', async () => {
+    class Strict extends Doc { static kind = 'strict'; static computed = { data() { return this.store.doc('session', 'k').data.current.tab; } }; }
+    const s = store();
+    s.register(Strict);
+    const session = s.doc('session', 'k');
+    const strict = s.doc('strict', 'k');
+    const read = () => strict.latch('tab', function () { return this.data; });
+    let tab, error;
+    const own = detached(() => { try { tab = read(); error = undefined; } catch (thrown) { error = thrown; } });
+    for (const cached of [false, true]) {
+      if (cached) answer(s, session, {}, { cached });
+      await flush();
+      assert.equal(fresh(strict), false);
+      assert.deepEqual([tab, error], [undefined, undefined]);
+    }
+    s.set_facts(session, { cached: false });
+    await flush();
+    assert.ok(error instanceof TypeError);
+    assert.throws(read, TypeError);
+    assert.throws(() => fresh(strict), TypeError);
+    answer(s, session, { current: { tab: 'files' } });
+    await flush();
+    assert.deepEqual([tab, error], ['files', undefined]);
+    own.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it('a latch on a derived doc with a default waits while an input is live without data', async () => {
+    class Defaulted extends Doc { static kind = 'defaulted'; static computed = { data() { return { count: this.store.doc('session', 'k').data?.todos.length ?? 0 }; } }; }
+    const s = store();
+    s.register(Defaulted);
+    const session = live(s, s.doc('session', 'k'));
+    const derived = s.doc('defaulted', 'k');
+    let count;
+    const own = detached(() => { count = derived.latch('count', function () { return this.data.count; }); });
+    await flush();
+    assert.deepEqual(derived.data, { count: 0 });
+    assert.deepEqual([fresh(session), fresh(derived)], [false, false]);
+    assert.equal(count, undefined);
+    answer(s, session, { todos: ['a', 'b', 'c'] });
+    await flush();
+    assert.equal(fresh(derived), true);
+    assert.equal(count, 3);
+    own.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it('a derived doc over a collection is fresh once the membership is there, with or without other data', () => {
+    class Sessions extends Collection { static kind = 'sessions'; }
+    class Total extends Doc { static kind = 'total'; static computed = { data() { return { count: this.store.doc('sessions', 'k').membership()?.rows.length ?? 0 }; } }; }
+    const s = store();
+    s.register(Sessions, Total);
+    const sessions = live(s, s.doc('sessions', 'k'));
+    const total = s.doc('total', 'k');
+    assert.equal(fresh(total), false);
+    s.apply(sessions, { members: [{ kind: 'session', key: 'a' }] });
+    assert.equal(sessions.data, undefined);
+    assert.deepEqual(total.data, { count: 1 });
+    assert.equal(fresh(total), true);
+  });
+
+  it('a latch on a derived doc waits for an input read through a prepared value, and takes its new result', async () => {
+    for (const nested of [false, true]) {
+      class Tally extends Doc {
+        static kind = 'tally';
+        static prepared = {
+          inner() { return this.store.doc('session', 'a').data?.todos.length ?? 0; },
+          count() { return nested ? this.inner : this.store.doc('session', 'a').data?.todos.length ?? 0; },
+        };
+        static computed = { data() { return { count: this.count }; } };
+      }
+      const s = store();
+      s.register(Tally);
+      const a = s.doc('session', 'a');
+      answer(s, a, { todos: ['x'] });
+      s.set_facts(a, { cached: true });
+      const tally = s.doc('tally', 'k');
+      let first;
+      const own = detached(() => { first = tally.latch('first', function () { return this.data.count; }); });
+      await flush();
+      s.apply(a, { data: { todos: ['x', 'y'] }, cached: true });
+      await flush();
+      assert.equal(first, undefined, `nested ${nested}: the input is still cached`);
+      world.transaction(() => {
+        s.set_facts(a, { cached: false, live: true });
+        s.apply(a, { data: { todos: ['x', 'y', 'z'] } });
+      });
+      await flush();
+      assert.equal(first, 3, `nested ${nested}`);
+      own.dispose();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  });
+
+  it('a derived doc over a prepared value is not fresh inside the transaction that made its input cached', async () => {
+    class Tally extends Doc {
+      static kind = 'tally';
+      static prepared = { count() { return this.store.doc('session', 'a').data?.todos.length ?? 0; } };
+      static computed = { data() { return { count: this.count }; } };
+    }
+    const s = store();
+    s.register(Tally);
+    const a = s.doc('session', 'a');
+    answer(s, a, { todos: ['x'] });
+    const tally = s.doc('tally', 'k');
+    const own = detached(() => { void tally.data; });
+    assert.equal(fresh(tally), true);
+    let inside;
+    world.transaction(() => {
+      s.apply(a, { data: { todos: ['x', 'y'] }, cached: true });
+      inside = fresh(tally);
+    });
+    assert.equal(inside, false);
+    own.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it('a latch that waits on a derived doc reruns when its data reads other inputs', async () => {
+    const settings = world.observable({ id: 'a' });
+    class Picked extends Doc { static kind = 'picked'; static computed = { data() { return this.store.doc('session', settings.id).data; } }; }
+    const s = store();
+    s.register(Picked);
+    answer(s, s.doc('session', 'b'), { todos: ['x'] });
+    let count;
+    const own = detached(() => { count = s.doc('picked', 'k').latch('count', function () { return this.data.todos.length; }); });
+    await flush();
+    assert.equal(count, undefined);
+    settings.id = 'b';
+    await flush();
+    assert.equal(count, 1);
+    own.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it('a latch on a derived doc reruns when a prepared or latched value in its data reads other inputs for an equal result', async () => {
+    for (const via of ['prepared', 'latch']) {
+      const settings = world.observable({ id: 'a', tick: 0 });
+      class Counted extends Doc {
+        static kind = 'counted';
+        static computed = {
+          data() {
+            // `tick` reruns the value with the same inputs and an equal result.
+            const count = () => { void settings.tick; return this.store.doc('session', settings.id).data.todos.length; };
+            // The latched one waits for more todos than either session has, so both values stay equal.
+            return via === 'prepared' ? this.prepared('p', count) : this.latch('l', () => (count() > 1 ? count() : undefined)) ?? 0;
+          },
+        };
+      }
+      const s = store();
+      s.register(Counted);
+      const a = s.doc('session', 'a');
+      answer(s, a, { todos: ['x'] });
+      s.set_facts(a, { cached: true });
+      const b = s.doc('session', 'b');
+      answer(s, b, { todos: ['y'] });
+      let count, states = 0;
+      const own = detached(() => { count = s.doc('counted', 'k').latch('count', function () { return this.data; }); });
+      const reader = detached(() => { fresh(s.doc('counted', 'k')); states++; });
+      await flush();
+      assert.equal(count, undefined, via);
+      const before = states;
+      settings.id = 'b';
+      await flush();
+      assert.equal(count, via === 'prepared' ? 1 : 0, via);
+      assert.ok(states > before, `${via}: a reader of fresh is told`);
+      const told = states;
+      settings.tick = 1;
+      await flush();
+      assert.equal(states, told, `${via}: a rerun that reads the same inputs tells no reader of fresh`);
+      own.dispose();
+      reader.dispose();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
   });
 
   it('a local doc is per origin, live at once, never subscribed, and takes its data through apply', async () => {
@@ -919,8 +1154,6 @@ const flush = () => new Promise((resolve) => queueMicrotask(resolve));
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 // Past the draw flush and the checks a teardown queues in turn (prepared value, then its doc).
 const three_ticks = async () => { await tick(); await tick(); await tick(); };
-// Asked through the proxy: a deleted key that had a timeline leaves a marker in the target.
-const has_own = (doc, key) => world.withoutRecording(() => key in doc);
 
 it('keeps a prepared reader subscribed across an unrecorded document write', (t) => {
   const s = new Store().register(Job);
@@ -940,6 +1173,21 @@ it('keeps a prepared reader subscribed across an unrecorded document write', (t)
   assert.deepEqual(seen, ['initial', 'first', 'paused', 'after']);
 });
 
+it('keeps a prepared value following its inputs when an unrecorded read reruns it', (t) => {
+  const s = new Store().register(Job);
+  const job = s.local(Job, 'unrecorded-rerun', { items: [{ id: 'initial' }] });
+  const woken = [], held = [];
+  // Reads the data before the value's repeater does, so a write wakes this reader first.
+  const first = detached(() => { void job.data; woken.push(world.withoutRecording(() => job.ids[0])); });
+  const second = detached(() => { held.push(job.ids[0]); });
+  t.after(() => { first.dispose(); second.dispose(); });
+
+  for (const id of ['one', 'two']) s.apply(job, { data: { items: [{ id }] } });
+
+  assert.deepEqual(woken, ['initial', 'one', 'two']);
+  assert.deepEqual(held, ['initial', 'one', 'two']);
+});
+
 // The lifetime tests run with both readers: the minimal one of stage 3 and
 // track's, whose settled() waits for the flush and the release checks.
 for (const [via, reader, settle] of [
@@ -952,13 +1200,18 @@ for (const [via, reader, settle] of [
         const { s } = lifetime_store();
         const job = s.doc('job', 'p1');
         answer(s, job, { running: true });
-        assert.equal(has_own(job, '$status'), false, 'nothing until read');
+        const starts = () => s.stats().prepared['job.status']?.starts ?? 0;
+        const before = starts();
+        const torn_down = () => s.stats().prepared['job.status']?.teardowns ?? 0;
+        const teardowns = torn_down();
         latch_runs = [];
+        assert.equal(starts(), before, 'nothing until read');
         const r = reader(() => job.status);
         assert.equal(r.value, 'running');
-        assert.equal(has_own(job, '$status'), true);
-        assert.ok(world.hasObservers(job, '$status'), 'the reader observes $status');
-        assert.equal(s.stats().prepared['job.status'].starts >= 1, true);
+        assert.equal(starts(), before + 1);
+        await settle();
+        assert.equal(torn_down(), teardowns, 'no teardown while the reader holds the value');
+        assert.equal(r.value, 'running');
         r.dispose();
         await settle();
       });
@@ -1024,16 +1277,16 @@ for (const [via, reader, settle] of [
       it('are torn down after the flush once nothing reads them, and deleted', async () => {
         const { s } = lifetime_store();
         const job = answer(s, s.doc('job', 'p4'), { running: true });
-        const teardowns = s.stats().prepared['job.status']?.teardowns ?? 0;
+        const count = () => s.stats().prepared['job.status']?.teardowns ?? 0;
+        const teardowns = count();
         const r = reader(() => job.status);
         r.dispose();
-        assert.equal(has_own(job, '$status'), true, 'not at once: the hook also fires between redraws');
+        assert.equal(count(), teardowns, 'not at once: the hook also fires between redraws');
         await settle();
-        assert.equal(has_own(job, '$status'), false);
-        assert.equal(s.stats().prepared['job.status'].teardowns, teardowns + 1);
+        assert.equal(count(), teardowns + 1);
         assert.equal(job.status, 'running', 'a read outside any reader still answers');
         await settle();
-        assert.equal(has_own(job, '$status'), false, 'and is torn down, since nothing observed it');
+        assert.equal(count(), teardowns + 2, 'and is torn down, since nothing observed it');
       });
 
       it('with an argument are values of their own, each torn down when unread', async () => {
@@ -1049,11 +1302,9 @@ for (const [via, reader, settle] of [
         assert.equal(r1.value, 'B');
         r1.dispose();
         await settle();
-        assert.equal(has_own(job, '$row:1'), false);
-        assert.equal(has_own(job, '$row:0'), true);
+        assert.equal(count('teardowns'), teardowns + 1, 'row 0 is still read');
         r0.dispose();
         await settle();
-        assert.equal(has_own(job, '$row:0'), false);
         assert.deepEqual([count('starts'), count('teardowns')], [starts + 2, teardowns + 2], 'the arguments share one count');
         assert.equal('job.row:0' in s.stats().prepared, false);
       });
@@ -1201,7 +1452,6 @@ for (const [via, reader, settle] of [
         latch_runs = [];
         const r = reader(() => job.tab);
         assert.equal(r.value, undefined);
-        assert.equal(has_own(job, '$tab'), false, 'nothing written');
         s.set_facts(job, { live: false });
         s.apply(job, { data: { tab: 'not-live' } });
         await flush();

@@ -172,6 +172,11 @@ export const PART_BYTES = 64 * 1024;
 // so the largest message sent to an idle tab stays within it.
 export const MAX_BUFFERED = 16 * 1024 * 1024;
 
+// What `Connection.held` has of a doc sent without its data, as its source could not read it: a version
+// of no source, so whoever compares it sends the doc whole once there is data to send.
+/** @type {Version} */
+const NO_DATA = Object.freeze({ ver_base: '', ver_g: 0 });
+
 /**
  * @typedef {object} Edit A connection's standing edit of a field.
  * @property {Connection} conn
@@ -303,7 +308,7 @@ class Connection {
     this.subs = new Set(); // doc ids subscribed, pushed ones included
     this.streams = new Map(); // doc id → {stream, end}: how far this connection was sent the doc's stream
     this.parts = new Map(); // doc id → the transfer still sending the rest of its stream in parts (wire rule 20)
-    this.held = new Map(); // doc id → the {ver_base, ver_g} this connection was sent it at, kept after an unsub
+    this.held = new Map(); // doc id → the {ver_base, ver_g} this connection was sent it at, or `NO_DATA`, kept after an unsub
     this.released = new Set(); // doc ids the tab unsubscribed and has not asked for again: never pushed
     this.asked = new Set(); // doc ids the tab sent `sub` for, served or `not_found`, and has not unsubscribed or been refused since
     this.without_members = new Set(); // explicit subscriptions whose members the hub should leave to the reader
@@ -587,7 +592,10 @@ export class Hub {
    * Passes on that a source in another process cannot read a doc: `not_live` alone, at the version
    * the connection holds, so it takes nothing else of the doc and keeps that version (wire rules 2
    * and 5). `relay` would name the source's present version. A connection sent nothing of the doc
-   * is told nothing.
+   * is told nothing. The version held can be another source's, which removed the doc since: the `tx`
+   * then names that one's owner, since a tab takes an owner beside a `ver_base` new to it for
+   * restarted (wire rule 4). When no source has that `ver_base`, it was an earlier run's, or the
+   * connection was sent no data (`NO_DATA`), and the `tx` names `source` at its own version of the doc.
    * @param {HubSource} source
    * @param {TxChange} ch with its `not_live` set
    * @param {Connection} conn
@@ -597,8 +605,14 @@ export class Hub {
     const at = conn.held.get(id);
     if (!at || !conn.subs.has(id) || conn.closed || conn.quiet || conn.reader === source) return;
     this.#tell(conn, source);
-    conn.deliver({ type: 'tx', owner: source.owner, ...at, changes: [{ kind, key, not_live }] });
+    const from = at.ver_base === source.ver_base ? source : this.#sent_by_other(source, at);
+    const version = from ? at : { ver_base: source.ver_base, ver_g: source.docs.get(id)?.ver_g ?? source.sendable_version().ver_g };
+    conn.deliver({ type: 'tx', owner: (from ?? source).owner, ...version, changes: [{ kind, key, not_live }] });
   }
+
+  // The source other than `source` whose present run a version is of.
+  /** @param {HubSource} source @param {Version} version @returns {HubSource | undefined} */
+  #sent_by_other(source, version) { return this.sources.find((s) => s !== source && s.ver_base === version.ver_base); }
 
   // Tells a tab connection, once, that the hub cannot reach a source it is about to hear of.
   /** @param {Connection} conn @param {HubSource} source */
@@ -956,18 +970,43 @@ export class Hub {
   }
 
   // Sends a doc another source removed as its holder has it, unless the connection was sent that
-  // already, or the holder has no current data of it: its own `tx` brings that.
+  // already. Of one the holder cannot read, its `not_live` goes into `walk.unread`, for `unread` to
+  // send: no source holds the data the connection has. A holder whose data may be old is asked, and the
+  // connection is looked at again once it answers: a resume answered `unchanged` brings no `tx`.
+  // Either way the holder counts the connection, so another reader's `unsub` does not drop the doc
+  // there. A version of the holder's in `held` says its data was sent: `relay` sends the doc whole, or
+  // moves no version, when a change with no body meets a version of another source, and a doc sent
+  // without its data is held as `NO_DATA`.
   /**
    * @param {Connection} conn
    * @param {DocId} id
-   * @param {{groups: Map<HubSource, TxChange[]>, seen: Set<DocId>, waits: Promise<unknown>[]}} walk
+   * @param {Walk & {unread: [HubSource, TxChange][]}} walk
    */
   #gather_holder(conn, id, walk) {
     const [kind, key] = split(id);
     const holder = this.#source_of(kind, key);
     const d = holder.docs.get(id);
     const at = conn.held.get(id);
-    if (holder.stale?.(id) || unreadable(d) || (at?.ver_base === holder.ver_base && at.ver_g >= d.ver_g)) return;
+    const asked = conn.closed ? undefined : holder.want?.(kind, key, conn); // a closed one would never be released
+    if (holder.stale?.(id)) {
+      asked?.then(() => {
+        if (conn.closed || conn.quiet || !conn.subs.has(id)) return;
+        /** @type {Walk & {unread: [HubSource, TxChange][]}} */
+        const again = { groups: new Map(), seen: new Set(), waits: [], unread: [] };
+        this.#gather_holder(conn, id, again);
+        // The holder's own answer has told the connection when that one cannot read the doc.
+        for (const [s, c] of again.unread) if (s !== holder) this.unread(s, c, conn);
+        this.#send_groups(conn, again.groups);
+      }, () => {}); // refused: a later answer that confirms the doc sends it
+      return;
+    }
+    if (!d) return; // the holder removed it too while it was asked
+    if (unreadable(d)) {
+      const { not_live } = d.fields;
+      if (not_live) walk.unread.push([holder, { kind, key, not_live }]);
+      return;
+    }
+    if (at?.ver_base === holder.ver_base && at.ver_g >= d.ver_g) return;
     this.#gather(conn, id, 'sub', walk);
   }
 
@@ -1218,11 +1257,13 @@ export class Hub {
       conn.deliver(tx);
       return this.#answer(conn, { type: 'ready', id: msg.id });
     }
-    // source.md, *Left out*: a doc with a stream is not served to a source that reads it.
+    // source.md, *Left out*: a doc with a stream is not served to a source that reads it. The read ends
+    // at every source: one asked before this one made the doc can still count the connection.
     if (conn.reader && d.stream) {
       conn.asked.delete(id);
       conn.subs.delete(id);
-      source.unwant?.(kind, key, conn);
+      conn.missing_pushes.delete(id);
+      this.#unwant(conn, id);
       return this.#refuse(conn, msg, { class: 'denied', why: 'a doc with a stream is not served to a reading source' });
     }
     // Rule 19: the offset the tab holds says where the stream goes on for it, when it names this
@@ -1434,7 +1475,9 @@ export class Hub {
     }
     // A reading source is sent no doc with a stream (source.md, *Left out*).
     if (!d || (conn.reader && d.stream)) return;
-    // One its source cannot read goes with its fields and no body.
+    // One its source cannot read goes with its fields and no body. The tab may have dropped the data it
+    // was sent before, so none of that counts any more, and the doc goes whole once it is confirmed.
+    if (unreadable(d)) conn.held.set(id, NO_DATA);
     /** @type {TxChange} */
     const c = { kind, key, ...(unreadable(d) ? {} : { data: d.data }) };
     if (d.members) c.members = d.members;
@@ -1754,7 +1797,7 @@ export class Hub {
   // Unanswered flux requests of a field on every hub of `source`, in send order.
   /** @param {HubSource} source @param {string} f a key of `fluxers` @returns {FluxRequest[]} */
   #open_flux(source, f) {
-    const hubs = source.hubs.has(this) ? source.hubs : new Set([this, ...source.hubs]);
+    const hubs = new Set([...source.hubs, this]); // this one too once it is detached
     return [...hubs].flatMap((hub) => [...hub.unanswered].filter((r) => r.f === f)).sort((a, b) => a.serial - b.serial);
   }
 
@@ -1810,7 +1853,10 @@ export class Hub {
       if (c.append) conn.streams.set(id, { stream: c.append.stream, end: c.append.end });
       if (c.pushed) conn.subs.add(id);
       if ('data' in c) for (const [sub, doc] of conn.open_subs) if (doc === id) conn.sent_whole.set(sub, { ver_base: tx.ver_base, ver_g: tx.ver_g });
-      if (c.gone) { conn.held.delete(id); conn.subs.delete(id); conn.streams.delete(id); } else conn.held.set(id, { ver_base: tx.ver_base, ver_g: tx.ver_g });
+      if (c.gone) { conn.held.delete(id); conn.subs.delete(id); conn.streams.delete(id); continue; }
+      // A change with no body moves the version of data sent before, of the same run. It brings none itself.
+      const has_data = 'data' in c || 'patch' in c || c.append !== undefined || conn.held.get(id)?.ver_base === tx.ver_base;
+      conn.held.set(id, has_data ? { ver_base: tx.ver_base, ver_g: tx.ver_g } : NO_DATA);
     }
   }
 
@@ -1852,7 +1898,10 @@ export class Hub {
    *   the doc went `gone` since.
    * - the members and pushed referents a change here names.
    * A `gone` of a doc another source holds is not passed on: a connection that subscribes the doc
-   * keeps it, and is sent the holder's (`#gather_holder`).
+   * keeps it, and is sent the holder's, or its `not_live` when it cannot read the doc (`#gather_holder`).
+   * A change with no body goes as the whole doc to a connection that holds the doc at a version of
+   * another source or run, whose data it would otherwise pass for this one's. Of a doc `source` cannot
+   * read, a connection that holds another source's is told only `not_live` (`unread`).
    * A change's `append` is cut to one part for the connection, and the rest
    * follows in parts (wire rule 20). A doc the tx changes more than once goes
    * as one change (`#one_per_doc`).
@@ -1881,6 +1930,8 @@ export class Hub {
       /** @type {Set<DocId>} */
       const seen = new Set();
       const held_elsewhere = [];
+      /** @type {[HubSource, TxChange][]} */
+      const unread = [];
       for (const ch of tx.changes) {
         const id = id_of(ch.kind, ch.key);
         if (!conn.subs.has(id)) continue;
@@ -1891,8 +1942,18 @@ export class Hub {
         // A patch goes out on the version the connection holds, else as the whole doc. A whole doc
         // is always enough: `patch` is an optimisation, to remove if it ever complicates things.
         const h = conn.held.get(id);
+        const bodyless = !('data' in c) && !('patch' in c) && !c.gone;
+        if (bodyless && h && unreadable(d) && this.#sent_by_other(source, h)) {
+          if (c.not_live) unread.push([source, c]);
+          continue;
+        }
         if ('patch' in c && h && h.ver_base === tx.ver_base && h.ver_g >= c.base) c.base = h.ver_g;
         else if ('patch' in c) { delete c.patch; delete c.base; c.data = d.data; this.#with_fields(c, d); }
+        else if (bodyless && h && h.ver_base !== tx.ver_base && !unreadable(d)) {
+          c.data = d.data;
+          if (d.members) c.members = d.members;
+          this.#with_fields(c, d);
+        }
         // An append goes out from where this connection was sent the stream (rule 19). While its
         // parts are still going out they bring these items too, so the append is left to them; a
         // connection that was sent another place, or none, gets the doc whole.
@@ -1907,7 +1968,7 @@ export class Hub {
       }
       const direct = changes.length;
       const groups = new Map([[source, changes]]);
-      for (const id of held_elsewhere) this.#gather_holder(conn, id, { groups, seen, waits });
+      for (const id of held_elsewhere) this.#gather_holder(conn, id, { groups, seen, waits, unread });
       let named = null; // what this connection's subscribed docs name, worked out when first needed
       for (const ch of tx.changes) {
         const id = id_of(ch.kind, ch.key);
@@ -1939,14 +2000,17 @@ export class Hub {
       // A doc this tx made or changed and a change here names keeps the tx's `by`.
       for (const c of changes.slice(direct)) if (by.has(id_of(c.kind, c.key))) c.by = by.get(id_of(c.kind, c.key));
       if (waits.length && source.defer?.(conn, tx, waits)) continue;
-      out.push([conn, groups]);
+      out.push([conn, groups, unread]);
     }
     // A send can close its connection. `close` then puts off the release, which can commit, until the
     // others here have this tx.
     const outer = this.relaying;
     this.relaying = true;
     try {
-      for (const [conn, groups] of out) if (!conn.closed) this.#send_groups(conn, groups);
+      for (const [conn, groups, unread] of out) {
+        for (const [s, c] of unread) this.unread(s, c, conn);
+        if (!conn.closed) this.#send_groups(conn, groups);
+      }
     } finally { this.relaying = outer; }
     // A doc removed, or whose members or data changed, may no longer name one still missing. After
     // every send: a release can make a source relay what it kept.

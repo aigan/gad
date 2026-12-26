@@ -214,9 +214,10 @@ describe('the hub passes the hub side of the source-hop fixtures', () => {
 });
 
 // A source end for the cases no fixture holds: the test answers as the source.
-function world({ actor = null, others = [], ...opts } = {}) {
+// `first` are the sources the hub has before it, `others` those after it.
+function world({ actor = null, first = [], others = [], ...opts } = {}) {
   const remote = new RemoteSource({ kinds: ['board'], actor, build: 'h', ...opts });
-  const hub = new Hub({ ver_base: 'hub-1', build: 'h', sources: [remote, ...others] });
+  const hub = new Hub({ ver_base: 'hub-1', build: 'h', sources: [...first, remote, ...others] });
   const sent = [];
   const link = { ended: null };
   const open = (welcome = {}) => {
@@ -767,6 +768,163 @@ describe('two sources of one kind', () => {
     w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 4, changes: [{ kind: 'board', key: 'x', gone: true }] });
     assert.deepEqual(sent(w.a), [['mem', { from: 'mem' }]]);
   });
+
+  it('counts a tab sent the holder\'s doc among its readers there', async () => {
+    const other = mem();
+    const remote = new RemoteSource({ serves: (kind, key) => kind === 'board' && key === 'x', build: 'h' });
+    const hub = new Hub({ ver_base: 'hub-1', build: 'h', sources: [other, remote] });
+    const lines_sent = [];
+    const handle = remote.connect({ send: (line) => lines_sent.push(decode(line)) });
+    const feed = (msg) => handle.receive(encode(msg));
+    const at = { owner: 'source:r1', ver_base: 'r1-a' };
+    feed({ type: 'welcome', build: 's', actor: 'hub', proto: 2, ...at });
+    const a = hub.connect({ actor: 'user:ann' });
+    const b = hub.connect({ actor: 'user:bob' });
+    tab_sub(b, 1, 'x');
+    const asked = lines_sent.find((m) => m.type === 'sub');
+    feed({ type: 'tx', ...at, ver_g: 2, changes: [{ kind: 'board', key: 'x', data: { from: 'r1' } }] });
+    feed({ type: 'ready', id: asked.id, version: { ver_base: 'r1-a', ver_g: 2 } });
+    await tick();
+    make(other, { from: 'mem' });
+    hub.flush();
+    tab_sub(a, 1, 'x');
+    await tick();
+    a.take();
+    remove(other);
+    hub.flush();
+    assert.deepEqual(sent(a), [['source:r1', { from: 'r1' }]]);
+    b.receive({ type: 'unsub', id: 2, kind: 'board', key: 'x' });
+    hub.flush();
+    feed({ type: 'tx', ...at, ver_g: 3, changes: [{ kind: 'board', key: 'x', data: { n: 3 } }] });
+    await tick();
+    assert.deepEqual(sent(a), [['source:r1', { n: 3 }]]);
+  });
+
+  it('sends the holder\'s doc once its resume is answered unchanged', async () => {
+    const other = mem();
+    const remote = new RemoteSource({ serves: (kind, key) => kind === 'board' && key === 'x', build: 'h' });
+    const hub = new Hub({ ver_base: 'hub-1', build: 'h', sources: [other, remote] });
+    const lines_sent = [];
+    const connect = () => remote.connect({ send: (line) => lines_sent.push(decode(line)) });
+    const at = { owner: 'source:r1', ver_base: 'r1-a' };
+    const welcome = (handle) => handle.receive(encode({ type: 'welcome', build: 's', actor: 'hub', proto: 2, ...at }));
+    const first = connect();
+    welcome(first);
+    const b = hub.connect({ actor: 'user:bob' });
+    tab_sub(b, 1, 'x');
+    first.receive(encode({ type: 'tx', ...at, ver_g: 2, changes: [{ kind: 'board', key: 'x', data: { from: 'r1' } }] }));
+    first.receive(encode({ type: 'ready', id: lines_sent.find((m) => m.type === 'sub').id, version: { ver_base: 'r1-a', ver_g: 2 } }));
+    await tick();
+    make(other, { from: 'mem' });
+    hub.flush();
+    const a = hub.connect({ actor: 'user:ann' });
+    tab_sub(a, 1, 'x');
+    await tick();
+    a.take();
+    first.closed();
+    lines_sent.length = 0;
+    const second = connect();
+    welcome(second);
+    const resume = lines_sent.find((m) => m.type === 'sub');
+    remove(other);
+    hub.flush();
+    assert.deepEqual(sent(a), []);
+    second.receive(encode({ type: 'ready', id: resume.id, unchanged: true, version: resume.version }));
+    await tick();
+    assert.deepEqual(sent(a), [['source:r1', { from: 'r1' }]]);
+  });
+
+  it('sends a doc whole when a change with no body comes from another source than the one it was sent from', async () => {
+    const x = (from) => ({ kind: 'board', key: 'x', data: { from } });
+    const first = mem([x('mem')]);
+    const second = new Source({ owner: 'two', ver_base: 't-a', kinds: ['board'], authorize: open_to_all, docs: [x('two')] });
+    const hub = new Hub({ ver_base: 'hub-1', sources: [first, second] });
+    const a = hub.connect({ actor: 'user:ann' });
+    tab_sub(a, 1, 'x');
+    await hub.flush();
+    assert.deepEqual(sent(a), [['mem', { from: 'mem' }]]);
+    second.commit([{ kind: 'board', key: 'x', lock: { why: 'busy' } }]);
+    hub.flush();
+    const [change] = changes_of(a, 'x');
+    assert.deepEqual([change.data, change.lock], [{ from: 'two' }, { why: 'busy' }]);
+    remove(first);
+    hub.flush();
+    assert.deepEqual(sent(a), [], 'the tab has the holder\'s doc already');
+  });
+
+  // Tab `a` was sent `x` by the in-memory source, and the source `r1` holds it too.
+  async function sent_by_other() {
+    const other = mem();
+    const w = await subscribed(other);
+    const [asked] = w.take('sub');
+    w.feed(w.doc('x', { from: 'r1' }, 2));
+    w.feed({ type: 'ready', id: asked.id, version: { ver_base: 'r1-a', ver_g: 2 } });
+    await tick();
+    make(other, { from: 'mem' });
+    w.hub.flush();
+    const { ver_base, ver_g } = w.a.take().findLast((m) => m.type === 'tx');
+    return { ...w, other, held: { owner: 'mem', ver_base, ver_g } };
+  }
+  const not_live = { why: 'gone dark' };
+  const dark = (ver_g) => ({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g, changes: [{ kind: 'board', key: 'x', not_live }] });
+
+  it('says not_live in the name of the owner whose version the tab holds', async () => {
+    const w = await sent_by_other();
+    w.link.handle.closed();
+    w.open();
+    const [resume] = w.take('sub');
+    remove(w.other);
+    w.hub.flush();
+    w.a.take();
+    w.feed(dark(2));
+    w.feed({ type: 'ready', id: resume.id });
+    await tick();
+    assert.deepEqual(w.a.take().filter((m) => m.type === 'tx'), [{ type: 'tx', ...w.held, changes: [{ kind: 'board', key: 'x', not_live }] }]);
+  });
+
+  it('keeps the version a tab holds from another source when a doc that cannot be read changes', async () => {
+    const w = await sent_by_other();
+    w.link.handle.closed();
+    w.open();
+    const [resume] = w.take('sub');
+    w.feed(dark(2));
+    w.feed({ type: 'ready', id: resume.id });
+    await tick();
+    w.a.take();
+    w.feed(dark(3));
+    assert.deepEqual(w.a.take().filter((m) => m.type === 'tx'), [{ type: 'tx', ...w.held, changes: [{ kind: 'board', key: 'x', not_live }] }]);
+  });
+
+  it('says not_live when the source that still holds a removed doc cannot read it', async () => {
+    const other = mem();
+    const w = world({ first: [other], serves: (kind, key) => kind === 'board' && key === 'x' });
+    w.open();
+    const b = w.hub.connect({ actor: 'user:bob' });
+    tab_sub(b, 1, 'x');
+    const [asked] = w.take('sub');
+    w.feed(w.doc('x', { from: 'r1' }, 2));
+    w.feed({ type: 'ready', id: asked.id, version: { ver_base: 'r1-a', ver_g: 2 } });
+    await tick();
+    make(other, { from: 'mem' });
+    w.hub.flush();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    tab_sub(a, 1, 'x');
+    await tick();
+    const { owner, ver_base, ver_g } = a.take().findLast((m) => m.type === 'tx');
+    assert.equal(owner, 'mem');
+    w.link.handle.closed();
+    w.open();
+    const [resume] = w.take('sub');
+    w.feed(dark(2));
+    w.feed({ type: 'ready', id: resume.id });
+    await tick();
+    a.take();
+    remove(other);
+    w.hub.flush();
+    await tick();
+    assert.deepEqual(a.take().filter((m) => m.type === 'tx'),
+      [{ type: 'tx', owner, ver_base, ver_g, changes: [{ kind: 'board', key: 'x', not_live }] }]);
+  });
 });
 
 // The doc a tab that holds `held` current has after what `conn` was sent, by wire rule 2: a change
@@ -847,6 +1005,22 @@ describe('a connection counted at one source for a doc that another comes to ser
     await tick();
     assert.deepEqual(w.hub.demand('board', 'x'), []);
     assert.deepEqual(w.take().map((m) => [m.type, m.key]), [['unsub', 'x']]);
+  });
+
+  it('is released there when a reading source is denied the doc with a stream made meanwhile', async () => {
+    const depot = new Source({ owner: 'depot', ver_base: 'N', ver_g: 1, kinds: ['board'] });
+    const w = world({ actor: 'hub', others: [depot] });
+    w.open();
+    const second = claimer(w, 'x');
+    w.take();
+    w.feed({ type: 'sub', id: 1, kind: 'board', key: 'x' });
+    const asked = second.take().find((m) => m.type === 'sub');
+    depot.commit([{ kind: 'board', key: 'x', data: { n: 1 }, stream: { id: 's1' } }]);
+    second.feed({ type: 'nosub', id: asked.id, error: not_found });
+    await tick();
+    assert.deepEqual(w.take().map((m) => [m.type, m.error?.class]), [['nosub', 'denied']]);
+    assert.deepEqual(w.hub.demand('board', 'x'), []);
+    assert.deepEqual(second.take().map((m) => [m.type, m.key]), [['unsub', 'x']]);
   });
 
   it('is released at both once no list names a member that neither sent', async () => {
@@ -963,6 +1137,30 @@ describe('what the hub keeps and drops of a source', () => {
       await tick();
       assert.deepEqual(changes_of(w.a, 'l').map((c) => [c.data, c.members]),
         [[{ name: 'All' }, [{ kind: 'board', key: 'm' }]]], `refused: ${refused}`);
+    }
+  });
+
+  it('sends a doc whole once confirmed to a tab that first subscribed it while its source could not read it', async () => {
+    const not_live = { why: 'gone dark' };
+    for (const ver_g of [4, 9]) {
+      const w = await listed();
+      w.link.handle.closed();
+      w.open();
+      const [resume] = w.take('sub');
+      w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g, changes: [{ kind: 'board', key: 'l', not_live }] });
+      w.feed({ type: 'ready', id: resume.id });
+      await tick();
+      const b = w.hub.connect({ actor: 'user:bo' });
+      tab_sub(b, 1, 'l');
+      await tick();
+      assert.deepEqual(changes_of(b, 'l').map((c) => [c.data, c.not_live]), [[undefined, not_live]], `at ${ver_g}`);
+
+      w.link.handle.closed();
+      w.open();
+      const [again] = w.take('sub');
+      w.feed({ type: 'ready', id: again.id, version: { ver_base: 'r1-a', ver_g: 4 }, unchanged: true });
+      await tick();
+      assert.deepEqual(changes_of(b, 'l').map((c) => c.data), [{ name: 'All' }], `at ${ver_g}`);
     }
   });
 

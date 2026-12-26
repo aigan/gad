@@ -58,18 +58,21 @@ are the files a browser loads. A path in the repository is the path in the URL w
 <h2 id="gad">gad/, the library</h2>
 <p>Every import inside <code>gad/</code> is relative and stays inside it, so the directory works wherever it is
 copied, as long as it is copied whole. The list is in three parts: the page half, from
-<code>engine.mjs</code> to <code>devtools.mjs</code>; the server half, from <code>hub.mjs</code> to
+<code>engine.mjs</code> to <code>trace-print.mjs</code>; the server half, from <code>hub.mjs</code> to
 <code>test-hub.mjs</code>; and what travels with them.</p>
 <dl class="tree">
   <dt>engine.mjs</dt><dd>The one @liquefy/reactive world that every module shares, and a few helpers on top of it.</dd>
   <dt>doc.mjs</dt><dd><code>Doc</code>: the doc, its states, computed and prepared values and relations.</dd>
-  <dt>store.mjs</dt><dd><code>Store</code>: makes and subscribes the docs, applies what arrives, runs actions and jobs.</dd>
+  <dt>store.mjs</dt><dd><code>Store</code>: makes and subscribes the docs, applies what arrives.</dd>
+  <dt>actions.mjs</dt><dd>Runs a doc's action: its job, the call to the source and the answer.</dd>
   <dt>track.mjs</dt><dd><code>track</code>, <code>need</code> and <code>row</code>: tracked draws, waiting for data, and the state written on the host.</dd>
   <dt>collection.mjs</dt><dd><code>Collection</code>: a doc with members, its tagged rows, and the hold that keeps a list still.</dd>
   <dt>link.mjs</dt><dd><code>Link</code>: a tab's half of the wire protocol, and the WebSocket transport for it.</dd>
   <dt>cache.mjs</dt><dd><code>Cache</code>: confirmed docs kept in IndexedDB. Browser only.</dd>
   <dt>session.mjs</dt><dd>The <code>session</code> and <code>tab</code> kinds a page registers to read its session docs.</dd>
   <dt>devtools.mjs</dt><dd>A Chrome DevTools formatter, so that <code>console.log(doc)</code> shows the doc's kind, key and state.</dd>
+  <dt>trace.mjs</dt><dd>The subscription trace of a store made with <code>trace: true</code>.</dd>
+  <dt>trace-print.mjs</dt><dd><code>print_subscriptions</code>: prints that trace in the console as a tree by host.</dd>
   <dt>hub.mjs</dt><dd><code>Hub</code>, and <code>Source</code>, a source that keeps its docs in memory.</dd>
   <dt>hub-source.mjs</dt><dd><code>RemoteSource</code>: the hub's end of a source in another process.</dd>
   <dt>hub-session.mjs</dt><dd><code>SessionSource</code>: session docs per device, for a hub that tells devices apart.</dd>

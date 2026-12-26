@@ -370,9 +370,8 @@ export class Link {
   wake() {
     if (this.stopped) return;
     if (!this.#usable() && (this.timer !== null || this.held)) this.#connect();
-    for (const [entry, timer] of [...this.waiting]) {
-      clearTimeout(timer);
-      this.waiting.delete(entry);
+    for (const entry of [...this.waiting.keys()]) {
+      this.#unwait(entry);
       this.#dispatch(entry);
     }
   }
@@ -419,11 +418,16 @@ export class Link {
     this.store.trace?.released(doc);
     m.refs_only = 0;
     this.#end_grace(m);
-    // A resume owed with no sub out is never sent now: the next welcome resumes only held docs.
-    if (!m.sub) this.#end_resume(m);
+    // A refused sub that waits to be tried again is not out: it ends here, unsent, since the host
+    // may never wake it. A resume owed with no sub out is never sent now either: the next welcome
+    // resumes only held docs.
+    const wired = this.#on_wire(id); // read before that sub ends: its `unsub` is still said
+    const refused = m.sub;
+    if (refused && this.#unwait(refused)) this.#sub_unsent(refused);
+    else if (!refused) this.#end_resume(m);
     // An asked doc the hub does not subscribe, refused `not_found` or gone since, is one the hub
     // would push when its owner makes it: the `unsub` ends that too.
-    if (this.#on_wire(id) || this.#live_has('asked', id)) this.#request({ type: 'unsub', kind: doc.kind, key: doc.key }, doc);
+    if (wired || this.#live_has('asked', id)) this.#request({ type: 'unsub', kind: doc.kind, key: doc.key }, doc);
   }
 
   /**
@@ -924,13 +928,17 @@ export class Link {
           m.resync = true;
         } else if (this.wants.get(id)) { m.resync = !m.doc.gone; owed.push(id); } // a gone doc is owed no resume (rule 14)
         else {
+          // Nothing feeds the doc and no resume is owed: the store writes it released.
           this.#end_grace(m);
-          this.store.trace?.released(m.doc);
+          this.store.released(m.doc);
+          continue;
         }
         // `handover`: the hub said `offline` before this close, so the next one is expected and
         // the doc holds its shown state for the one delay (`UPDATING_AFTER_MS` in gad/doc.mjs). The facts and
         // the gate change now either way.
-        this.#unconfirm(m.doc, { handover: conn.offline && Boolean(this.wants.get(id) || m.doc.live || m.doc.handover) });
+        // A doc no hold wants, its sub waiting to go out again, is marked only while the handover is
+        // on: `#end_handover` does not run again.
+        this.#unconfirm(m.doc, { handover: conn.offline && Boolean(this.wants.get(id) || this.handover) });
       }
     });
     conn.subs.clear();
@@ -1072,7 +1080,7 @@ export class Link {
     if (this.wants.get(id) || m.pushed) return false;
     if (m.sub === entry) m.sub = null;
     // While a connection still subscribes the doc, the answer to its unsub writes the release.
-    if (!this.#live_has('subs', id)) this.#released(entry.doc);
+    if (!this.#live_has('subs', id)) this.store.released(entry.doc);
     this.#end_resume(m);
     return true;
   }
@@ -1206,8 +1214,15 @@ export class Link {
     entry.conn = null;
     Link.#REQUESTS[entry.msg.type].retried?.(this, entry);
     const ms = this.wait({ what: 'request', attempt: entry.tries, error });
-    const again = () => { this.waiting.delete(entry); this.#dispatch(entry); };
+    const again = () => { this.#unwait(entry); this.#dispatch(entry); };
     this.waiting.set(entry, typeof ms === 'number' ? setTimeout(again, ms) : null);
+  }
+
+  // Takes a refused request out of those that wait to be tried again: whether it was one.
+  /** @param {Entry} entry */
+  #unwait(entry) {
+    clearTimeout(this.waiting.get(entry) ?? undefined);
+    return this.waiting.delete(entry);
   }
 
   /**
@@ -1265,7 +1280,9 @@ export class Link {
     if (m.sub === entry) m.sub = null;
     if (msg.type === 'nosub') {
       if (this.#refused_offline(msg.error) || (retryable(msg.error) && entry.tries < RETRIES && this.wants.get(id_of(doc)))) {
-        this.#retry(entry, msg.error);
+        // A sub whose last hold ended while it was open ends here, as `unsub` ends one that waits:
+        // the host may never wake it.
+        if (!this.#sub_unsent(entry)) this.#retry(entry, msg.error);
         this.#send_subs([], this.#unfed(this.#no_longer_owed()));
         return;
       }
@@ -1340,10 +1357,11 @@ export class Link {
       const m = this.#meta(doc);
       this.#end_grace(m);
       // A hold taken while this unsub was in flight sent no sub, the doc being subscribed still.
-      // With no hold, a change that came meanwhile wrote the doc live, and nothing feeds it now.
+      // With no hold, a change that came meanwhile wrote the doc live, and nothing feeds it now. A
+      // push that crossed the unsub opened a trace entry that no `unsub` of a hold is left to end.
       if (!m.sub) {
         if (this.wants.get(id)) this.#subscribe(doc);
-        else this.#released(doc);
+        else this.store.released(doc);
       }
     }
     entry.resolve();
@@ -1500,7 +1518,8 @@ export class Link {
     // says of the source that it cannot read the doc and names no version either.
     // So does a change of the data that is not whole, to a doc owed a resume: what was lost may be
     // members or fields it does not carry, and the answer at its version would be dropped.
-    const partial = 'data' in ch && !(DOC_FIELDS.every((f) => f in ch) && (!doc.takes_members || 'members' in ch));
+    // A source may never name a collection's members, so a whole doc carries them only once the tab holds some.
+    const partial = 'data' in ch && !(DOC_FIELDS.every((f) => f in ch) && (!doc.takes_members || doc.members === undefined || 'members' in ch));
     if ((bodyless && (!held || doc.cached || m.resync)) || (partial && held && m.resync)) {
       if (ch.not_live) this.#unreadable(doc, m, tx.owner, ch.not_live);
       if (continues) { this.store.apply(doc, append()); this.on_doc(doc); }
@@ -1585,7 +1604,7 @@ export class Link {
       m.grace = null;
       if (!m.pushed || this.wants.get(id_of(doc))) return;
       this.unsub(doc);
-      this.#released(doc);
+      this.store.released(doc);
     }, this.push_grace_ms);
     m.grace.unref?.();
   }
@@ -1612,8 +1631,7 @@ export class Link {
         if (m.sub && (!m.sub.conn || m.sub.conn.offline)) {
           const i = this.backlog.indexOf(m.sub);
           if (i !== -1) this.backlog.splice(i, 1);
-          const timer = this.waiting.get(m.sub);
-          if (timer !== undefined) { clearTimeout(timer); this.waiting.delete(m.sub); }
+          this.#unwait(m.sub);
           m.sub = null;
         }
         // An offline connection still answers its open ids (wire rule 13): forget the doc's subs
@@ -1627,38 +1645,16 @@ export class Link {
     }
   }
 
-  // The facts of a doc whose connection no longer feeds it and whose resume is to come.
+  // The facts of a doc whose connection no longer feeds it and whose resume is to come: its data
+  // stays, unconfirmed. What the source was deriving no connection will say.
   /**
    * @param {Doc} doc
    * @param {{handover?: boolean}} [options]
    */
   #unconfirm(doc, { handover = false } = {}) {
-    const facts = unconfirmed_facts(doc);
-    if (facts.cached) facts.handover = handover;
-    this.store.set_facts(doc, facts);
+    const held = doc.data === undefined ? {} : { cached: true, handover };
+    this.store.set_facts(doc, { live: false, deriving: false, ...held });
   }
-
-  // The facts of a doc no hold asks for and the hub no longer feeds this tab, as those of a doc
-  // the store releases. Its trace entry ends here too: a push that crossed the unsub opened one
-  // that no `unsub` of a hold is left to end.
-  /** @param {Doc} doc */
-  #released(doc) {
-    this.store.trace?.released(doc);
-    const facts = unconfirmed_facts(doc);
-    if (this.handover && facts.cached && doc.live) facts.handover = true;
-    this.store.set_facts(doc, { subscribed: false, ...facts });
-  }
-}
-
-// The facts of a doc nothing feeds: its data stays, unconfirmed. What the source was deriving
-// no connection will say.
-/**
- * @param {Doc} doc
- * @returns {{live: false, deriving: false, cached?: true, handover?: boolean}}
- */
-function unconfirmed_facts(doc) {
-  if (doc.data === undefined) return { live: false, deriving: false };
-  return { cached: true, live: false, deriving: false };
 }
 
 // The ids a doc names, as a set kept while its members and data stay the same objects.

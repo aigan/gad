@@ -185,7 +185,7 @@ const started = store.subscriptions().filter((e) => e.sent !== null && e.host ==
 - `readers` lists who holds the doc now, and `holds` what else keeps it: a collection view, the time an
   unused doc is kept or the grace of a pushed doc.
 
-`print_subscriptions(store.subscriptions())` from `devtools.mjs` prints the entries in the console:
+`print_subscriptions(store.subscriptions())` from `trace-print.mjs` prints the entries in the console:
 a collapsed group for each host, in it each doc under the one whose arrival led to it, then the docs
 no host read.
 
@@ -364,15 +364,15 @@ checkout to read them beside their running demos.
 ## Layout
 
 - `engine.mjs` holds the one engine world every module shares. `doc.mjs`, `track.mjs`,
-  `store.mjs`, `collection.mjs` and `link.mjs` run in a page and in Node; `cache.mjs` needs a browser's
+  `store.mjs`, `actions.mjs`, `collection.mjs` and `link.mjs` run in a page and in Node; `cache.mjs` needs a browser's
   IndexedDB.
 - `wire.mjs` holds the rules of the wire both ends follow: ids, `merge_patch`, the fields a
   source sets and what a doc's relations name.
-- `trace.mjs` keeps the subscription trace of a store made with `trace: true`.
+- `trace.mjs` keeps the subscription trace of a store made with `trace: true`, and
+  `trace-print.mjs` prints it as a tree by host with `print_subscriptions`.
 - `devtools.mjs` is for a page to import while developing: it registers a Chrome DevTools
   formatter, so `console.log(doc)` shows `kind#key`, the doc's state and a table of what it holds
   once "Custom formatters" is enabled in the DevTools settings. It registers no formatter in Node.
-  Its `print_subscriptions` prints the subscription trace as a tree by host.
 - `hub.mjs` is the hub, and exports the in-memory source of `memory-source.mjs` for tests and
   demos; `hub-common.mjs` is what the two share. `ws.mjs` and `hub-ws.mjs`
   serve a hub over WebSocket in Node. A hub welcomes every connection with its one `build`. When
