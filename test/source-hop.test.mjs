@@ -742,6 +742,34 @@ describe('what the hub keeps and drops of a source', () => {
     }
   });
 
+  it('keeps what an unreadable answer carries beside not_live, for a doc not held and for one held', async () => {
+    const beside = { not_live: { why: 'gone dark' }, viewers: ['user:cy'], flux: { name: { by: 'user:cy', value: 'N' } },
+      lock: { why: 'closing' }, members: [{ kind: 'board', key: 'n' }] };
+    for (const held of [false, true]) {
+      const w = world();
+      w.open();
+      const a = w.hub.connect({ actor: 'user:ann' });
+      tab_sub(a, 1, 'l');
+      if (held) {
+        w.feed(w.doc('l', { name: 'All' }, 4, { members: [] }));
+        w.feed({ type: 'ready', id: 1, version: { ver_base: 'r1-a', ver_g: 4 } });
+        await tick();
+        w.link.handle.closed();
+        w.take();
+        w.open();
+      }
+      const id = w.take('sub')[0].id;
+      w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 4, changes: [{ kind: 'board', key: 'l', ...beside }] });
+      w.feed({ type: 'ready', id });
+      await tick();
+      const b = w.hub.connect({ actor: 'user:bo' });
+      b.take();
+      tab_sub(b, 1, 'l');
+      await tick();
+      assert.deepEqual(changes_of(b, 'l'), [{ kind: 'board', key: 'l', ...beside }], `held: ${held}`);
+    }
+  });
+
   it('relays not_live that answers a resume of a doc held from the same run', async () => {
     const w = await listed();
     w.link.handle.closed();

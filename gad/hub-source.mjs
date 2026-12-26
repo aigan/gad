@@ -1043,13 +1043,14 @@ export class RemoteSource {
     // The source cannot read the doc: a `not_live` with no body, for a doc not held or held from an
     // earlier run of the source, whose data is dropped (source.md, A doc a source cannot read).
     if (ch.not_live && (!d || !same_run)) {
-      this.docs.set(id, { kind: ch.kind, key: ch.key, data: undefined, members: undefined, fields: { not_live: ch.not_live },
-        ver_base: tx.ver_base, ver_g: tx.ver_g, stream: null, deriving: false });
+      const fields = Object.fromEntries(DOC_FIELDS.filter((f) => f in ch).map((f) => [f, ch[f]]));
+      this.docs.set(id, { kind: ch.kind, key: ch.key, data: undefined, members: ch.members, fields,
+        ver_base: tx.ver_base, ver_g: tx.ver_g, stream: null, deriving: ch.deriving === true });
       return true;
     }
     // Such a `not_live` that answers a resume of a doc of this run: it names no version, so the one held stays.
     if (resuming && same_run && ch.not_live && !('patch' in ch)) {
-      d.fields.not_live = ch.not_live;
+      this.#take_beside(d, ch);
       d.unread = true;
       for (const client of this.wants.get(id) ?? []) client.hub.unread(this, ch, client);
       return false;
@@ -1066,11 +1067,17 @@ export class RemoteSource {
       }
       d.data = merge_patch({ target: d.data, patch: ch.patch });
     }
+    this.#take_beside(d, ch);
+    d.ver_g = tx.ver_g;
+    return true;
+  }
+
+  // What a change says of a doc held beside its data.
+  /** @param {HeldDoc} d @param {TxChange} ch */
+  #take_beside(d, ch) {
     if ('members' in ch) d.members = ch.members;
     for (const f of DOC_FIELDS) if (f in ch) d.fields[f] = ch[f];
     d.deriving = ch.deriving === true;
-    d.ver_g = tx.ver_g;
-    return true;
   }
 
   // The transport closed, or this end ended the connection. The source's own requests end with

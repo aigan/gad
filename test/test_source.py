@@ -1049,6 +1049,14 @@ class Unreadable(unittest.TestCase):
                                               {'type': 'ready', 'id': 1}])
                 self.assertIsNone(hub.replayed()['violation'])
 
+    def test_a_sub_gets_the_viewers_of_a_doc_it_cannot_read(self):
+        src, hub = self.unread()
+        hub.say({'type': 'viewed', **B1, **ANN})
+        hub.take()
+        hub.say(sub(1))
+        self.assertEqual(hub.take()[0]['changes'], [{**B1, **self.AWAY, 'viewers': ['user:ann']}])
+        self.assertIsNone(hub.replayed()['violation'])
+
     def test_refuses_a_change_that_cannot_make_or_keep_a_doc_without_data(self):
         src, _, _ = make(docs=[])
         for change in ({}, {'not_live': None}, {'lock': None}, {'gone': True}, {'patch': {'a': 1}, **self.AWAY}):

@@ -286,7 +286,8 @@ replaces its previous value in full:
 
    **A doc its source cannot read** is answered without data, also after the source or the hub
    started again: a `tx` with the change `{kind, key, not_live: {why}}`, no body, then
-   `ready {id}` with no `version`. It answers a `sub` with or without `version`. The tab sets
+   `ready {id}` with no `version`. It answers a `sub` with or without `version`. The change may
+   carry the doc's other fields, `members` and `deriving` beside `not_live`. The tab sets
    `not_live` and nothing else: held data stays shown, `cached` if it was, at the version held;
    a doc the tab holds no data of has none. The answer commits nothing, so its `tx` may name the
    held version (rule 2). It is not `gone`, and not an empty `data`, which
