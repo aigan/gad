@@ -35,7 +35,7 @@ function page(kinds, docs, { store: store_opts = { max_idle: 0 } } = {}) {
     source, hub, store, link, conns,
     sent: (type) => messages.filter((m) => m.type === type).map((m) => `${m.kind}/${m.key}`),
     hub_subs: () => [...conns[0].subs].sort(),
-    wanted: () => [...link.wants.keys()].sort(),
+    wanted: () => docs.filter((d) => link.holding(store.peek(d.kind, d.key)).holds).map((d) => `${d.kind}/${d.key}`).sort(),
   };
 }
 

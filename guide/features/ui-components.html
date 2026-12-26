@@ -128,7 +128,7 @@ accepts its change, and on the collection its added and removed rows.</p>
 <p>Not yet: the status row component, its wording, and a stream of past activity. A doc does not record who made
 a change it has already received, so the notice in this demo names the editor of a field and not the author of a
 rename.</p>
-<p class="api">gad/collection.mjs: Collection.combined(viewer), acknowledge() · gad/doc.mjs: Doc.doc_old, acknowledged, acknowledge(), flux · gad/link.mjs: Link.flux(doc, field, value), unflux(doc, field)</p>
+<p class="api">gad/collection.mjs: Collection.combined(viewer), acknowledge() · gad/doc.mjs: Doc.doc_old, acknowledged, acknowledge(), flux · gad/link.mjs: Link.flux(doc, {field, value}), unflux(doc, field)</p>
 <gad-demo src="../../examples/features/ui-components/status-row-change-notices.mjs">
   <p><b>Try</b> Press <em>Bo renames Buy milk</em>, <em>Bo adds a todo</em>, <em>Bo starts editing Call mom</em>
   and <em>Bo stops editing</em>, reading the line under Ann's list after each. Then press Ann's

@@ -5,7 +5,8 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
 import { world } from '../gad/engine.mjs';
-import { Doc, Store, can_act, merge_patch, ANSWERED_KEPT } from '../gad/doc.mjs';
+import { Doc, Store, can_act, ANSWERED_KEPT } from '../gad/doc.mjs';
+import { merge_patch } from '../gad/wire.mjs';
 import { Collection, ACTION_WINDOW_MS, collection_view } from '../gad/collection.mjs';
 
 const { repeat, transaction } = world;
@@ -52,7 +53,7 @@ const live = (s, ...docs) => { for (const doc of docs) s.set_facts(doc, { subscr
 describe('merge patch (RFC 7396)', () => {
   it('merges objects, deletes on null, replaces anything else, and shares untouched subtrees', () => {
     const base = Object.freeze({ a: 1, b: Object.freeze({ c: 2, d: 3 }), e: Object.freeze([1]), f: Object.freeze({ g: 1 }) });
-    const out = merge_patch(base, { a: null, b: { c: 5 }, e: [2], h: { i: null } });
+    const out = merge_patch({ target: base, patch: { a: null, b: { c: 5 }, e: [2], h: { i: null } } });
     assert.deepEqual(out, { b: { c: 5, d: 3 }, e: [2], f: { g: 1 }, h: {} });
     assert.equal(out.f, base.f);
     assert.ok(Object.isFrozen(out) && Object.isFrozen(out.b) && Object.isFrozen(out.e) && Object.isFrozen(out.h));
@@ -97,6 +98,20 @@ describe('membership', () => {
     s.apply(list, { data: {}, members: [ref('a')], version: v(3), by: 'me' });
     assert.equal(list.acknowledged, true);
     assert.equal(s.doc('card', 'b').held, null);
+  });
+
+  it("lets go of a removed member when the list's first data arrives acknowledged without members", () => {
+    for (const [by, acknowledged] of [['me', true], ['other', false]]) {
+      const s = store();
+      const list = s.doc('cards', 'all');
+      s.apply(list, { members: [ref('a'), ref('b')], version: v(1) });
+      s.apply(list, { members: [ref('a')], version: v(2), by: 'other' });
+      assert.equal(s.doc('card', 'b').held?.of, list.id);
+      s.apply(list, { data: { title: 'L' }, version: v(3), by });
+      assert.equal(list.acknowledged, acknowledged);
+      assert.deepEqual(tags(list.combined()), acknowledged ? ['a:current'] : ['a:current', 'b:removed']);
+      assert.equal(s.doc('card', 'b').held?.of, acknowledged ? undefined : list.id);
+    }
   });
 
   it('takes a membership change with no body and keeps its data', () => {
@@ -224,6 +239,26 @@ describe('acknowledgement of the list', () => {
     change(s, list, ['c'], { by: 'ann', ver_g: 4, removed: ['a'] });
     assert.deepEqual(list.old_members.map((m) => m.key), ['a', 'c']);
     assert.deepEqual(tags(list.combined()), ['a:removed', 'c:current']);
+  });
+
+  it('is not changed once another agent restores the accepted list, though still unacknowledged', () => {
+    const s = store();
+    const list = board(s, ['a', 'b']);
+    change(s, list, ['a'], { by: 'ann', ver_g: 2 });
+    assert.equal(list.state, 'changed');
+    change(s, list, ['a', 'b'], { by: 'ann', ver_g: 3 });
+    assert.equal(list.acknowledged, false);
+    assert.equal(list.state, 'normal');
+    assert.deepEqual(tags(list.combined()), ['a:current', 'b:current']);
+  });
+
+  it('keeps a removed row when the first list came as a surprise after the data', () => {
+    const s = store();
+    const list = s.doc('cards', 'all');
+    s.apply(list, { data: {}, version: v(1) });
+    change(s, list, ['a', 'b'], { by: 'ann', ver_g: 2, added: ['a', 'b'] });
+    change(s, list, ['b'], { by: 'ann', ver_g: 3, removed: ['a'] });
+    assert.deepEqual(tags(list.combined()), ['a:removed', 'b:current']);
   });
 
   it("moves the accepted list past the reader's own removal when a surprise brings no members", () => {
@@ -649,6 +684,21 @@ describe("the reader's own addition", () => {
     assert.deepEqual({ ...list.error }, { class: 'transient', why: 'addition not seen in 0 s', from: 'action' });
   });
 
+  it('keeps the read error on the list when an answered add never shows in it', async () => {
+    const { s, calls } = acting_store();
+    const list = board(s, ['a']);
+    live(s, list);
+    const done = list.add(card(s, 'b'), 'add', { key: 'b' }, { deadline: 20 });
+    await turn();
+    calls[0].resolve({ result: 'ok', versions: [] });
+    await done;
+    const error = { class: 'denied', why: 'not yours', from: 'read' };
+    s.set_facts(list, { error });
+    await sleep(30);
+    assert.deepEqual(list.new_members, []);
+    assert.deepEqual({ ...list.error }, error);
+  });
+
   it('takes no error and keeps the row of an answered add the list shows before its deadline', async () => {
     const { s, calls } = acting_store();
     const list = board(s, ['a']);
@@ -661,6 +711,28 @@ describe("the reader's own addition", () => {
     await sleep(30);
     assert.deepEqual(tags(list.combined()), ['a:current', 'b:current']);
     assert.equal(list.error, null);
+  });
+
+  it('keeps the other additions new, with their refusal and deadline, when the list shows one of them', async () => {
+    const { s, calls } = acting_store();
+    const list = board(s, ['a']);
+    live(s, list);
+    const listed = list.add(card(s, 'b'), 'add', { key: 'b' });
+    const answered = list.add(card(s, 'c'), 'add', { key: 'c' }, { deadline: 20 });
+    const refused = assert.rejects(list.add(card(s, 'd'), 'add', { key: 'd' }), { class: 'denied' });
+    await turn();
+    calls[1].resolve({ result: 'ok', versions: [] });
+    await answered;
+    s.apply(list, { members: [ref('a'), ref('b')], version: v(2), by: 'me' });
+    assert.deepEqual(tags(list.combined()), ['a:current', 'b:current', 'c:new', 'd:new']);
+    calls[0].resolve({ result: 'ok', versions: [] });
+    await listed;
+    calls[2].reject({ class: 'denied', why: 'not yours' });
+    await refused;
+    assert.deepEqual(tags(list.combined()), ['a:current', 'b:current', 'c:new']);
+    await sleep(30);
+    assert.deepEqual(tags(list.combined()), ['a:current', 'b:current']);
+    assert.equal(list.error.class, 'transient');
   });
 
   it('stops the deadline of an answered add while the member is added again', async () => {

@@ -313,7 +313,7 @@ what the action changes as one transaction. There is no second save path that co
 draw reads it like data and needs no second channel. While the field holds anything the doc's state is
 <code>flux</code> and a host that drew the doc is marked <code>data-gad-state="flux"</code>. Flux stops no action. A
 binding that shows it on the input of that field is planned.</p>
-<p class="api">gad/link.mjs: Link.flux(doc, field, value), Link.unflux(doc, field) · gad/doc.mjs: Doc.flux, state 'flux' · gad/track.mjs</p>
+<p class="api">gad/link.mjs: Link.flux(doc, {field, value}), Link.unflux(doc, field) · gad/doc.mjs: Doc.flux, state 'flux' · gad/track.mjs</p>
 <gad-demo src="../../examples/features/robustness/flux-on-the-doc.mjs">
   <p><b>Try</b> Press <em>Bo starts editing the name</em>, then <em>Bo stops</em>.</p>
   <p><b>Expect</b> Ann's tab shows <code>todo.flux: name by user:bo: "Sow b"</code> and the state <code>flux</code>,

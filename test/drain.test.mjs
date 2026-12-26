@@ -82,6 +82,21 @@ describe('the drain', () => {
     assert.deepEqual(answered(), [[2, 'ready']], 'nothing answered after the forced close');
   });
 
+  it('keep the bridge deadline for a hub already stopping with no deadline of its own', async (t) => {
+    const h = holding();
+    t.after(() => h.held.resolve());
+    const s = await serve_hub(t, { actions: h.actions });
+    const a = client(s.url);
+    await a.open;
+    a.send({ type: 'method', id: 1, name: 'hold', kind: 'board', key: 'b', params: {}, version: null });
+    await until(h.started, 'the held action to start');
+    const first = s.hub.stop();
+    const report = await within(s.link.stop({ timeout: 1300 }), 'the forced drain report');
+    assert.deepEqual(report, { forced: [{ actor: 'anonymous', jobs: [1] }], destroyed: 0 });
+    assert.deepEqual(await within(first, 'the first stop'), { forced: report.forced });
+    assert.equal((await a.closed).code, 1001);
+  });
+
   it('resolve at once when no connection is open', async (t) => {
     const s = await serve_hub(t);
     assert.deepEqual(await within(s.link.stop({ timeout: 5000 }), 'the idle bridge to stop'), { forced: [], destroyed: 0 });

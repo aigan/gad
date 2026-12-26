@@ -4,7 +4,7 @@
 // suite, and the facts Gad rests on are engine-facts.test.mjs.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { world, detached, until, deep_freeze } from '../gad/engine.mjs';
+import { world, detached, until, reads_of, deep_freeze } from '../gad/engine.mjs';
 
 const { observable, repeat, retractRepeater, transaction } = world;
 
@@ -104,6 +104,16 @@ describe('detached', () => {
     handle.dispose();
   });
 
+  it('records what it reads when created with recording paused', () => {
+    const src = observable({ a: 1 });
+    let runs = 0;
+    let handle;
+    world.withoutRecording(() => { handle = detached(() => { runs++; src.a; }); });
+    src.a = 2;
+    assert.equal(runs, 2);
+    handle.dispose();
+  });
+
   it('as a prepared value writes its own $name, cuts off an equal deep-frozen result, and leaves it on dispose', () => {
     const doc = observable({ data: deep_freeze({ first: 'Ada', last: 'L', age: 36 }) });
     const prepared = detached('doc.$label', () => {
@@ -177,6 +187,34 @@ describe('until', () => {
     repeat(() => { runs++; pending ??= until(() => doc.ready); });
     doc.ready = true;
     await pending;
+    assert.equal(runs, 1);
+  });
+
+  it('keeps observing when it is called, or a write is made, with recording paused', async () => {
+    const doc = observable({ a: 0 });
+    let settled = null;
+    world.withoutRecording(() => { until(() => doc.a === 2 && 'two').then((v) => { settled = v; }); });
+    world.withoutRecording(() => { doc.a = 1; });
+    doc.a = 2;
+    await null;
+    assert.equal(settled, 'two');
+  });
+});
+
+describe('reads_of', () => {
+  it('lists what it read with recording paused, and leaves the pause in force', () => {
+    const doc = observable({ a: 1, b: 2 });
+    let runs = 0;
+    let reads;
+    repeat(() => {
+      runs++;
+      world.withoutRecording(() => {
+        ({ reads } = reads_of(() => doc.a));
+        doc.b;
+      });
+    });
+    assert.deepEqual(reads.map((r) => r.key), ['a']);
+    doc.b = 3;
     assert.equal(runs, 1);
   });
 });

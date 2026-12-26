@@ -87,7 +87,7 @@ export class Trace {
     this.open = new Map();
     /** @type {Set<Handle>} the track handles that read a doc of this store */
     this.hosts = new Set();
-    /** @type {WeakMap<object, Map<string, number>>} doc → `$name` of a value, or '' for the doc's state → the number of its last change */
+    /** @type {WeakMap<Doc, Map<string, number>>} doc →`$name` of a value, or '' for the doc's state → the number of its last change */
     this.changes = new WeakMap();
     this.count = 0;
   }
@@ -172,7 +172,7 @@ export class Trace {
   follow(label) {
     const path = Object.freeze([...(current?.path ?? []), label]);
     let cause = current?.cause ?? null;
-    /** @type {{object: object, key: unknown}[] | null} */
+    /** @type {{object: object, key: string | symbol | null}[] | null} */
     let reads = null;
     // The number of the last change when the latest run ended.
     let seen = 0;
@@ -191,17 +191,20 @@ export class Trace {
    * The cause of a rerun of a value that read `reads`: the doc changed last since
    * change number `seen`. A read of `$name` is of that value alone, a read of
    * another property is of the doc's state.
-   * @param {{object: object, key: unknown}[]} reads
+   * @param {{object: object, key: string | symbol | null}[]} reads
    * @param {number} seen
    * @returns {Cause}
    */
   #woken(reads, seen) {
+    /** @type {Doc | null} */
     let last = null;
     let latest = seen;
     for (const { object, key } of reads) {
       if (typeof key !== 'string') continue;
-      const number = this.changes.get(object)?.get(key.startsWith('$') ? key : '') ?? 0;
-      if (number > latest) { latest = number; last = object; }
+      // Only `changed` fills the map, with docs: any other source is not found in it.
+      const doc = /** @type {Doc} */ (object);
+      const number = this.changes.get(doc)?.get(key.startsWith('$') ? key : '') ?? 0;
+      if (number > latest) { latest = number; last = doc; }
     }
     return Object.freeze(last === null ? { reason: 'change' } : { reason: 'change', from: id_of(last) });
   }

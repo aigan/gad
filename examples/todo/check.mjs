@@ -116,7 +116,7 @@ const scenarios = {
   async flux() {
     const w = await pair();
     const t1 = w.bo.store.doc('todo', 't1');
-    await w.bo.link.flux(t1, 'name', 'Buy m');
+    await w.bo.link.flux(t1, { field: 'name', value: 'Buy m' });
     await until(() => li(w.a, 't1')?.getAttribute('data-state') === 'flux', 'flux in ann\'s tab');
     const shown = li(w.a, 't1').querySelector('.flux')?.textContent;
     await w.bo.link.unflux(t1, 'name');
@@ -124,7 +124,7 @@ const scenarios = {
     const other = w.world.tab('ann2', w.ann.actor);
     const second = mount(other);
     await until(() => drawn(second), 'another tab for ann');
-    await other.link.flux(other.store.doc('todo', 't1'), 'name', 'Buy m');
+    await other.link.flux(other.store.doc('todo', 't1'), { field: 'name', value: 'Buy m' });
     await until(() => li(w.a, 't1')?.querySelector('.flux'), 'ann sees her other edit');
     const reminder = li(w.a, 't1').querySelector('.flux').textContent;
     second.remove();

@@ -113,6 +113,14 @@ describe('frames', () => {
     assert.deepEqual(e, [{ type: 'text', text: 'é' }]);
   });
 
+  it('keep a leading U+FEFF in a text message and a close reason', () => {
+    const sent = '\ufeffhi';
+    assert.deepEqual(read([client_frame(0x1, sent), close_frame(1000, sent)]), [
+      { type: 'text', text: sent },
+      { type: 'close', code: 1000, reason: sent },
+    ]);
+  });
+
   it('cut a long close reason between characters', () => {
     assert.equal(new TextDecoder('utf-8', { fatal: true }).decode(close_payload(1000, 'é'.repeat(62)).subarray(2)), 'é'.repeat(61));
   });

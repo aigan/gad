@@ -31,12 +31,12 @@ export default function demo(stage, { log }) {
   const bo = world.tab('bo');
 
   const ann_view = track(stage.querySelector('.ann-name'), (host) => { host.textContent = need(ann.store.doc('item', 'i1').data)[0].name; });
-  // doc.viewers is a sorted array of actors, or an empty object when nobody looks.
+  // doc.viewers is a sorted array of actors, empty when nobody looks.
   let last = null;
   const bo_view = track(stage.querySelector('.viewers'), (host) => {
     const item = bo.store.doc('item', 'i1');
     need(item.data);
-    host.textContent = Array.isArray(item.viewers) ? item.viewers.join(', ') : 'nobody';
+    host.textContent = item.viewers.join(', ') || 'nobody';
     if (host.textContent !== last) log(`bo sees: ${last = host.textContent}`);
   });
 

@@ -10,10 +10,36 @@
 // guide/16-cache.html shows a returning page drawn from the cache.
 //
 // @tt-about cache
-import { fresh, doc_id, wire_id, parse_wire_id } from './doc.mjs';
+import { fresh, doc_id } from './doc.mjs';
+import { wire_id, parse_wire_id } from './wire.mjs';
 
-/** @typedef {import('./doc.mjs').Doc} Doc */
 /** @typedef {import('./doc.mjs').Ref} Ref */
+/** @typedef {import('./doc.mjs').Doc & {members?: readonly Ref[]}} Doc a collection also holds `members` */
+/** @typedef {import('./doc.mjs').Store} Store */
+/** @typedef {import('./doc.mjs').Stream} Stream */
+/** @typedef {import('./doc.mjs').Version} Version */
+/** @typedef {import('./link.mjs').Link} Link */
+/**
+ * A stored doc.
+ * @typedef {{id: string, scope: string, kind: string, key: string, shape: number, owner: string|null,
+ *   version: Version, data: unknown, members?: Ref[]}} Entry
+ */
+/**
+ * An entry as read back from IndexedDB, not yet validated: its version may be missing.
+ * @typedef {Omit<Entry, 'version'> & {version?: Version}} StoredEntry
+ */
+/**
+ * What a meta keeps of a stored stream, and of one too long to store.
+ * @typedef {{id: string, at: number, end: number, count: number, parts: number, size: number, over?: undefined}} HeldStream
+ * @typedef {{id: string, at: number, over: true, end?: undefined, count?: undefined, parts?: undefined, size?: undefined}} OverStream
+ * @typedef {HeldStream|OverStream} StoredStream
+ */
+/**
+ * An entry's row in the `meta` store: `size` in JSON characters, `at` when it was written (ms),
+ * `listed` its members' ids within its scope.
+ * @typedef {{id: string, scope: string, size: number, at: number, member_ids: string[], listed: string[],
+ *   stream?: StoredStream}} Meta
+ */
 
 /** How long changed docs wait before they are written, so a burst is one write (ms). */
 export const FLUSH_MS = 250;
@@ -32,13 +58,21 @@ const ref_of = (id) => { const [kind, key] = parse_wire_id(id); return { kind, k
 const storable = (doc) => fresh(doc) && Boolean(doc.version) && !doc.tentative;
 
 // The key of the `n`th part of `id`'s stream. An id may hold a newline, `n` never does.
+/** @param {string} id @param {number} n */
 const part_key = (id, n) => `${id}\n${n}`;
+/** @param {string} key */
 const part_owner = (key) => key.slice(0, key.lastIndexOf('\n'));
 
-/** The scope entries are written under: the page's build and its user. */
-export const scope_of = (build, user) => JSON.stringify([build, user]);
+/**
+ * The scope entries are written under: the page's build and its user.
+ * @param {{build: string, user: string}} of
+ */
+export const scope_of = ({ build, user }) => JSON.stringify([build, user]);
 
-/** A kind's shape version: `static shape` on its class, 1 when it has none. */
+/**
+ * A kind's shape version: `static shape` on its class, 1 when it has none.
+ * @param {typeof import('./doc.mjs').Doc & {shape?: number}} Kind
+ */
 export const shape_of = (Kind) => Kind.shape ?? 1;
 
 /**
@@ -49,15 +83,21 @@ export const shape_of = (Kind) => Kind.shape ?? 1;
  * member without data is a row that loads by itself. Only one that lists a
  * member of a kind `kind_of` does not know is dropped, since that row could
  * never be made.
+ * @param {StoredEntry[]} entries
+ * @param {(name: string) => typeof import('./doc.mjs').Doc} kind_of
+ * @returns {{keep: Entry[], drop: string[]}}
  */
 export function plan_restore(entries, kind_of) {
+  /** @param {string} name */
   const kind = (name) => { try { return kind_of(name); } catch { return null; } };
+  /** @type {Entry[]} */
   const keep = [];
+  /** @type {string[]} */
   const drop = [];
   for (const e of entries) {
     const Kind = kind(e.kind);
     const valid = Kind && e.shape === shape_of(Kind) && e.version && e.data !== undefined;
-    if (valid && (e.members ?? []).every((m) => kind(m.kind))) keep.push(e);
+    if (valid && (e.members ?? []).every((m) => kind(m.kind))) keep.push(/** @type {Entry} */ (e));
     else drop.push(e.id);
   }
   keep.sort((a, b) => (a.members ? 1 : 0) - (b.members ? 1 : 0));
@@ -69,30 +109,37 @@ export function plan_restore(entries, kind_of) {
  * `[{id, size, at, member_ids}]`, roots (entries no other lists as a member)
  * go with every member only they list, the highest `tier(ref)` first and the
  * oldest first within a tier. Returns the ids, in eviction order.
+ * @param {Pick<Meta, 'id'|'size'|'at'|'member_ids'>[]} metas
+ * @param {number} max_bytes
+ * @param {(ref: Ref) => number} [tier]
+ * @returns {string[]}
  */
 export function plan_evict(metas, max_bytes, tier = () => 0) {
   const by_id = new Map(metas.map((m) => [m.id, m]));
   let total = 0;
   for (const m of metas) total += m.size;
   if (total <= max_bytes) return [];
+  /** @type {Map<string, Set<string>>} */
   const listers = new Map(); // id → the ids of the entries that list it
-  for (const m of metas) for (const id of m.member_ids ?? []) {
+  for (const m of metas) for (const id of m.member_ids) {
     if (!listers.has(id)) listers.set(id, new Set());
-    listers.get(id).add(m.id);
+    /** @type {Set<string>} */ (listers.get(id)).add(m.id);
   }
   const roots = metas.filter((m) => !listers.get(m.id)?.size)
     .map((m) => ({ m, tier: tier(ref_of(m.id)) }))
     .sort((a, b) => b.tier - a.tier || a.m.at - b.m.at);
+  /** @type {string[]} */
   const out = [];
+  /** @param {string} id */
   const evict = (id) => {
     const m = by_id.get(id);
     if (!m || out.includes(id)) return;
     out.push(id);
     total -= m.size;
-    for (const member of m.member_ids ?? []) {
-      const l = listers.get(member);
-      l?.delete(id);
-      if (!l?.size) evict(member);
+    for (const member of m.member_ids) {
+      const l = /** @type {Set<string>} */ (listers.get(member));
+      l.delete(id);
+      if (!l.size) evict(member);
     }
   };
   for (const { m } of roots) {
@@ -104,21 +151,32 @@ export function plan_evict(metas, max_bytes, tier = () => 0) {
 
 // ── IndexedDB, promised ────────────────────────────────────────────────
 
+/**
+ * @template T
+ * @param {IDBRequest<T>} req
+ * @returns {Promise<T>}
+ */
 const done = (req) => new Promise((resolve, reject) => {
   req.onsuccess = () => resolve(req.result);
   req.onerror = () => reject(req.error);
 });
 // A failed request aborts its transaction, and `tx.error` is null until the
 // abort event, so only that event settles the failure.
+/**
+ * @param {IDBTransaction} tx
+ * @returns {Promise<void>}
+ */
 const finished = (tx) => new Promise((resolve, reject) => {
   tx.oncomplete = () => resolve();
   tx.onabort = () => reject(tx.error ?? new Error('aborted'));
 });
 // `stored` is what a meta keeps of its stream, if it has one.
+/** @param {IDBTransaction} tx @param {string} id @param {{parts?: number}|undefined} stored */
 const remove_parts = (tx, id, stored) => {
   for (let n = 0; n < (stored?.parts ?? 0); n++) tx.objectStore('stream').delete(part_key(id, n));
 };
 // An entry, its meta and its stream's parts are only ever removed together, so they never part.
+/** @param {IDBTransaction} tx @param {string} id @param {Meta|undefined} meta */
 const remove_entry = (tx, id, meta) => {
   tx.objectStore('docs').delete(id);
   tx.objectStore('meta').delete(id);
@@ -130,6 +188,9 @@ const remove_entry = (tx, id, meta) => {
  * `{id, at, end, count, parts, size}`, or `{id, at, over: true}` for a stream of more than `room`
  * characters, of which nothing is stored. An item of a stream never changes, so what is stored of
  * the same `id` from the same `at` stays, also when it reaches past `stream`: another tab wrote it.
+ * @param {IDBTransaction} tx
+ * @param {{id: string, stream: Stream|null|undefined, stored: StoredStream|undefined, room: number}} of
+ * @returns {StoredStream|undefined}
  */
 function put_stream(tx, { id, stream, stored, room }) {
   if (!stream) {
@@ -139,7 +200,7 @@ function put_stream(tx, { id, stream, stored, room }) {
   const goes_on = stored?.id === stream.id && stored.at === stream.at;
   if (goes_on && (stored.over || stream.end <= stored.end)) return stored;
   if (!goes_on) remove_parts(tx, id, stored);
-  const held = goes_on ? stored : { count: 0, parts: 0, size: 0 };
+  const held = goes_on ? /** @type {HeldStream} */ (stored) : { count: 0, parts: 0, size: 0 };
   const part = { part: part_key(id, held.parts), items: stream.items.slice(held.count) };
   const size = held.size + JSON.stringify(part).length;
   if (size > room) {
@@ -159,9 +220,11 @@ export class Cache {
    * Opens the database `name` for `build` and `user` and deletes every entry
    * of another scope. `tier({kind, key})` ranks what eviction drops first
    * (higher first); `idb` is the IndexedDB factory.
+   * @param {{store: Store, build: string, user: string, name?: string, max_bytes?: number,
+   *   tier?: (ref: Ref) => number, flush_ms?: number, idb?: IDBFactory}} options
    */
   static async open({ store, build, user, name = 'gad-cache', max_bytes = MAX_BYTES, tier = () => 0,
-    flush_ms = FLUSH_MS, idb = globalThis.indexedDB } = {}) {
+    flush_ms = FLUSH_MS, idb = globalThis.indexedDB }) {
     const open = idb.open(name, VERSION);
     open.onupgradeneeded = () => {
       const db = open.result;
@@ -179,18 +242,33 @@ export class Cache {
     return cache;
   }
 
+  /**
+   * @param {{db: IDBDatabase, store: Store, build: string, user: string, max_bytes: number,
+   *   tier: (ref: Ref) => number, flush_ms: number}} options
+   */
   constructor({ db, store, build, user, max_bytes, tier, flush_ms }) {
-    Object.assign(this, { db, store, build, user, max_bytes, tier, flush_ms });
-    this.scope = scope_of(build, user);
+    this.db = db;
+    this.store = store;
+    this.build = build;
+    this.user = user;
+    this.max_bytes = max_bytes;
+    this.tier = tier;
+    this.flush_ms = flush_ms;
+    this.scope = scope_of({ build, user });
+    /** @type {Link|null} */
     this.link = null;
+    /** @type {Map<string, Doc>} */
     this.dirty = new Map(); // id → doc
-    this.timer = null;
+    /** @type {ReturnType<typeof setTimeout>|undefined} */
+    this.timer = undefined;
     this.flushing = Promise.resolve();
   }
 
   /**
    * Applies the scope's valid entries to `link` as `cached` docs, and deletes
    * the invalid ones. Resolves with `{restored, dropped}` ids.
+   * @param {Link} link
+   * @returns {Promise<{restored: string[], dropped: string[]}>}
    */
   async restore(link) {
     const tx = this.db.transaction(STORES, 'readonly');
@@ -209,7 +287,10 @@ export class Cache {
     return { restored: keep.map((e) => e.id), dropped: drop };
   }
 
-  /** Persists what `link` confirms from now on, and flushes when the page is hidden or left. */
+  /**
+   * Persists what `link` confirms from now on, and flushes when the page is hidden or left.
+   * @param {Link} link
+   */
   attach(link) {
     this.link = link;
     link.on_doc = (doc) => this.mark(doc);
@@ -221,7 +302,10 @@ export class Cache {
     return this;
   }
 
-  /** `doc` changed: write (or delete) it with the next flush. */
+  /**
+   * `doc` changed: write (or delete) it with the next flush.
+   * @param {Doc} doc
+   */
   mark(doc) {
     this.dirty.set(id_of(doc), doc);
     this.timer ??= setTimeout(() => this.#flush_unwaited(), this.flush_ms);
@@ -233,7 +317,7 @@ export class Cache {
    */
   flush() {
     clearTimeout(this.timer);
-    this.timer = null;
+    this.timer = undefined;
     // Taken only once an earlier write has settled, so what it failed to store is in this one.
     const written = this.flushing.then(async () => {
       const docs = [...this.dirty.values()];
@@ -269,18 +353,28 @@ export class Cache {
   // ── writing ──────────────────────────────────────────────────────────
 
   // The entry of `doc` and its meta, without what the meta keeps of its stream.
+  /**
+   * @param {Doc} doc a storable one, so it has a version
+   * @param {number} at
+   * @returns {{entry: Entry, meta: Meta}}
+   */
   #entry(doc, at) {
     const id = id_of(doc);
     const members = doc.members ? doc.members.map(({ kind, key }) => ({ kind, key })) : undefined;
     const owner = this.link?.owner_of(doc) ?? null;
-    const entry = { id, scope: this.scope, kind: doc.kind, key: doc.key, shape: shape_of(doc.constructor),
-      owner, version: { ver_base: doc.version.ver_base, ver_g: doc.version.ver_g }, data: doc.data, ...(members ? { members } : {}) };
+    const version = /** @type {Version} */ (doc.version);
+    const entry = { id, scope: this.scope, kind: doc.kind, key: doc.key, shape: shape_of(/** @type {typeof import('./doc.mjs').Doc} */ (doc.constructor)),
+      owner, version: { ver_base: version.ver_base, ver_g: version.ver_g }, data: doc.data, ...(members ? { members } : {}) };
     const member_ids = members ? members.map(id_of) : [];
     // `listed` is what the member index reads: a member's id within this scope.
     const meta = { id, scope: this.scope, size: JSON.stringify(entry).length, at, member_ids, listed: member_ids.map((x) => this.#in_scope(x)) };
     return { entry, meta };
   }
 
+  /**
+   * @param {Doc[]} docs
+   * @returns {Promise<void>}
+   */
   async #write(docs, retry = true) {
     // Another user's connection writes nothing under this one's scope.
     const actor = this.link?.actor ?? null;
@@ -290,11 +384,13 @@ export class Cache {
     const ended = finished(tx);
     const store = tx.objectStore('docs');
     const meta = tx.objectStore('meta');
+    /** @type {Set<string>} */
     const dropped = new Set();
     // The members stored with an entry of this scope.
+    /** @param {Meta|undefined} before */
     const members_in = (before) => (before?.scope === this.scope ? before.member_ids : []);
     // Writes `doc` over the entry whose meta is `before`; what it no longer lists is dropped.
-    /** @param {Doc} doc */
+    /** @param {Doc} doc @param {Meta|undefined} before */
     const put = (doc, before) => {
       const { entry, meta: m } = this.#entry(doc, at);
       // Another scope's parts are replaced, never added to.
@@ -349,8 +445,10 @@ export class Cache {
     }
   }
 
+  /** @param {string} id */
   #in_scope(id) { return `${this.scope}\n${id}`; }
 
+  /** @param {string[]} ids */
   async #delete(ids) {
     const tx = this.db.transaction(STORES, 'readwrite');
     const ended = finished(tx);
@@ -367,7 +465,7 @@ export class Cache {
     const mine = new Set(metas.filter((m) => m.scope === this.scope).map((m) => m.id));
     for (const m of metas) if (m.scope !== this.scope) tx.objectStore('meta').delete(m.id);
     for (const id of docs) if (!mine.has(id)) tx.objectStore('docs').delete(id);
-    for (const key of parts) if (!mine.has(part_owner(key))) tx.objectStore('stream').delete(key);
+    for (const key of parts) if (!mine.has(part_owner(/** @type {string} */ (key)))) tx.objectStore('stream').delete(key);
     await ended;
   }
 }

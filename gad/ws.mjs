@@ -44,7 +44,7 @@ const PONG = 0xa;
 const CONT = 0x0;
 
 const utf8 = new TextEncoder();
-const strict = new TextDecoder('utf-8', { fatal: true });
+const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }); // a sent U+FEFF is text
 
 /**
  * The `Sec-WebSocket-Accept` value for a client's `Sec-WebSocket-Key`.
@@ -338,7 +338,7 @@ export class WsSocket {
   }
 
   /** Bytes written but not yet handed to the kernel. */
-  get buffered() { return this.socket.writableLength ?? 0; }
+  get buffered() { return this.socket.writableLength; }
 
   /**
    * Resolves once the bytes unsent now have left the socket's buffer, or it closes.

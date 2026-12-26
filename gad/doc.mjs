@@ -9,15 +9,15 @@
 // @tt-about gad-doc
 import { world, deep_freeze, reads_of, detached, recording } from './engine.mjs';
 import { Trace, traced, frame, within } from './trace.mjs';
+import { DOC_FIELDS, UPDATING_AFTER_MS, merge_patch, relation_keys } from './wire.mjs';
 
 const { observable, transaction, untrackedMeta } = world;
 
-/** How long a load runs before it shows: the one delay. */
-export const UPDATING_AFTER_MS = 1000;
+export { UPDATING_AFTER_MS };
 
 /** The doc states in precedence order: a doc's `state` is the first of them that holds. */
-export const STATES = Object.freeze(['missing', 'deleted', 'deleting', 'unavailable', 'initiating',
-  'loading', 'locked', 'flux', 'updating', 'changed', 'normal']);
+export const STATES = Object.freeze(/** @type {const} */ (['missing', 'deleted', 'deleting', 'unavailable', 'initiating',
+  'loading', 'locked', 'flux', 'updating', 'changed', 'normal']));
 
 /**
  * How long an action waits for its answer before its job is marked `late`, and
@@ -39,17 +39,17 @@ export const DOC_CEILING = 10_000;
  */
 export const IDLE_MS = 10 * 60_000;
 
-/** The classes of a doc's `error`. Only `transient` is retried. */
-export const ERROR_CLASSES = Object.freeze(['not_found', 'denied', 'transient', 'internal']);
+/** The classes of a doc's `error`. */
+export const ERROR_CLASSES = Object.freeze(/** @type {const} */ (['not_found', 'denied', 'transient', 'internal']));
 
-/** @typedef {'not_found'|'denied'|'transient'|'internal'} ErrorClass */
+/** @typedef {(typeof ERROR_CLASSES)[number]} ErrorClass */
 /** @typedef {{readonly class: ErrorClass, readonly why: string, readonly from?: 'action'}} DocError */
 /** @typedef {{readonly ver_base: string, readonly ver_g: number}} Version */
 /** @typedef {{kind: 'delete'|'update', label: string, deadline: number|null, late?: boolean}} Job */
 /** @typedef {{readonly id: string, readonly at: number, readonly end: number, readonly items: readonly unknown[], readonly more: boolean}} Stream */
 /** @typedef {{stream: string, at: number, end: number, items: unknown[], more?: boolean}} Append */
 /** @typedef {Error & {provenance: string[]}} TracedError */
-/** @typedef {'missing'|'deleted'|'deleting'|'unavailable'|'initiating'|'loading'|'locked'|'flux'|'updating'|'changed'|'normal'} DocState */
+/** @typedef {(typeof STATES)[number]} DocState */
 /** @typedef {{kind: string, key: string}} Ref */
 /** @typedef {{kind: string, many?: boolean, push?: boolean, ancestor?: boolean}} RelationSpec */
 /** @typedef {{readonly kind: string, readonly many: boolean, readonly push: boolean, readonly ancestor: boolean}} Relation */
@@ -68,25 +68,11 @@ export const ERROR_CLASSES = Object.freeze(['not_found', 'denied', 'transient', 
  *   views?: number, prepared: Map<string, PreparedEntry>, queue: Promise<unknown>, answered: Map<string, () => void>,
  *   surprises: Set<string>}} Book
  */
-/** @typedef {import('./collection.mjs').Collection} Collection */
-/**
- * The facts of a range that a collection view's draws read.
- * @typedef {{gone: boolean, members: readonly Ref[]|undefined, old_members: readonly Ref[]|undefined,
- *   acknowledged: boolean, new_members: readonly Ref[], has_more: unknown}} RangeFacts
- */
-/**
- * What Gad keeps of one observable (`gad_of`): a doc's book, and what gad/collection.mjs keeps
- * of a collection, a member or a viewer, each field explained there.
- * @typedef {Partial<Book> & {adding?: Map<string, {timer: ReturnType<typeof setTimeout>|null, unanswered: number,
- *   deadline: number|null}>, removed?: Set<string>,
- *   held_ids?: Set<string>, holding?: Set<string>, view_sets?: Set<Collection[]>, projection?: RangeFacts,
- *   action_timer?: ReturnType<typeof setTimeout>}} GadRecord
- */
 /**
  * What `set_facts` writes.
  * @typedef {{cached?: boolean, handover?: boolean, live?: boolean, subscribed?: boolean, deriving?: boolean,
  *   error?: DocError|null, lock?: {why?: string}|null, not_live?: {why?: string}|null, unreachable?: {why?: string}|null,
- *   flux?: Readonly<Record<string, {by: string, value: unknown}>>, viewers?: readonly string[]|Readonly<Record<string, never>>,
+ *   flux?: Readonly<Record<string, {by: string, value: unknown}>>, viewers?: readonly string[],
  *   jobs?: Readonly<Record<string, Readonly<Job>>>, held?: {why?: string, of?: string}|null, tentative?: boolean}} Facts
  */
 /**
@@ -102,6 +88,16 @@ export const ERROR_CLASSES = Object.freeze(['not_found', 'denied', 'transient', 
  *   kinds: Record<string, KindStats>, hits: Record<string, number>, computed: Record<string, ComputedCounts>,
  *   prepared: Record<string, PreparedCounts>, pending_checks: number, warning?: string}} Stats
  */
+
+// What a doc's error of each class does, unless an action made it: `state` is the doc's state,
+// `locks` locks the doc and is not reported as a failed read; `retry` may be retried.
+/** @type {Readonly<Record<ErrorClass, {state?: DocState, locks?: true, retry?: true}>>} */
+const ERROR_POLICY = Object.freeze({
+  not_found: { state: 'missing' },
+  denied: { locks: true },
+  transient: { retry: true },
+  internal: {},
+});
 
 /**
  * A doc error `{class, why}`, deep-frozen; `from: 'action'` marks an action's own failure.
@@ -119,9 +115,12 @@ export function gad_error(error_class, why, from) {
  * Whether an error may be retried: only a `transient` one.
  * @param {DocError|null|undefined} error
  */
-export const retryable = (error) => error?.class === 'transient';
+export const retryable = (error) => ERROR_POLICY[error?.class]?.retry === true;
 
-const EMPTY = Object.freeze({});
+/** The empty value of a doc's object fields, such as `flux`. */
+export const EMPTY = Object.freeze({});
+/** The empty value of a doc's `viewers`. @type {readonly string[]} */
+export const NO_VIEWERS = Object.freeze([]);
 
 // The longest delay `setTimeout` takes: a longer one fires at once.
 export const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -130,7 +129,7 @@ export const MAX_TIMER_MS = 2 ** 31 - 1;
 // untracked record, under the one name `gad`: a property on the observable,
 // Symbol-keyed or not, would rerun its readers, and the record sits beside it.
 // It throws for an object that is not observable.
-/** @type {(object: object) => GadRecord} */
+/** @type {(object: object) => Partial<Book>} */
 export const gad_of = (object) => (untrackedMeta(object).gad ??= {});
 // A doc's book, the store's part of that record: its store, whether it is local,
 // its delay timer, whether the source holds it (`held`), whether a release check
@@ -165,6 +164,16 @@ const read_held = (doc) => {
 const new_book = (store, local) => ({ store, local, timer: null, held: false, checking: false, prepared: new Map(),
   queue: Promise.resolve(), answered: new Map(), surprises: new Set() });
 
+/** @type {(entry?: {latched?: boolean, follow?: PreparedEntry['follow']}) => PreparedEntry} */
+const new_entry = ({ latched = false, follow } = {}) => ({ handle: null, checking: false, latched, follow });
+
+// The field of a doc that holds its prepared or latched value `name`, and the
+// name such a field holds the value of, or null for any other field.
+/** @type {(name: string) => string} */
+const prepared_key = (name) => `$${name}`;
+/** @type {(key: string|symbol|null) => string|null} */
+const prepared_name = (key) => (typeof key === 'string' && key.startsWith('$') ? key.slice(1) : null);
+
 /** How many answered action versions a store remembers, to tell an own change from a surprise. */
 export const ANSWERED_KEPT = 256;
 
@@ -174,30 +183,6 @@ export const ANSWERED_KEPT = 256;
 const version_key = (version) => `${version.ver_base}:${version.ver_g}`;
 // Stands in a book's `surprises` for each surprise without a version. No version key is without a colon.
 const UNVERSIONED = 'unversioned';
-
-/**
- * RFC 7396 merge patch of `patch` over `target`: objects merge, `null` deletes a
- * key, anything else replaces. The result is deep-frozen and shares every
- * subtree the patch leaves as it was. A whole doc is always enough: `patch` is
- * an optimisation, to remove if it ever complicates things.
- * `target` then `patch` is the order of the RFC's `MergePatch(Target, Patch)`.
- * @param {unknown} target
- * @param {unknown} patch a JSON value
- * @returns {unknown}
- */
-export function merge_patch(target, patch) {
-  if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) return deep_freeze(patch);
-  const base = target !== null && typeof target === 'object' && !Array.isArray(target) ? target : EMPTY;
-  const out = { ...base };
-  for (const [key, value] of Object.entries(patch)) {
-    if (value === null) delete out[key];
-    // Defined, not assigned: assigning a `__proto__` key would set the prototype.
-    else Object.defineProperty(out, key, {
-      value: merge_patch(Object.hasOwn(out, key) ? out[key] : undefined, value), enumerable: true, writable: true, configurable: true,
-    });
-  }
-  return Object.freeze(out);
-}
 
 // Library base classes whose own names a kind may not take: Doc's, and Collection's.
 /** @type {Set<Doc>} */
@@ -304,22 +289,6 @@ export const fresh = (doc) => {
 export const doc_id = ({ kind, key }) => `${kind}#${key}`;
 
 /**
- * The id the hub, the link and the cache key a doc by, `kind/key`.
- * @param {Ref} ref
- */
-export const wire_id = ({ kind, key }) => `${kind}/${key}`;
-
-/**
- * The `[kind, key]` of a `wire_id`, split at its first slash.
- * @param {string} id
- * @returns {[string, string]}
- */
-export function parse_wire_id(id) {
-  const i = id.indexOf('/');
-  return [id.slice(0, i), id.slice(i + 1)];
-}
-
-/**
  * The base class of every kind. A kind sets `static kind` and may set
  * `static computed`, `static prepared` and `static relations`.
  */
@@ -361,8 +330,8 @@ export class Doc {
     this.jobs = EMPTY;
     /** @type {Readonly<Record<string, {by: string, value: unknown}>>} */
     this.flux = EMPTY;
-    /** @type {readonly string[]|Readonly<Record<string, never>>} */
-    this.viewers = EMPTY;
+    /** @type {readonly string[]} */
+    this.viewers = NO_VIEWERS;
     /** @type {{why?: string}|null} */
     this.lock = null;
     /** @type {{why?: string}|null} */
@@ -411,7 +380,7 @@ export class Doc {
     const kind_lock = this.kind_lock;
     if (kind_lock) return kind_lock;
     const error = this.error;
-    if (error && error.class === 'denied' && error.from !== 'action') return error.why || 'denied';
+    if (error && error.from !== 'action' && ERROR_POLICY[error.class]?.locks) return error.why || error.class;
     return '';
   }
 
@@ -452,6 +421,26 @@ export class Doc {
    * shorter than it shows nothing. Gating reads the facts, never this.
    */
   get shown_state() { return derive_state(this, !this.waited); }
+
+  /** Whether the doc holds a first version of anything a source sends it. */
+  has_data() { return this.doc_db !== undefined; }
+
+  /** Whether `apply` may give this doc a membership: a collection's may. */
+  get takes_members() { return false; }
+
+  /** Whether the membership differs from the accepted one. A doc has none. */
+  membership_changed() { return false; }
+
+  /**
+   * Called by `store.apply` in its transaction with a change's `members`, `undefined`
+   * when it has none. A doc has no membership to take.
+   * @param {readonly Ref[]|undefined} members
+   * @param {{surprise: boolean, was_acknowledged: boolean}} flags
+   */
+  apply_members(members, flags) {}
+
+  /** Called by `store.apply` in its transaction, once the change is written: a collection publishes its facts. */
+  update_range_metadata() {}
 
   /** Accept the latest version: `changed` ends, and later versions move `doc_old` again. */
   acknowledge() {
@@ -509,7 +498,7 @@ export class Doc {
     }
     const reason = world.withoutRecording(() => can_act(this));
     if (reason) return Promise.reject(Object.assign(new Error(`${this.id}: ${reason}`), { reason }));
-    return this.store.act(this, name, params, options);
+    return this.store.act(this, name, { ...options, params });
   }
 
   /**
@@ -542,16 +531,11 @@ export class Doc {
   prepared(name, fn) {
     const book = book_of(this);
     if (book === undefined) return fn.call(this);
-    let entry = book.prepared.get(name);
-    if (entry === undefined) {
-      if (inspecting) return undefined;
-      const doc = this;
-      const label = label_of(this, name);
+    const doc = this;
+    return started_value(this, name, ({ label }) => {
       const counts = prepared_counts_of({ kind: this.kind, name });
       counts.starts++;
-      entry = { handle: null, checking: false, latched: false, follow: book.store.trace?.follow(label) };
-      book.prepared.set(name, entry);
-      entry.handle = detached_reader(book.store, label, entry, () => {
+      return () => {
         counts.runs++;
         let value;
         try { value = deep_freeze(fn.call(doc)); } catch (thrown) {
@@ -559,17 +543,14 @@ export class Doc {
           value = new Failed(with_provenance(thrown, { label }));
         }
         const { trace } = book.store;
-        const stored = () => world.withoutRecording(() => doc['$' + name]);
+        const key = prepared_key(name);
+        const stored = () => world.withoutRecording(() => doc[key]);
         const before = trace && stored();
-        doc['$' + name] = value;
+        doc[key] = value;
         // The engine keeps what is there when the new value is equal, and wakes no reader.
-        if (trace && !Object.is(stored(), before)) trace.changed(doc, '$' + name);
-      });
-      book.store.check_prepared(this, name);
-    }
-    const value = this['$' + name];
-    if (value instanceof Failed) rethrow(value.error);
-    return value;
+        if (trace && !Object.is(stored(), before)) trace.changed(doc, key);
+      };
+    });
   }
 
   /**
@@ -586,27 +567,24 @@ export class Doc {
   latch(name, fn) {
     const book = book_of(this);
     if (book === undefined) return undefined;
-    let entry = book.prepared.get(name);
-    if (entry === undefined) {
-      if (inspecting) return undefined;
-      const doc = this;
-      const label = label_of(this, name);
-      entry = { handle: null, checking: false, latched: false, follow: book.store.trace?.follow(label) };
-      book.prepared.set(name, entry);
+    const doc = this;
+    return started_value(this, name, ({ entry, label }) => {
       let failed = false;
+      const key = prepared_key(name);
       // A failure, or its end, written and reported as one change.
       const write_failure = (failure) => transaction(() => {
-        doc['$' + name] = failure;
-        book.store.trace?.changed(doc, '$' + name);
+        doc[key] = failure;
+        book.store.trace?.changed(doc, key);
         report_change(doc);
       });
-      entry.handle = detached_reader(book.store, label, entry, () => {
+      return () => {
         if (entry.latched) return;
         // Before anything returns: the latch holds the doc while it waits, when no one else reads it.
         read_held(doc);
         let value;
         try {
-          if (doc.live && !doc.cached) value = fn.call(doc);
+          // A value that cannot be frozen fails like one `fn` threw.
+          if (doc.live && !doc.cached) value = deep_freeze(fn.call(doc));
         } catch (thrown) {
           failed = true;
           write_failure(new Failed(with_provenance(thrown, { label })));
@@ -618,34 +596,34 @@ export class Doc {
           return;
         }
         entry.latched = true;
-        doc['$' + name] = deep_freeze(value);
-        book.store.trace?.changed(doc, '$' + name);
+        doc[key] = value;
+        book.store.trace?.changed(doc, key);
         queueMicrotask(() => stop(book.store, entry));
-      });
-      if (!entry.latched) book.store.check_prepared(this, name);
-    }
-    const value = this['$' + name];
-    if (value instanceof Failed) rethrow(value.error);
-    return value;
+      };
+    });
   }
 
   /**
    * Replace latched value `name`, as the reader's choice does, from an event handler.
-   * The name comes before the value, as the key does in `Map.set`.
+   * The name comes before the value, as the key does in `Map.set`. A doc no
+   * store made holds no latched value, so nothing is written.
    * @param {string} name
    * @param {unknown} value
    */
   latch_set(name, value) {
     const book = book_of(this);
+    if (book === undefined) return;
+    const frozen = deep_freeze(value); // before the entry is marked: a throw leaves the latch as it was
     let entry = book.prepared.get(name);
-    if (entry === undefined) book.prepared.set(name, entry = { handle: null, checking: false, latched: true });
+    if (entry === undefined) book.prepared.set(name, entry = new_entry({ latched: true }));
     entry.latched = true;
     stop(book.store, entry);
     // The cause of the run that latched is not why this value changed.
     entry.follow = undefined;
     transaction(() => {
-      this['$' + name] = deep_freeze(value);
-      book.store.trace?.changed(this, '$' + name);
+      const key = prepared_key(name);
+      this[key] = frozen;
+      book.store.trace?.changed(this, key);
       report_change(this);
     });
   }
@@ -662,8 +640,9 @@ export class Doc {
   onRemovedLastObserver(desc, key) {
     const book = book_of(this);
     if (book === undefined) return;
-    if (key === 'doc_db') book.store.check_release(this);
-    else if (typeof key === 'string' && key.charCodeAt(0) === 36) book.store.check_prepared(this, key.slice(1));
+    if (key === 'doc_db') { book.store.check_release(this); return; }
+    const name = prepared_name(key);
+    if (name !== null) book.store.check_prepared(this, name);
   }
 
   /**
@@ -675,11 +654,41 @@ export class Doc {
   explain(name) {
     const getter = Object.getOwnPropertyDescriptor(computed_owner(this, name), name).get;
     const { value, error, reads } = reads_of(() => getter.call(this));
-    const out = { name: `${this.id}.${name}`, inputs: reads.filter((r) => r.stored).map(label_read) };
+    const out = { name: label_of(this, name), inputs: reads.filter((r) => r.stored).map(label_read) };
     if (error === undefined) out.value = value;
     else { out.error = error; out.provenance = error?.provenance ?? []; }
     return out;
   }
+}
+
+// The prepared or latched value `name` of `doc`, a doc its store made. The first
+// read makes its entry and starts the repeater `start` returns; a stored failure
+// is rethrown.
+/**
+ * @param {Doc} doc
+ * @param {string} name
+ * @param {(value: {entry: PreparedEntry, label: string}) => () => void} start
+ */
+function started_value(doc, name, start) {
+  const book = book_of(doc);
+  if (!book.prepared.has(name)) {
+    if (inspecting) return undefined;
+    const label = label_of(doc, name);
+    const entry = new_entry({ follow: book.store.trace?.follow(label) });
+    book.prepared.set(name, entry);
+    try {
+      entry.handle = detached_reader(book.store, label, entry, start({ entry, label }));
+    } catch (thrown) {
+      // A latch whose subscribe threw: no entry is left, so the next read starts it again.
+      book.prepared.delete(name);
+      book.store.followed.delete(entry);
+      throw thrown;
+    }
+    book.store.check_prepared(doc, name);
+  }
+  const value = doc[prepared_key(name)];
+  if (value instanceof Failed) rethrow(value.error);
+  return value;
 }
 
 // The repeater of a prepared or latched value, its runs followed when the store traces.
@@ -721,12 +730,28 @@ function stop(store, entry) {
   entry.handle = null;
 }
 
+// What `stats()` counts a prepared value under: its arguments share one count.
+/** @type {(kind: string, name: string) => string} */
+const prepared_id = (kind, name) => `${kind}.${name.split(':')[0]}`;
+
+/**
+ * @param {string} kind
+ * @param {string} name
+ * @returns {ComputedCounts}
+ */
+function computed_counts_of(kind, name) {
+  const id = `${kind}.${name}`;
+  let counts = computed_counts.get(id);
+  if (counts === undefined) computed_counts.set(id, counts = { reads: 0, errors: 0 });
+  return counts;
+}
+
 /**
  * @param {{kind: string, name: string}} value
  * @returns {PreparedCounts}
  */
 function prepared_counts_of({ kind, name }) {
-  const id = `${kind}.${name.split(':')[0]}`;
+  const id = prepared_id(kind, name);
   let counts = prepared_counts.get(id);
   if (counts === undefined) prepared_counts.set(id, counts = { starts: 0, runs: 0, errors: 0, teardowns: 0 });
   return counts;
@@ -780,8 +805,11 @@ export function inspect(fn) {
 
 /** @param {Doc} doc */
 function has_no_source(doc) {
-  return book_of(doc)?.local === true || doc.constructor.derived;
+  return is_local(doc) || doc.constructor.derived;
 }
+
+/** @type {(doc: Doc) => boolean} */
+const is_local = (doc) => book_of(doc)?.local === true;
 
 // The order of `STATES`. `delay` hides the `updating` of an announced handover and a `loading` that have not
 // waited yet: loading then shows as initiating, the other as the row below.
@@ -794,16 +822,13 @@ function derive_state(doc, delay) {
   // Before anything returns: a reader of the state alone is to learn that a missing or deleted doc came back.
   if (!has_no_source(doc)) read_held(doc);
   const error = doc.error;
-  if (error && error.class === 'not_found' && error.from !== 'action') return 'missing';
+  const error_state = error && error.from !== 'action' ? ERROR_POLICY[error.class]?.state : undefined;
+  if (error_state !== undefined) return error_state;
   if (doc.gone) return 'deleted';
-  let update_job = false;
-  for (const id in doc.jobs) {
-    if (doc.jobs[id].kind === 'delete') return 'deleting';
-    update_job = true;
-  }
+  if (has_delete_job(doc)) return 'deleting';
+  const update_job = Object.keys(doc.jobs).length > 0;
   if (doc.data === undefined) {
-    if (doc.constructor.derived) return delay && input_in_delay(doc) ? 'initiating' : 'loading';
-    if (has_no_source(doc)) return delay ? 'initiating' : 'loading';
+    if (has_no_source(doc)) return delay && load_of(doc).in_delay(doc) ? 'initiating' : 'loading';
     const link = doc.store?.net.link;
     if ((error && error.from !== 'action') || link === 'down' || doc.not_live) return 'unavailable';
     if (!doc.subscribed || link !== 'up') return 'initiating';
@@ -814,8 +839,7 @@ function derive_state(doc, delay) {
   // A `cached` doc its source cannot keep live has nothing on its way.
   if (update_job || (doc.cached && !doc.not_live && !(doc.handover && delay)) || doc.deriving) return 'updating';
   if (data_changed(doc)) return 'changed';
-  // A collection's membership: the list it accepted against the current one.
-  if (!doc.acknowledged && doc.old_members !== undefined && !world.sameAsPreviousDeep(doc.old_members, doc.members)) return 'changed';
+  if (!doc.acknowledged && doc.membership_changed()) return 'changed';
   return 'normal';
 }
 
@@ -828,15 +852,32 @@ export function data_changed(doc) {
   return !doc.acknowledged && doc.doc_old !== undefined && !world.sameAsPreviousDeep(doc.doc_old, doc.doc_db, Infinity);
 }
 
+// How the load of a doc with no data is delayed, by where the doc's data comes from. `waits`:
+// the doc times a delay of its own. `is_input`: a derived doc that reads it waits for that delay.
+// `in_delay`, for a doc with no source: its load is still inside the delay, given that it has not
+// `waited`. A local doc's load runs from when it is made; a derived doc's is that of the docs it
+// reads. An action's error ends no load.
+/** @typedef {{waits: (doc: Doc) => boolean, is_input: boolean, in_delay?: (doc: Doc) => boolean}} Load */
+/** @type {Record<'derived'|'local'|'sourced', Load>} */
+const LOADS = {
+  derived: { waits: () => false, is_input: false, in_delay: (doc) => input_in_delay(doc) },
+  local: { waits: () => true, is_input: true, in_delay: () => true },
+  sourced: { waits: (doc) => doc.subscribed && (!doc.error || doc.error.from === 'action'), is_input: true },
+};
+
+/** @param {Doc} doc */
+function load_of(doc) {
+  if (doc.constructor.derived) return LOADS.derived;
+  return is_local(doc) ? LOADS.local : LOADS.sourced;
+}
+
 // Whether a doc is waiting on a load or the hub that comes after an announced stop, which is
-// what the delay times. An action's error ends no load. A local doc's load runs from when it is
-// made; a derived doc's is that of the docs it reads (`input_in_delay`).
+// what the delay times.
 /** @param {Doc} doc */
 function waits(doc) {
   if (doc.cached && doc.handover) return true;
-  if (doc.doc_db !== undefined || doc.gone || doc.constructor.derived) return false;
-  if (book_of(doc)?.local === true) return true;
-  return doc.subscribed && (!doc.error || doc.error.from === 'action');
+  if (doc.doc_db !== undefined || doc.gone) return false;
+  return load_of(doc).waits(doc);
 }
 
 // Whether a doc that derived `doc`'s data waits for, read by it or by a prepared value it read, is
@@ -848,8 +889,9 @@ function input_in_delay(doc) {
   /** @type {(reads: {object: object, key: string|symbol|null}[]) => boolean} */
   const waiting = (reads) => reads.some(({ object, key }) => {
     if (!(object instanceof Doc) || typeof key !== 'string') return false;
-    if (key === 'doc_db') return !object.constructor.derived && object.doc_db === undefined && object.shown_state === 'initiating';
-    const handle = key.startsWith('$') ? book_of(object)?.prepared.get(key.slice(1))?.handle : null;
+    if (key === 'doc_db') return load_of(object).is_input && object.doc_db === undefined && object.shown_state === 'initiating';
+    const name = prepared_name(key);
+    const handle = name === null ? null : book_of(object)?.prepared.get(name)?.handle;
     if (!handle || seen.has(handle)) return false;
     seen.add(handle);
     return waiting(world.sourcesOf(handle.repeater));
@@ -1002,7 +1044,7 @@ export class Store {
    * them are asked for in one round trip: a frozen array, or `undefined` while
    * any has no data.
    * @param {string|typeof Doc} kind
-   * @param {Iterable<string>} keys never a single key's text: `kind` comes first, as in `doc()`
+   * @param {readonly string[]|ReadonlySet<string>} keys
    * @returns {readonly Doc[]|undefined}
    */
   gather(kind, keys) {
@@ -1058,18 +1100,33 @@ export class Store {
   watched(doc) {
     const book = book_of(doc);
     if (in_use(doc, book)) return;
-    if (book.local || doc.constructor.derived) return;
+    if (has_no_source(doc)) return;
     if (this.idle.has(doc)) {
       this.#cancel_idle(doc);
       this.check_release(doc);
       return;
     }
+    this.#subscribe(doc);
+    this.check_release(doc);
+  }
+
+  // `held` is set before `sub`, so a read from inside it subscribes nothing again,
+  // and taken back when it throws, so the next read asks again.
+  /** @param {Doc} doc */
+  #subscribe(doc) {
+    const book = book_of(doc);
     book.held = true;
     this.trace?.hold(doc);
-    // Apart from the reader's recording: what the source reads to subscribe (the link reads the
-    // doc's data, gone and version for a resume) would rerun the reader at the doc's first change.
-    world.withoutRecording(() => this.source?.sub(doc));
-    this.check_release(doc);
+    try {
+      // Apart from the reader's recording: what the source reads to subscribe (the link reads the
+      // doc's data, gone and version for a resume) would rerun the reader at the doc's first change.
+      world.withoutRecording(() => this.source?.sub(doc));
+    } catch (thrown) {
+      book.held = false;
+      // A collection view's hold outlives the failed read, so the trace entry stays open for it.
+      if (!book.views) this.trace?.released(doc);
+      throw thrown;
+    }
   }
 
   /**
@@ -1080,10 +1137,15 @@ export class Store {
    */
   watch_collection(doc, { push_members = true } = {}) {
     const book = book_of(doc);
-    if (book.local || doc.constructor.derived) return () => {};
+    if (has_no_source(doc)) return () => {};
     const options = { push_members };
     this.trace?.hold(doc);
-    this.source?.sub(doc, options);
+    try {
+      this.source?.sub(doc, options);
+    } catch (thrown) {
+      if (!book.held && !book.views) this.trace?.released(doc);
+      throw thrown;
+    }
     book.views = (book.views ?? 0) + 1;
     let active = true;
     return () => {
@@ -1099,16 +1161,25 @@ export class Store {
   // the check waits for the next macrotask, after the shared draw flush.
   /** @param {Doc} doc */
   check_release(doc) {
-    const book = book_of(doc);
-    if (book.checking || book.local) return;
-    book.checking = true;
+    if (has_no_source(doc)) return;
+    this.#queue_check(book_of(doc), () => this.release(doc));
+  }
+
+  // Run `check` in the next macrotask, unless one is already queued for `target`.
+  /**
+   * @param {{checking: boolean}} target
+   * @param {() => void} check
+   */
+  #queue_check(target, check) {
+    if (target.checking) return;
+    target.checking = true;
     this.pending_checks++;
     all_checks++;
     setTimeout(() => {
-      book.checking = false;
+      target.checking = false;
       this.pending_checks--;
       all_checks--;
-      this.release(doc);
+      check();
     }, 0);
   }
 
@@ -1122,10 +1193,10 @@ export class Store {
    */
   release(doc) {
     const book = book_of(doc);
-    if (book.local || doc.constructor.derived) return;
+    if (has_no_source(doc)) return;
     if (world.hasObservers(doc, 'doc_db')) {
       this.#cancel_idle(doc);
-      if (!book.held) { book.held = true; this.trace?.hold(doc); this.source?.sub(doc); }
+      if (!book.held) this.#subscribe(doc);
       return;
     }
     if (!book.held) return;
@@ -1143,7 +1214,7 @@ export class Store {
    */
   evict(doc) {
     const book = book_of(doc);
-    if (!book || book.local || doc.constructor.derived) return false;
+    if (!book || has_no_source(doc)) return false;
     if (world.hasObservers(doc, 'doc_db')) { this.#cancel_idle(doc); return false; }
     if (!book.held) { this.#cancel_idle(doc); return false; }
     this.#evict(doc);
@@ -1210,6 +1281,7 @@ export class Store {
       doc.subscribed = false;
       doc.live = false;
       doc.handover = false; // released, not handed over: nothing is on its way to confirm it
+      doc.deriving = false; // nothing says when it ends; a resume of a doc still deriving says so again
       if (doc.doc_db !== undefined) doc.cached = true;
       report_change(doc);
     });
@@ -1223,20 +1295,16 @@ export class Store {
    */
   check_prepared(doc, name) {
     const entry = book_of(doc).prepared.get(name);
-    if (entry === undefined || entry.checking || entry.latched) return;
-    entry.checking = true;
-    this.pending_checks++;
-    all_checks++;
-    setTimeout(() => {
-      entry.checking = false;
-      this.pending_checks--;
-      all_checks--;
-      if (entry.latched || world.hasObservers(doc, '$' + name)) return;
+    if (entry === undefined || entry.latched) return;
+    this.#queue_check(entry, () => {
+      const key = prepared_key(name);
+      if (entry.latched || world.hasObservers(doc, key)) return;
       stop(this, entry);
       book_of(doc).prepared.delete(name);
-      if (prepared_counts.has(`${doc.kind}.${name.split(':')[0]}`)) prepared_counts_of({ kind: doc.kind, name }).teardowns++;
-      transaction(() => { delete doc['$' + name]; });
-    }, 0);
+      const counts = prepared_counts.get(prepared_id(doc.kind, name));
+      if (counts !== undefined) counts.teardowns++;
+      transaction(() => { delete doc[key]; });
+    });
   }
 
   /**
@@ -1295,7 +1363,7 @@ export class Store {
    */
   apply(doc, change) {
     const has_members = change.members !== undefined;
-    if (has_members && typeof doc.apply_members !== 'function') {
+    if (has_members && !doc.takes_members) {
       throw new TypeError(`${doc.id}: members apply only to a collection`);
     }
     const has_stream = change.append !== undefined || change.stream === null;
@@ -1305,14 +1373,16 @@ export class Store {
       const before = doc.doc_db;
       const was_acknowledged = doc.acknowledged;
       // The first version arrives acknowledged, whoever made it.
-      let first = before === undefined && doc.members === undefined;
+      let first = !doc.has_data();
+      // The accepted version moves to the one replaced: called before `doc.version` is written.
+      const keep_accepted = () => { doc.doc_old = before; doc.old_version = doc.version; };
       if (change.data === undefined && change.patch === undefined && !change.gone) {
         // Membership or the version alone: the data stays as it is.
         if (!has_members && !change.version && !has_stream) throw new TypeError(`${doc.id}: a change needs data, patch, gone, members, a stream or a version`);
         // It still replaces a version: while acknowledged, the accepted one moves to what was shown.
-        if (was_acknowledged && before !== undefined) { doc.doc_old = before; doc.old_version = doc.version; }
+        if (was_acknowledged && before !== undefined) keep_accepted();
       } else if (change.gone) {
-        if (before !== undefined) { doc.doc_old = before; doc.old_version = doc.version; }
+        if (before !== undefined) keep_accepted();
         doc.doc_db = undefined;
         doc.gone = true;
         doc.live = false;
@@ -1320,32 +1390,27 @@ export class Store {
       } else {
         let next;
         if (change.data !== undefined) next = deep_freeze(change.data);
-        else next = merge_patch(before ?? EMPTY, change.patch);
+        else next = merge_patch({ target: before ?? EMPTY, patch: change.patch });
         if (before === undefined) {
           // A pending deletion leaves the version the reader saw. Compare a
           // surprise restore with it, but only the new surprise needs an answer.
           if (doc.gone && !was_acknowledged && doc.doc_old !== undefined) first = false;
           this.forget_surprises(doc);
           doc.acknowledged = true;
-        } else if (doc.acknowledged) {
-          doc.doc_old = before; doc.old_version = doc.version;
-        }
+        } else if (doc.acknowledged) keep_accepted();
         doc.doc_db = next;
         doc.gone = false;
         doc.cached = change.cached === true;
         if (doc.error && doc.error.from !== 'action') doc.error = null;
       }
-      if (has_members) doc.apply_members(change.members, { surprise: surprise && !first, was_acknowledged });
-      // A collection change without members keeps the list: while acknowledged, that list is the accepted one.
-      else if (was_acknowledged && doc.members !== undefined) doc.old_members = doc.members;
+      doc.apply_members(change.members, { surprise: surprise && !first, was_acknowledged });
       if (change.append !== undefined) doc.stream = stream_after(doc.stream, change.append, change.rewind);
       else if (change.stream === null && doc.stream !== null) doc.stream = null;
       if (surprise && !first) this.surprise(doc, key);
       if (change.version) doc.version = Object.freeze({ ver_base: change.version.ver_base, ver_g: change.version.ver_g });
-      if (typeof doc.apply_members === 'function') doc.update_range_metadata?.();
+      doc.update_range_metadata();
       // A job whose answer has arrived is checked with each version applied.
-      const answered = book_of(doc)?.answered;
-      if (answered?.size) for (const settle of [...answered.values()]) settle();
+      this.recheck(doc);
       // Inside the transaction: the reruns it wakes at its close look up this change's number.
       this.trace?.changed(doc);
     });
@@ -1410,10 +1475,8 @@ export class Store {
   }
 
   /**
-   * Write facts about `doc` the source or the link learned:
-   * `cached`, `handover`, `live`, `subscribed`, `deriving`, `error`, `lock`, `not_live`,
-   * `flux`, `viewers`, `jobs`, `held`, `tentative`. Plain data is deep-frozen. The one place that
-   * times the delay.
+   * Write facts about `doc` the source or the link learned, the fields of `Facts`.
+   * Plain data is deep-frozen. The one place that times the delay.
    * @param {Doc} doc
    * @param {Facts} facts
    */
@@ -1474,11 +1537,10 @@ export class Store {
    * it is sent once the doc's earlier queued actions settled; without, at once.
    * @param {Doc} doc
    * @param {string} name
-   * @param {Record<string, unknown>} params
-   * @param {ActionOptions} [options]
+   * @param {ActionOptions & {params: Record<string, unknown>}} action
    * @returns {Promise<unknown>}
    */
-  act(doc, name, params, { kind, label = name, deadline = ACTION_DEADLINE_MS, staged, via, queue = false } = {}) {
+  act(doc, name, { params, kind, label = name, deadline = ACTION_DEADLINE_MS, staged, via, queue = false }) {
     const source = this.source;
     if (typeof (via ?? source?.method) !== 'function') {
       return Promise.reject(new Error(`${doc.id}: the source has no method path for action ${name}`));
@@ -1630,21 +1692,28 @@ export class Store {
       if (this.idle.has(doc)) { entry.idle++; idle++; }
     }
     const hits = Object.fromEntries([...this.hits].sort((a, b) => b[1] - a[1]));
-    /** @type {Record<string, ComputedCounts>} */
-    const computed = {};
-    for (const [name, counts] of computed_counts) {
-      if (this.kinds.get(name.slice(0, name.indexOf('.'))) !== undefined) computed[name] = { ...counts };
-    }
-    /** @type {Record<string, PreparedCounts>} */
-    const prepared = {};
-    for (const [name, counts] of prepared_counts) {
-      if (this.kinds.get(name.slice(0, name.indexOf('.'))) !== undefined) prepared[name] = { ...counts };
-    }
+    const computed = this.#of_registered(computed_counts);
+    const prepared = this.#of_registered(prepared_counts);
     /** @type {Stats} */
     const out = { docs: this.docs.size, ceiling: this.ceiling, locals: this.locals, observed, idle, max_idle: this.max_idle, kinds, hits, computed, prepared, pending_checks: this.pending_checks };
     if (out.docs > this.ceiling) {
       const counts = Object.fromEntries(Object.entries(kinds).map(([kind, entry]) => [kind, entry.docs]));
       out.warning = ceiling_warning({ docs: out.docs, ceiling: this.ceiling, counts });
+    }
+    return out;
+  }
+
+  // Copies of the `kind.name` counts whose kind is registered here.
+  /**
+   * @template {object} T
+   * @param {Map<string, T>} counts
+   * @returns {Record<string, T>}
+   */
+  #of_registered(counts) {
+    /** @type {Record<string, T>} */
+    const out = {};
+    for (const [name, count] of counts) {
+      if (this.kinds.get(name.slice(0, name.indexOf('.'))) !== undefined) out[name] = { ...count };
     }
     return out;
   }
@@ -1654,7 +1723,7 @@ export class Store {
 const state_or_failed = (doc) => { try { return doc.state; } catch { return 'failed'; } };
 
 /** @type {(doc: Doc) => boolean} */
-const doc_has_data = (doc) => world.withoutRecording(() => doc.doc_db !== undefined || doc.members !== undefined);
+const doc_has_data = (doc) => world.withoutRecording(() => doc.has_data());
 
 // The ceiling warning: the count, the ceiling and the three kinds with the most docs.
 /** @param {{docs: number, ceiling: number, counts: Record<string, number>}} store */
@@ -1663,7 +1732,7 @@ function ceiling_warning({ docs, ceiling, counts }) {
   return `${docs} docs, past the ceiling of ${ceiling}: ${top.map(([kind, n]) => `${kind} ${n}`).join(', ')}`;
 }
 
-const FACTS = new Set(['cached', 'handover', 'live', 'subscribed', 'deriving', 'error', 'lock', 'not_live', 'unreachable', 'flux', 'viewers', 'jobs', 'held', 'tentative']);
+const FACTS = new Set(['cached', 'handover', 'live', 'subscribed', 'deriving', 'error', 'unreachable', 'jobs', 'held', 'tentative', ...DOC_FIELDS]);
 
 // Call `fn`, turning a synchronous throw into a rejection.
 /**
@@ -1682,7 +1751,7 @@ function call(fn) {
  */
 function action_error(thrown) {
   const named = /** @type {{class?: ErrorClass, why?: string, message?: string}} */ (thrown);
-  if (thrown !== null && typeof thrown === 'object' && ERROR_CLASSES.includes(named.class)) {
+  if (thrown !== null && typeof thrown === 'object' && ERROR_CLASSES.includes(/** @type {ErrorClass} */ (named.class))) {
     return gad_error(named.class, named.why || named.message || named.class, 'action');
   }
   return gad_error('internal', thrown instanceof Error ? thrown.message : String(thrown), 'action');
@@ -1751,7 +1820,7 @@ function act_reason(doc) {
   if (doc.unreachable) return `its source is unreachable: ${doc.unreachable.why || 'source unreachable'}`;
   if (doc.not_live) return `its source cannot keep it live: ${doc.not_live.why || 'not live'}`;
   const error = doc.error;
-  if (error && error.from !== 'action' && error.class !== 'denied') return `it could not be read: ${error.why}`;
+  if (error && error.from !== 'action' && !ERROR_POLICY[error.class]?.locks) return `it could not be read: ${error.why}`;
   const lock = doc.lock_reason;
   if (lock) return lock;
   if (has_delete_job(doc)) return 'it is being deleted';
@@ -1773,8 +1842,9 @@ function ancestor_lock(doc, seen) {
     // The relation asks for every referent but answers `undefined` while any lacks data,
     // and one without data may still have a delete job: so each is taken by its key.
     if (doc[field] === null || doc.data === undefined) continue;
-    const keys = /** @type {Record<string, unknown>} */ (doc.data)[field];
-    for (const key of /** @type {Iterable<string>} */ (spec.many ? keys : [keys])) {
+    // A relation that is not `null` over held data names keys.
+    const keys = /** @type {Iterable<string>} */ (relation_keys(spec, /** @type {Record<string, unknown>} */ (doc.data)[field]));
+    for (const key of keys) {
       const up = /** @type {Store} */ (doc.store).peek(spec.kind, key);
       if (seen.has(up)) continue;
       seen.add(up);
@@ -1884,11 +1954,12 @@ function install_relations(Kind) {
         try {
           const data = this.data;
           if (data === undefined) return undefined;
-          const keys = data[field];
-          if (keys === undefined || keys === null) return null;
+          const keys = relation_keys(spec, data[field]);
+          if (keys === null) return null;
           const read = () => {
             if (spec.many) return this.store.gather(spec.kind, keys);
-            const doc = this.store.doc(spec.kind, keys);
+            const [key] = keys;
+            const doc = this.store.doc(spec.kind, key);
             return doc.data === undefined ? undefined : doc;
           };
           const reader = traced && this.store.trace ? frame() : null;
@@ -1912,15 +1983,13 @@ function install_relations(Kind) {
 function install_computed(Kind, registered) {
   for (const [name, fn] of Object.entries(Kind.computed)) {
     if (typeof fn !== 'function') throw new TypeError(`${registered}.${name} is not a function`);
-    computed_counts.set(`${registered}.${name}`, { reads: 0, errors: 0 });
+    computed_counts_of(registered, name);
     Object.defineProperty(Kind.prototype, name, {
       configurable: true,
       /** @this {Doc} */
       get() {
         // The counts of the doc's own kind: several kinds may inherit this getter.
-        const id = `${world.withoutRecording(() => this.kind)}.${name}`;
-        let counts = computed_counts.get(id);
-        if (counts === undefined) computed_counts.set(id, counts = { reads: 0, errors: 0 });
+        const counts = computed_counts_of(world.withoutRecording(() => this.kind), name);
         if (!inspecting) counts.reads++;
         try {
           return fn.call(this);

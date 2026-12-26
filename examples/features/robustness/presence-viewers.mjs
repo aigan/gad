@@ -22,8 +22,8 @@ export default function demo(stage) {
     const todo = ann.store.doc('todo', 't1');
     const [data] = need(todo.data);
     stage.querySelector('#name').textContent = data.name;
-    // `viewers` is a sorted array of actors, and an empty object while nobody views.
-    stage.querySelector('#viewers').textContent = Array.isArray(todo.viewers) ? todo.viewers.join(', ') : 'nobody';
+    // `viewers` is a sorted array of actors, empty while nobody views.
+    stage.querySelector('#viewers').textContent = todo.viewers.join(', ') || 'nobody';
   });
 
   const tabs = {};

@@ -80,7 +80,7 @@ tx.members</p>
 <p>Not every list is a collection: a doc's data may hold an array. A change to a doc's data is a merge patch
 (<a href="https://www.rfc-editor.org/rfc/rfc7396">RFC 7396</a>), which merges objects key by key and replaces an
 array whole, in the order written. A reader never sees two writers' arrays mixed.</p>
-<p class="api">gad/doc.mjs: merge_patch · gad/hub.mjs: the built-in action set, tx.set</p>
+<p class="api">gad/wire.mjs: merge_patch · gad/hub.mjs: the built-in action set, tx.set</p>
 <gad-demo src="../../examples/features/list-handling/order-of-list-properties.mjs">
   <p><b>Try</b> Press <em>Set tags</em>, then <em>Set shelf</em>.</p>
   <p><b>Expect</b> <em>tags</em> becomes exactly <code>["organic","cold"]</code>: nothing is left of the three
@@ -207,7 +207,7 @@ gad/link.mjs: RETRIES</p>
 <p>A tab can tell a doc's other readers that it is about to change a field (<code>flux</code>) and take that back
 (<code>unflux</code>). A collection is a doc, so the mark can sit on the list: other readers see who is adding
 before the item exists. A mark stops no action; it is information.</p>
-<p class="api">gad/link.mjs: Link.flux(doc, field, value), Link.unflux(doc, field) · gad/doc.mjs: doc.flux,
+<p class="api">gad/link.mjs: Link.flux(doc, {field, value}), Link.unflux(doc, field) · gad/doc.mjs: doc.flux,
 state flux</p>
 <gad-demo src="../../examples/features/list-handling/flux-on-a-list.mjs">
   <p><b>Try</b> Type in ann's field, clear it, type again and press <em>Add</em>.</p>

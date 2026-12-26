@@ -30,8 +30,7 @@ export default function demo(stage) {
     const doc = todo(ann);
     const [data] = need(doc.data);
     $('#ann .name').textContent = data.name;
-    const viewers = Array.isArray(doc.viewers) ? doc.viewers : [];   // an empty object when nobody views
-    $('#ann .open').textContent = viewers.join(', ') || 'nobody';
+    $('#ann .open').textContent = doc.viewers.join(', ') || 'nobody';
     const edit = doc.flux.name;                                       // {by, value}, or undefined
     $('#ann .editing').textContent = edit ? `${edit.by} is about to change the name to "${edit.value}"` : '';
     $('#ann .viewers').textContent = JSON.stringify(doc.viewers);
@@ -41,7 +40,7 @@ export default function demo(stage) {
 
   // Bo's side. Each call is one message to the hub; none of them changes the todo's data.
   $('#open').onchange = () => { if ($('#open').checked) bo.link.viewed(todo(bo)); else bo.link.leaving(todo(bo)); };
-  $('#field').oninput = () => bo.link.flux(todo(bo), 'name', $('#field').value);
+  $('#field').oninput = () => bo.link.flux(todo(bo), { field: 'name', value: $('#field').value });
   $('#stop').onclick = () => { $('#field').value = ''; bo.link.unflux(todo(bo), 'name'); };
 
   return () => { view.disconnect(); bo_view.disconnect(); world.stop(); };
@@ -51,7 +50,7 @@ export async function check(stage, { click, type, text, until }) {
   const see = () => ['.name', '.open', '.editing', '.viewers', '.fluxes'].map((part) => text(`#ann ${part}`)).join(' | ');
   const state = () => stage.querySelector('#ann').dataset.gadState ?? 'none';
   const wait = (want) => until(() => see() === want, want);
-  await wait('Buy milk | nobody |  | {} | {}');
+  await wait('Buy milk | nobody |  | [] | {}');
   await until(() => text('#bo .name') === 'bo sees: Buy milk', 'bo reading the todo');
   click('#open');
   await wait('Buy milk | user:bo |  | ["user:bo"] | {}');
@@ -61,6 +60,6 @@ export async function check(stage, { click, type, text, until }) {
   click('#stop');
   await wait('Buy milk | user:bo |  | ["user:bo"] | {}');
   click('#open');
-  await wait('Buy milk | nobody |  | {} | {}');
+  await wait('Buy milk | nobody |  | [] | {}');
   return { ok: true, during, after: state() };
 }

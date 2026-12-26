@@ -28,7 +28,7 @@ export default function demo(stage) {
   // Bo's tab holds the todo without drawing it. Flux changes no data and stops no action.
   const todo = bo.store.peek('todo', 't1');
   bo.link.sub(todo);
-  stage.querySelector('#start').onclick = () => bo.link.flux(todo, 'name', 'Sow b');
+  stage.querySelector('#start').onclick = () => bo.link.flux(todo, { field: 'name', value: 'Sow b' });
   stage.querySelector('#stop').onclick = () => bo.link.unflux(todo, 'name');
   return () => { view.disconnect(); world.stop(); };
 }

@@ -177,6 +177,21 @@ describe('the subscription trace', () => {
     assert.equal(entry(store, 'badge#unread').read, null);
   });
 
+  it('releases the entry of a collection whose sub throws', () => {
+    const source = { sub: () => { throw new Error('no sub'); }, unsub: () => {} };
+    const store = new Store({ trace: true, source }).register(List);
+    assert.throws(() => store.watch_collection(store.peek('list', 'a')), /no sub/);
+    assert.ok(entry(store, 'list#a').released !== null);
+  });
+
+  it('keeps the entry a collection view holds when a later read\'s sub throws', () => {
+    const source = { sub: (_doc, options) => { if (!options) throw new Error('no sub'); }, unsub: () => {} };
+    const store = new Store({ trace: true, source }).register(List);
+    store.watch_collection(store.peek('list', 'a'));
+    assert.throws(() => store.doc('list', 'a'), /no sub/);
+    assert.deepEqual([entry(store, 'list#a').released, entry(store, 'list#a').holds], [null, [{ what: 'view', count: 1 }]]);
+  });
+
   it('prints a collapsed group for each host, with dependents nested, and reads nothing', async () => {
     const { store, conn, answer, view } = await page();
     const release = store.watch_collection(store.peek('list', 'other'));

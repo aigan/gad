@@ -22,7 +22,7 @@ export default function demo(stage) {
     const docs = Object.keys(TODOS).map((key) => tabs.ann.store.doc('todo', key));
     need(...docs.map((doc) => doc.data));
     host.replaceChildren(...docs.map((doc) => {
-      const viewers = Array.isArray(doc.viewers) ? doc.viewers.join(', ') : 'nobody';
+      const viewers = doc.viewers.join(', ') || 'nobody';
       return Object.assign(document.createElement('li'), { id: doc.key, textContent: `${doc.data.name}: viewed by ${viewers}` });
     }));
     // All three links are up from the start; that alone puts nobody on a doc.

@@ -31,7 +31,7 @@ export default function demo(stage) {
   const todo = () => ann.store.doc('todo', 't1');
 
   // Each keystroke replaces the mark. Nothing is staged or saved in this demo: data stays "Milk".
-  $('#field').oninput = () => ann.link.flux(todo(), 'name', $('#field').value);
+  $('#field').oninput = () => ann.link.flux(todo(), { field: 'name', value: $('#field').value });
   $('#stop').onclick = () => ann.link.unflux(todo(), 'name');
   // A closing tab stops its link. The hub ends its mark one delay (a second) later.
   $('#close').onclick = () => {

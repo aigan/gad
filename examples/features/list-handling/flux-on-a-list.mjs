@@ -45,7 +45,7 @@ export default function demo(stage) {
   }));
 
   // The page sends the mark and takes it back; gad has no input that does it.
-  input.oninput = () => (input.value ? ann.link.flux(list(), 'members', input.value) : ann.link.unflux(list(), 'members'));
+  input.oninput = () => (input.value ? ann.link.flux(list(), { field: 'members', value: input.value }) : ann.link.unflux(list(), 'members'));
   stage.querySelector('form').onsubmit = async (event) => {
     event.preventDefault();
     if (!input.value) return;

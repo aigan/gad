@@ -68,7 +68,7 @@ export default function demo(stage, { log }) {
   $('#stale').onchange = (e) => commit({ not_live: e.target.checked ? { why: 'its feed is down' } : null });
   const bos = bo.store.peek('item', 'i2');
   bo.link.sub(bos);
-  $('#flux').onchange = (e) => (e.target.checked ? bo.link.flux(bos, 'name', 'Rye bread') : bo.link.unflux(bos, 'name'));
+  $('#flux').onchange = (e) => (e.target.checked ? bo.link.flux(bos, { field: 'name', value: 'Rye bread' }) : bo.link.unflux(bos, 'name'));
   $('#break').onchange = (e) => ann.store.apply(pane, { patch: { broken: e.target.checked } });
   $('#slow').onchange = (e) => world.slow(e.target.checked ? 800 : 0);
   $('#rename').onclick = () => {

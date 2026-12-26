@@ -48,16 +48,23 @@ export const recording = () => world.state.inActiveRecording;
 export function detached(...args) {
   const last = args[args.length - 1];
   const options = typeof last === 'function' ? {} : args.pop();
-  const repeater = world.repeat(...args, { ...options, independent: true });
-  let stopped = false;
-  return {
-    repeater,
-    dispose() {
-      if (stopped) return;
-      stopped = true;
-      world.retractRepeater(repeater);
-    },
-  };
+  // The first run is synchronous: under a caller's pause it would read nothing and never rerun.
+  const repeater = with_recording(() => world.repeat(...args, { ...options, independent: true }));
+  return { repeater, dispose: () => world.retractRepeater(repeater) };
+}
+
+// Run `fn` with any `withoutRecording` pause around the caller lifted, so that
+// a recorder `fn` enters records. The engine documents no way to resume.
+function with_recording(fn) {
+  const paused = world.state.recordingPaused;
+  world.state.recordingPaused = 0;
+  try {
+    return fn();
+  } finally {
+    world.state.recordingPaused = paused;
+    // An empty pause makes the engine recompute what it is recording.
+    world.withoutRecording(() => {});
+  }
 }
 
 /**
@@ -72,9 +79,10 @@ export function until(pred) {
     const check = () => {
       let value, error;
       let threw = false;
-      const invalidator = world.invalidateOnChange(() => {
+      // The writer that runs `check` may have paused recording.
+      const invalidator = with_recording(() => world.invalidateOnChange(() => {
         try { value = pred(); } catch (e) { error = e; threw = true; }
-      }, check);
+      }, check));
       if (!threw && !value) return;
       invalidator.dispose();
       if (threw) reject(error);
@@ -100,9 +108,9 @@ export function until(pred) {
  */
 export function reads_of(fn) {
   let value, error;
-  const invalidator = world.invalidateOnChange(() => {
+  const invalidator = with_recording(() => world.invalidateOnChange(() => {
     try { value = fn(); } catch (e) { error = e; }
-  }, () => {});
+  }, () => {}));
   const reads = world.sourcesOf(invalidator).map(({ object, key, kind }) => (
     { object, key, kind, stored: kind === 'property' && Object.hasOwn(world.innerMeta(object).target, key) }));
   invalidator.dispose();

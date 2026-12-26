@@ -30,17 +30,19 @@
 // It imports no Node module by name, so gad/ stays a copy that reaches nothing
 // outside itself; `net` comes from `process.getBuiltinModule` (Node 22.3).
 import { Hub, Source } from './hub.mjs';
-import { RemoteSource, decode, lines } from './hub-source.mjs';
+import { RemoteSource, decode, encode, lines } from './hub-source.mjs';
 
 /** @typedef {{ destroy: () => unknown }} Socket what `close` needs of each open connection */
 /** @typedef {ReturnType<Hub['connect']>} Connection */
+/** @typedef {import('./hub.mjs').Kind} Kind */
+/** @typedef {import('./hub.mjs').Actor} Actor */
 /** One stdin command, as the header describes it.
- *  @typedef {{id: number | string, commit?: {kind: string, key: string, [field: string]: unknown}[],
- *    tab?: string, actor?: string, send?: object, drop?: string}} Command */
+ *  @typedef {{id: number | string, commit?: import('./hub.mjs').Change[],
+ *    tab?: string, actor?: Actor, send?: object, drop?: string}} Command */
 
 /** Serves a hub as the config says. `out(event)` takes each report. Returns `{hub, command, close}`; `close()` resolves when every server closed.
- *  @param {{dir: string, docs?: {kind: string, key: string, data: unknown}[],
- *    sources?: {name: string, actor?: string | null, kinds?: string[]}[],
+ *  @param {{dir: string, docs?: NonNullable<import('./memory-source.mjs').SourceOptions['docs']>,
+ *    sources?: {name: string, actor?: Actor | null, kinds?: Kind[]}[],
  *    ver_base?: string, owner?: string, build?: string}} config
  *  @param {(event: object) => void} out */
 export async function serve({ dir, docs = [], sources = [], ver_base = 'test-hub', owner = 'hub:test', build = 'test-hub' }, out) {
@@ -109,18 +111,19 @@ export async function serve({ dir, docs = [], sources = [], ver_base = 'test-hub
 
   /** @type {Map<string, Connection>} */
   const tabs = new Map();
-  const tab = (/** @type {{name: string, actor?: string}} */ { name, actor }) => {
+  const tab = (/** @type {{name: string, actor?: Actor}} */ { name, actor }) => {
     if (!tabs.has(name)) {
-      tabs.set(name, hub.connect({ actor: actor ?? `tab:${name}`, send: (msg) => out({ tab: name, got: msg }),
+      tabs.set(name, hub.connect({ actor: actor ?? /** @type {Actor} */ (`tab:${name}`), send: (msg) => out({ tab: name, got: msg }),
         on_close: (code, why) => out({ tab: name, closed: { code, why } }) }));
     }
     return /** @type {Connection} */ (tabs.get(name));
   };
 
+  const unknown_command = 'a command is commit, tab or drop';
   /** Runs one command and returns its answer. */
   const command = (/** @type {Command | null} */ cmd) => {
     // A stdin line may be `null`, the one JSON value with no fields to read.
-    if (cmd === null) return { error: 'a command is commit, tab or drop' };
+    if (cmd === null) return { error: unknown_command };
     const { id } = cmd;
     try {
       if (cmd.commit) {
@@ -143,7 +146,7 @@ export async function serve({ dir, docs = [], sources = [], ver_base = 'test-hub
         remote.close();
         return { id, dropped: n };
       }
-      return { id, error: 'a command is commit, tab or drop' };
+      return { id, error: unknown_command };
     } catch (e) {
       return { id, error: String(e?.message || e) };
     }
@@ -157,7 +160,7 @@ const fs = process.getBuiltinModule('node:fs');
 const main = process.argv[1] && fs.existsSync(process.argv[1])
   && import.meta.url === process.getBuiltinModule('node:url').pathToFileURL(fs.realpathSync(process.argv[1])).href;
 if (main) {
-  const write = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
+  const write = (event) => process.stdout.write(encode(event));
   const { command, close } = await serve(JSON.parse(process.argv[2]), write);
   let ending = false;
   const end = async () => {

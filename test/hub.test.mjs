@@ -1102,6 +1102,120 @@ describe('presence, flux and restarts', () => {
     assert.deepEqual(source.docs.get('board/b').fields, { viewers: ['ann', 'bo'], flux: null });
   });
 
+  it('keep no mark of a removed doc in one made again', () => {
+    const { source } = setup({ docs: [board('b', {})] });
+    source.flux('board', 'b', 'name', 'Ma', 'bo');
+    source.commit_pending();
+    source.commit([{ kind: 'board', key: 'b', gone: true }]);
+    source.commit([{ kind: 'board', key: 'b', data: {} }]);
+    source.flux('board', 'b', 'note', 'x', 'ann');
+    source.commit_pending();
+    assert.deepEqual(source.docs.get('board/b').fields.flux, { note: { by: 'ann', value: 'x' } });
+  });
+
+  it('keep a committed flux when another field is fluxed, and none of a rejected batch', () => {
+    const { source } = setup({ docs: [board('b', {})] });
+    const flux = { name: { by: 'bo', value: 'Ma' } };
+    source.commit([{ kind: 'board', key: 'b', flux }]);
+    assert.throws(() => source.commit([{ kind: 'board', key: 'b', flux: null }, { kind: 'board', key: 'none', gone: true }]));
+    source.flux('board', 'b', 'note', 'x', 'ann');
+    source.commit_pending();
+    assert.deepEqual(source.docs.get('board/b').fields.flux, { ...flux, note: { by: 'ann', value: 'x' } });
+  });
+
+  it('keep a doc deriving across a restart', () => {
+    const { source } = setup({ docs: [board('b', {})] });
+    source.commit([{ kind: 'board', key: 'b', data: { n: 1 }, deriving: true }]);
+    source.restart('B');
+    assert.equal(source.docs.get('board/b').deriving, true);
+  });
+
+  it('move a view to the source that comes to hold the doc, and end it there', async () => {
+    const make = (owner) => new Source({ owner, ver_base: owner, kinds: ['board'] });
+    const [first, second] = [make('r1'), make('r2')];
+    const hub = new Hub({ ver_base: 'H', sources: [first, second], leaving_ms: 20 });
+    const bo = hub.connect({ actor: 'bo' });
+    bo.receive({ type: 'viewed', kind: 'board', key: 'b' });
+    await hub.flush();
+    second.commit([{ kind: 'board', key: 'b', data: {} }]);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(second.docs.get('board/b').fields.viewers, ['bo']);
+    bo.close();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(second.docs.get('board/b').fields.viewers, null);
+    first.commit([{ kind: 'board', key: 'b', data: {} }]);
+    assert.equal(first.docs.get('board/b').fields.viewers, undefined);
+  });
+
+  for (const [when, wait] of [['before', 0], ['after', 40]]) {
+    it(`take back a closed tab's mark when a flux of its field is refused ${when} its delay ends`, async () => {
+      const { source, hub, conn, ask } = setup({ docs: [board('b', {})], leaving_ms: 20 });
+      const mark = { type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' };
+      await ask(mark);
+      const flux = source.flux.bind(source);
+      let refuse;
+      source.flux = () => new Promise((_, reject) => { refuse = reject; });
+      const bo = hub.connect({ actor: 'bo' });
+      bo.receive({ ...mark, id: 1, value: 'Bo' });
+      const idle = hub.flush();
+      source.flux = flux;
+      hub.close(conn);
+      await new Promise((r) => setTimeout(r, wait));
+      refuse(new Refusal('denied', 'no'));
+      await idle;
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(source.docs.get('board/b').fields.flux, null);
+      assert.equal(hub.fluxers.size, 0);
+    });
+  }
+
+  it('publish no mark of a removed doc on one made again', async () => {
+    const { source, hub, ask } = setup({ docs: [board('b', {})] });
+    const mark = { type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' };
+    await ask(mark);
+    source.commit([{ kind: 'board', key: 'b', gone: true }]);
+    source.commit([{ kind: 'board', key: 'b', data: {} }]);
+    const bo = hub.connect({ actor: 'bo' });
+    bo.receive({ ...mark, id: 1, value: 'Bo' });
+    bo.receive({ type: 'unflux', id: 2, kind: 'board', key: 'b', field: 'name' });
+    await hub.flush();
+    assert.equal(source.docs.get('board/b').fields.flux, null);
+  });
+
+  it('restore no mark of a removed doc when an unflux of it is refused', async () => {
+    const { source, hub, conn, ask } = setup({ docs: [board('b', {})] });
+    await ask({ type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' });
+    let refuse;
+    source.flux = () => new Promise((_, reject) => { refuse = reject; });
+    conn.receive({ type: 'unflux', id: 9, kind: 'board', key: 'b', field: 'name' });
+    const idle = hub.flush();
+    source.commit([{ kind: 'board', key: 'b', gone: true }]);
+    source.commit([{ kind: 'board', key: 'b', data: {} }]);
+    refuse(new Refusal('denied', 'no'));
+    await idle;
+    assert.equal(hub.fluxers.size, 0);
+  });
+
+  for (const [when, wait] of [['before', 0], ['after', 40]]) {
+    it(`take back a closed tab's mark when its unflux is refused ${when} its delay ends`, async () => {
+      const { source, hub, conn, ask } = setup({ docs: [board('b', {})], leaving_ms: 20 });
+      await ask({ type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' });
+      const flux = source.flux.bind(source);
+      let refuse;
+      source.flux = () => new Promise((_, reject) => { refuse = reject; });
+      conn.receive({ type: 'unflux', id: 9, kind: 'board', key: 'b', field: 'name' });
+      const idle = hub.flush();
+      source.flux = flux;
+      hub.close(conn);
+      await new Promise((r) => setTimeout(r, wait));
+      refuse(new Refusal('denied', 'no'));
+      await idle;
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(source.docs.get('board/b').fields.flux, null);
+      assert.equal(hub.fluxers.size, 0);
+    });
+  }
+
   it('re-send every held doc under the new ver_base when the source restarts', async () => {
     const { source, conn, ask } = setup({ docs: [board('b', { n: 1 }), board('c', { n: 2 }), board('d', {})] });
     await ask({ type: 'sub', kind: 'board', key: 'b' });

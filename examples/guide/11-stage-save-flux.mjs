@@ -29,7 +29,7 @@ function editor(tab, panel) {
   // Each keystroke: keep the edit in doc_new, and tell the other tabs about it.
   $('input').oninput = () => {
     item().stage({ name: $('input').value });
-    tab.link.flux(item(), 'name', $('input').value);
+    tab.link.flux(item(), { field: 'name', value: $('input').value });
   };
   // Save sends doc_new as the action `set`, and takes the mark back after the action's answer.
   // A typing mark leaves the doc's version current for an action, so Save need not wait for it.

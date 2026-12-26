@@ -45,7 +45,7 @@ export default function demo(stage) {
   let locked = false;
   $('#lock').onclick = () => { locked = !locked; world.source.commit([{ kind: 'todo', key: 't1', lock: locked ? { why: 'being archived' } : null }]); };
   let editing = false;
-  $('#flux').onclick = () => { editing = !editing; if (editing) bo.link.flux(todo(bo), 'name', 'Buy oat milk'); else bo.link.unflux(todo(bo), 'name'); };
+  $('#flux').onclick = () => { editing = !editing; if (editing) bo.link.flux(todo(bo), { field: 'name', value: 'Buy oat milk' }); else bo.link.unflux(todo(bo), 'name'); };
   $('#act').onclick = () => {
     world.slow(400);   // 0.4 s each way: the job stays open long enough to see
     todo(ann).action('set', { done: !todo(ann).data.done }).finally(() => world.slow(0));

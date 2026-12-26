@@ -171,6 +171,44 @@ it('shows one current row for an addition to one range that another range alread
   view.dispose();
 });
 
+it('lifts the gate of a removal while an addition to another range of the view shows the member', async () => {
+  const { store, page } = fixture();
+  page('first', ['a'], true);
+  page('next', [], false);
+  const view = collection_view(store, Cards, ['first', 'next']);
+  const a = view.combined().rows[0].doc;
+  store.apply(a, { data: {} });
+  store.set_facts(a, { live: true });
+  page('first', [], true, 'someone');
+  assert.match(can_act(a), /removed from cards#first/);
+  let refuse;
+  const via = { action() { return new Promise((_resolve, reject) => { refuse = reject; }); } };
+  const done = store.peek(Cards, 'next').add({ kind: 'card', key: 'a' }, 'add', {}, { via });
+  assert.deepEqual(tags(view), ['a:new']);
+  assert.equal(can_act(a), '');
+  refuse(new Error('declined'));
+  await assert.rejects(done, /declined/);
+  assert.match(can_act(a), /removed from cards#first/);
+  view.dispose();
+});
+
+it('draws an addition made through a range that has not loaded', () => {
+  const { store, page } = fixture();
+  page('first', ['a'], true);
+  const view = collection_view(store, Cards, ['first', 'next'], { push_members: false });
+  const via = { action() { return new Promise(() => {}); } };
+  store.peek(Cards, 'next').add({ kind: 'card', key: 'x' }, 'add', {}, { via });
+  assert.deepEqual(tags(view), ['a:current', 'x:new']);
+  view.dispose();
+});
+
+it('draws an empty list, not loading, for a view over no range keys', () => {
+  const { store } = fixture();
+  const view = collection_view(store, Cards, []);
+  assert.deepEqual(view.combined(), { rows: [], held: 0 });
+  view.dispose();
+});
+
 it('refuses range keys that are not an array', () => {
   const { store } = fixture();
   assert.throws(() => collection_view(store, Cards, 'first'), { name: 'TypeError', message: /array of range keys/ });
@@ -193,6 +231,34 @@ it('releases the ranges already watched when a later range cannot be watched', (
   const store = new Store({ agent: 'me', source }).register(Cards, Card);
   assert.throws(() => collection_view(store, Cards, ['first', 'next']), /no next/);
   assert.deepEqual(calls, [['sub', 'cards#first'], ['unsub', 'cards#first']]);
+});
+
+it('holds the members of a full view for a reader of row ids alone, until it and the view are disposed', async () => {
+  const log = [];
+  const source = { sub: (doc) => log.push(`sub ${doc.id}`), unsub: (doc) => log.push(`unsub ${doc.id}`) };
+  const store = new Store({ agent: 'me', source, max_idle: 0 }).register(Cards, Card);
+  const flushed = () => new Promise((r) => setTimeout(r, 5)); // the release checks run after the flush
+  const view = collection_view(store, Cards, ['first']);
+  // Not `track`, which watches each doc a draw reads and so would hold the members itself.
+  let ids, reading;
+  let disposed = false;
+  const draw = () => {
+    if (!disposed) reading = world.invalidateOnChange(() => { ids = view.combined()?.rows.map((r) => r.id); }, () => { reading.dispose(); queueMicrotask(draw); });
+  };
+  draw();
+  const list = store.peek(Cards, 'first');
+  store.apply(list, { data: {}, members: [{ kind: 'card', key: 'a' }] });
+  // Another agent's addition: its row's tag reads nothing of the doc, so only the view holds it.
+  store.apply(list, { members: [{ kind: 'card', key: 'a' }, { kind: 'card', key: 'b' }], by: 'someone' });
+  await flushed();
+  assert.deepEqual(ids, ['card#a', 'card#b']);
+  assert.deepEqual(view.combined().rows.map((r) => r.tag), ['current', 'added']);
+  assert.deepEqual(log,['sub cards#first', 'sub card#a', 'sub card#b'], 'nothing is released while it reads');
+  disposed = true;
+  reading.dispose();
+  view.dispose();
+  await flushed();
+  assert.deepEqual(log.slice(3).sort(), ['unsub card#a', 'unsub card#b', 'unsub cards#first']);
 });
 
 it('keeps independent identity-only pointer holds, including the action window, without asking for members', () => {

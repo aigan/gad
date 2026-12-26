@@ -364,12 +364,15 @@ checkout to read them beside their running demos.
 - `engine.mjs` holds the one engine world every module shares. `doc.mjs`, `track.mjs`,
   `collection.mjs` and `link.mjs` run in a page and in Node; `cache.mjs` needs a browser's
   IndexedDB.
+- `wire.mjs` holds the rules of the wire both ends follow: ids, `merge_patch`, the fields a
+  source sets and what a doc's relations name.
 - `trace.mjs` keeps the subscription trace of a store made with `trace: true`.
 - `devtools.mjs` is for a page to import while developing: it registers a Chrome DevTools
   formatter, so `console.log(doc)` shows `kind#key`, the doc's state and a table of what it holds
   once "Custom formatters" is enabled in the DevTools settings. It registers no formatter in Node.
   Its `print_subscriptions` prints the subscription trace as a tree by host.
-- `hub.mjs` is the hub, with an in-memory source for tests and demos. `ws.mjs` and `hub-ws.mjs`
+- `hub.mjs` is the hub, and exports the in-memory source of `memory-source.mjs` for tests and
+  demos; `hub-common.mjs` is what the two share. `ws.mjs` and `hub-ws.mjs`
   serve a hub over WebSocket in Node. A hub welcomes every connection with its one `build`. When
   your server names the build per upgrade, give `attach` a `build_of(req)`, sync or async: its
   value is that connection's `welcome.build`, and null gives the hub's own. Name the build your

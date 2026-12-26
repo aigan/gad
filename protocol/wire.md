@@ -186,7 +186,7 @@ replaces its previous value in full:
   newer version is on its way. It is not one of the four fields above. A doc is deriving while its most recent change carries
   `deriving: true`. While deriving the doc, the source must include the mark on every change,
   including any whole doc it sends. The tab clears the mark on the first change without it,
-  or when it loses the doc's connection. It never comes with `gone`,
+  or when it releases the doc or loses its connection. It never comes with `gone`,
   and is `true` or absent (`shape` otherwise). A tab shows the doc as updating and continues to allow
   actions on it;
 - `tentative: true` — the doc is **tentative**: a doc of its kind with its permanent key, which

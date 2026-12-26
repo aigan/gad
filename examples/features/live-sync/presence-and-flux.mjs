@@ -32,7 +32,7 @@ export default function demo(stage) {
     const item = ann.store.doc('item', 'i1');
     const [data] = need(item.data);
     view.querySelector('.name').textContent = data.name;
-    view.querySelector('.viewers').textContent = Array.isArray(item.viewers) ? item.viewers.join(', ') : 'nobody';   // {} when nobody views
+    view.querySelector('.viewers').textContent = item.viewers.join(', ') || 'nobody';
     view.querySelector('.editing').textContent = Object.entries(item.flux).map(([field, { by, value }]) => `${field}, by ${by}: ${value}`).join('; ') || 'nothing';
   });
 
@@ -40,7 +40,7 @@ export default function demo(stage) {
   const item = bo.store.peek('item', 'i1');
   stage.querySelector('#viewing').onchange = (event) => (event.target.checked ? bo.link.viewed(item) : bo.link.leaving(item));
   const field = stage.querySelector('#name');
-  field.oninput = () => bo.link.flux(item, 'name', field.value);
+  field.oninput = () => bo.link.flux(item, { field: 'name', value: field.value });
   field.onblur = () => bo.link.unflux(item, 'name');
 
   return () => { handle.disconnect(); world.stop(); };

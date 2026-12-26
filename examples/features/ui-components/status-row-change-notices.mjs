@@ -54,7 +54,7 @@ export default function demo(stage) {
   const todo = (key) => bo.store.doc('todo', key);
   stage.querySelector('#rename').onclick = () => todo('t1').action('set', { name: 'Buy oat milk' }, { queue: true });
   stage.querySelector('#add').onclick = () => bo.store.doc('todos', 'main').action('add', { name: 'Sow beans' }, { queue: true });
-  stage.querySelector('#edit').onclick = () => bo.link.flux(todo('t2'), 'name', 'Call m');
+  stage.querySelector('#edit').onclick = () => bo.link.flux(todo('t2'), { field: 'name', value: 'Call m' });
   stage.querySelector('#stop').onclick = () => bo.link.unflux(todo('t2'), 'name');
   return () => { views.forEach((view) => view.disconnect()); world.stop(); };
 }

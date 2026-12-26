@@ -12,16 +12,39 @@
 //
 // @tt-about collection
 import { world } from './engine.mjs';
-import { ACTION_DEADLINE_MS, MAX_TIMER_MS, Doc, data_changed, doc_id, gad_error, gad_of, report_change, reserve_names } from './doc.mjs';
+import { ACTION_DEADLINE_MS, MAX_TIMER_MS, Doc, data_changed, doc_id, gad_error, gad_of as book_record, report_change, reserve_names } from './doc.mjs';
 
 const { observable, transaction, withoutRecording } = world;
+
+/** @typedef {import('./doc.mjs').ActionOptions} ActionOptions */
+/** @typedef {import('./doc.mjs').Book} Book */
+/** @typedef {import('./doc.mjs').Ref} Ref */
+/** @typedef {import('./doc.mjs').Store} Store */
+/** @typedef {'added'|'removed'|'current'|'new'} Tag */
+/** @typedef {Readonly<{id: string, kind: string, key: string, tag: Tag, held: boolean}>} Row */
+/** @typedef {Readonly<{id: string, kind: string, key: string, removed?: boolean}>} AdoptedRef */
+/** @typedef {{membership(): {rows: readonly Row[]}|undefined}} Members */
+/**
+ * The facts of a range that a collection view's draws read.
+ * @typedef {{gone: boolean, members: readonly Ref[]|undefined, old_members: readonly Ref[]|undefined,
+ *   acknowledged: boolean, new_members: readonly Ref[], has_more: boolean|undefined}} RangeFacts
+ */
+/**
+ * Gad's untracked record of one observable, with what a collection, a member or a viewer keeps in it.
+ * @typedef {Partial<Book> & {adding?: Map<string, {timer: ReturnType<typeof setTimeout>|null, unanswered: number,
+ *   deadline: number|null}>, removed?: Set<string>,
+ *   held_ids?: Set<string>, holding?: Set<string>, view_sets?: Set<Collection[]>, projection?: RangeFacts,
+ *   action_timer?: ReturnType<typeof setTimeout>}} CollectionRecord
+ */
 
 /** How long after a reader's own action its changes show while it holds the list. */
 export const ACTION_WINDOW_MS = 1000;
 
 const id_of = (ref) => doc_id(ref);
+// The stored form of a member ref, so `members` and `new_members` hold the same fields.
+const frozen_ref = (/** @type {Ref} */ { kind, key }) => Object.freeze({ kind, key });
 // A reader holds a doc by reading its `doc_db`: the store releases a doc nothing reads it from.
-const hold = (doc) => doc.doc_db;
+const hold = (/** @type {Doc} */ doc) => doc.doc_db;
 const member_tag = (doc) => data_changed(doc) ? 'changed' : 'current';
 
 // What a collection keeps that no reader depends on is in Gad's untracked
@@ -34,6 +57,8 @@ const member_tag = (doc) => data_changed(doc) ? 'changed' : 'current';
 // `{timer, unanswered, deadline}`; per viewer, `action_timer`, its action-window
 // timer.
 const NONE = Object.freeze([]);
+/** @type {(object: object) => CollectionRecord} */
+const gad_of = book_record;
 
 /**
  * The base class of a collection kind: a doc whose `members` the source sends
@@ -44,14 +69,15 @@ const NONE = Object.freeze([]);
 export class Collection extends Doc {
   static kind = 'collection';
 
+  /** @param {string} key */
   constructor(key) {
     super(key);
     /** The members in order, `[{kind, key}]` frozen; `undefined` until the source sends them. */
-    this.members = undefined;
+    this.members = /** @type {readonly Ref[]|undefined} */ (undefined);
     /** The members the tab accepted: moved to the replaced list only while acknowledged. */
-    this.old_members = undefined;
+    this.old_members = /** @type {readonly Ref[]|undefined} */ (undefined);
     /** The reader's own additions the source's membership does not list yet, `[{kind, key}]` frozen. */
-    this.new_members = NONE;
+    this.new_members = /** @type {readonly Ref[]} */ (NONE);
   }
 
   /**
@@ -59,40 +85,46 @@ export class Collection extends Doc {
    * `via`, this list unless another doc runs it. The row shows at once, tagged
    * `new`, and stays until the source's membership lists the member, whatever
    * owner answers the action. While a new row replaces a removed one, this
-   * list lifts its hold on the member. A refused action has its error on `via`, and takes
+   * list, and in a view every range of it, lifts its hold on the member. A refused action has its error on `via`, and takes
    * the row away unless another add of the member is unanswered or answered. An
    * answered one the list still does not show after the action's deadline,
    * counted from when no add of the member is unanswered, takes it away with a
    * `transient` error on this list. Returns the action's promise.
+   * @param {Ref} member
+   * @param {string} name
+   * @param {Record<string, unknown>} [params]
+   * @param {ActionOptions & {via?: Doc}} [options]
+   * @returns {Promise<unknown>}
    */
   add(member, name, params = {}, { via = this, ...options } = {}) {
-    const ref = Object.freeze({ kind: member.kind, key: member.key });
+    const ref = frozen_ref(member);
     const id = id_of(ref);
     const pending = (gad_of(this).adding ??= new Map());
     const listed = withoutRecording(() => this.members?.some((m) => id_of(m) === id) ?? false);
     // Every add of a member that waits shares one entry: the row goes only when all are refused.
     const entry = pending.get(id) ?? { timer: null, unanswered: 0, deadline: null };
     clearTimeout(entry.timer);
+    const others = () => this.new_members.filter((m) => id_of(m) !== id);
+    const publish = (/** @type {readonly Ref[]} */ next, /** @type {import('./doc.mjs').DocError|undefined} */ error = undefined) => {
+      transaction(() => {
+        this.new_members = Object.freeze(next);
+        refresh_range_holds(this);
+        report_change(this);
+        this.update_range_metadata();
+        // As `store.send`: an action's error never replaces a read error.
+        const was = withoutRecording(() => this.error);
+        if (error && (was === null || was.from === 'action')) this.store.set_facts(this, { error });
+      });
+    };
     if (listed) pending.delete(id);
     else {
       entry.unanswered += 1;
       pending.set(id, entry);
-      transaction(() => {
-        this.new_members = Object.freeze([...this.new_members.filter((m) => id_of(m) !== id), ref]);
-        reconcile_held(this);
-        report_change(this);
-        this.update_range_metadata();
-      });
+      publish([...others(), ref]);
     }
-    const drop = (error) => {
+    const drop = (/** @type {import('./doc.mjs').DocError|undefined} */ error) => {
       pending.delete(id);
-      transaction(() => {
-        this.new_members = Object.freeze(this.new_members.filter((m) => id_of(m) !== id));
-        reconcile_held(this);
-        report_change(this);
-        this.update_range_metadata();
-        if (error) this.store.set_facts(this, { error });
-      });
+      publish(others(), error);
     };
     const deadline = options.deadline ?? ACTION_DEADLINE_MS;
     const done = via.action(name, params, options);
@@ -114,12 +146,13 @@ export class Collection extends Doc {
   }
 
   // The source's membership lists these: they are stored members now, no longer new.
+  /** @param {readonly Ref[]} next */
   confirm_new(next) {
     if (this.new_members.length === 0) return;
-    const left = removed_from(this.new_members, next);
+    const left = removed_from({ accepted: this.new_members, current: next });
     if (left.length === this.new_members.length) return;
     const pending = gad_of(this).adding;
-    for (const m of removed_from(this.new_members, left)) {
+    for (const m of removed_from({ accepted: this.new_members, current: left })) {
       const id = id_of(m);
       clearTimeout(pending.get(id)?.timer);
       pending.delete(id);
@@ -127,14 +160,33 @@ export class Collection extends Doc {
     this.new_members = Object.freeze(left);
   }
 
+  has_data() { return super.has_data() || this.members !== undefined; }
+
+  get takes_members() { return true; }
+
+  membership_changed() {
+    return this.old_members !== undefined && !world.sameAsPreviousDeep(this.old_members, this.members);
+  }
+
   /**
    * Store-internal, called by `store.apply` in its transaction: take the new
    * membership, keep the accepted list, and mark the members a surprise
-   * removed and the rows still show as `held`.
+   * removed and the rows still show as `held`. A change without `members`
+   * keeps the list: while acknowledged, that list is the accepted one, and one
+   * that acknowledges the list again lets go of the removed members.
+   * @param {readonly Ref[]|undefined} members
+   * @param {{surprise: boolean, was_acknowledged: boolean}} flags
    */
   apply_members(members, { surprise, was_acknowledged }) {
     const before = this.members;
-    const next = Object.freeze((members ?? []).map((m) => Object.freeze({ kind: m.kind, key: m.key })));
+    if (members === undefined) {
+      if (before === undefined) return;
+      if (was_acknowledged) this.old_members = before;
+      // `apply` acknowledged the list with this change, and a surprise takes that back after this call.
+      else if (this.acknowledged && !surprise) this.write_held(new Set());
+      return;
+    }
+    const next = Object.freeze(members.map(frozen_ref));
     this.confirm_new(next);
     if (before === undefined) {
       this.members = next;
@@ -142,12 +194,13 @@ export class Collection extends Doc {
       if (gad_of(this).view_sets !== undefined) refresh_range_holds(this);
       return;
     }
-    if (was_acknowledged) this.old_members = before;
-    this.members = next;
+    // Kept in `old_members` also when the first list left it unset and unacknowledged.
     const accepted = was_acknowledged ? before : this.old_members ?? before;
+    this.old_members = accepted;
+    this.members = next;
     // `this.acknowledged`, not `was_acknowledged`: a list that comes back after being gone
     // is acknowledged by `apply`, and then shows no removed row to hold.
-    const shown_removed = surprise || !this.acknowledged ? removed_from(accepted, next) : [];
+    const shown_removed = surprise || !this.acknowledged ? removed_from({ accepted, current: next }) : [];
     this.write_held(new Set(shown_removed.map(id_of)));
   }
 
@@ -175,6 +228,7 @@ export class Collection extends Doc {
   }
 
   // Write `held` on exactly the docs in `ids`, clearing it where this collection wrote it before.
+  /** @param {Set<string>} ids */
   write_held(ids) {
     gad_of(this).removed = ids;
     refresh_range_holds(this);
@@ -198,6 +252,7 @@ export class Collection extends Doc {
    * not run it again; a change of the membership, of the list's
    * acknowledgement or of `viewer`'s hold does. A reader that draws a member's
    * data reads `store.doc(row.kind, row.key)` itself, which holds that member.
+   * @param {Viewer} [viewer]
    */
   membership(viewer) {
     hold(this);
@@ -220,12 +275,13 @@ export class Collection extends Doc {
    * the member that preceded it. While `viewer` holds, the rows it adopted keep
    * their order, rows that arrived are left out and rows that left stay with
    * `held` true; `held` counts both, and reordered rows, for the reserved slot.
+   * @param {Viewer} [viewer]
    */
   combined(viewer) {
     const shown = this.membership(viewer);
     if (shown === undefined) return undefined;
     const store = this.store;
-    for (const m of this.members) hold(store.doc(m.kind, m.key));
+    for (const m of /** @type {readonly Ref[]} */ (this.members)) hold(store.doc(m.kind, m.key));
     for (const m of this.new_members) hold(store.doc(m.kind, m.key));
     return with_docs(store, shown, ({ id, held }, doc, tag) => ({ id, doc, tag, held }));
   }
@@ -244,12 +300,13 @@ reserve_names(Collection);
  * list's pointer and focus events, and `dispose()` when the reader goes.
  */
 export class Viewer {
+  /** @param {Members} collection */
   constructor(collection) {
     this.collection = collection;
     this.holding = false;
     this.acting = false;
     /** The adopted refs, with `removed: true` when already removed on entry, or null outside a hold. */
-    this.adopted = null;
+    this.adopted = /** @type {readonly AdoptedRef[]|null} */ (null);
   }
 
   /** The pointer or focus entered the list: keep its rows as they are now. */
@@ -287,33 +344,35 @@ export class Viewer {
 }
 
 // The rows shown now, as refs, read without recording: what a hold adopts.
+/** @param {Members} collection */
 function snapshot(collection) {
   const shown = withoutRecording(() => collection.membership());
   if (shown === undefined) return null;
   return Object.freeze(shown.rows.map(({ id, kind, key, tag }) => {
-    const ref = { id, kind, key };
-    if (tag === 'removed') ref.removed = true;
-    return Object.freeze(ref);
+    return Object.freeze(/** @type {AdoptedRef} */ (tag === 'removed' ? { id, kind, key, removed: true } : { id, kind, key }));
   }));
 }
 
 // A collection's rows before a viewer's hold, as identity rows: the accepted
 // and current lists merged while unacknowledged, then the reader's own additions.
 // A removed member the reader adds again has the one row, tagged new.
+/** @param {Collection} collection */
 function member_rows(collection) {
-  const { members, old_members: accepted } = collection;
+  const members = /** @type {readonly Ref[]} */ (collection.members);
+  const accepted = collection.old_members;
   const current = new Set(members.map(id_of));
   let rows;
   if (collection.acknowledged || accepted === undefined) rows = members.map((ref) => identity_row(ref, 'current'));
-  else rows = merged_rows(accepted, members, current);
+  else rows = merged_rows({ accepted, members, current });
   return with_new(rows, collection.new_members, current);
 }
 
 // The accepted and current lists merged, each ref tagged removed, current or
 // added. `current` has the ids of `members`.
-function merged_rows(accepted, members, current) {
+/** @param {{accepted: readonly Ref[], members: readonly Ref[], current: Pick<Set<string>, 'has'>}} lists */
+function merged_rows({ accepted, members, current }) {
   const accepted_ids = new Set(accepted.map(id_of));
-  return merge_in_place(accepted, members).map((ref) => {
+  return merge_in_place({ accepted, current: members }).map((ref) => {
     const id = id_of(ref);
     return identity_row(ref, !current.has(id) ? 'removed' : accepted_ids.has(id) ? 'current' : 'added');
   });
@@ -321,8 +380,13 @@ function merged_rows(accepted, members, current) {
 
 // `rows` and after them a row tagged new for each of `added` that `current`
 // lacks, in place of the removed row such a ref had.
+/**
+ * @param {readonly Row[]} rows
+ * @param {Iterable<Ref>} added
+ * @param {Pick<Set<string>, 'has'>} current
+ */
 function with_new(rows, added, current) {
-  const fresh = new Map();
+  const fresh = /** @type {Map<string, Row>} */ (new Map());
   for (const ref of added) {
     const id = id_of(ref);
     if (!current.has(id)) fresh.set(id, identity_row(ref, 'new'));
@@ -332,6 +396,11 @@ function with_new(rows, added, current) {
 
 // Preserve the viewer's adopted positions. Both a missing row and an accepted-only
 // row that left during the hold are held removals. Compare only current rows for moves.
+/**
+ * @param {readonly Row[]} rows
+ * @param {readonly AdoptedRef[]|null|undefined} adopted
+ * @param {(ref: AdoptedRef) => Row} removed_row
+ */
 function held_rows(rows, adopted, removed_row) {
   if (!adopted) return Object.freeze({ rows: Object.freeze(rows), held: 0 });
   const by_id = new Map(rows.map((r) => [r.id, r]));
@@ -354,10 +423,14 @@ function held_rows(rows, adopted, removed_row) {
   return Object.freeze({ rows: Object.freeze(kept), held });
 }
 
+/**
+ * @param {Collection} range
+ * @param {Set<string>} ids
+ */
 function apply_held(range, ids) {
   const store = range.store;
   const was = gad_of(range).held_ids ?? new Set();
-  const reason = (of) => ({ why: `it was removed from ${of}`, of });
+  const reason = (/** @type {string} */ of) => ({ why: `it was removed from ${of}`, of });
   for (const id of was) {
     if (ids.has(id)) continue;
     const doc = store.docs.get(id);
@@ -381,12 +454,14 @@ function apply_held(range, ids) {
   gad_of(range).held_ids = ids;
 }
 
+/** @param {Collection} changed */
 function refresh_range_holds(changed) {
   const ranges = new Set([changed]);
   for (const view of gad_of(changed).view_sets ?? []) for (const range of view) ranges.add(range);
   for (const range of ranges) reconcile_held(range);
 }
 
+/** @param {Collection} range */
 function reconcile_held(range) {
   const removed = gad_of(range).removed;
   if (!removed) return;
@@ -396,7 +471,8 @@ function reconcile_held(range) {
   for (const ref of range.new_members) absent.delete(id_of(ref));
   for (const view of views ?? []) {
     for (const neighbour of view) {
-      if (neighbour !== range && !neighbour.gone) for (const ref of neighbour.members ?? []) absent.delete(id_of(ref));
+      if (neighbour === range || neighbour.gone) continue;
+      for (const ref of [...neighbour.members ?? [], ...neighbour.new_members]) absent.delete(id_of(ref));
     }
   }
   apply_held(range, absent);
@@ -404,26 +480,36 @@ function reconcile_held(range) {
 
 // Select each identity's first position across the ordered ranges, independently
 // in the current and accepted lists. A member crossing their boundary is one row.
+/** @param {readonly RangeFacts[]} ranges */
 function range_rows(ranges) {
-  const current = new Map(), accepted = new Map(), added = new Map();
+  const current = /** @type {Map<string, Ref>} */ (new Map());
+  const accepted = /** @type {Map<string, Ref>} */ (new Map());
+  const added = /** @type {Map<string, Ref>} */ (new Map());
   let loaded = ranges.length === 0;
   for (const range of ranges) {
     // A gone range has answered: it is loaded and lists nothing.
     if (range.gone) { loaded = true; continue; }
+    // An addition shows before its range has loaded, as `reconcile_held` counts it.
+    for (const ref of range.new_members) added.set(id_of(ref), ref);
     const members = range.members;
     if (members === undefined) continue;
     loaded = true;
     for (const ref of members) current.set(id_of(ref), ref);
     for (const ref of range.acknowledged ? members : range.old_members ?? members) accepted.set(id_of(ref), ref);
-    for (const ref of range.new_members) added.set(id_of(ref), ref);
   }
   if (!loaded) return undefined;
-  const rows = merged_rows([...accepted.values()], [...current.values()], current);
+  const rows = merged_rows({ accepted: [...accepted.values()], members: [...current.values()], current });
   return with_new(rows, added.values(), current);
 }
 
 // `shown`, `{rows, held}`, with each row rebuilt by `shape(row, doc, tag)`: its
 // member's doc, and its tag, where a current member is changed or current.
+/**
+ * @template {object} T
+ * @param {Store} store
+ * @param {{rows: readonly Row[], held: number}} shown
+ * @param {(row: Row, doc: Doc, tag: Tag|'changed') => T} shape
+ */
 function with_docs(store, shown, shape) {
   const rows = shown.rows.map((r) => {
     const doc = store.doc(r.kind, r.key);
@@ -432,11 +518,20 @@ function with_docs(store, shown, shape) {
   return Object.freeze({ rows: Object.freeze(rows), held: shown.held });
 }
 
+/**
+ * @param {Ref} ref
+ * @param {Tag} tag
+ * @param {boolean} [held]
+ */
 function identity_row({ kind, key }, tag, held = false) {
   return Object.freeze({ id: id_of({ kind, key }), kind, key, tag, held });
 }
 
 // Each projection shares the range's frozen membership arrays by reference.
+/**
+ * @param {Collection} range
+ * @returns {RangeFacts}
+ */
 function range_facts(range) {
   return {
     gone: range.gone,
@@ -448,6 +543,7 @@ function range_facts(range) {
   };
 }
 
+/** @param {Collection} range */
 function project_range(range) {
   const record = gad_of(range);
   return (record.projection ??= observable(range_facts(range)));
@@ -459,6 +555,10 @@ function project_range(range) {
  * immediately. The final range's data.has_more supplies the continuation signal.
  * A membership-only view returns identity rows: read store.doc(kind, key).data
  * to subscribe a particular member. Dispose the view when its reader leaves.
+ * @param {Store} store
+ * @param {string|typeof Collection} kind
+ * @param {readonly string[]} rangeKeys
+ * @param {{push_members?: boolean}} [options]
  */
 export function collection_view(store, kind, rangeKeys, { push_members = true } = {}) {
   if (!Array.isArray(rangeKeys)) throw new TypeError('a collection view needs an array of range keys');
@@ -517,22 +617,24 @@ export function collection_view(store, kind, rangeKeys, { push_members = true } 
 }
 
 // The refs of `accepted` that `current` no longer lists.
-function removed_from(accepted, current) {
+/** @param {{accepted: readonly Ref[], current: readonly Ref[]}} lists */
+function removed_from({ accepted, current }) {
   const ids = new Set(current.map(id_of));
   return accepted.filter((m) => !ids.has(id_of(m)));
 }
 
 // `current` in order, with each ref only `accepted` lists kept after the
 // member that preceded it there (or first, when none did).
-function merge_in_place(accepted, current) {
+/** @param {{accepted: readonly Ref[], current: readonly Ref[]}} lists */
+function merge_in_place({ accepted, current }) {
   const ids = new Set(current.map(id_of));
-  const after = new Map();
+  const after = /** @type {Map<string|null, Ref[]>} */ (new Map());
   let anchor = null;
   for (const ref of accepted) {
     const id = id_of(ref);
     if (ids.has(id)) { anchor = id; continue; }
     if (!after.has(anchor)) after.set(anchor, []);
-    after.get(anchor).push(ref);
+    /** @type {Ref[]} */ (after.get(anchor)).push(ref);
   }
   const out = [...(after.get(null) ?? [])];
   for (const ref of current) {

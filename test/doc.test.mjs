@@ -6,7 +6,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { detached, reads_of, world } from '../gad/engine.mjs';
-import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING, IDLE_MS, can_act, gad_of, merge_patch } from '../gad/doc.mjs';
+import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING, IDLE_MS, can_act, gad_of } from '../gad/doc.mjs';
+import { merge_patch } from '../gad/wire.mjs';
 import { track, settled } from '../gad/track.mjs';
 
 const { repeat, isObservable } = world;
@@ -1137,6 +1138,29 @@ for (const [via, reader, settle] of [
         await settle();
       });
 
+      it('stores a value it cannot freeze as a failure', async () => {
+        const { s } = lifetime_store();
+        const job = s.doc('job', 'h4');
+        answer(s, job, { tab: 'a' }, { cached: true });
+        const loop = () => { const value = {}; value.self = value; return value; };
+        const read = () => job.latch('loop', loop);
+        const r = reader(() => { try { return read(); } catch (error) { return error; } });
+        assert.equal(r.value, undefined);
+        // The value arrives on a later run of the latch, not on the read that started it.
+        s.apply(job, { data: { tab: 'b' } });
+        await flush();
+        assert.ok(r.value instanceof RangeError);
+        assert.throws(read, RangeError, 'and the next read fails the same way');
+        r.dispose();
+        await settle();
+      });
+
+      it('has nothing to set on a doc no store made', () => {
+        const job = world.observable(new Job('h5'));
+        assert.doesNotThrow(() => job.latch_set('tab', 'chosen'));
+        assert.equal(job.latch('tab', () => 'a'), undefined);
+      });
+
       it('writes nothing in the reader\'s read path', async () => {
         const { s } = lifetime_store();
         const job = answer(s, s.doc('job', 'h3'), { tab: 'a' });
@@ -1260,6 +1284,22 @@ describe('subscription cache', () => {
     assert.deepEqual(log, ['sub job#long', 'unsub job#long']);
   });
 
+  it('forgets on eviction that the source was deriving, so an unchanged resume shows the doc as normal', async () => {
+    const { s, log } = cache_store();
+    const job = answer(s, s.doc('job', 'd'), { v: 1 }, { version: v(1) });
+    s.set_facts(job, { deriving: true });
+    await settled();
+    assert.equal(s.evict(job), true);
+    assert.deepEqual([job.deriving, job.state], [false, 'updating'], 'updating as cached data');
+
+    const inv = world.invalidateOnChange(() => s.doc('job', 'd').data.v, () => {});
+    assert.deepEqual(log, ['sub job#d', 'unsub job#d', 'sub job#d']);
+    s.set_facts(job, { subscribed: true, live: true, cached: false }); // what the link writes for an `unchanged` answer
+    assert.equal(job.state, 'normal');
+    inv.dispose();
+    await settled();
+  });
+
   it('evicts immediately with max_idle: 0 or idle_ms: 0, supports evict()/evict_idle(), and validates options', async () => {
     const { s: s0, log: l0 } = cache_store({ max_idle: 0 });
     answer(s0, s0.doc('job', 'z0'), { v: 1 });
@@ -1303,7 +1343,7 @@ describe('permitted input at the edges', () => {
   });
 
   it('keeps a __proto__ key of a patch as an own key', () => {
-    const merged = merge_patch({}, JSON.parse('{"__proto__":{"x":1},"a":{"__proto__":1}}'));
+    const merged = merge_patch({ target: {}, patch: JSON.parse('{"__proto__":{"x":1},"a":{"__proto__":1}}') });
     assert.equal(Object.getPrototypeOf(merged), Object.prototype);
     assert.equal(JSON.stringify(merged), '{"__proto__":{"x":1},"a":{"__proto__":1}}');
   });
@@ -1564,5 +1604,53 @@ describe('permitted input at the edges', () => {
     assert.deepEqual([after.hits, after.computed], [before.hits, before.computed]);
     assert.equal(after.hits['job#a'], 1);
     assert.deepEqual(log, ['sub job#a', 'unsub job#a'], 'nothing is subscribed again');
+  });
+});
+
+describe('failures and odd data between methods', () => {
+  it('asks the source again after a sub that threw', () => {
+    let subs = 0;
+    const s = store({ source: { sub() { if (++subs === 1) throw new Error('sub failed'); }, unsub() {} } });
+    const doc = s.peek('tree', 'thrown');
+    assert.throws(() => s.watched(doc), /sub failed/);
+    assert.equal(s.holds(doc).held, false);
+    s.watched(doc);
+    assert.equal(subs, 2);
+    assert.equal(s.holds(doc).held, true);
+  });
+
+  it('starts a latch again after a sub that threw under it', async () => {
+    let subs = 0;
+    const s = store({ source: { sub() { if (++subs === 1) throw new Error('sub failed'); }, unsub() {} } });
+    const doc = s.peek('tree', 'latched');
+    const read = () => doc.latch('name', function () { return this.data?.name; });
+    assert.throws(read, /sub failed/);
+    s.apply(doc, { data: { name: 'x' } });
+    s.set_facts(doc, { live: true });
+    assert.equal(read(), 'x');
+    assert.equal(subs, 2);
+    await three_ticks();
+  });
+
+  it('names nothing by a many relation field that holds no list', () => {
+    class Tagged extends Doc { static kind = 'tagged'; static relations = { tags: { kind: 'tree', many: true, ancestor: true } }; }
+    const s = store().register(Tagged);
+    for (const [key, tags] of [['number', 7], ['text', 'ab']]) {
+      const doc = live(s, s.doc('tagged', key));
+      s.apply(doc, { data: { tags } });
+      assert.equal(doc.tags, null);
+      assert.equal(can_act(doc), '');
+    }
+    assert.equal(s.docs.has('tree#a'), false);
+  });
+
+  it('keeps the counts of a computed value when its kind is registered again', () => {
+    class Recounted extends Doc { static kind = 'recounted'; static computed = { one() { return 1; } }; }
+    const s = new Store().register(Recounted);
+    const doc = s.doc('recounted', 'a');
+    doc.one;
+    doc.one;
+    new Store().register(Recounted);
+    assert.equal(s.stats().computed['recounted.one'].reads, 2);
   });
 });

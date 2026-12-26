@@ -11,7 +11,7 @@ import { compare, load_fixtures } from '../protocol/replay.mjs';
 import { Doc, Store } from '../gad/doc.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { world } from '../gad/engine.mjs';
-import { Link, RETRIES, backoff, on_wake } from '../gad/link.mjs';
+import { Link, RETRIES, backoff, on_wake, websocket_transport } from '../gad/link.mjs';
 import { track, settled } from '../gad/track.mjs';
 import { stand_in } from './support/host.mjs';
 import { scripted, until } from './support/link.mjs';
@@ -63,7 +63,7 @@ async function drive(fixture) {
     if (msg.type === 'sub') link.sub(doc, { push_members: msg.push_members });
     else if (msg.type === 'unsub') link.unsub(doc);
     else if (msg.type === 'method') link.method(doc, msg.name, msg.params, { version: msg.version }).catch(() => {});
-    else if (msg.type === 'flux') link.flux(doc, msg.field, msg.value).catch(() => {});
+    else if (msg.type === 'flux') link.flux(doc, { field: msg.field, value: msg.value }).catch(() => {});
     else if (msg.type === 'unflux') link.unflux(doc, msg.field).catch(() => {});
     else if (msg.type === 'viewed') link.viewed(doc);
     else if (msg.type === 'leaving') link.leaving(doc);
@@ -252,6 +252,22 @@ describe('the link subscribes once per doc', () => {
     assert.deepEqual([u.data, u.live, u.cached, u.state], [{ n: 2 }, false, true, 'updating'], 'the hub feeds it no longer, and it reads so');
   });
 
+  it('forgets that a released doc was deriving, also when the mark lands before its unsub is answered, so an unchanged resume shows it as normal', async () => {
+    const { link, conn, tx, board } = setup({ push_grace_ms: 5 });
+    link.sub(board('b'));
+    tx(1, [{ kind: 'board', key: 'b', data: {} }, { kind: 'board', key: 'u', data: { n: 1 }, pushed: true, deriving: true }]);
+    const u = board('u');
+    assert.equal(u.deriving, true);
+    await until(() => conn().sent.at(-1).type === 'unsub', 'the grace release');
+    assert.equal(u.deriving, false, 'released after its grace');
+    tx(2, [{ kind: 'board', key: 'u', data: { n: 2 }, deriving: true }]);
+    conn().deliver({ type: 'ready', id: conn().sent.at(-1).id });
+    assert.deepEqual([u.data, u.deriving], [{ n: 2 }, false], 'released once more by the answer');
+    link.sub(u);
+    conn().deliver({ type: 'ready', id: conn().sent.at(-1).id, version: { ver_base: 'A', ver_g: 2 }, unchanged: true });
+    assert.deepEqual([u.live, u.cached, u.state], [true, false, 'normal']);
+  });
+
   it('keeps the version it holds through a change of fields alone while it resumes, so the answer at that version applies', () => {
     const { link, conn, tx, board } = setup();
     const b = board('b');
@@ -309,8 +325,6 @@ describe('changes of member demand before the page is subscribed', () => {
         link.wake();
       }
       assert.equal(conn().sent.length, attempts);
-      assert.equal(link.open.size, 0);
-      assert.equal(link.waiting.size, 0);
       assert.equal(page.error.class, cls);
       if (attempts > 1) assert.equal(conn().sent.at(-1).push_members, false);
     });
@@ -418,7 +432,7 @@ describe('connections come and go', () => {
     const answer = link.method(b, 'set', { n: 1 }, { version: b.version });
     conns[0].deliver({ type: 'offline' });
     assert.equal(conns.length, 2, 'a new connection opened at once');
-    const flux = link.flux(b, 'name', 'x');
+    const flux = link.flux(b, { field: 'name', value: 'x' });
     welcome(conns[1]);
     assert.deepEqual(conns[1].sent.map((m) => [m.type, m.id]), [['flux', 3], ['sub', 4]]);
     conns[0].deliver({ type: 'result', id: 2, versions: [] });
@@ -432,8 +446,8 @@ describe('connections come and go', () => {
   it('sends a standing flux again on a new connection, and not one it took back', async () => {
     const { link, conns, board, welcome } = setup();
     const b = board('b');
-    link.flux(b, 'name', 'x').catch(() => {});
-    link.flux(b, 'note', 'y').catch(() => {});
+    link.flux(b, { field: 'name', value: 'x' }).catch(() => {});
+    link.flux(b, { field: 'note', value: 'y' }).catch(() => {});
     conns[0].deliver({ type: 'result', id: 1 });
     conns[0].deliver({ type: 'result', id: 2 });
     link.unflux(b, 'note').catch(() => {});
@@ -447,7 +461,7 @@ describe('connections come and go', () => {
   it('does not send again a refused flux that a later unflux of the field replaced', async () => {
     const { link, conns, board, welcome } = setup({ wait: on_wake });
     const b = board('b');
-    const flux = link.flux(b, 'name', 'x');
+    const flux = link.flux(b, { field: 'name', value: 'x' });
     conns[0].deliver({ type: 'result', id: 1, error: { class: 'transient', why: 'offline' } });
     link.unflux(b, 'name').catch(() => {});
     link.wake();
@@ -457,6 +471,125 @@ describe('connections come and go', () => {
     link.wake();
     welcome(conns[1]);
     assert.deepEqual(conns[1].sent.map((m) => m.type), ['unflux'], 'only the unanswered unflux');
+  });
+
+  it('keeps standing a flux a stopping hub refused unrun, and sends it again on each later connection', async () => {
+    const { link, conns, board, welcome } = setup({ wait: on_wake });
+    const flux = link.flux(board('b'), { field: 'name', value: 'x' });
+    conns[0].deliver({ type: 'offline' });
+    conns[0].deliver({ type: 'result', id: 1, error: { class: 'transient', why: 'offline' } });
+    conns[0].close();
+    welcome(conns[1]);
+    link.wake();
+    for (const { id } of [...conns[1].sent]) conns[1].deliver({ type: 'result', id });
+    await flux;
+    conns[1].close();
+    link.wake();
+    welcome(conns[2]);
+    assert.deepEqual(conns[2].sent.map((m) => [m.type, m.field, m.value]), [['flux', 'name', 'x']]);
+  });
+
+  it('rejects a flux and a method that cannot be sent, and forgets them', async () => {
+    const sockets = [];
+    class Socket {
+      sent = [];
+      constructor() { sockets.push(this); }
+      send(text) { this.sent.push(JSON.parse(text)); }
+      close() {}
+      deliver(msg) { this.onmessage({ data: JSON.stringify(msg) }); }
+    }
+    const store = new Store().register(kind('board'));
+    const link = new Link({ store, transport: websocket_transport('ws://x', { WebSocket: Socket }), tab: 't', retry_ms: 0 }).start();
+    links.push(link);
+    const b = store.peek('board', 'b');
+    const welcome = () => sockets.at(-1).deliver({ type: 'welcome', ver_base: 'H', build: 'b1', actor: 'ann' });
+    const early = assert.rejects(link.flux(b, { field: 'name', value: 1n }), { class: 'internal' });
+    link.sub(b);
+    welcome();
+    await early;
+    await assert.rejects(link.method(b, 'set', { n: 1n }), { class: 'internal' });
+    assert.deepEqual(sockets[0].sent.map((m) => m.type), ['sub']);
+    sockets[0].onclose({ code: 1006 });
+    await until(() => sockets.length === 2, 'the reconnect');
+    welcome();
+    assert.deepEqual(sockets[1].sent.map((m) => m.type), ['sub']);
+  });
+
+  it('keeps the standing flux when a later one cannot be sent', async () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    link.flux(b, { field: 'name', value: 'a' }).catch(() => {});
+    conns[0].deliver({ type: 'result', id: 1 });
+    for (const value of [1n, () => 1, Symbol('s'), undefined]) {
+      await assert.rejects(link.flux(b, { field: 'name', value }), { class: 'internal' });
+    }
+    conns[0].close();
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.field, m.value]), [['flux', 'name', 'a']]);
+  });
+
+  it('rejects a method whose signal is already aborted, and does not send it', async () => {
+    const { link, conns, board } = setup();
+    const answer = link.method(board('b'), 'set', {}, { signal: AbortSignal.abort() });
+    assert.deepEqual(conns[0].sent, []);
+    await assert.rejects(answer, { class: 'transient', why: 'aborted' });
+  });
+
+  it('does not send a method aborted while it waited for a connection', async () => {
+    const { link, conns, board, welcome } = setup();
+    conns[0].close();
+    const abort = new AbortController();
+    const answer = link.method(board('b'), 'set', {}, { signal: abort.signal });
+    abort.abort();
+    await assert.rejects(answer, { class: 'transient', why: 'aborted' });
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent, []);
+  });
+
+  it('puts the standing flux back when a later one is refused, and sends that one again', async () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    link.flux(b, { field: 'name', value: 'a' }).catch(() => {});
+    conns[0].deliver({ type: 'result', id: 1 });
+    const refused = link.flux(b, { field: 'name', value: 'b' });
+    conns[0].deliver({ type: 'result', id: 2, error: { class: 'denied', why: 'no' } });
+    await assert.rejects(refused, { class: 'denied' });
+    assert.equal(conns[0].sent.length, 2, 'the hub restores its own mark');
+    conns[0].close();
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.field, m.value]), [['flux', 'name', 'a']]);
+  });
+
+  it('sends the earlier flux on the connection that refused the one that replaced it unsent', async () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    link.flux(b, { field: 'name', value: 'a' }).catch(() => {});
+    conns[0].deliver({ type: 'result', id: 1 });
+    conns[0].close();
+    link.flux(b, { field: 'name', value: 'b' }).catch(() => {});
+    link.flux(b, { field: 'name', value: 'c' }).catch(() => {});
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    conns[1].deliver({ type: 'result', id: conns[1].sent[0].id, error: { class: 'denied', why: 'no' } });
+    assert.deepEqual(conns[1].sent.map((m) => m.value), ['c', 'a']);
+  });
+
+  it('gives a doc pushed again after a reconnect its whole grace', async () => {
+    const { link, conns, board, welcome, tx } = setup({ push_grace_ms: 200 });
+    link.sub(board('b'));
+    const pushed = { kind: 'board', key: 'u', data: {}, pushed: true };
+    tx(1, [{ kind: 'board', key: 'b', data: {} }, pushed]);
+    conns[0].close();
+    assert.equal(link.holding(board('u')).grace, false);
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    await new Promise((r) => setTimeout(r, 120));
+    tx(2, [pushed], conns[1]);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(conns[1].sent.some((m) => m.type === 'unsub'), false);
   });
 
   it('resends every open request when a connection dies, an action under its own req', async () => {
@@ -477,7 +610,6 @@ describe('connections come and go', () => {
     conns[1].deliver({ type: 'result', id: 6, result: 'did', versions: [] });
     assert.equal((await dry).result, 'would');
     assert.equal((await set).result, 'did', 'an acked action is still sent again: the ack says received, not run');
-    assert.deepEqual(link.resent, [1, 2, 3]);
   });
 
   it('closes a connection whose method is not acked in time, and sends it again on the next', async () => {
@@ -490,7 +622,6 @@ describe('connections come and go', () => {
     conns[1].deliver({ type: 'ack', id: 2 });
     conns[1].deliver({ type: 'result', id: 2, versions: [] });
     assert.deepEqual(await set, { result: undefined, versions: [] });
-    assert.ok(link.srtt !== null, 'the ack measured the round trip');
   });
 
   it('waits twice as long for the ack on each connection after one closed for a missing ack, so a slow healthy link settles', async () => {
@@ -602,7 +733,6 @@ describe('connections come and go', () => {
     welcome(conns[1]);
     assert.deepEqual(conns[1].sent.map((x) => [x.type, x.key, x.id]), [['sub', 'm', 4], ['sub', 'l', 5], ['method', 'm', 6]],
       'the member\'s sub before its list\'s, one sub a doc, and the rest after them in the order asked');
-    assert.deepEqual(link.resent, [1, 2, 3]);
   });
 
   it('sends a sub that waited behind the unsub of its doc after that unsub: the doc ends subscribed for two requests', async () => {
@@ -620,7 +750,7 @@ describe('connections come and go', () => {
     assert.deepEqual(conns[1].sent.map((m) => [m.type, m.id]), [['unsub', 3], ['sub', 4]], 'in the order asked, not the sub first');
     conns[1].deliver({ type: 'ready', id: 3 });
     conns[1].deliver({ type: 'ready', id: 4, version: v, unchanged: true });
-    assert.deepEqual([conns[1].sent.length, link.open.size, b.live, b.cached], [2, 0, true, false], 'no third request to subscribe it again');
+    assert.deepEqual([conns[1].sent.length, b.live, b.cached], [2, true, false], 'no third request to subscribe it again');
   });
 
   it('sends an unsub that waited ahead of the sub of its doc with that sub, before the list that names the doc', async () => {
@@ -640,7 +770,6 @@ describe('connections come and go', () => {
     welcome(conns[1]);
     assert.deepEqual(conns[1].sent.map((x) => [x.type, x.key, x.id]), [['unsub', 'm', 4], ['sub', 'm', 5], ['sub', 'l', 6]],
       'the member is subscribed before its list is resumed, and its unsub does not follow its sub');
-    assert.deepEqual(link.resent, [3]);
   });
 
   it('ends unsent a sub nobody holds any more that waits behind the unsub of its doc: the doc ends released', async () => {
@@ -651,11 +780,10 @@ describe('connections come and go', () => {
     await until(() => conns.length === 2, 'the next connection');
     link.unsub(b); // the hold ends while its sub is unanswered: the unsub waits for the welcome
     conns[0].close(); // with the sub open: no hold asks for it, so it is not sent again
-    assert.deepEqual([link.backlog.map((e) => e.msg.type), link.resent], [['unsub'], [1]]);
     welcome(conns[1]);
     assert.deepEqual(conns[1].sent.map((m) => [m.type, m.id]), [['unsub', 2]], 'the unsub alone');
     conns[1].deliver({ type: 'ready', id: 2 });
-    assert.deepEqual([conns[1].sent.length, link.open.size, b.live, b.subscribed], [1, 0, false, false], 'no hold, no subscription');
+    assert.deepEqual([conns[1].sent.length, b.live, b.subscribed], [1, false, false], 'no hold, no subscription');
   });
 
   it('ends unsent a sub its dead connection left open when the hold ended and the unsub already went out', async () => {
@@ -670,8 +798,7 @@ describe('connections come and go', () => {
     conns[1].deliver({ type: 'ready', id: 2 });
     conns[0].close(); // with the sub open: sent again it would follow its unsub, and the hub would subscribe the doc
     assert.deepEqual(conns[1].sent.map((m) => m.type), ['unsub'], 'the sub is not sent again');
-    assert.deepEqual([link.open.size, link.backlog.length, link.resent, b.live, b.subscribed], [0, 0, [1], false, false],
-      'the id is among those the close left open, and the doc reads released');
+    assert.deepEqual([b.live, b.subscribed], [false, false], 'the doc reads released');
     link.sub(b);
     assert.deepEqual(conns[1].sent.at(-1), { type: 'sub', id: 3, kind: 'board', key: 'b' }, 'a reader that comes back asks for itself');
   });
@@ -688,7 +815,7 @@ describe('connections come and go', () => {
     await new Promise((r) => setTimeout(r, 5));
     assert.deepEqual(conns[1].sent.map((m) => [m.type, m.id]), [['unsub', 2]], 'the refused sub is not tried again');
     conns[1].deliver({ type: 'ready', id: 2 });
-    assert.deepEqual([link.open.size, link.backlog.length, b.live, b.subscribed], [0, 0, false, false]);
+    assert.deepEqual([b.live, b.subscribed], [false, false]);
   });
 
   it('sends again a sub held again before its connection died, behind the unsub already sent, and an action whoever reads its doc', async () => {
@@ -704,7 +831,6 @@ describe('connections come and go', () => {
     conns[0].close();
     assert.deepEqual(conns[1].sent.map((m) => [m.type, m.key, m.id, m.req]),
       [['unsub', 'b', 3, undefined], ['sub', 'b', 4, undefined], ['method', 'c', 5, 't.1']], 'the action keeps its req');
-    assert.deepEqual(link.resent, [1, 2]);
     conns[1].deliver({ type: 'ready', id: 3 });
     conns[1].deliver({ type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 1, changes: [{ kind: 'board', key: 'b', data: { n: 1 } }] });
     conns[1].deliver({ type: 'ready', id: 4, version: { ver_base: 'A', ver_g: 1 } });
@@ -781,7 +907,6 @@ describe('connections come and go', () => {
     conns[0].close();
     assert.deepEqual(conns[1].sent.map((x) => [x.type, x.key, x.id]), [['sub', 'k', 4], ['sub', 'm', 5], ['sub', 'l', 6]],
       'the resume the close leaves owed and the open sub of the other member, then the list asked for before both');
-    assert.deepEqual(link.resent, [1, 3]);
   });
 
   it('asks for the held docs an unchanged doc names and no connection subscribes: the referents of its relations, but of none declared push: false', () => {
@@ -876,7 +1001,7 @@ describe('connections come and go', () => {
     assert.deepEqual(await answer, { result: undefined, versions: [] });
   });
 
-  it('calls on_reload once when welcome names another build, and keeps working', () => {
+  it('calls on_reload once when welcome names another build, and keeps working', async () => {
     const builds = [];
     const { transport, conns } = scripted();
     const store = new Store().register(kind('board'));
@@ -884,7 +1009,11 @@ describe('connections come and go', () => {
     links.push(link);
     conns[0].deliver({ type: 'welcome', ver_base: 'H', build: 'b1', actor: 'ann' });
     link.sub(store.peek('board', 'b'));
-    assert.deepEqual([builds, link.reload, conns[0].sent.length], [['b1'], true, 1]);
+    assert.deepEqual([builds, conns[0].sent.length], [['b1'], 1]);
+    conns[0].close();
+    await until(() => conns.length === 2, 'the reconnect');
+    conns[1].deliver({ type: 'welcome', ver_base: 'H', build: 'b2', actor: 'ann' });
+    assert.deepEqual(builds, ['b1'], 'not told again');
   });
 
   it('closes a connection that stays silent with requests open, and sends them again', async () => {
@@ -905,18 +1034,20 @@ describe('connections come and go', () => {
     link.sub(b);
     const acted = link.method(b, 'set', { n: 1 }, { version: null });
     conns[0].deliver({ type: 'ack', id: 2 });
+    let answered = false;
+    acted.then(() => { answered = true; });
     for (let i = 0; i < 10; i++) {
       t.mock.timers.tick(40);
       conns[0].deliver({ type: 'working', id: 1 + (i % 2) });
     }
-    assert.deepEqual([conns.length, conns[0].closed, link.resent, [...link.open.keys()], conns[0].sent.map((m) => m.type), b.data],
-      [1, false, [], [1, 2], ['sub', 'method'], undefined], 'open through 400 ms: no working was taken for an answer');
+    assert.deepEqual([conns.length, conns[0].closed, answered, conns[0].sent.map((m) => m.type), b.data],
+      [1, false, false, ['sub', 'method'], undefined], 'open through 400 ms: no working was taken for an answer');
     tx(2, [{ kind: 'board', key: 'b', data: { n: 1 } }]);
     conns[0].deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 2 } });
     conns[0].deliver({ type: 'result', id: 2, versions: [{ owner: 'r1', ver_base: 'A', ver_g: 2 }] });
     assert.deepEqual(await acted, { result: undefined, versions: [{ owner: 'r1', ver_base: 'A', ver_g: 2 }] });
     t.mock.timers.tick(600);
-    assert.deepEqual([conns.length, conns[0].closed, link.open.size, b.live, b.data, conns[0].sent.length], [1, false, 0, true, { n: 1 }, 2]);
+    assert.deepEqual([conns.length, conns[0].closed, b.live, b.data, conns[0].sent.length], [1, false, true, { n: 1 }, 2]);
   });
 
   it('closes the connection silence_ms after the last working, and sends the sub and the action again', async (t) => {
@@ -932,7 +1063,7 @@ describe('connections come and go', () => {
     t.mock.timers.tick(59);
     assert.deepEqual([conns[0].closed, conns.length], [false, 1], 'one working is enough for the connection: no request has a clock of its own');
     t.mock.timers.tick(1);
-    assert.deepEqual([conns[0].closed, link.resent], [true, [1, 2]], 'the hub stopped saying anything');
+    assert.equal(conns[0].closed, true, 'the hub stopped saying anything');
     t.mock.timers.tick(0);
     assert.equal(conns.length, 2, 'the reconnect');
     welcome(conns[1]);
@@ -1012,8 +1143,10 @@ describe('connections come and go', () => {
     await until(() => conns.length === 2, 'the reconnect');
     welcome(conns[1]);
     assert.deepEqual(conns[1].sent, [{ type: 'viewed', kind: 'board', key: 'b' }]);
-    link.leaving(b); link.leaving(b);
-    assert.deepEqual(conns[1].sent.at(-1), { type: 'leaving', kind: 'board', key: 'b' });
+    link.leaving(b);
+    assert.deepEqual(conns[1].sent, [{ type: 'viewed', kind: 'board', key: 'b' }], 'one viewer is still there');
+    link.leaving(b);
+    assert.deepEqual(conns[1].sent, [{ type: 'viewed', kind: 'board', key: 'b' }, { type: 'leaving', kind: 'board', key: 'b' }]);
   });
 });
 
@@ -1361,7 +1494,7 @@ describe('a host decides when the link tries again', () => {
     link.stop();
     link.wake();
     await pause();
-    assert.deepEqual([conns.length, conns[0].sent.length, link.waiting.size, link.held], [1, 1, 0, false]);
+    assert.deepEqual([conns.length, conns[0].sent.length], [1, 1]);
     link.start();
     assert.equal(conns.length, 2);
     welcome(conns[1]);
@@ -1369,13 +1502,16 @@ describe('a host decides when the link tries again', () => {
   });
 
   it('cancels at stop the attempts a wait gave a time', async () => {
-    const { link, conns, board } = setup({ wait: () => 5 });
+    const { link, conns, board, welcome } = setup({ wait: () => 5 });
     link.sub(board('b'));
     conns[0].deliver({ type: 'nosub', id: 1, error: busy });
     conns[0].close();
     link.stop();
     await pause();
-    assert.deepEqual([conns.length, conns[0].sent.length, link.backlog.length], [1, 1, 1]);
+    assert.deepEqual([conns.length, conns[0].sent.length], [1, 1]);
+    link.start();
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent, [{ type: 'sub', id: 2, kind: 'board', key: 'b' }], 'the refused request, once, after the next start');
   });
 
   it('reconnects again after a stop that cancelled a reconnect and a later start', async () => {
@@ -1466,7 +1602,7 @@ describe('a hub that stops before its successor starts', () => {
     conns[0].deliver({ type: 'offline' });
     conns[0].close(); // idle to the hub: the action was still in transit
     conns[1].close(); // the successor is not up yet
-    assert.deepEqual([b.cached, link.resent], [true, [2]]);
+    assert.equal(b.cached, true);
     await until(() => conns.length === 3, 'the next attempt');
     welcome();
     assert.deepEqual(conns[2].sent.map((m) => [m.type, m.req ?? m.version?.ver_g]), [['sub', 4], ['method', 't.1']]);
@@ -1514,7 +1650,7 @@ describe('a hub that stops before its successor starts', () => {
     assert.deepEqual([conns.length, conns[0].closed], [1, false], 'a welcomed connection that idles is not expired');
     conns[0].close();
     await until(() => conns.length === 2, 'the reconnect');
-    assert.deepEqual([link.open.size, asked], [0, [['reconnect', 1, undefined]]]);
+    assert.deepEqual(asked, [['reconnect', 1, undefined]]);
     await until(() => conns.length === 3, 'the silent connection given up');
     assert.deepEqual([conns[1].closed, asked.at(-1)], [true, ['reconnect', 2, undefined]]);
     welcome();
@@ -1685,6 +1821,23 @@ describe('idle cached subscriptions on reconnect and handover', () => {
     release();
   });
 
+  it('ignores the draining connection\'s answer to the sub of a dropped idle doc', async () => {
+    const { store, conns, welcome } = setup();
+    const hb = track(stand_in('b'), () => store.doc('board', 'b').data);
+    const idle_doc = store.peek('board', 'b');
+    hb.disconnect();
+    await settled();
+    assert.equal(store.idle.size, 1);
+
+    conns[0].deliver({ type: 'offline' });
+    await until(() => conns.length === 2, 'handover connection');
+    welcome(conns[1]);
+    conns[0].deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } });
+    assert.deepEqual([idle_doc.subscribed, idle_doc.live], [false, false]);
+    conns[0].close({ code: 1001 });
+    assert.deepEqual([idle_doc.subscribed, conns[1].sent.length], [false, 0]);
+  });
+
   it('drops an unsent backlog sub if its doc went idle before welcome', async () => {
     const { transport, conns } = scripted();
     const store = new Store().register(kind('board'));
@@ -1768,5 +1921,124 @@ describe('a drain that leaves a doc to another connection', () => {
     tx(1, [{ kind: 'board', key: 'm', data: {}, pushed: true }], conns[1]);
     await until(() => conns[1].sent.length > 0, 'the grace release');
     assert.deepEqual(keys(conns[1]), [['unsub', 'm']]);
+  });
+});
+
+describe('the link meets input and transports it cannot use', () => {
+  const v = { ver_base: 'A', ver_g: 1 };
+
+  it('closes a socket that delivers a frame that is not JSON, and passes nothing on', () => {
+    let socket;
+    class Socket {
+      closed = [];
+      constructor() { socket = this; }
+      close(code, reason) { this.closed.push([code, reason]); }
+    }
+    const got = [];
+    websocket_transport('ws://hub', { WebSocket: Socket })({ on_message: (msg) => got.push(msg), on_close: () => {} });
+    socket.onmessage({ data: 'nope' });
+    assert.deepEqual([socket.closed, got], [[[4007, 'not JSON']], []]);
+  });
+
+  it('counts a transport that throws while opening as a lost connection, and tries again', async () => {
+    const { transport, conns } = scripted();
+    let attempts = 0;
+    const asked = [];
+    const store = new Store().register(kind('board'));
+    const link = new Link({
+      store,
+      transport: (handlers) => {
+        if (++attempts === 1) throw new Error('blocked');
+        return transport(handlers);
+      },
+      wait: ({ what }) => { asked.push(what); return 0; },
+    }).start();
+    links.push(link);
+    assert.deepEqual([store.net.link, asked], ['down', ['reconnect']]);
+    await until(() => conns.length === 1, 'the next attempt');
+    conns[0].deliver({ type: 'welcome', ver_base: 'H', build: 'x', actor: 'ann' });
+    assert.equal(store.net.link, 'up');
+  });
+
+  it('skips a restored doc of a kind the store does not know, and restores the rest', () => {
+    const { link, board } = setup();
+    link.restore([
+      { kind: 'nope', key: 'x', owner: 'r1', version: v, data: {} },
+      { kind: 'board', key: 'b', owner: 'r1', version: v, data: { n: 1 } },
+    ]);
+    assert.deepEqual([link.skipped, board('b').data, board('b').cached], [1, { n: 1 }, true]);
+  });
+
+  it('skips a change of a kind the store does not know, and applies the rest of its tx', () => {
+    const { link, tx, board } = setup();
+    link.sub(board('b'));
+    tx(1, [{ kind: 'nope', key: 'x', data: {} }, { kind: 'board', key: 'b', data: { n: 1 } }]);
+    assert.deepEqual([link.skipped, board('b').data], [1, { n: 1 }]);
+  });
+
+  it('forgets a refused flux that had nothing standing before it', async () => {
+    const { link, conns, board, welcome } = setup();
+    const flux = link.flux(board('b'), { field: 'name', value: 'x' });
+    conns[0].deliver({ type: 'result', id: 1, error: { class: 'denied', why: 'no' } });
+    await assert.rejects(flux, { class: 'denied' });
+    conns[0].close();
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent, []);
+  });
+
+  it('ignores a result for an id that is unknown or open on another connection', async () => {
+    const { link, conns, board, welcome } = setup();
+    let answered = false;
+    const set = link.method(board('b'), 'set', {}).finally(() => { answered = true; });
+    conns[0].deliver({ type: 'offline' });
+    welcome(conns[1]);
+    conns[1].deliver({ type: 'result', id: 99, versions: [] });
+    conns[1].deliver({ type: 'result', id: 1, result: 'stray', versions: [] });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(answered, false);
+    conns[0].deliver({ type: 'result', id: 1, result: 'did', versions: [] });
+    assert.equal((await set).result, 'did');
+  });
+
+  it('ignores an ack for an id that is unknown or open on another connection, so the missing ack still closes its own', async () => {
+    const { link, conns, board, welcome } = setup({ ack_min_ms: 20 });
+    link.method(board('b'), 'set', {}).catch(() => {});
+    conns[0].deliver({ type: 'offline' });
+    welcome(conns[1]);
+    conns[1].deliver({ type: 'ack', id: 99 });
+    conns[1].deliver({ type: 'ack', id: 1 });
+    await until(() => conns[0].closed, 'the missing ack');
+  });
+
+  it('keeps the later flux when the one it replaced is refused', async () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    const first = link.flux(b, { field: 'name', value: 'a' });
+    const second = link.flux(b, { field: 'name', value: 'b' });
+    conns[0].deliver({ type: 'result', id: 1, error: { class: 'denied', why: 'no' } });
+    conns[0].deliver({ type: 'result', id: 2 });
+    await assert.rejects(first, { class: 'denied' });
+    await second;
+    conns[0].close();
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.value]), [['flux', 'b']]);
+  });
+
+  it('gives a method twice the measured round trip for its ack when that is longer than ack_min_ms', (t) => {
+    let clock = 0;
+    t.mock.method(performance, 'now', () => clock);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { link, conns, board } = setup({ ack_min_ms: 20 });
+    link.method(board('b'), 'set', {}).catch(() => {});
+    clock = 500; // the clock the round trip is read from moves, and no timer of the first wait has run
+    conns[0].deliver({ type: 'ack', id: 1 });
+    conns[0].deliver({ type: 'result', id: 1, versions: [] });
+    link.method(board('b'), 'set', {}).catch(() => {});
+    t.mock.timers.tick(999);
+    assert.equal(conns[0].closed, false, 'open past ack_min_ms, under twice the round trip');
+    t.mock.timers.tick(1);
+    assert.equal(conns[0].closed, true);
   });
 });

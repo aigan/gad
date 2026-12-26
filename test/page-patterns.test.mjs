@@ -147,7 +147,7 @@ describe('combined() against member_docs', () => {
 });
 
 describe('a host that draws hosts', () => {
-  it('through Store, Link and Hub: a card that leaves takes its docs out of link.wants, and the rest stay', async () => {
+  it('through Store, Link and Hub: a card that leaves releases the link\'s holds of its docs, and the rest stay', async () => {
     class Column extends Doc { static kind = 'column'; }
     class Person extends Doc { static kind = 'person'; }
     const open = () => true;
@@ -165,7 +165,8 @@ describe('a host that draws hosts', () => {
     const s = new Store({ max_idle: 0 }).register(Column, Card, Person);
     const link = new Link({ store: s, transport: in_memory(() => hub).transport, retry_ms: 1 });
     link.start();
-    const wanted = () => [...link.wants.keys()].sort();
+    const wanted = () => ['card/a', 'card/b', 'column/todo', 'person/ann', 'person/bo']
+      .filter((id) => link.holding(s.peek(...id.split('/'))).holds);
 
     // The card host: its own docs, read in its own draw.
     const cards = new Map();

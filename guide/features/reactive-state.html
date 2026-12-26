@@ -119,7 +119,7 @@ with <code>===</code>. Nothing is changed in place: the patched object and the d
 untouched parts shared.</p>
 <p>Not yet: a patch for every change. What an action changes with <code>tx.set</code> reaches the tab as the
 whole doc, so then every nested object is new.</p>
-<p class="api">gad/doc.mjs: merge_patch(target, patch), Store.apply(doc, {patch}) · gad/hub.mjs: Source.commit([{kind, key, patch}])</p>
+<p class="api">gad/wire.mjs: merge_patch({target, patch}) · gad/doc.mjs: Store.apply(doc, {patch}) · gad/hub.mjs: Source.commit([{kind, key, patch}])</p>
 <gad-demo src="../../examples/features/reactive-state/merge-patch-identity.mjs">
   <p><b>Try</b> Press <em>The source patches row b</em>, then <em>The source sends an equal patch</em>, then
   <em>An action changes row b</em>.</p>

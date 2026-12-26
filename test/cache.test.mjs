@@ -78,9 +78,10 @@ test('shape_of: a kind without `static shape` is shape 1', () => {
 });
 
 test('scope_of: build and user both separate scopes', () => {
-  assert.notEqual(scope_of('b1', 'ann'), scope_of('b2', 'ann'));
-  assert.notEqual(scope_of('b1', 'ann'), scope_of('b1', 'bob'));
-  assert.notEqual(scope_of('a/b', 'c'), scope_of('a', 'b/c'));
+  const scope = (build, user) => scope_of({ build, user });
+  assert.notEqual(scope('b1', 'ann'), scope('b2', 'ann'));
+  assert.notEqual(scope('b1', 'ann'), scope('b1', 'bob'));
+  assert.notEqual(scope('a/b', 'c'), scope('a', 'b/c'));
 });
 
 test('plan_restore keeps valid entries, members before their collections', () => {
@@ -144,6 +145,10 @@ test('plan_evict takes a collection with the members only it lists, never a memb
   // card/1 and card/2 are older, but listed: list/a goes with card/1; card/2 stays for list/b.
   assert.deepEqual(plan_evict(metas, 20), ['list/a', 'card/1']);
   assert.deepEqual(plan_evict(metas, 0), ['list/a', 'card/1', 'list/b', 'card/2']);
+});
+
+test('plan_evict passes over a listed member that has no entry of its own', () => {
+  assert.deepEqual(plan_evict([meta('list/a', 10, 1, ['card/absent'])], 0), ['list/a']);
 });
 
 const doc_of = (kind, key, members) => ({ kind, key, version: v, data: { key }, live: true, cached: false, ...(members ? { members } : {}) });
@@ -288,6 +293,18 @@ test('a tab behind the stored stream leaves it; another stream or start replaces
   assert.equal(db.tables.meta.get('log/l').stream, undefined);
 });
 
+test('a write over another user\'s entry replaces its stream parts', async () => {
+  const db = memory_db();
+  const before = cache_over(db);
+  await flush_docs(before, [log_doc(stream_of(['a']))]);
+  await flush_docs(before, [log_doc(stream_of(['a', 'b']))]);
+  await flush_docs(cache_over(db, { user: 'u2' }), [log_doc(stream_of(['x', 'y', 'z']))]);
+  assert.deepEqual(parts_of(db), [['x', 'y', 'z']]);
+  const scope = scope_of({ build: 'b1', user: 'u2' });
+  assert.equal(db.tables.meta.get('log/l').scope, scope);
+  assert.equal(db.tables.docs.get('log/l').scope, scope);
+});
+
 test('stored stream items count toward the budget and leave with their doc', async () => {
   const lines = ['x'.repeat(1_000)];
   for (const removal of ['evicted', 'gone', 'another scope']) {
@@ -346,12 +363,12 @@ test('a written collection and its member restore with members, data and owners,
 test('restore applies the valid entries of its own scope and deletes the invalid ones', async () => {
   class Board extends Doc { static kind = 'board'; }
   const db = memory_db();
-  const scope = scope_of('b1', 'u1');
+  const scope = scope_of({ build: 'b1', user: 'u1' });
   const { store, link, cache } = tab_over(db, Board);
   seed(db, [
     entry('board', 'mine', { scope }),
     entry('gone', 'x', { scope }),
-    entry('board', 'other', { scope: scope_of('b1', 'u2') }),
+    entry('board', 'other', { scope: scope_of({ build: 'b1', user: 'u2' }) }),
   ]);
   assert.deepEqual(await cache.restore(link), { restored: ['board/mine'], dropped: ['gone/x'] });
   assert.deepEqual([...store.docs.values()].map((doc) => doc.key), ['mine'], 'another user\'s doc is not read');
@@ -363,11 +380,11 @@ test('restore applies the valid entries of its own scope and deletes the invalid
 test('open deletes every entry of another user or build, and one without a meta', async () => {
   const db = memory_db();
   seed(db, [
-    entry('board', 'mine', { scope: scope_of('b1', 'u1') }),
-    entry('board', 'user', { scope: scope_of('b1', 'u2') }),
-    entry('board', 'build', { scope: scope_of('b0', 'u1') }),
+    entry('board', 'mine', { scope: scope_of({ build: 'b1', user: 'u1' }) }),
+    entry('board', 'user', { scope: scope_of({ build: 'b1', user: 'u2' }) }),
+    entry('board', 'build', { scope: scope_of({ build: 'b0', user: 'u1' }) }),
   ]);
-  db.tables.docs.set('board/bare', entry('board', 'bare', { scope: scope_of('b1', 'u1') }));
+  db.tables.docs.set('board/bare', entry('board', 'bare', { scope: scope_of({ build: 'b1', user: 'u1' }) }));
   await Cache.open({ store: { docs: new Map() }, build: 'b1', user: 'u1', idb: idb_of(db) });
   assert.deepEqual([...db.tables.docs.keys()], ['board/mine']);
   assert.deepEqual([...db.tables.meta.keys()], ['board/mine']);

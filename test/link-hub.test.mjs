@@ -65,17 +65,17 @@ async function simultaneous(hub, commit) {
   await until(() => live(one.b) && live(two.b), 'both subscribed');
   const mark = { name: { by: 'user:ann', value: 'Ma' } };
   const views = () => [one.b.flux, two.b.flux];
-  await one.link.flux(one.b, 'name', 'Ma');
+  await one.link.flux(one.b, { field: 'name', value: 'Ma' });
   await until(() => two.b.flux.name, 'the mark in the second tab');
   const version = two.b.version;
   assert.deepEqual(views(), [{}, mark]);
-  await two.link.flux(two.b, 'name', 'Ma');
+  await two.link.flux(two.b, { field: 'name', value: 'Ma' });
   await nextTurn();
   assert.deepEqual(views(), [mark, mark]);
   await one.link.unflux(one.b, 'name');
   await nextTurn();
   assert.deepEqual(views(), [mark, {}]);
-  await one.link.flux(one.b, 'name', 'Ma');
+  await one.link.flux(one.b, { field: 'name', value: 'Ma' });
   await one.link.unflux(one.b, 'name');
   await nextTurn();
   assert.deepEqual(views(), [mark, {}]);
@@ -168,8 +168,8 @@ describe('links on the in-memory hub', () => {
     const one = tab(at.transport);
     const two = tab(in_memory(w.hub).transport);
     await until(() => live(one.b) && live(two.b), 'both tabs');
-    await one.link.flux(one.b, 'name', 'Ma');
-    await two.link.flux(two.b, 'name', 'Ma');
+    await one.link.flux(one.b, { field: 'name', value: 'Ma' });
+    await two.link.flux(two.b, { field: 'name', value: 'Ma' });
     await until(() => one.b.flux.name && two.b.flux.name, 'both editing');
     w.hub().close(at.conns[0], { code: 1006 });
     await two.link.unflux(two.b, 'name');
@@ -193,7 +193,6 @@ describe('links on the in-memory hub', () => {
     commit(6);
     await until(n_is(t.b, 6), 'later commits still apply');
     assert.deepEqual(t.link.resync, []);
-    assert.deepEqual(t.link.resent, []);
   });
 
   it('takes a source restart: docs it re-sends apply under the new ver_base', async () => {
@@ -234,7 +233,6 @@ describe('links on the in-memory hub', () => {
     assert.equal(await slow, 'slow', 'the resent action waited for the run already going');
     assert.equal(runs, 1, 'its req kept it from running twice');
     await until(n_is(t.b, 9), 'its effect');
-    assert.equal(t.link.resent.length, 1, 'the one request the old connection left open');
   });
 
   it('keeps what a tab read when the hub starts again and cannot read the doc, until it can', async () => {
@@ -277,7 +275,6 @@ describe('links on the in-memory hub', () => {
     assert.deepEqual(await set, { result: 'set', versions: [{ owner: 'r1', ver_base: 'A', ver_g: 2 }] });
     assert.equal(runs, 1);
     await until(n_is(t.b, 5), 'its effect');
-    assert.equal(t.link.resent.length, 1, 'sent again, never reported uncertain');
   });
 
   it('a tab closed as a slow reader resumes the current doc, and its action in flight runs once', async () => {
@@ -303,7 +300,6 @@ describe('links on the in-memory hub', () => {
     assert.equal(await slow, 'slow', 'the action sent again waited for the run already going');
     assert.equal(runs, 1, 'its req kept it from running twice');
     await until(() => n_is(ann.b, 9)() && n_is(bo.b, 9)(), 'its effect in both');
-    assert.equal(ann.link.resent.length, 1, 'the one request the closed connection left open');
   });
 
   it('one hub that drains before its successor starts: a bounded number of attempts, and the action in transit runs once', async () => {
@@ -321,7 +317,7 @@ describe('links on the in-memory hub', () => {
     w.swap('H2');
     assert.deepEqual(await set, { result: 'set', versions: [{ owner: 'r1', ver_base: 'A', ver_g: 2 }] });
     await until(n_is(t.b, 5), 'its effect');
-    assert.deepEqual([runs, t.link.resent.length, t.store.net.link], [1, 1, 'up']);
+    assert.deepEqual([runs, t.store.net.link], [1, 'up']);
   });
 
   it('replaces a cache from an old ver_base with fresh data, never confirming it unchanged', async () => {
@@ -344,13 +340,13 @@ describe('links on the in-memory hub', () => {
     w.swap('H2');
     const stopped = old.stop({ timeout: 2000 });
     await until(() => t.link.conns.length === 2 && t.link.current.welcomed, 'the new connection beside the old');
-    const flux = t.link.flux(t.b, 'name', 'x');
+    const flux = t.link.flux(t.b, { field: 'name', value: 'x' });
     await flux;
     release();
     assert.equal(await held, 'done');
     assert.equal(t.b.data.held, true, 'the effect is shown when the job clears');
     assert.deepEqual(await stopped, { forced: [] });
-    assert.deepEqual([t.link.resent, t.store.net.link], [[], 'up']);
+    assert.equal(t.store.net.link, 'up');
   });
 });
 
@@ -879,10 +875,10 @@ describe('a doc held directly through Store, Link and Hub', () => {
     await until(() => t.conns[0].jobs.size === 2, 'the unsub behind it');
     page = job_reader(t, 'j');
     await sleep(5);
-    assert.deepEqual([t.sent('sub'), t.sent('unsub'), t.link.open.size], [['job/j'], ['job/j'], 2],
+    assert.deepEqual([t.sent('sub'), t.sent('unsub'), page.doc.live], [['job/j'], ['job/j'], false],
       'the reader that came back sends nothing: the first sub is still open');
     loaded.resolve();
-    await until(() => page.last() === '1' && t.link.open.size === 0, 'the doc');
+    await until(() => page.last() === '1' && t.sent('sub').length === 2 && t.conns[0].subs.size === 1 && page.doc.live, 'the doc');
     assert.deepEqual([t.sent('sub'), [...t.conns[0].subs], page.doc.live, page.doc.state], [['job/j', 'job/j'], ['job/j'], true, 'normal'],
       'the unsub released what the first sub subscribed, and its answer sent the sub the reader is owed');
     w.depot.commit([{ kind: 'job', key: 'j', patch: { n: 2 } }]);
@@ -1008,8 +1004,8 @@ describe('a doc whose source is in another process, through Store, Link, Hub and
     const ann = tab(at.transport);
     const bo = tab(in_memory(() => hub, { actor: 'user:bo' }).transport);
     await until(() => live(ann.b) && live(bo.b), 'both tabs');
-    await ann.link.flux(ann.b, 'a', 2);
-    await bo.link.flux(bo.b, 'b', 3);
+    await ann.link.flux(ann.b, { field: 'a', value: 2 });
+    await bo.link.flux(bo.b, { field: 'b', value: 3 });
     const anns = { a: { by: 'user:ann', value: 2 } };
     const bos = { b: { by: 'user:bo', value: 3 } };
     await until(() => ann.b.flux.b && bo.b.flux.a, 'each tab the other\'s mark');
@@ -1098,12 +1094,14 @@ describe('a request slower than the silence limit, through Store, Link and Hub',
     ctx.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
     const page = job_reader(t, 'j');
     const acted = other.doc.action('slow', {});
+    let answered = false;
+    acted.then(() => { answered = true; });
     for (let elapsed = 0; elapsed < 700; elapsed += 20) {
       await nextTurn();
       ctx.mock.timers.tick(20);
     }
     const working = t.steps.filter((x) => x.from === 'server' && x.msg.type === 'working').map((x) => x.msg.id);
-    assert.deepEqual([t.conns.length, t.conns[0].closed, t.link.resent, t.link.open.size, count], [1, false, [], 2, { loads: 1, runs: 1 }],
+    assert.deepEqual([t.conns.length, t.conns[0].closed, answered, count], [1, false, false, { loads: 1, runs: 1 }],
       'more than three silence limits on: one connection, both requests still open, nothing sent again');
     assert.ok(new Set(working).size === 2 && working.length >= 6, `the hub said working for both, again and again (${working})`);
     assert.deepEqual([page.last(), other.doc.live], ['loading', true], 'no working was taken for an answer');
@@ -1115,8 +1113,8 @@ describe('a request slower than the silence limit, through Store, Link and Hub',
     assert.equal(page.last(), '1', 'the held subscription was answered');
     assert.equal(other.last(), '5', 'the action change was delivered');
     assert.equal(await acted, 'done');
-    assert.deepEqual([t.sent('sub'), t.sent('method'), count, t.conns.length, t.link.resent, t.store.net.link],
-      [['job/k', 'job/j'], ['job/k'], { loads: 1, runs: 1 }, 1, [], 'up'], 'each sent once, loaded once and run once');
+    assert.deepEqual([t.sent('sub'), t.sent('method'), count, t.conns.length, t.store.net.link],
+      [['job/k', 'job/j'], ['job/k'], { loads: 1, runs: 1 }, 1, 'up'], 'each sent once, loaded once and run once');
     assert.equal(t.replayed().violation, null);
     page.dispose();
     other.dispose();
@@ -1129,7 +1127,7 @@ describe('a request slower than the silence limit, through Store, Link and Hub',
     const t = list_tab(w, { silence_ms: 40 });
     const page = job_reader(t, 'j');
     await until(() => t.conns.length >= 2 && count.loads >= 2, 'the close and the sub sent again');
-    assert.deepEqual([t.conns[0].closed, t.link.resent.slice(0, 1), t.sent('sub', 1), t.sent('sub', 2)], [true, [1], ['job/j'], ['job/j']],
+    assert.deepEqual([t.conns[0].closed, t.sent('sub', 1), t.sent('sub', 2)], [true, ['job/j'], ['job/j']],
       'a silent connection is dead, as before: its open sub starts again on the next');
     assert.equal(t.steps.some((x) => x.from === 'server' && x.msg.type === 'working'), false);
     loaded.resolve();
@@ -1172,7 +1170,7 @@ describe('resumes through Store, Link and Hub', () => {
     await until(() => t.sent('unsub', 1).length === 1, 'the row\'s unsub');
     for (const c of [...w.hub().conns]) w.hub().close(c, { code: 1006 });
     await Promise.resolve();
-    assert.equal(t.link.current, null, 'the link saw the close, and the next connection waits for its timer');
+    assert.equal(t.conns.length, 1, 'the next connection waits for its timer');
     w.depot.commit([{ kind: 'job', key: 'j', patch: { n: 2 } }]);
     w.office.commit([{ kind: 'cards', key: 'all', patch: { title: 'x' } }]);
     reader = row(); // held again before the next welcome
@@ -1239,7 +1237,7 @@ describe('resumes through Store, Link and Hub', () => {
       'answered on the old connection, then resumed on the new one when the old closed');
     w.office.commit([{ kind: 'card', key: 'a', patch: { n: 2 } }, { kind: 'card', key: 'b', patch: { n: 2 } }]);
     await until(() => a === 2 && b === 2, 'the later change of both');
-    assert.deepEqual([t.bodies('card/b'), t.link.resent], [1, []], 'its data crossed once, and no request was sent again');
+    assert.equal(t.bodies('card/b'), 1, 'its data crossed once');
     assert.equal(t.replayed().violation, null);
     first.dispose();
     second.dispose();
@@ -1338,6 +1336,29 @@ describe('links over WebSocket', () => {
     assert.ok(took < 800, `stop took ${took} ms`);
   });
 
+  it('ends a socket whose upgrade still waits for actor_of at the stop timeout', async (t) => {
+    const asked = Promise.withResolvers();
+    const { link, port } = await serve_hub(t, { ws: { actor_of: () => { asked.resolve(); return new Promise(() => {}); } } });
+    const refused = assert.rejects(raw(t, port), /closed before|ECONNRESET/);
+    await within(asked.promise, 'actor_of to be asked');
+    const report = await link.stop({ timeout: 200 });
+    assert.equal(report.destroyed, 1);
+    await refused;
+  });
+
+  it('refuses an upgrade with 500 and logs the error when actor_of, device_of or build_of rejects', async (t) => {
+    const logged = t.mock.method(console, 'error', () => {});
+    for (const name of ['actor_of', 'device_of', 'build_of']) {
+      const failure = new Error(`${name} failed`);
+      const { link, port } = await serve_hub(t, { ws: { [name]: async () => { throw failure; } } });
+      const { head, closed } = await raw(t, port);
+      assert.match(head, /^HTTP\/1\.1 500 /);
+      await closed;
+      assert.equal(logged.mock.calls.at(-1).arguments[1], failure);
+      assert.equal((await link.stop({ timeout: 200 })).destroyed, 0);
+    }
+  });
+
   it('two stores and an upgrade with an action in flight, over Node\'s WebSocket client', async (t) => {
     const started = Promise.withResolvers();
     const gate = Promise.withResolvers();
@@ -1372,7 +1393,6 @@ describe('links over WebSocket', () => {
       assert.equal(await held, 'done');
       assert.equal(ann.b.data.held, true);
       assert.deepEqual(await stopped, { forced: [], destroyed: 0 });
-      assert.deepEqual([ann.link.resent, bo.link.resent], [[], []]);
     } finally {
       for (const l of links.splice(0)) l.stop();
     }
@@ -1393,7 +1413,7 @@ describe('links over WebSocket', () => {
       link.start();
       const b = store.peek('board', 'b');
       link.sub(b);
-      return { link, b, reloads };
+      return { b, reloads };
     };
     try {
       const old = page('b1');
@@ -1401,7 +1421,7 @@ describe('links over WebSocket', () => {
       await until(() => live(old.b) && live(fresh.b), 'both subscribed', 5000);
       await old.b.action('set', { n: 1 });
       await until(n_is(fresh.b, 1), 'the old page\'s action in the fresh page', 5000);
-      assert.deepEqual([old.reloads, old.link.reload, fresh.reloads, fresh.link.reload, hub.build], [['b2'], true, [], false, 'b0']);
+      assert.deepEqual([old.reloads, fresh.reloads, hub.build], [['b2'], [], 'b0']);
     } finally {
       for (const l of links.splice(0)) l.stop();
     }

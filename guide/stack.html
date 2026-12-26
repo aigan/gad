@@ -79,7 +79,7 @@ A dashed box is yours; the others are Gad's.</p>
       <div class="box"><b>Hub</b><span>What the tabs talk to. Answers each connection and sends it the sources' transactions, filtered to the docs it subscribes. Owns no doc. <code>gad/hub.mjs</code></span></div>
     </div>
     <div class="layer">
-      <div class="box"><b>Source</b><span>A source in the hub's process: owns docs, runs actions, numbers its transactions. The one Gad ships keeps its docs in memory. <code>gad/hub.mjs</code></span></div>
+      <div class="box"><b>Source</b><span>A source in the hub's process: owns docs, runs actions, numbers its transactions. The one Gad ships keeps its docs in memory. <code>gad/memory-source.mjs</code></span></div>
       <div class="box"><b>RemoteSource</b><span>The hub's end of a source that runs in another process. <code>gad/hub-source.mjs</code></span></div>
       <div class="box"><b>SessionSource</b><span>Optional. Publishes a session doc per device and a tab doc per connection. <code>gad/hub-session.mjs</code></span></div>
     </div>
