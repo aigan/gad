@@ -592,10 +592,11 @@ export class Hub {
    * Passes on that a source in another process cannot read a doc: `not_live` alone, at the version
    * the connection holds, so it takes nothing else of the doc and keeps that version (wire rules 2
    * and 5). `relay` would name the source's present version. A connection sent nothing of the doc
-   * is told nothing. The version held can be another source's, which removed the doc since: the `tx`
-   * then names that one's owner, since a tab takes an owner beside a `ver_base` new to it for
-   * restarted (wire rule 4). When no source has that `ver_base`, it was an earlier run's, or the
-   * connection was sent no data (`NO_DATA`), and the `tx` names `source` at its own version of the doc.
+   * is told nothing, nor is one whose data came from another source that still holds the doc: the
+   * mark would stay once this source drops the doc. When that other source removed the doc since, the
+   * `tx` names its owner, since a tab takes an owner beside a `ver_base` new to it for restarted (wire
+   * rule 4). When no source has that `ver_base`, it was an earlier run's, or the connection was sent
+   * no data (`NO_DATA`), and the `tx` names `source` at its own version of the doc.
    * @param {HubSource} source
    * @param {TxChange} ch with its `not_live` set
    * @param {Connection} conn
@@ -604,8 +605,10 @@ export class Hub {
     const id = id_of(kind, key);
     const at = conn.held.get(id);
     if (!at || !conn.subs.has(id) || conn.closed || conn.quiet || conn.reader === source) return;
-    this.#tell(conn, source);
     const from = at.ver_base === source.ver_base ? source : this.#sent_by_other(source, at);
+    const theirs = from === source ? undefined : from?.docs.get(id);
+    if (theirs && !unreadable(theirs)) return;
+    this.#tell(conn, source);
     const version = from ? at : { ver_base: source.ver_base, ver_g: source.docs.get(id)?.ver_g ?? source.sendable_version().ver_g };
     conn.deliver({ type: 'tx', owner: (from ?? source).owner, ...version, changes: [{ kind, key, not_live }] });
   }

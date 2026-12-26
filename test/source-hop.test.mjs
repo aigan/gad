@@ -882,7 +882,7 @@ describe('two sources of one kind', () => {
     assert.deepEqual(w.a.take().filter((m) => m.type === 'tx'), [{ type: 'tx', ...w.held, changes: [{ kind: 'board', key: 'x', not_live }] }]);
   });
 
-  it('keeps the version a tab holds from another source when a doc that cannot be read changes', async () => {
+  it('says nothing of a doc it cannot read to a tab whose data another source still holds', async () => {
     const w = await sent_by_other();
     w.link.handle.closed();
     w.open();
@@ -890,9 +890,8 @@ describe('two sources of one kind', () => {
     w.feed(dark(2));
     w.feed({ type: 'ready', id: resume.id });
     await tick();
-    w.a.take();
     w.feed(dark(3));
-    assert.deepEqual(w.a.take().filter((m) => m.type === 'tx'), [{ type: 'tx', ...w.held, changes: [{ kind: 'board', key: 'x', not_live }] }]);
+    assert.deepEqual(w.a.take().filter((m) => m.type === 'tx'), []);
   });
 
   it('says not_live when the source that still holds a removed doc cannot read it', async () => {
