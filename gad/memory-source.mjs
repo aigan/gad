@@ -77,6 +77,13 @@ function stream_add(st, items, measure) {
   }
 }
 
+// The wire `append` of a stream's items from index `from`; its `at` is the offset the first of them starts at.
+/** @param {Stream} st @param {number} [from] */
+function append_of(st, from = 0) {
+  const at = from === 0 ? st.at : st.items[from - 1].end;
+  return { stream: st.id, at, end: stream_end(st), items: st.items.slice(from).map((x) => x.item) };
+}
+
 // A record as a source holds a doc: its data is as new as the record.
 /**
  * @param {{kind: Kind, key: Key, data: DocData | undefined, members?: Ref[] | null, fields?: DocFields,
@@ -117,20 +124,37 @@ export class Tx {
     return doc;
   }
 
+  // The source's next key that this transaction is not already creating a doc under.
+  /** @param {Kind} kind @returns {Key} */
+  #new_key(kind) {
+    let key;
+    do key = this.#source.new_key(kind);
+    while (this.#work.has(id_of(kind, key)));
+    return key;
+  }
+
   /**
-   * A new doc of `kind` with `data`; the key is the source's next unless given. Returns `{kind, key}`.
+   * A new doc of `kind` with `data`; the key is the source's next free one unless given. Returns `{kind, key}`.
    * @param {Kind} kind
    * @param {DocData} data
    * @param {Key} [key]
    * @returns {Ref}
    */
-  create(kind, data, key = this.#source.new_key(kind)) {
+  create(kind, data, key = this.#new_key(kind)) {
     if (this.get({ kind, key })) throw new Refusal('denied', `${kind} ${key} exists`);
-    const reserved = this.#source.reserved.get(id_of(kind, key));
-    if (reserved && reserved.actor !== this.#actor) throw new Refusal('denied', `${kind} ${key} is reserved`);
+    this.#refuse_reserved(kind, key);
     const held = this.#source.docs.has(id_of(kind, key));
     this.#work.set(id_of(kind, key), { kind, key, created: { data: freeze(data), members: null, held }, patches: [] });
+    // A doc this transaction itself reserved is stored instead.
+    this.#tentative = this.#tentative.filter((t) => t.kind !== kind || t.key !== key);
     return { kind, key };
+  }
+
+  // Only the actor a key is reserved for may create a doc under it.
+  /** @param {Kind} kind @param {Key} key */
+  #refuse_reserved(kind, key) {
+    const reserved = this.#source.reserved.get(id_of(kind, key));
+    if (reserved && reserved.actor !== this.#actor) throw new Refusal('denied', `${kind} ${key} is reserved`);
   }
 
   /**
@@ -144,12 +168,12 @@ export class Tx {
    * @returns {Ref}
    */
   tentative(kind, data = {}) {
-    const ref = { kind, key: this.#source.new_key(kind) };
+    const ref = { kind, key: this.#new_key(kind) };
     this.#tentative.push({ ...ref, data: freeze(data) });
     return ref;
   }
 
-  /** The docs this transaction reserved, `[{kind, key, data}]`. */
+  /** The docs this transaction reserved and did not create, `[{kind, key, data}]`. */
   reservations() { return [...this.#tentative]; }
 
   /**
@@ -178,7 +202,7 @@ export class Tx {
    */
   append(ref, items) {
     const w = this.#entry(ref);
-    w.appended = [...(w.appended ?? []), ...items];
+    w.appended = [...(w.appended ?? []), ...items.map(freeze)];
   }
 
   /** Removes the doc; tabs holding it get it `gone`. @param {Ref} ref */
@@ -208,19 +232,26 @@ export class Tx {
     return w;
   }
 
-  // The wire changes this transaction makes, each attributed to `by`.
+  // The wire changes this transaction makes, each attributed to `by`. Refuses the whole transaction
+  // when what other runs did while it waited leaves a key it creates or reserves no longer its own.
   /** @param {Actor} by @returns {Change[]} */
   changes(by) {
     /** @type {Change[]} */
     const out = [];
+    // Another run stored a doc under the key: a tentative doc is never among `docs`.
+    for (const { kind, key } of this.#tentative) if (this.#source.docs.has(id_of(kind, key))) throw new Refusal('denied', `${kind} ${key} exists`);
     for (const [id, w] of this.#work) {
       const d = this.#source.docs.get(id);
       if (w.removed) { if (d) out.push({ kind: w.kind, key: w.key, gone: true, by }); continue; }
       // Another run made it while this one waited: `create` refuses a doc that exists.
       if (w.created && !w.created.held && d) throw new Refusal('denied', `${w.kind} ${w.key} exists`);
+      // Another run reserved the key meanwhile, which `create` refuses too.
+      if (w.created) this.#refuse_reserved(w.kind, w.key);
       // A doc removed while the action ran is not made anew.
       const now = d || w.created ? this.get(w) : undefined;
       if (!now) throw new Refusal('not_found', `no ${w.kind} ${w.key}`);
+      // A patch over no data would be committed as the whole doc.
+      if (!w.created && w.patches.length && d.data === undefined) throw new Refusal('transient', d.fields.not_live?.why || 'not read');
       if (d && w.created) {
         // Removed and created anew: a new doc, which keeps no field, member or stream of the one it replaces.
         out.push({ kind: w.kind, key: w.key, gone: true, by }, { kind: w.kind, key: w.key, data: now.data,
@@ -232,7 +263,8 @@ export class Tx {
       if (!d || !same(d.data, now.data)) c.data = now.data;
       if (now.members !== (d?.members ?? null) && !same(now.members, d?.members ?? null)) c.members = now.members;
       if (w.appended?.length) c.append = w.appended;
-      if (Object.keys(c).length > 2) out.push({ ...c, by });
+      // A doc is deriving while its last change said so, so this one repeats it. The mark alone is no change.
+      if (Object.keys(c).length > 2) out.push({ ...c, ...(d?.deriving === true ? { deriving: true } : {}), by });
     }
     return out;
   }
@@ -252,8 +284,9 @@ const BUILTIN = Object.freeze({
 export const KEEP_REQS = 10_000;
 
 /**
- * An in-memory owner. `docs` are `{kind, key, data, members?, stream?, ver_g?, …fields}`,
- * `stream` being `{id, at?, items}`: an append stream (wire rule 19), whose
+ * An in-memory owner. `ver_g` is the number of its last transaction: 0 by default, and at least 1
+ * when it starts with docs. `docs` are `{kind, key, data, members?, stream?, ver_g?, …fields}`,
+ * a doc's `ver_g` being between 1 and the source's, which it is when not given, and `stream` being `{id, at?, items}`: an append stream (wire rule 19), whose
  * offsets count what `measure(item)` returns for each item, 1 by default, so
  * they are row numbers; a source that tails a file measures bytes.
  * `actions` are `{kind: {name(params, tx)}}`, called with a frozen view of the
@@ -266,7 +299,8 @@ export const KEEP_REQS = 10_000;
  * `sub` of one of this source's docs only once the promise it returns has
  * settled, with the doc as it is then, and answers `nosub` when it rejects (a
  * `Refusal` gives the class). After `not_found` the `sub` stands, and the doc is sent when it is made; after
- * any other class it does not. Returning anything but a promise waits for nothing.
+ * any other class it does not. A resume whose load ends `not_found` is answered `gone` and `ready`, and the
+ * client a tentative doc is reserved for is answered with that doc. Returning anything but a promise waits for nothing.
  * `reserved` holds the tentative docs, `id → {kind, key, data, actor, client}`:
  * each reserved by an action (`tx.tentative`) for the one client that sent it,
  * and never among `docs`, so no other reader is answered for it.
@@ -351,7 +385,8 @@ export class Source {
    * the fields), with any pending presence and flux, and publishes it to every
    * attached hub. A change's `append: [item, …]` adds items to the doc's
    * stream, and `stream: {id, at?, items}` starts its stream over under a new
-   * id, as a truncated or rotated log does; neither goes with a `patch`. Returns its `{owner, ver_base, ver_g}`, or null when there was
+   * id, as a truncated or rotated log does; neither goes with a `patch`, nor with the other: what the
+   * new stream starts with is in its `items`. Returns its `{owner, ver_base, ver_g}`, or null when there was
    * nothing to commit. A batch with a change that cannot apply throws and commits nothing: the docs,
    * `ver_g` and the pending presence and flux stay as they were, and no hub is sent a `tx`.
    * @param {Change[]} [changes]
@@ -415,6 +450,7 @@ export class Source {
       c.gone = true;
     } else {
       if (('append' in ch || 'stream' in ch) && 'patch' in ch) throw new Error(`${this.owner} appends to ${id} beside a patch`);
+      if ('append' in ch && 'stream' in ch) throw new Error(`${this.owner} appends to ${id} beside a new stream`);
       if (!('data' in ch) && d?.data === undefined && ('patch' in ch || 'append' in ch || 'stream' in ch)) throw new Error(`${this.owner} changes ${id}, which has no data, by patch or stream`);
       if (!d) {
         if (!('data' in ch) && !ch.not_live) throw new Error(`${this.owner} changes ${id}, which it does not have, without data or not_live`);
@@ -433,19 +469,21 @@ export class Source {
         // The stream starts over: the doc goes out whole, since no tab's offset holds in the new one.
         d.stream = new_stream(ch.stream, this.measure);
         c.data = d.data;
-        c.append = { stream: d.stream.id, at: d.stream.at, end: stream_end(d.stream), items: d.stream.items.map((x) => x.item) };
+        c.append = append_of(d.stream);
       } else if ('append' in ch) {
         if (!d.stream) throw new Error(`${this.owner} appends to ${id}, which has no stream`);
-        const at = stream_end(d.stream);
         const from = d.stream.items.length;
         stream_add(d.stream, ch.append, this.measure);
-        c.append = { stream: d.stream.id, at, end: stream_end(d.stream), items: d.stream.items.slice(from).map((x) => x.item) };
+        c.append = append_of(d.stream, from);
       }
       // A list cleared with `null` is `[]` (wire.md, `members`); a doc with no list takes none.
       if ('members' in ch && (ch.members || d.members)) c.members = d.members = freeze(ch.members ?? []);
       for (const f of DOC_FIELDS) if (f in ch) c[f] = d.fields[f] = freeze(ch[f]);
-      // The first data of a doc made without any goes whole: a reader told only its `not_live` holds no field.
-      if (unread && 'data' in ch) for (const f of DOC_FIELDS) c[f] = field_of(d, f);
+      // The first data of a doc made without any goes whole: a reader told only its `not_live` holds no field and no list.
+      if (unread && 'data' in ch) {
+        for (const f of DOC_FIELDS) c[f] = field_of(d, f);
+        if (d.members) c.members = d.members;
+      }
       // Deriving is no kept field: the doc is deriving while its last change said so.
       d.deriving = ch.deriving === true;
       if (d.deriving) c.deriving = true;
@@ -555,9 +593,13 @@ export class Source {
 
   // Reserving and releasing each take a `ver_g` and publish nothing: a `gone` that later answers a
   // resume of the tentative doc is then above the version it was sent at, so a tab applies it (rule 2).
+  // The source owns the kind from then on, as of a doc it stores: a hub finds a tentative doc's source by it.
   /** @param {Reservation[]} list @param {Actor} actor @param {object} [client] */
   #reserve(list, actor, client) {
-    for (const t of list) this.reserved.set(id_of(t.kind, t.key), { ...t, actor, client });
+    for (const t of list) {
+      this.kinds.add(t.kind);
+      this.reserved.set(id_of(t.kind, t.key), { ...t, actor, client });
+    }
     this.ver_g++;
   }
 

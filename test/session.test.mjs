@@ -76,6 +76,30 @@ describe('the session docs of a hub that tells devices apart', () => {
     assert.deepEqual(out, [{ device: 'cookie-1', actor: 'user:ann' }]);
   });
 
+  it('a logout reaches the device\'s other tabs, on every hub, before the end of a tab too slow to take it', async () => {
+    const sessions = new SessionSource({ ver_base: 'S', now: () => 1000 });
+    const [hub, other] = ['H1', 'H2'].map((ver_base) => new Hub({ ver_base, sources: [sessions], max_buffered: 1000 }));
+    let unsent = 0;
+    const connect = (on, io) => on.connect({ actor: 'user:ann', device: 'cookie-1', ...io });
+    const slow = connect(hub, { send() {}, buffered: () => unsent });
+    const tabs = [connect(hub), connect(other)];
+    const sub = { type: 'sub', id: 1, kind: 'session', key: slow.session };
+    for (const conn of [slow, ...tabs]) { conn.receive(sub); await conn.hub.flush(); conn.take(); }
+    const { ver_g } = sessions;
+    unsent = 1001;
+    await sessions.run('logout', 'session', slow.session, {}, { actor: 'user:ann' });
+    assert.equal(slow.closed, true);
+    await new Promise((r) => setTimeout(r, 0));
+    const members = tabs.map((conn) => ({ kind: 'tab', key: conn.tab }));
+    for (const conn of tabs) {
+      const sent = conn.take().map((m) => [m.ver_g, m.changes.find((c) => c.kind === 'session')]);
+      assert.deepEqual(sent, [
+        [ver_g + 1, { kind: 'session', key: slow.session, data: { actor: 'user:ann', created: 1000, logged_out: true }, by: 'user:ann' }],
+        [ver_g + 2, { kind: 'session', key: slow.session, members }],
+      ]);
+    }
+  });
+
   it('a dry run of logout ends no login and leaves the session logged in', async () => {
     const out = [];
     const w = world_of({ on_logout: (who) => out.push(who) });

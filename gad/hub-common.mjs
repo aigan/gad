@@ -1,6 +1,6 @@
-// What the hub (gad/hub.mjs), the in-memory source (gad/memory-source.mjs) and the remote source
-// (gad/hub-source.mjs) share. It imports none of them, so they form no cycle through it.
-// `Refusal` and `DOC_FIELDS` are imported from gad/hub.mjs.
+// What the hub (gad/hub.mjs), the in-memory source (gad/memory-source.mjs) and the remote one
+// (gad/hub-source.mjs) use. It imports none of them, so they form no cycle. An app imports `Refusal`
+// and `DOC_FIELDS` from gad/hub.mjs.
 //
 // @tt-about memory-hub
 import { DOC_FIELDS, wire_id } from './wire.mjs';
