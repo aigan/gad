@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, it } from 'node:test';
 import { compare, load_fixtures } from '../protocol/replay.mjs';
-import { Doc } from '../gad/doc.mjs';
+import { Doc, can_act } from '../gad/doc.mjs';
 import { Store } from '../gad/store.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { world } from '../gad/engine.mjs';
@@ -1881,6 +1881,116 @@ describe('the link holds a stream by its offset', () => {
   });
 });
 
+describe('a doc let go of and asked for again during a handover', () => {
+  const facts = (d) => [d.subscribed, d.cached, d.live, d.handover, d.waited, d.stale, d.shown_stale, d.shown_state];
+  const handed_over = [false, true, false, true, false, true, false, 'normal'];
+  const ready = (c, id) => c.deliver({ type: 'ready', id, version: { ver_base: 'A', ver_g: 1 } });
+  // Board `a`, confirmed and held by a reader, with what lets go of it and takes it again.
+  const held = async () => {
+    const t = setup({ wait: () => 5 });
+    const read = () => track(stand_in('a'), () => t.store.doc('board', 'a').data);
+    const reader = read();
+    const a = t.board('a');
+    t.tx(1, [{ kind: 'board', key: 'a', data: { n: 1 } }]);
+    ready(t.conns[0], 1);
+    const release = async () => { reader.disconnect(); await settled(); t.store.evict(a); };
+    return { ...t, a, release, read };
+  };
+
+  for (const when of ['after the close', 'between offline and the close']) {
+    it(`keeps a doc released ${when} handed over, and ends the delay in updating`, async () => {
+      const { conns, a, release, read } = await held();
+      conns[0].deliver({ type: 'offline' });
+      if (when === 'after the close') conns[0].close();
+      await release();
+      conns[0].close();
+      const reader = read();
+      assert.deepEqual(facts(a), handed_over);
+      assert.notEqual(can_act(a), '', 'no action on unconfirmed data');
+      await until(() => a.waited, 'the delay');
+      assert.deepEqual([a.handover, a.shown_stale, a.shown_state], [true, true, 'updating']);
+      reader.disconnect();
+    });
+  }
+
+  it('hands over a pushed doc no reader held at the close', () => {
+    const { conns, tx, board, link } = setup({ wait: () => 5 });
+    tx(1, [{ kind: 'board', key: 'a', data: { n: 1 }, pushed: true }]);
+    conns[0].deliver({ type: 'offline' });
+    conns[0].close();
+    link.sub(board('a'));
+    assert.deepEqual(facts(board('a')), handed_over);
+  });
+
+  it('hands over a released doc that the draining hub answered ready afterwards', async () => {
+    const { store, conns, tx, board } = setup({ wait: () => 5 });
+    const read = () => track(stand_in('a'), () => store.doc('board', 'a').data);
+    const reader = read();
+    const a = board('a');
+    tx(1, [{ kind: 'board', key: 'a', data: { n: 1 } }]);
+    conns[0].deliver({ type: 'offline' });
+    reader.disconnect();
+    await settled();
+    store.evict(a);
+    ready(conns[0], 1);
+    conns[0].close();
+    const again = read();
+    assert.deepEqual(facts(a), [true, ...handed_over.slice(1)]);
+    again.disconnect();
+  });
+
+  it('keeps the outstanding doc handed over when another resume is answered first', () => {
+    const { link, conns, board, welcome, tx } = setup({ wait: () => 5 });
+    const [a, b] = [board('a'), board('b')];
+    link.sub(a); link.sub(b);
+    tx(1, [{ kind: 'board', key: 'a', data: { n: 1 } }, { kind: 'board', key: 'b', data: { n: 1 } }]);
+    ready(conns[0], 1); ready(conns[0], 2);
+    conns[0].deliver({ type: 'offline' });
+    conns[0].close();
+    welcome(conns[1]);
+    const [first, second] = conns[1].sent;
+    conns[1].deliver({ type: 'ready', id: first.id, version: { ver_base: 'A', ver_g: 1 }, unchanged: true });
+    assert.deepEqual([a.handover, b.handover, b.shown_stale], [false, true, false]);
+    conns[1].deliver({ type: 'ready', id: second.id, version: { ver_base: 'A', ver_g: 1 }, unchanged: true });
+    assert.deepEqual([b.handover, b.stale], [false, false]);
+  });
+
+  it('marks nothing asked for after the handover is over', async () => {
+    const { conns, a, release, read, welcome, tx } = await held();
+    conns[0].deliver({ type: 'offline' });
+    conns[0].close();
+    await release();
+    welcome(conns[1]);
+    tx(2, []);
+    const reader = read();
+    assert.deepEqual([a.cached, a.handover, a.shown_stale], [true, false, true]);
+    reader.disconnect();
+  });
+
+  it('marks nothing released after a connection lost with no offline', async () => {
+    const { conns, a, release, read } = await held();
+    conns[0].close();
+    await release();
+    const reader = read();
+    assert.deepEqual([a.cached, a.handover, a.shown_stale], [true, false, true]);
+    reader.disconnect();
+  });
+
+  it('marks nothing read from a cache, or released before the restart', async () => {
+    const { conns, a, release, read, store, board, link } = await held();
+    const c = board('c');
+    store.apply(c, { data: { n: 1 }, version: { ver_base: 'A', ver_g: 1 } });
+    store.set_facts(c, { cached: true, live: false });
+    await release();
+    conns[0].deliver({ type: 'offline' });
+    conns[0].close();
+    const reader = read();
+    link.sub(c);
+    assert.deepEqual([a.handover, c.handover], [false, false]);
+    reader.disconnect();
+  });
+});
+
 describe('idle cached subscriptions on reconnect and handover', () => {
   it('drops idle cached docs when a connection closes so reconnect only resumes actively observed docs', async () => {
     const { link, store, conns, conn, welcome, tx } = setup();
@@ -1926,12 +2036,14 @@ describe('idle cached subscriptions on reconnect and handover', () => {
     await until(() => conns.length === 2, 'handover connection');
     welcome(conns[1]);
     assert.deepEqual(conns[1].sent.map((m) => [m.type, m.key]), [['sub', 'a']], 'handover resumes only observed docs, sends no unsub for idle docs');
-    assert.deepEqual([store.idle.size, idle_doc.subscribed, idle_doc.live, idle_doc.cached, idle_doc.handover], [0, false, false, true, false]);
+    assert.deepEqual([store.idle.size, idle_doc.subscribed, idle_doc.live, idle_doc.cached, idle_doc.handover], [0, false, false, true, true]);
 
-    // Closing the old offline connection leaves the dropped idle doc non-handover and sends nothing on conn 1.
+    // Closing the old offline connection keeps the dropped idle doc handed over and sends nothing on conn 1.
     conns[0].close({ code: 1001 });
-    assert.equal(idle_doc.handover, false);
+    assert.equal(idle_doc.handover, true);
     assert.deepEqual(conns[1].sent.map((m) => [m.type, m.key]), [['sub', 'a']]);
+    tx(2, [], conns[1]);
+    assert.equal(idle_doc.handover, false, 'the handover is over: asked for now, it is not handed over');
     ha.disconnect();
     await settled();
   });

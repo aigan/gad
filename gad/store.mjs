@@ -105,7 +105,7 @@ function stream_after(held, append, rewind) {
 
 /**
  * @typedef {{sub(doc: Doc, options?: {push_members?: boolean}): void, unsub(doc: Doc, options?: {push_members?: boolean}): void,
- *   method?: Method, settled?(doc: Doc, versions: Version[], options: {outside: boolean}): boolean|undefined, read?(doc: Doc): void}} Source
+ *   method?: Method, settled?(doc: Doc, versions: Version[], options: {outside: boolean}): boolean|undefined, read?(doc: Doc): void, handover?: boolean}} Source
  */
 
 /**
@@ -489,9 +489,10 @@ export class Store {
   #released(doc) {
     this.trace?.released(doc);
     transaction(() => {
+      // Confirmed when an announced restart began: asked for again before that ends, it is handed over.
+      doc.handover = Boolean(this.source?.handover && (doc.live || doc.handover));
       doc.subscribed = false;
       doc.live = false;
-      doc.handover = false; // released, not handed over: nothing is on its way to confirm it
       doc.deriving = false; // nothing says when it ends; a resume of a doc still deriving says so again
       if (doc.doc_db !== undefined) doc.cached = true;
       report_change(doc);

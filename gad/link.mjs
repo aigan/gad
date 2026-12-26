@@ -698,6 +698,7 @@ export class Link {
       conn.handover = false;
       this.handover = false;
       this.failures = 0;
+      this.#end_handover();
     }
     if (msg.type === 'tx') return this.#tx(conn, msg);
     if (msg.type === 'upstream') return this.#upstream(conn, msg);
@@ -711,6 +712,13 @@ export class Link {
     if (entry.acked === false) entry.acked = null; // answered: no ack is awaited any more
     this.#watch(conn);
     Link.#REQUESTS[entry.msg.type].answer(this, conn, entry, msg);
+  }
+
+  // A doc nothing asks for is owed no resume, so one asked for from here on is not handed over.
+  #end_handover() {
+    transaction(() => {
+      for (const [id, m] of this.meta) if (!this.wants.has(id) && m.doc.handover) this.store.set_facts(m.doc, { handover: false });
+    });
   }
 
   /**
@@ -922,7 +930,7 @@ export class Link {
         // `handover`: the hub said `offline` before this close, so the next one is expected and
         // the doc holds its shown state for the one delay (`UPDATING_AFTER_MS` in gad/doc.mjs). The facts and
         // the gate change now either way.
-        this.#unconfirm(m.doc, { handover: conn.offline && Boolean(this.wants.get(id)) });
+        this.#unconfirm(m.doc, { handover: conn.offline && Boolean(this.wants.get(id) || m.doc.live || m.doc.handover) });
       }
     });
     conn.subs.clear();
@@ -1636,7 +1644,9 @@ export class Link {
   /** @param {Doc} doc */
   #released(doc) {
     this.store.trace?.released(doc);
-    this.store.set_facts(doc, { subscribed: false, ...unconfirmed_facts(doc) });
+    const facts = unconfirmed_facts(doc);
+    if (this.handover && facts.cached && doc.live) facts.handover = true;
+    this.store.set_facts(doc, { subscribed: false, ...facts });
   }
 }
 
