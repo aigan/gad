@@ -791,12 +791,14 @@ export class Hub {
     for (const c of this.#tabs()) if (!c.jobs.size && !this.queue.some(([q]) => q === c)) this.close(c);
   }
 
-  // The source of a doc: the one that holds it, else the one that says it serves it, else the
-  // first that owns its kind. Several sources may own one kind (source.md, Scope).
+  // The source of a doc: the one that holds it, else the one that reserved it as tentative, else
+  // the one that says it serves it, else the first that owns its kind. Several sources may own one
+  // kind (source.md, Scope).
   /** @param {Kind} kind @param {Key} [key] @returns {HubSource | undefined} */
   #source_of(kind, key) {
     if (key !== undefined) {
       for (const s of this.sources) if (s.docs.has(id_of(kind, key))) return s;
+      for (const s of this.sources) if (s.reserved.has(id_of(kind, key))) return s;
       for (const s of this.sources) if (s.serves?.(kind, key)) return s;
     }
     return this.sources.find((s) => s.kinds.has(kind));

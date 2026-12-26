@@ -1941,6 +1941,23 @@ describe('a tentative doc is reserved for one connection', () => {
     assert.equal(seen.docs['todo/todo-1'].tentative, true);
   });
 
+  it('look for a tentative doc in the source that reserved it, not the first that owns its kind', async () => {
+    const first = new Source({ owner: 'r0', ver_base: 'Z', kinds: ['todo'], authorize: { todo: open } });
+    const { source } = lists();
+    const t = talk([first, source]);
+    await t.ask(act('todo_new'));
+    await t.ask({ type: 'unsub', kind: 'todo', key: 'todo-1' });
+    const [tx] = await t.ask({ type: 'sub', kind: 'todo', key: 'todo-1' });
+    assert.deepEqual([tx.owner, tx.changes], ['r1', [tentative('todo-1')]]);
+    const next = t.hub.connect({ actor: 'ann' });
+    next.take();
+    next.receive({ type: 'sub', id: 1, kind: 'todo', key: 'todo-1', version: { ver_base: 'A', ver_g: tx.ver_g } });
+    await t.hub.flush();
+    const [gone] = next.take().filter((m) => m.type === 'tx');
+    assert.deepEqual([gone.owner, gone.changes], ['r1', [{ kind: 'todo', key: 'todo-1', gone: true }]]);
+    assert.equal(source.reserved.size, 0);
+  });
+
   it('create the doc under the same key when the add names it: every reader of the list is sent it, and it is stored', async () => {
     const { source, t, other } = lists();
     const bo = other('bo');
