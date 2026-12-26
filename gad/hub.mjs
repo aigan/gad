@@ -1431,7 +1431,7 @@ export class Hub {
       let c = { kind, key, gone: true };
       if (d) {
         c = this.#with_fields(/** @type {TxChange} */ ({ kind, key, ...(d.data === undefined ? {} : { data: d.data }) }), d);
-        if (d.members || 'members' in before || 'members' in ch) c.members = d.members;
+        if (d.members) c.members = d.members;
       }
       const by = ch.by ?? before.by;
       out.set(id, by === undefined ? c : { ...c, by });

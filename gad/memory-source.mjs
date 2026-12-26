@@ -224,7 +224,7 @@ export class Tx {
       if (d && w.created) {
         // Removed and created anew: a new doc, which keeps no field, member or stream of the one it replaces.
         out.push({ kind: w.kind, key: w.key, gone: true, by }, { kind: w.kind, key: w.key, data: now.data,
-          ...(now.members || d.members ? { members: now.members } : {}), ...(w.appended?.length ? { append: w.appended } : {}), by });
+          ...(now.members || d.members ? { members: now.members ?? [] } : {}), ...(w.appended?.length ? { append: w.appended } : {}), by });
         continue;
       }
       /** @type {Change} */
@@ -438,7 +438,8 @@ export class Source {
         stream_add(d.stream, ch.append, this.measure);
         c.append = { stream: d.stream.id, at, end: stream_end(d.stream), items: d.stream.items.slice(from).map((x) => x.item) };
       }
-      if ('members' in ch) c.members = d.members = freeze(ch.members);
+      // A list cleared with `null` is `[]` (wire.md, `members`); a doc with no list takes none.
+      if ('members' in ch && (ch.members || d.members)) c.members = d.members = freeze(ch.members ?? []);
       for (const f of DOC_FIELDS) if (f in ch) c[f] = d.fields[f] = freeze(ch[f]);
       // The first data of a doc made without any goes whole: a reader told only its `not_live` holds no field.
       if (unread && 'data' in ch) for (const f of DOC_FIELDS) c[f] = field_of(d, f);

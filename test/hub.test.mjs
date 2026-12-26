@@ -320,9 +320,9 @@ describe('actions run in the source', () => {
       { ...x, data: { n: 1 }, members: [ref('board', 'b')], lock: { why: 'old' }, stream: { id: 's1', items: ['a'] } }] });
     await ask({ type: 'sub', ...x });
     const [tx] = await ask({ type: 'method', name: 'again', kind: 'board', key: 'b', params: {}, version: null });
-    assert.deepEqual(tx.changes, [whole({ ...x, data: { n: 2 }, members: null, by: 'ann' })]);
+    assert.deepEqual(tx.changes, [whole({ ...x, data: { n: 2 }, members: [], by: 'ann' })]);
     const d = source.docs.get('log/x');
-    assert.deepEqual([d.data, d.members, d.fields, d.stream], [{ n: 2 }, null, {}, null]);
+    assert.deepEqual([d.data, d.members, d.fields, d.stream], [{ n: 2 }, [], {}, null]);
   });
 
   it('share no part of a committed patch with its caller', () => {

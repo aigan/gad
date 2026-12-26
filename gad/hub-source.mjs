@@ -81,9 +81,9 @@ export const LINE_MAX = 16 * 1024 * 1024;
 /**
  * A doc held, as `Source` holds one. `refused`: the source refused its last `sub`, so it sends no
  * change of the doc, and what is held is known at its own version only, until a later `sub` brings
- * the doc or is answered `ready`. `members` is null for a list its source cleared, and undefined for
+ * the doc or is answered `ready`. `members` is `[]` for a list its source cleared, and undefined for
  * a doc it never named members of: a tab takes `members` for a collection only.
- * @typedef {{kind: Kind, key: Key, data: unknown, members: {kind: Kind, key: Key}[] | null | undefined, fields: DocFields,
+ * @typedef {{kind: Kind, key: Key, data: unknown, members: {kind: Kind, key: Key}[] | undefined, fields: DocFields,
  *   ver_base: string, ver_g: number, stream: null, deriving: boolean, refused?: boolean}} HeldDoc
  */
 /**
@@ -578,10 +578,9 @@ export class RemoteSource {
         // A doc no reader wants any more was dropped, not removed: nothing is relayed of it. Nor of
         // one whose resume was refused, held from an earlier run or from this one.
         if (d ? d.ver_base !== this.ver_base || d.refused === true : !this.reqs.has(id)) { changes.delete(id); continue; }
-        // A cleared list (`members: null`) is said so, also when no change here names its members: the
-        // one that did may have been withheld.
-        const listed = d?.members !== undefined || 'members' in ch || 'members' in (changes.get(id) ?? {});
-        const c = d ? { kind: ch.kind, key: ch.key, ...(d.data === undefined ? {} : { data: d.data }), ...(listed ? { members: d.members ?? null } : {}), ...d.fields,
+        // The list held goes with it, `[]` once cleared, also when no change here names its members:
+        // the one that did may have been withheld.
+        const c = d ? { kind: ch.kind, key: ch.key, ...(d.data === undefined ? {} : { data: d.data }), ...(d.members === undefined ? {} : { members: d.members }), ...d.fields,
           ...(d.deriving ? { deriving: true } : {}) } : { kind: ch.kind, key: ch.key, gone: true };
         // Who made an earlier change of the doc still holds when this one names nobody.
         const named = 'by' in ch ? ch : changes.get(id);
@@ -595,7 +594,7 @@ export class RemoteSource {
 
   // A resume confirmed the doc held, and no `tx` brought it. What `#relay_kept` withheld of it while
   // it was `refused` is current after all: each connection behind the version held is sent it whole,
-  // its list too, a cleared one as `members: null`.
+  // its list too, a cleared one as `members: []`.
   /** @param {HeldDoc} d */
   #relay_withheld(d) {
     const { kind, key } = d;
@@ -982,7 +981,9 @@ export class RemoteSource {
     }
     /** @type {Change[]} */
     const changes = [];
-    for (const ch of tx.changes) {
+    for (const sent of tx.changes) {
+      // A source that clears a list with `null` is relayed as `[]` (wire.md, `members`).
+      const ch = sent.members === null ? { ...sent, members: [] } : sent;
       const id = id_of(ch.kind, ch.key);
       const r = this.reqs.get(id);
       if (!r) continue;
@@ -992,7 +993,7 @@ export class RemoteSource {
       delete change.pushed;
       // The tab keeps its list when a whole doc names no members, and may have been withheld the change
       // that cleared it.
-      if ('data' in ch && !('members' in ch) && this.docs.get(id)?.members === null) change.members = null;
+      if ('data' in ch && !('members' in ch) && this.docs.get(id)?.members?.length === 0) change.members = [];
       changes.push(change);
     }
     if (tx.ver_g > this.ver_g) this.ver_g = tx.ver_g;

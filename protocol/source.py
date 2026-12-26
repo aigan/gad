@@ -412,12 +412,20 @@ class Source:
         for f in OWN_FIELDS:
             if f in c:
                 raise ValueError(f'{f} on a change is the library\'s to write')
+        cleared = 'members' in c and c['members'] is None
+        checked = {**c, 'members': []} if cleared else c
         try:
-            replay.check_change({**c, 'base': 0} if 'patch' in c else c, 'source')
+            replay.check_change({**checked, 'base': 0} if 'patch' in c else checked, 'source')
         except Violation as e:
             raise ValueError(str(e)) from None
         i = doc_id(c['kind'], c['key'])
         d = self.docs.get(i)
+        # A list cleared with None is [] (wire.md, `members`); a doc with no list takes none.
+        if cleared:
+            if d is None or d['members'] is None:
+                del c['members']
+            else:
+                c['members'] = []
         if 'data' not in c:
             if d is None and (c.get('gone') or not c.get('not_live')):
                 raise ValueError(f"{c['kind']} {c['key']} is not a doc of this source: a doc is made with data or not_live")

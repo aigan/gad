@@ -668,7 +668,7 @@ describe('what the hub keeps and drops of a source', () => {
     w.feed(w.doc('m', { name: 'M' }, 6));
     w.feed({ type: 'ready', id: w.remote.requests.find((e) => e.body.key === 'm').id, version: { ver_base: 'r1-a', ver_g: 6 } });
     await tick();
-    assert.deepEqual(changes_of(w.a, 'l').map((c) => c.members), [null]);
+    assert.deepEqual(changes_of(w.a, 'l').map((c) => c.members), [[]]);
   });
 
   it('delivers a list whose new members are refused, and asks for each once', async () => {
@@ -928,7 +928,7 @@ describe('what the hub keeps and drops of a source', () => {
       }
       await tick();
       const changes = sent();
-      assert.deepEqual(changes.filter((c) => c.key === 'l').map((c) => c.members), [null], answer);
+      assert.deepEqual(changes.filter((c) => c.key === 'l').map((c) => c.members), [[]], answer);
       // A tab takes `members` for a collection only.
       assert.deepEqual(changes.filter((c) => c.key === 'b1').map((c) => 'members' in c), [false], answer);
     }

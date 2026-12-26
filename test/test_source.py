@@ -939,6 +939,18 @@ class Commit(unittest.TestCase):
         self.assertEqual(other.take()[0]['changes'], [{**B1, 'data': {'cols': 3}, 'flux': {'cols': {'by': 'user:ann', 'value': 9}},
                                                        'viewers': None, 'lock': None, 'not_live': {'why': 'watch failed'}, 'members': members}])
 
+    def test_sends_a_list_cleared_with_none_as_empty_and_gives_a_plain_doc_no_members(self):
+        src, _, _ = make(docs=[{**B1, 'data': {}, 'members': [{'kind': 'card', 'key': 'c1'}]}, {**B2, 'data': {}}])
+        hub = Hub(src)
+        hub.say(sub(1))
+        hub.say(sub(2, B2))
+        hub.take()
+        src.commit([{**B1, 'members': None}, {**B2, 'members': None}])
+        self.assertEqual(hub.take()[0]['changes'], [{**B1, 'members': []}, B2])
+        again = Hub(src)
+        again.say(sub(1))
+        self.assertEqual(again.take()[0]['changes'][0]['members'], [])
+
     def test_keeps_its_own_copy_of_what_the_host_commits(self):
         data = {'cols': 3, 'deep': {'n': 1}}
         lock = {'why': 'start'}

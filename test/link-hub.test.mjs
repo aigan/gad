@@ -1280,6 +1280,21 @@ describe('a doc sent whole shows its source\'s fields through Store, Link and Hu
     assert.equal(t.replayed().violation, null);
   });
 
+  for (const cleared of [null, []]) {
+    it(`empties on resume a list cleared with members: ${JSON.stringify(cleared)} while the tab was away, beside a plain doc`, async () => {
+      const w = lists_world([card('a')], { cards: [card('a'), card('b')] });
+      const t = list_tab(w);
+      const list = rows_reader(t);
+      const plain = t.store.peek('card', 'b');
+      t.link.sub(plain);
+      await until(() => list.last() === 'a=1' && plain.data?.n === 1, 'the list and the card');
+      await reconnect(w, t, () => w.office.commit([{ kind: 'cards', key: 'all', members: cleared }, { kind: 'card', key: 'b', data: { n: 2 } }]));
+      await until(() => list.last() === '' && plain.data.n === 2, 'the emptied list and the changed card');
+      assert.equal(t.replayed().violation, null);
+      list.dispose();
+    });
+  }
+
   it('shows a held doc its source is reading again as updating at once, until the next change of it, and across a reconnect', async () => {
     const w = lists_world([], { cards: [card('a')] });
     const t = list_tab(w);

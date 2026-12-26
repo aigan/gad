@@ -1,0 +1,48 @@
+{
+  "name": "100-cleared-list-on-resume",
+  "about": "A list is cleared while the tab is away: the resume sends it whole with members [], and the tab drops the member it held. A plain doc sent whole beside it carries no members.",
+  "steps": [
+    {"event": "connect"},
+    {"from": "server", "msg": {"type": "welcome", "ver_base": "H", "build": "b1", "actor": "ann"}},
+    {"from": "client", "msg": {"type": "sub", "id": 1, "kind": "list", "key": "all", "push_members": false}},
+    {"from": "server", "msg": {"type": "tx", "owner": "r", "ver_base": "A", "ver_g": 1, "changes": [
+      {"kind": "list", "key": "all", "data": {}, "members": [{"kind": "row", "key": "a"}], "flux": null, "viewers": null, "lock": null, "not_live": null}
+    ]}},
+    {"from": "server", "msg": {"type": "ready", "id": 1, "version": {"ver_base": "A", "ver_g": 1}}},
+    {"from": "client", "msg": {"type": "sub", "id": 2, "kind": "row", "key": "b"}},
+    {"from": "server", "msg": {"type": "tx", "owner": "r", "ver_base": "A", "ver_g": 1, "changes": [
+      {"kind": "row", "key": "b", "data": {"n": 1}, "flux": null, "viewers": null, "lock": null, "not_live": null}
+    ]}},
+    {"from": "server", "msg": {"type": "ready", "id": 2, "version": {"ver_base": "A", "ver_g": 1}}},
+    {"event": "close"},
+    {"event": "connect"},
+    {"from": "server", "msg": {"type": "welcome", "ver_base": "H", "build": "b1", "actor": "ann"}},
+    {"from": "client", "msg": {"type": "sub", "id": 3, "kind": "list", "key": "all", "version": {"ver_base": "A", "ver_g": 1}, "push_members": false}},
+    {"from": "client", "msg": {"type": "sub", "id": 4, "kind": "row", "key": "b", "version": {"ver_base": "A", "ver_g": 1}}},
+    {"from": "server", "msg": {"type": "tx", "owner": "r", "ver_base": "A", "ver_g": 2, "changes": [
+      {"kind": "list", "key": "all", "data": {}, "members": [], "flux": null, "viewers": null, "lock": null, "not_live": null}
+    ]}},
+    {"from": "server", "msg": {"type": "ready", "id": 3, "version": {"ver_base": "A", "ver_g": 2}}},
+    {"from": "server", "msg": {"type": "tx", "owner": "r", "ver_base": "A", "ver_g": 2, "changes": [
+      {"kind": "row", "key": "b", "data": {"n": 2}, "flux": null, "viewers": null, "lock": null, "not_live": null}
+    ]}},
+    {"from": "server", "msg": {"type": "ready", "id": 4, "version": {"ver_base": "A", "ver_g": 2}}}
+  ],
+  "expect": {"open": [], "docs": {
+    "list/all": {"members": [], "version": {"ver_base": "A", "ver_g": 2}},
+    "row/b": {"data": {"n": 2}, "version": {"ver_base": "A", "ver_g": 2}}
+  }},
+  "hub": {
+    "ver_base": "H", "build": "b1", "actor": "ann",
+    "sources": [{"owner": "r", "ver_base": "A", "ver_g": 1, "kinds": ["list", "row"], "docs": [
+      {"kind": "list", "key": "all", "data": {}, "members": [{"kind": "row", "key": "a"}]},
+      {"kind": "row", "key": "b", "data": {"n": 1}}
+    ]}],
+    "events": {
+      "8": [{"op": "commit", "owner": "r", "changes": [
+        {"kind": "list", "key": "all", "members": null},
+        {"kind": "row", "key": "b", "data": {"n": 2}}
+      ]}]
+    }
+  }
+}

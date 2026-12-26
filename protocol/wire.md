@@ -164,7 +164,8 @@ A change without a body changes only the doc's stream and the fields below. Each
 replaces its previous value in full:
 
 - `members: [{kind, key}, …]` — on a collection, pointers to its member docs, in order. It is
-  always a list, `[]` for an empty collection, and carries nothing of a member: a member's data
+  always a list, `[]` for an empty collection, never `null`; a collection sent whole carries it, so
+  a tab that was away drops the members it held. It carries nothing of a member: a member's data
   and version come in the member's own change (rule 6);
 - `flux: {field: {by, value}}` — fields other connections are about to change, `by` naming each
   one's actor. For each field show the most recent standing edit from another connection.
@@ -704,7 +705,8 @@ The following fixtures cover members and pushed docs:
 - `18` a pushed member that goes `gone` while its list still names it;
 - `19` a pushed change at exactly the version held, confirming a cached member;
 - `94` a collection-only subscription with live member pointers and an explicit subscription
-  for one row; `95` rejects a non-boolean member-push setting.
+  for one row; `95` rejects a non-boolean member-push setting;
+- `100` a list cleared while the tab was away: its resume sends it whole with `members: []`.
 
 The fault matrix, `20`–`29`: `20`–`21` a dropped `tx`, `22` reordered `tx` of one owner, `23`
 `tx` of two owners in either order, `24` a duplicate `ver_g`, `25` a `ver_base` change,
