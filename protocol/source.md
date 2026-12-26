@@ -265,7 +265,9 @@ These rules are `proto` 2. On a connection that speaks 1 none of their messages 
   `leaving` of its own, and is not listed among a doc's `viewers`. A hub sends a reading source
   no `upstream` (`wire.md`, rule 21) for another owner it cannot reach: the source holds what it
   read as the hub sent it. What is left out above is left
-  out of a source's reading too: no `offset`, `append` or `tentative` either way (`shape`).
+  out of a source's reading too: no `offset`, `append` or `tentative` either way (`shape`). A
+  source's `sub` of a doc with a stream is answered `nosub` `denied`, and a doc it reads that
+  gains a stream reaches it as `gone`.
 
 ## Fixtures
 

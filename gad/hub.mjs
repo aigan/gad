@@ -982,6 +982,13 @@ export class Hub {
       conn.deliver(tx);
       return this.#answer(conn, { type: 'ready', id: msg.id });
     }
+    // source.md, *Left out*: a doc with a stream is not served to a source that reads it.
+    if (conn.reader && d.stream) {
+      conn.asked.delete(id);
+      conn.subs.delete(id);
+      source.unwant?.(kind, key, conn);
+      return this.#refuse(conn, msg, { class: 'denied', why: 'a doc with a stream is not served to a reading source' });
+    }
     // Rule 19: the offset the tab holds says where the stream goes on for it, when it names this
     // stream and a place in it. Any other, and none, gets the stream from its start.
     const offset = msg.offset;
@@ -1123,7 +1130,7 @@ export class Hub {
     const [kind, key] = split(id);
     // What is left to send now, or null.
     const left = () => {
-      if (conn.closed || !conn.subs.has(id)) return null;
+      if (conn.closed || conn.reader || !conn.subs.has(id)) return null;
       const source = this.#source_of(kind, key);
       const stream = source?.docs.get(id)?.stream;
       const sent = conn.streams.get(id);
@@ -1180,7 +1187,8 @@ export class Hub {
       if (!d && source?.want) conn.missing_pushes.set(id, source);
       if (!d && typeof asked?.then === 'function') waits.push(asked);
     }
-    if (!d) return;
+    // A reading source is sent no doc with a stream (source.md, *Left out*).
+    if (!d || (conn.reader && d.stream)) return;
     // One its source cannot read goes with its fields and no body.
     /** @type {TxChange} */
     const c = { kind, key, ...(d.data === undefined ? {} : { data: d.data }) };
@@ -1478,11 +1486,12 @@ export class Hub {
       for (const ch of tx.changes) {
         const id = id_of(ch.kind, ch.key);
         if (!conn.subs.has(id)) continue;
-        const c = { ...ch };
+        const d = source.docs.get(id);
+        // A doc that gained a stream leaves a reading source, which may not hold one (source.md, *Left out*).
+        const c = conn.reader && d?.stream ? { kind: ch.kind, key: ch.key, gone: true, ...('by' in ch ? { by: ch.by } : {}) } : { ...ch };
         // A patch goes out on the version the connection holds, else as the whole doc. A whole doc
         // is always enough: `patch` is an optimisation, to remove if it ever complicates things.
         const h = conn.held.get(id);
-        const d = source.docs.get(id);
         if ('patch' in c && h && h.ver_base === tx.ver_base && h.ver_g >= c.base) c.base = h.ver_g;
         else if ('patch' in c) { delete c.patch; delete c.base; c.data = d.data; this.#with_fields(c, d); }
         // An append goes out from where this connection was sent the stream (rule 19). While its
