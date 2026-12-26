@@ -257,7 +257,9 @@ describe('acknowledgement of the list', () => {
     const list = s.doc('cards', 'all');
     s.apply(list, { data: {}, version: v(1) });
     change(s, list, ['a', 'b'], { by: 'ann', ver_g: 2, added: ['a', 'b'] });
-    change(s, list, ['b'], { by: 'ann', ver_g: 3, removed: ['a'] });
+    assert.equal(list.acknowledged, false);
+    assert.deepEqual(tags(list.combined()), ['a:current', 'b:current']);
+    change(s, list, ['b'],{ by: 'ann', ver_g: 3, removed: ['a'] });
     assert.deepEqual(tags(list.combined()), ['a:removed', 'b:current']);
   });
 
@@ -324,6 +326,10 @@ describe('the held fact', () => {
     s.apply(list, { members: [], version: v(2), by: 'ann' });
     assert.equal(s.doc('card', 'a').held?.of, 'cards#all');
     assert.equal(s.docs.has('ghost#g'), false);
+    list.acknowledge();
+    assert.equal(list.acknowledged, true);
+    assert.equal(s.doc('card', 'a').held, null);
+    assert.deepEqual(list.membership().rows, []);
   });
 
   it('hands the fact to another list that still shows the removal when its writer is acknowledged', () => {

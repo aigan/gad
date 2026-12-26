@@ -341,6 +341,17 @@ it('keeps the first pointer snapshot on focus and counts a surprise removal once
   }
 });
 
+it('draws the members of a range whose first list came as a surprise after the data', () => {
+  const { store, page } = fixture();
+  const list = store.peek(Cards, 'first');
+  store.apply(list, { data: {} });
+  const view = collection_view(store, Cards, ['first'], { push_members: false });
+  store.apply(list, { members: ['a', 'b'].map((key) => ({ kind: 'card', key })), by: 'someone' });
+  assert.equal(list.acknowledged, false);
+  assert.deepEqual(tags(view), ['a:current', 'b:current']);
+  view.dispose();
+});
+
 it('counts a gone range as answered, with no rows of its own', () => {
   const { store, page } = fixture();
   page('first', ['a'], false);
