@@ -682,6 +682,22 @@ describe('two sources of one kind', () => {
     assert.deepEqual(sent(w.a), [['source:r1', { n: 3 }]]);
   });
 
+  it('releases an unsubscribed doc at the source that counted the tab, though another holds it now', async () => {
+    const other = mem();
+    const w = await subscribed(other);
+    const b = w.hub.connect({ actor: 'user:bob' });
+    tab_sub(b, 1, 'x');
+    not_found(w, w.take('sub')[0].id);
+    await tick();
+    make(other, { n: 1 });
+    w.hub.flush();
+    const unsub = (conn) => { conn.receive({ type: 'unsub', id: 2, kind: 'board', key: 'x' }); w.hub.flush(); };
+    unsub(w.a);
+    assert.deepEqual(w.take('unsub'), []);
+    unsub(b);
+    assert.deepEqual(w.take('unsub').map((m) => m.key), ['x']);
+  });
+
   it('sends the doc another source holds when the source that sent it removes it', async () => {
     const other = mem();
     const w = await subscribed(other);

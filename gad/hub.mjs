@@ -937,7 +937,8 @@ export class Hub {
     conn.released.add(id);
     conn.streams.delete(id);
     conn.missing_pushes.delete(id);
-    this.#source_of(kind, key)?.unwant?.(kind, key, conn);
+    // Every source: the doc may be another's now than the one that counted this connection.
+    for (const s of this.sources) s.unwant?.(kind, key, conn);
     this.#answer(conn, { type: 'ready', id: msg.id });
   }
 
