@@ -85,16 +85,9 @@ export const formatter_doc = {
   },
 };
 
-// The host that first read `entry`, or null. A path without a host starts with a
-// doc's `kind#key` or a prepared value's label, and both hold a `#`.
-/**
- * @param {Listed} entry
- * @returns {string | null}
- */
-function host_of(entry) {
-  const first = entry.path?.[0];
-  return first === undefined || first.includes('#') ? null : first;
-}
+// The host that first read `entry`, or null.
+/** @param {Listed} entry */
+const host_of = (entry) => entry.host;
 
 // The entry among `entries` whose arrival led to `entry`, or undefined. A doc held
 // again after a release has several entries: the last one read before `entry` counts.

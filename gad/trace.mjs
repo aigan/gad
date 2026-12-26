@@ -19,7 +19,11 @@ import { world } from './engine.mjs';
  * A track handle, as far as the trace reads it.
  * @typedef {{name: string, connected: boolean, recorder: object | null, watches: Map<Doc, unknown>}} Handle
  */
-/** @typedef {{path: readonly string[], cause: Cause | null, handle?: Handle}} Frame A reader that runs. */
+/**
+ * A reader that runs. `handle` is set for a host's draw, `host` for a followed
+ * value: the name of the host that started it.
+ * @typedef {{path: readonly string[], cause: Cause | null, handle?: Handle, host?: string | null}} Frame
+ */
 /**
  * One life of a subscription; `Store.subscriptions()` in `gad/doc.mjs` says what
  * the fields hold. Times are ms since the trace was made, null until they happen.
@@ -27,6 +31,7 @@ import { world } from './engine.mjs';
  * @property {Doc} doc
  * @property {string} id
  * @property {'request' | 'pushed'} origin
+ * @property {string | null} host
  * @property {readonly string[] | null} path
  * @property {Cause | null} cause
  * @property {string | null} after
@@ -72,6 +77,8 @@ export function within(next, fn) {
 const now = () => globalThis.performance?.now() ?? Date.now();
 /** @type {(doc: Doc) => string} */
 const id_of = (doc) => world.withoutRecording(() => doc.id);
+/** @type {(reader: Frame | null) => string | null} */
+const host_of = (reader) => reader?.handle?.name ?? reader?.host ?? null;
 // The docs a recorder holds: those whose `doc_db` it read, which is what keeps a subscription.
 /** @type {(recorder: object) => Doc[]} */
 const held_by = (recorder) => world.sourcesOf(recorder).filter(({ key }) => key === 'doc_db').map(({ object }) => object);
@@ -101,7 +108,7 @@ export class Trace {
     const id = id_of(doc);
     let entry = this.open.get(id);
     if (entry === undefined) {
-      entry = { doc, id, origin: 'request', path: null, cause: null, after: null, round: null, read: null, sent: null, data: null, released: null };
+      entry = { doc, id, origin: 'request', host: null, path: null, cause: null, after: null, round: null, read: null, sent: null, data: null, released: null };
       this.open.set(id, entry);
       this.entries.push(entry);
     }
@@ -142,6 +149,7 @@ export class Trace {
     const entry = this.open.get(id_of(doc));
     if (entry === undefined || entry.path !== null) return;
     entry.path = Object.freeze([...(reader?.path ?? []), entry.id]);
+    entry.host = host_of(reader);
     entry.cause = reader?.cause ?? null;
     const before = this.open.get(entry.cause?.from);
     const follows = before !== undefined && before !== entry;
@@ -172,6 +180,7 @@ export class Trace {
   follow(label) {
     const path = Object.freeze([...(current?.path ?? []), label]);
     let cause = current?.cause ?? null;
+    const host = host_of(current);
     /** @type {{object: object, key: string | symbol | null}[] | null} */
     let reads = null;
     // The number of the last change when the latest run ended.
@@ -181,7 +190,7 @@ export class Trace {
       get cause() { return cause; },
       run: (fn) => {
         if (reads !== null) cause = this.#woken(reads, seen);
-        try { return within({ path, cause }, fn); } finally { seen = this.count; }
+        try { return within({ path, cause, host }, fn); } finally { seen = this.count; }
       },
       saw: (repeater) => { reads = world.sourcesOf(repeater); },
     };

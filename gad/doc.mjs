@@ -962,9 +962,11 @@ export class Store {
   /**
    * With `trace: true`, one plain entry for each subscription that lives or
    * lived since the store was made, oldest first; else `undefined`. An entry is
-   * `{id, origin, path, cause, after, round, read, sent, data, released,
+   * `{id, origin, host, path, cause, after, round, read, sent, data, released,
    * readers, holds}`. `origin` is `'pushed'` when the hub pushed the doc before
-   * this tab sent a `sub`, else `'request'`. `path` names the first reader,
+   * this tab sent a `sub`, else `'request'`. `host` is the name of the host that
+   * first read the doc, also through a prepared value or a relation, or `null`
+   * when no host did. `path` names the first reader,
    * then each prepared value and relation it followed, then the doc:
    * `['app-repo-page', 'repos#r.mount:a', 'tree#a']`. `cause` is that reader's
    * run (`{reason, draw?, from?, field?}`), `after` the doc whose change caused

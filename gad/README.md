@@ -173,9 +173,11 @@ gives one plain object for each subscription that lives or lived, oldest first, 
 assert what a view started:
 
 ```js
-const started = store.subscriptions().filter((e) => e.sent !== null && e.path?.[0] === 'app-repo-page');
+const started = store.subscriptions().filter((e) => e.sent !== null && e.host === 'app-repo-page');
 ```
 
+- `host` is the name of the host that first read the doc, also through a prepared value or a
+  relation, and `null` when no host did.
 - `path` names the first reader, the prepared values and relations it followed, and the doc.
   `after` is the doc whose arrival led to it, and `round` counts the dependent rounds.
 - `origin` is `'pushed'` for a doc the hub sent before this tab asked. `path` and `read` stay `null`

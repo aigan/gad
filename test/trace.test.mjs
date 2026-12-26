@@ -82,7 +82,7 @@ function printer() {
 }
 
 // A plain trace entry, as `store.subscriptions()` hands them out.
-const traced_entry = (fields) => ({ path: null, after: null, round: 1, read: null, origin: 'request', released: null, ...fields });
+const traced_entry = (fields) => ({ host: null, path: null, after: null, round: 1, read: null, origin: 'request', released: null, ...fields });
 
 const printed = (entries) => {
   const { lines, out } = printer();
@@ -219,6 +219,16 @@ describe('the subscription trace', () => {
       'not read: list#other',
     ]);
     release();
+  });
+
+  it('records the host of each entry, also when its name holds a #', async () => {
+    const { store, answer, view } = await page();
+    view('row#7', repo_page(store));
+    await answer('repos#r', {});
+    await answer('repo#a', { tree: 't' });
+    await answer('tree#t', {});
+    assert.deepEqual(['repos#r', 'repo#a', 'tree#t'].map((id) => entry(store, id).host), ['row#7', 'row#7', 'row#7']);
+    assert.equal(printed(store.subscriptions())[0], '+ row#7: 3 subscriptions');
   });
 
   it('puts a read the draw makes after a prepared value changed down to the doc behind it', async () => {
