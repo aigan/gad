@@ -349,10 +349,9 @@ export class RemoteSource {
    * @param {Kind} kind
    * @param {Key} key
    * @param {Field} field
-   * @param {unknown} value
-   * @param {Actor} actor
+   * @param {{value: unknown, actor: Actor}} edit
    */
-  flux(kind, key, field, value, actor) {
+  flux(kind, key, field, { value, actor }) {
     /** @type {RequestBody} */
     const body = value === undefined ? { type: 'unflux', kind, key, field, actor } : { type: 'flux', kind, key, field, value, actor };
     return this.#request(body).then(() => undefined);

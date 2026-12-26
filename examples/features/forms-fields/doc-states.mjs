@@ -41,7 +41,7 @@ export default function demo(stage) {
   // The source plays bo: a change by another actor, and bo's flux mark as his link would send it.
   $('#rename').onclick = () => source.commit([{ kind: 'todo', key: 't1', patch: { name: 'Buy oat milk' }, by: 'user:bo' }]);
   $('#ack').onclick = () => todo().acknowledge();
-  const typing = (value) => { source.flux('todo', 't1', 'name', value, 'user:bo'); source.commit_pending(); };
+  const typing = (value) => { source.flux('todo', 't1', 'name', { value, actor: 'user:bo' }); source.commit_pending(); };
   $('#flux').onclick = () => typing('Buy oa');
   $('#unflux').onclick = () => typing(undefined);
   $('#lock').onclick = () => source.commit([{ kind: 'todo', key: 't1', lock: { why: 'being audited' } }]);

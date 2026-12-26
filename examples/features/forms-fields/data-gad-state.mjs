@@ -43,7 +43,7 @@ export default function demo(stage) {
   const commit = (key, change) => source.commit([{ kind: 'todo', key, ...change }]);
   $('#lock').onclick = () => commit('t1', { lock: { why: 'being audited' } });
   $('#unlock').onclick = () => commit('t1', { lock: null });
-  const typing = (value) => { source.flux('todo', 't2', 'name', value, 'user:bo'); source.commit_pending(); };
+  const typing = (value) => { source.flux('todo', 't2', 'name', { value, actor: 'user:bo' }); source.commit_pending(); };
   $('#flux').onclick = () => typing('Brea');
   $('#unflux').onclick = () => typing(undefined);
   $('#pause').onclick = () => commit('t2', { not_live: { why: 'its database is away' } });

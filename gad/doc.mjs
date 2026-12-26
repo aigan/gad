@@ -1542,17 +1542,18 @@ export class Store {
       return Promise.reject(new Error(`${doc.id}: the source has no method path for action ${name}`));
     }
     params = deep_freeze({ ...params });
-    if (params.dry_run === true) return this.dry_run(doc, name, params, deadline, via);
+    if (params.dry_run === true) return this.dry_run(doc, name, params, { deadline, via });
     const book = book_of(doc);
     const id = String(++this.job_ids);
     const job = { kind: kind ?? (name === 'delete' ? 'delete' : 'update'), label, deadline: null };
     write_job(doc, id, job);
     return new Promise((resolve, reject) => {
       const send = () => new Promise((done) => {
-        this.send(doc, id, job, name, params, { deadline, staged, via }, (error, ok, result) => {
+        const finish = (error, ok, result) => {
           if (ok) resolve(result); else reject(error);
           done();
-        });
+        };
+        this.send(doc, name, params, { id, job, deadline, staged, via, finish });
       });
       if (queue) book.queue = book.queue.then(send);
       else send();
@@ -1562,14 +1563,12 @@ export class Store {
   // Send one queued job and settle it: `finish(error, ok, result)` once.
   /**
    * @param {Doc} doc
-   * @param {string} id the job's id
-   * @param {Job} job
    * @param {string} name
    * @param {Record<string, unknown>} params
-   * @param {{deadline: number, staged?: object, via?: Method}} options
-   * @param {(error: DocError|null, ok: boolean, result: unknown) => void} finish
+   * @param {{id: string, job: Job, deadline: number, staged?: object, via?: Method,
+   *   finish: (error: DocError|null, ok: boolean, result: unknown) => void}} options `id` is the job's id
    */
-  send(doc, id, job, name, params, { deadline, staged, via }, finish) {
+  send(doc, name, params, { id, job, deadline, staged, via, finish }) {
     const book = book_of(doc);
     const seconds = Math.round(deadline / 1000);
     const delay = Math.min(MAX_TIMER_MS, deadline);
@@ -1645,11 +1644,10 @@ export class Store {
    * @param {Doc} doc
    * @param {string} name
    * @param {Record<string, unknown>} params
-   * @param {number} deadline
-   * @param {Method} [via]
+   * @param {{deadline: number, via?: Method}} options
    * @returns {Promise<unknown>}
    */
-  dry_run(doc, name, params, deadline, via) {
+  dry_run(doc, name, params, { deadline, via }) {
     const abort = new AbortController();
     let timer;
     const late = new Promise((_, reject) => {

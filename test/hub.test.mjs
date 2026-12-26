@@ -1124,7 +1124,7 @@ describe('presence, flux and restarts', () => {
     source.presence('board', 'b', 'ann', true);
     source.commit();
     assert.deepEqual(source.docs.get('board/b').fields, { viewers: ['ann'], flux });
-    source.flux('board', 'b', 'note', 'x', 'ann');
+    source.flux('board', 'b', 'note', { value: 'x', actor: 'ann' });
     source.commit();
     assert.deepEqual(source.docs.get('board/b').fields.flux, { ...flux, note: { by: 'ann', value: 'x' } });
   });
@@ -1132,21 +1132,21 @@ describe('presence, flux and restarts', () => {
   it('publish with a restart the presence and flux still pending', () => {
     const { source } = setup({ docs: [board('b', {})] });
     source.presence('board', 'b', 'ann', true);
-    source.flux('board', 'b', 'name', 'Ma', 'bo');
+    source.flux('board', 'b', 'name', { value: 'Ma', actor: 'bo' });
     source.commit();
     source.presence('board', 'b', 'bo', true);
-    source.flux('board', 'b', 'name', undefined, 'bo');
+    source.flux('board', 'b', 'name', { value: undefined, actor: 'bo' });
     source.restart('B');
     assert.deepEqual(source.docs.get('board/b').fields, { viewers: ['ann', 'bo'], flux: null });
   });
 
   it('keep no mark of a removed doc in one made again', () => {
     const { source } = setup({ docs: [board('b', {})] });
-    source.flux('board', 'b', 'name', 'Ma', 'bo');
+    source.flux('board', 'b', 'name', { value: 'Ma', actor: 'bo' });
     source.commit_pending();
     source.commit([{ kind: 'board', key: 'b', gone: true }]);
     source.commit([{ kind: 'board', key: 'b', data: {} }]);
-    source.flux('board', 'b', 'note', 'x', 'ann');
+    source.flux('board', 'b', 'note', { value: 'x', actor: 'ann' });
     source.commit_pending();
     assert.deepEqual(source.docs.get('board/b').fields.flux, { note: { by: 'ann', value: 'x' } });
   });
@@ -1156,7 +1156,7 @@ describe('presence, flux and restarts', () => {
     const flux = { name: { by: 'bo', value: 'Ma' } };
     source.commit([{ kind: 'board', key: 'b', flux }]);
     assert.throws(() => source.commit([{ kind: 'board', key: 'b', flux: null }, { kind: 'board', key: 'none', gone: true }]));
-    source.flux('board', 'b', 'note', 'x', 'ann');
+    source.flux('board', 'b', 'note', { value: 'x', actor: 'ann' });
     source.commit_pending();
     assert.deepEqual(source.docs.get('board/b').fields.flux, { ...flux, note: { by: 'ann', value: 'x' } });
   });

@@ -523,10 +523,9 @@ export class Source {
    * @param {Kind} kind
    * @param {Key} key
    * @param {Field} field
-   * @param {unknown} value
-   * @param {Actor} actor
+   * @param {{value: unknown, actor: Actor}} edit
    */
-  flux(kind, key, field, value, actor) {
+  flux(kind, key, field, { value, actor }) {
     const id = id_of(kind, key);
     if (value !== undefined && !this.docs.has(id)) throw new Refusal('not_found', `no ${kind} ${key}`);
     const map = { ...(this.fluxes.get(id) ?? {}) };
@@ -596,11 +595,11 @@ export class Source {
    * @returns {Promise<RunAnswer>}
    */
   run(name, kind, key, params = {}, { actor, version = null, req, client }) {
-    if (req === undefined || params.dry_run === true) return this.#run(name, kind, key, params, actor, version, client);
+    if (req === undefined || params.dry_run === true) return this.#run(name, kind, key, params, { actor, version, client });
     const k = `${actor}\n${req}`;
     const had = this.done.get(k);
     if (had) return had;
-    const run = this.#run(name, kind, key, params, actor, version, client);
+    const run = this.#run(name, kind, key, params, { actor, version, client });
     this.done.set(k, run);
     const forget = () => { if (this.done.get(k) === run) this.done.delete(k); };
     run.then((answer) => { if (!answer.versions.length && answer.tentative) forget(); }, forget);
@@ -613,12 +612,10 @@ export class Source {
    * @param {Kind} kind
    * @param {Key} key
    * @param {ActionParams} params
-   * @param {Actor} actor
-   * @param {Version | null} version
-   * @param {object} [client]
+   * @param {{actor: Actor, version: Version | null, client?: object}} options
    * @returns {Promise<RunAnswer>}
    */
-  async #run(name, kind, key, params, actor, version, client) {
+  async #run(name, kind, key, params, { actor, version, client }) {
     const doc = this.view(kind, key);
     if (!doc) throw new Refusal('not_found', `no ${kind} ${key}`);
     if (doc.data === undefined) throw new Refusal('transient', this.docs.get(id_of(kind, key)).fields.not_live?.why || 'not read');

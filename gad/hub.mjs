@@ -234,7 +234,7 @@ class Connection {
    * @param {ConnectOptions['drained']} drained
    * @param {ConnectOptions['buffered']} buffered
    */
-  constructor(hub, actor, send, on_close, drained, buffered) {
+  constructor(hub, actor, { send, on_close, drained, buffered }) {
     this.hub = hub;
     this.actor = actor;
     this.send_fn = send;
@@ -514,7 +514,7 @@ export class Hub {
    */
   connect({ actor, device = null, build = null, send, on_close, drained, buffered, reader = null }) {
     if (this.stopping && !reader) throw new Error('the hub is stopping');
-    const conn = new Connection(this, actor, send, on_close, drained, buffered);
+    const conn = new Connection(this, actor, { send, on_close, drained, buffered });
     conn.reader = reader;
     conn.device = device;
     conn.serial = ++this.connected;
@@ -759,7 +759,7 @@ export class Hub {
       const [kind, key] = split(id);
       const source = this.#source_of(kind, key);
       if (!source) continue;
-      try { this.#edit(source, conn, kind, key, field, undefined)?.catch(() => {}); } catch { continue; } // a source that refuses to take it back
+      try { this.#edit(source, conn, kind, key, { field, value: undefined })?.catch(() => {}); } catch { continue; } // a source that refuses to take it back
       sources.add(source);
     }
     for (const s of sources) s.commit_pending();
@@ -905,7 +905,7 @@ export class Hub {
     const answer = (/** @type {WireError | undefined} */ error = undefined) => this.#answer(conn, { type: 'result', id: msg.id, ...(error ? { error } : {}) });
     try {
       if (!source) throw new Refusal('not_found', `no ${kind} ${key}`);
-      const sent = this.#edit(source, conn, kind, key, msg.field, value);
+      const sent = this.#edit(source, conn, kind, key, { field: msg.field, value });
       if (sent) return sent.then(() => answer(), (e) => answer(error_of(e)));
       return answer();
     } catch (e) { return answer(error_of(e)); }
@@ -1012,9 +1012,9 @@ export class Hub {
       if ((upgrade || (pushed && !unchanged)) && !conn.reader) {
         const seen = new Set([id]);
         const names = pushed && !unchanged ? this.#names(conn, id, d) : this.#members(d);
-        for (const named of names) this.#gather_pushed(conn, named, groups, seen, waits);
+        for (const named of names) this.#gather_pushed(conn, named, { groups, seen, waits });
       }
-    } else this.#gather(conn, id, groups, 'sub', new Set(), waits);
+    } else this.#gather(conn, id, 'sub', { groups, seen: new Set(), waits });
     this.#send_groups(conn, groups);
     at ??= { ver_base: source.ver_base, ver_g: source.ver_g };
     // Rule 20: the answer follows the last part of the doc's stream, so the sub stays a job meanwhile.
@@ -1164,7 +1164,8 @@ export class Hub {
    * @param {Set<DocId>} seen
    * @param {Promise<unknown>[]} waits
    */
-  #gather(conn, id, groups, how, seen, waits) {
+  #gather(conn, id, how, walk) {
+    const { groups, seen, waits } = walk;
     if (conn.closed || seen.has(id)) return;
     seen.add(id);
     const [kind, key] = split(id);
@@ -1190,7 +1191,7 @@ export class Hub {
     if (!groups.has(source)) groups.set(source, []);
     groups.get(source).push(c);
     // Source rule 23: nothing a doc names is pushed to a source that reads it.
-    if (!conn.reader) for (const named of this.#names(conn, id, d)) this.#gather_pushed(conn, named, groups, seen, waits);
+    if (!conn.reader) for (const named of this.#names(conn, id, d)) this.#gather_pushed(conn, named, walk);
   }
 
   // A member or a pushed referent: gathered only when the connection neither
@@ -1202,8 +1203,8 @@ export class Hub {
    * @param {Set<DocId>} seen
    * @param {Promise<unknown>[]} waits
    */
-  #gather_pushed(conn, id, groups, seen, waits) {
-    if (!conn.subs.has(id) && !conn.released.has(id)) this.#gather(conn, id, groups, 'pushed', seen, waits);
+  #gather_pushed(conn, id, walk) {
+    if (!conn.subs.has(id) && !conn.released.has(id)) this.#gather(conn, id, 'pushed', walk);
   }
 
   // The ids of the referents of a doc's pushed relations.
@@ -1279,7 +1280,7 @@ export class Hub {
    * @param {Field} field
    * @param {unknown} value
    */
-  #edit(source, conn, kind, key, field, value) {
+  #edit(source, conn, kind, key, { field, value }) {
     const id = id_of(kind, key);
     const f = flux_key(id, field);
     const before = this.fluxers.get(f) ?? [];
@@ -1296,7 +1297,7 @@ export class Hub {
     const standing = latest ?? this.#edit_elsewhere(source, id, f);
     // Withdrawing an older edit leaves the owner's mark alone.
     const sent = standing && standing === previous ? undefined
-      : source.flux(kind, key, field, standing?.mark.value, standing?.mark.by ?? conn.actor);
+      : source.flux(kind, key, field, { value: standing?.mark.value, actor: standing?.mark.by ?? conn.actor });
     // Filter the owner's tx before the result arrives.
     if (edits.length) this.fluxers.set(f, edits); else this.fluxers.delete(f);
     const accepted = () => {
@@ -1354,7 +1355,7 @@ export class Hub {
     const [kind, key] = split(id);
     const next = (current[0] ?? this.#edit_elsewhere(source, id, f))?.mark;
     try {
-      const sent = source.flux(kind, key, field, next?.value, next?.by ?? held.mark.by);
+      const sent = source.flux(kind, key, field, { value: next?.value, actor: next?.by ?? held.mark.by });
       if (sent) sent.catch(() => {}); // a source that refuses this too keeps what it holds
       source.commit_pending();
     } catch (e) { console.error('gad hub:', e); }
@@ -1502,16 +1503,16 @@ export class Hub {
       for (const ch of tx.changes) {
         const id = id_of(ch.kind, ch.key);
         if (ch.gone || conn.subs.has(id) || conn.released.has(id)) continue;
-        if (conn.asked.has(id) || (!conn.reader && (named ??= this.#named(conn)).has(id))) this.#gather(conn, id, groups, 'pushed', seen, waits);
+        if (conn.asked.has(id) || (!conn.reader && (named ??= this.#named(conn)).has(id))) this.#gather(conn, id, 'pushed', { groups, seen, waits });
       }
       for (const c of changes.slice(0, direct)) {
         if (c.gone || conn.reader) continue;
         const parent = id_of(c.kind, c.key);
         if (!conn.without_members.has(parent)) {
-          for (const member of this.#members(c)) this.#gather_pushed(conn, member, groups, seen, waits);
+          for (const member of this.#members(c)) this.#gather_pushed(conn, member, { groups, seen, waits });
         }
         const d = source.docs.get(parent);
-        if (d) for (const id of this.#referents(d)) this.#gather_pushed(conn, id, groups, seen, waits);
+        if (d) for (const id of this.#referents(d)) this.#gather_pushed(conn, id, { groups, seen, waits });
       }
       // A doc this tx made or changed and a change here names keeps the tx's `by`.
       for (const c of changes.slice(direct)) if (by.has(id_of(c.kind, c.key))) c.by = by.get(id_of(c.kind, c.key));
