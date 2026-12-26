@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { compare, load_fixtures, replay } from '../protocol/replay.mjs';
-import { Hub, Refusal, Source, WORKING_MS } from '../gad/hub.mjs';
+import { Hub, KEEP_REQS, Refusal, Source, WORKING_MS } from '../gad/hub.mjs';
 import { RemoteSource } from '../gad/hub-source.mjs';
 
 const fixtures = load_fixtures();
@@ -154,6 +154,17 @@ function two_owners(members, jobs, { office_g = 7, depot_g = 3 } = {}) {
 }
 
 describe('actions run in the source', () => {
+  it('send a doc seeded without a ver_g at a ver_g of 1', async () => {
+    const source = new Source({ owner: 'r1', ver_base: 'A', docs: [board('b', {})] });
+    const hub = new Hub({ ver_base: 'H', sources: [source] });
+    const conn = hub.connect({ actor: 'ann' });
+    conn.take();
+    conn.receive({ type: 'sub', id: 1, kind: 'board', key: 'b', version: null });
+    await hub.flush();
+    const [tx, ready] = conn.take();
+    assert.deepEqual([source.ver_g, source.docs.get('board/b').ver_g, tx.ver_g, ready.version.ver_g], [1, 1, 1, 1]);
+  });
+
   it('ack a method on receipt, before it runs', async () => {
     const { hub, conn } = setup({ docs: [board('b', {})] });
     conn.receive({ type: 'method', id: 1, req: 't.1', name: 'set', kind: 'board', key: 'b', params: { n: 1 }, version: null });
@@ -177,6 +188,20 @@ describe('actions run in the source', () => {
     assert.equal(runs, 1);
     await source.run('inc', 'board', 'b', {}, { actor: 'bo', req: 't.1' });
     assert.equal(runs, 2, 'another actor\'s req is its own');
+  });
+
+  it('keep a req still waiting, however many later runs are answered', async () => {
+    let runs = 0;
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const actions = { board: { async wait() { runs++; await gate; }, noop() {} } };
+    const source = new Source({ owner: 'r1', ver_base: 'A', authorize: { board: open }, docs: [board('b', {})], actions });
+    const first = source.run('wait', 'board', 'b', {}, { actor: 'ann', req: 't.1' });
+    await Promise.all(Array.from({ length: KEEP_REQS }, (_, i) => source.run('noop', 'board', 'b', {}, { actor: 'ann', req: `u.${i}` })));
+    const again = source.run('wait', 'board', 'b', {}, { actor: 'ann', req: 't.1' });
+    release();
+    assert.equal(await again, await first);
+    assert.equal(runs, 1);
   });
 
   it('keep no req for a refusal or a dry run, which changed nothing', async () => {
@@ -1690,6 +1715,40 @@ describe('the hub sends a stream by offset and in parts', () => {
     conn.take();
     return { source, hub, conn };
   }
+
+  const ask_log = async (hub, conn, msg) => {
+    conn.receive({ type: 'sub', ...LOG, ...msg });
+    await hub.flush();
+    return conn.take();
+  };
+
+  it('refuses a reading source a doc with a stream, and sends it nothing of it later', async () => {
+    const { source, hub } = logs();
+    const reader = hub.connect({ actor: 'hub', reader: new Source({ owner: 'r2', ver_base: 'B' }) });
+    for (const [id, version] of [[1, undefined], [2, { ver_base: 'A', ver_g: 1 }]]) {
+      const out = await ask_log(hub, reader, { id, version });
+      assert.deepEqual(out.map((m) => [m.type, m.error?.class]), [['nosub', 'denied']]);
+    }
+    source.commit([{ ...LOG, append: ['more'] }]);
+    await hub.flush();
+    assert.deepEqual(reader.take(), []);
+  });
+
+  it('sends a reading source `gone` for a doc that gains a stream, then no append, while a tab gets the stream', async () => {
+    const { source, hub, conn } = logs();
+    const reader = hub.connect({ actor: 'hub', reader: new Source({ owner: 'r2', ver_base: 'B' }) });
+    const b = { kind: 'board', key: 'b' };
+    await ask_log(hub, reader, { id: 1, ...b });
+    await ask_log(hub, conn, { id: 1, ...b });
+    source.commit([{ ...b, stream: { id: 's2', items: ['one'] } }]);
+    await hub.flush();
+    assert.deepEqual(reader.take().flatMap((m) => m.changes), [{ ...b, gone: true }]);
+    assert.deepEqual(appends(conn.take())[0].items, ['one']);
+    source.commit([{ ...b, append: ['two'] }]);
+    await hub.flush();
+    assert.deepEqual(reader.take(), []);
+    assert.deepEqual(appends(conn.take())[0].items, ['two']);
+  });
 
   it('sends a body larger than a part in parts no larger than one, each a tx, and answers ready after the last', async () => {
     const { hub, conn } = logs();

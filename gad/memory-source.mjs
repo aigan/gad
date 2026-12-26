@@ -288,6 +288,7 @@ export class Source {
   /** @type {Map<DocId, NonNullable<DocFields['flux']>>} */ fluxes;
   /** @type {Set<DocId>} */ pending;
   /** @type {Map<DocId, Reservation>} */ reserved;
+  /** @type {Map<string, Promise<RunAnswer>>} */ running;
   /** @type {Map<string, Promise<RunAnswer>>} */ done;
 
   /** @param {SourceOptions} options */
@@ -296,7 +297,8 @@ export class Source {
     if (authorize !== undefined && (authorize === null || typeof authorize !== 'object')) throw new TypeError('authorize is the handlers by kind: {kind: handler}');
     this.owner = owner;
     this.ver_base = ver_base;
-    this.ver_g = ver_g;
+    // A tx carries a ver_g of 1 or more (wire.md), so a source that starts with docs starts there.
+    this.ver_g = docs.length ? Math.max(ver_g, 1) : ver_g;
     this.actions = actions;
     this.authorize = authorize ?? {};
     this.load = load;
@@ -310,11 +312,12 @@ export class Source {
     this.fluxes = new Map(); // doc id → {field: {by, value}}
     this.pending = new Set(); // doc ids whose presence or flux changed since the last commit
     this.reserved = new Map(); // doc id → {kind, key, data, actor, client}: tentative docs, never in `docs`
-    this.done = new Map(); // actor + req → the answer of that run, or the run in progress (wire rule 16)
+    this.running = new Map(); // actor + req → the run in progress (wire rule 16)
+    this.done = new Map(); // actor + req → the answer of a run that ended, the last KEEP_REQS
     for (const d of docs) {
       const fields = Object.fromEntries(DOC_FIELDS.filter((f) => f in d).map((f) => [f, freeze(d[f])]));
       this.docs.set(id_of(d.kind, d.key), new_record({ kind: d.kind, key: d.key, data: freeze(d.data), members: freeze(d.members ?? null),
-        fields, ver_g: d.ver_g ?? ver_g, stream: d.stream ? new_stream(d.stream, measure) : null }));
+        fields, ver_g: d.ver_g ?? this.ver_g, stream: d.stream ? new_stream(d.stream, measure) : null }));
       if (fields.flux) this.fluxes.set(id_of(d.kind, d.key), fields.flux);
       this.kinds.add(d.kind);
     }
@@ -597,14 +600,23 @@ export class Source {
   run(name, kind, key, params = {}, { actor, version = null, req, client }) {
     if (req === undefined || params.dry_run === true) return this.#run(name, kind, key, params, { actor, version, client });
     const k = `${actor}\n${req}`;
-    const had = this.done.get(k);
+    const had = this.running.get(k) ?? this.done.get(k);
     if (had) return had;
     const run = this.#run(name, kind, key, params, { actor, version, client });
-    this.done.set(k, run);
-    const forget = () => { if (this.done.get(k) === run) this.done.delete(k); };
-    run.then((answer) => { if (!answer.versions.length && answer.tentative) forget(); }, forget);
-    if (this.done.size > KEEP_REQS) this.done.delete(this.done.keys().next().value);
+    this.running.set(k, run);
+    run.then((answer) => {
+      this.running.delete(k);
+      // A run that only reserved keeps no record: sent again, it reserves anew.
+      if (answer.versions.length || !answer.tentative) this.#record(k, run);
+    }, () => this.running.delete(k));
     return run;
+  }
+
+  // Keeps an ended run's answer, and drops the oldest past `KEEP_REQS`: a run in progress is never dropped.
+  /** @param {string} k @param {Promise<RunAnswer>} run */
+  #record(k, run) {
+    this.done.set(k, run);
+    if (this.done.size > KEEP_REQS) this.done.delete(this.done.keys().next().value);
   }
 
   /**
