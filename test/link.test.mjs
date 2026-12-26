@@ -213,6 +213,18 @@ describe('the link subscribes once per doc', () => {
     assert.deepEqual([b.subscribed, b.live, b.state], [true, true, 'normal']);
   });
 
+  it('reads loading for a doc left to an open sub that names it', async () => {
+    const { link, store, conn, board } = setup();
+    const list = store.peek('boards', 'l');
+    link.restore([{ kind: 'boards', key: 'l', owner: 'r1', version: { ver_base: 'A', ver_g: 1 }, data: {}, members: [{ kind: 'board', key: 'm' }] }]);
+    link.sub(list);
+    const m = board('m');
+    link.sub(m);
+    await Promise.resolve();
+    assert.equal(conn().sent.length, 1, 'no sub of its own');
+    assert.deepEqual([m.subscribed, m.state], [true, 'loading']);
+  });
+
   it('releases a pushed doc nobody read after its grace, and keeps one a reader took', async () => {
     const { link, conn, tx, board } = setup({ push_grace_ms: 5 });
     link.sub(board('b'));
@@ -334,6 +346,17 @@ describe('changes of member demand before the page is subscribed', () => {
       if (attempts > 1) assert.equal(conn().sent.at(-1).push_members, false);
     });
   }
+
+  it('keeps pushing members to a full hold after a members-less hold beside it ends', () => {
+    const { link, store, conn, tx } = setup();
+    const list = store.peek('boards', 'l');
+    link.sub(list);
+    tx(1, [{ kind: 'boards', key: 'l', data: {}, members: [] }]);
+    conn().deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } });
+    link.sub(list, { push_members: false });
+    link.unsub(list, { push_members: false });
+    assert.deepEqual([conn().sent.length, link.holding(list).holds], [1, 1]);
+  });
 });
 
 describe('a tx is one transaction', () => {
@@ -617,6 +640,12 @@ describe('connections come and go', () => {
     assert.equal((await set).result, 'did', 'an acked action is still sent again: the ack says received, not run');
   });
 
+  it('opens no second connection when started while running', () => {
+    const { link, store, conns } = setup();
+    link.start();
+    assert.deepEqual([conns.length, conns[0].closed, store.net.link], [1, false, 'up']);
+  });
+
   it('closes a connection whose method is not acked in time, and sends it again on the next', async () => {
     const { link, conns, board, welcome } = setup({ ack_min_ms: 20 });
     const set = link.method(board('b'), 'set', {}, { version: null });
@@ -640,6 +669,32 @@ describe('connections come and go', () => {
     conns[1].deliver({ type: 'ack', id: 2 });
     conns[1].deliver({ type: 'result', id: 2, versions: [] });
     assert.deepEqual(await set, { result: undefined, versions: [] });
+  });
+
+  it('waits ack_min_ms again for an ack once one arrived after a doubled wait', (t) => {
+    t.mock.method(performance, 'now', () => 0);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { link, conns, board, welcome } = setup({ ack_min_ms: 20 });
+    link.method(board('b'), 'set', {}).catch(() => {});
+    t.mock.timers.tick(20);
+    t.mock.timers.tick(1);
+    welcome(conns[1]);
+    conns[1].deliver({ type: 'ack', id: 2 });
+    conns[1].deliver({ type: 'result', id: 2, versions: [] });
+    link.method(board('b'), 'set', {}).catch(() => {});
+    t.mock.timers.tick(20);
+    assert.equal(conns[1].closed, true);
+  });
+
+  it('keeps a connection whose method is answered with no ack', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { link, conns, board } = setup({ ack_min_ms: 20 });
+    const set = link.method(board('b'), 'set', {});
+    conns[0].deliver({ type: 'result', id: 1, versions: [] });
+    await set;
+    t.mock.timers.tick(20);
+    t.mock.timers.tick(1);
+    assert.deepEqual([conns.length, conns[0].closed], [1, false]);
   });
 
   it('keeps a connection whose methods are acked, however long the result takes', async () => {
@@ -1101,6 +1156,18 @@ describe('connections come and go', () => {
     assert.deepEqual(conn().sent.slice(1).map((m) => [m.type, m.key]), [['sub', 'j']]);
   });
 
+  for (const cls of ['denied', 'transient']) {
+    it(`asks for a doc it left to an open sub when that sub is refused ${cls}`, () => {
+      const { link, store, conn, board } = setup({ wait: on_wake });
+      link.restore([{ kind: 'boards', key: 'l', owner: 'r1', version: { ver_base: 'A', ver_g: 1 }, data: {}, members: [{ kind: 'board', key: 'm' }] }]);
+      link.sub(store.peek('boards', 'l'));
+      link.sub(board('m'));
+      assert.equal(conn().sent.length, 1, 'owed as a push');
+      conn().deliver({ type: 'nosub', id: 1, error: { class: cls, why: 'unavailable' } });
+      assert.deepEqual(conn().sent.slice(1).map((m) => [m.type, m.key]), [['sub', 'm']]);
+    });
+  }
+
   it('asks once for each of two refused docs that name each other', () => {
     class Card extends Doc {
       static kind = 'card';
@@ -1422,6 +1489,19 @@ describe('action jobs settle on the answer\'s versions', () => {
     assert.deepEqual([jobs(b), b.error.from, b.stale, b.state], [0, 'action', false, 'normal']);
   });
 
+  it('keeps a refused action\'s error through the resume on the next connection', async () => {
+    const { b, conn, conns, welcome } = acting();
+    const done = b.action('set', { n: 9 });
+    await tick();
+    conn().deliver({ type: 'result', id: 2, error: { class: 'denied', why: 'stale version' } });
+    await assert.rejects(done, (e) => e.class === 'denied');
+    conns[0].close();
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    conns[1].deliver({ type: 'ready', id: conns[1].sent[0].id, version: { ver_base: 'A', ver_g: 4 }, unchanged: true });
+    assert.deepEqual([b.live, b.error.from], [true, 'action']);
+  });
+
   it('keeps an action past its deadline as a late job, and sends it again under its req when the connection dies', async () => {
     const { b, conns, welcome } = acting();
     let outcome = 'pending';
@@ -1481,6 +1561,18 @@ describe('a host decides when the link tries again', () => {
     assert.deepEqual(conns[1].sent, [{ type: 'sub', id: 2, kind: 'board', key: 'b', version: { ver_base: 'A', ver_g: 4 } }]);
     conns[1].deliver({ type: 'ready', id: 2, version: { ver_base: 'A', ver_g: 4 }, unchanged: true });
     assert.deepEqual([store.net.link, b.cached, b.live], ['up', false, true]);
+  });
+
+  it('counts reconnect attempts from one again after a welcome', async () => {
+    const attempts = [];
+    const { conns, welcome } = setup({ wait: ({ attempt }) => { attempts.push(attempt); return 0; } });
+    conns[0].close();
+    await until(() => conns.length === 2, 'the first reconnect');
+    conns[1].close();
+    await until(() => conns.length === 3, 'the second reconnect');
+    welcome(conns[2]);
+    conns[2].close();
+    assert.deepEqual(attempts, [1, 2, 1]);
   });
 
   it('opens one connection however often the host wakes it', async () => {

@@ -133,6 +133,11 @@ describe('membership', () => {
     assert.throws(() => new Store().register(Bad), /shadows Collection's own combined/);
   });
 
+  it("refuses a kind that names a value as a field Collection stores", () => {
+    class Bad extends Collection { static kind = 'bad_members'; static computed = { members() { return []; } }; }
+    assert.throws(() => new Store().register(Bad), /shadows Collection's own members/);
+  });
+
   it('gives a row for every member: one without data is a row whose own state says it is loading or missing', () => {
     const s = store();
     transaction(() => { s.net.link = 'up'; });

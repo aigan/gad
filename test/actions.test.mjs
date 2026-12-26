@@ -101,6 +101,17 @@ describe('doc.action records a job at once', () => {
     assert.equal(read(() => doc.state), 'deleting');
   });
 
+  it('writes a delete job for an action of another name with kind delete, which locks the doc and those below it', () => {
+    const { s } = setup();
+    const repo = live(s, 'repo', 'k');
+    const tree = live(s, 'tree', 'k', { repo: 'k' });
+    repo.action('close', {}, { kind: 'delete' });
+    assert.equal(jobs(repo)[0].kind, 'delete');
+    assert.equal(read(() => repo.state), 'deleting');
+    assert.equal(read(() => can_act(repo)), 'it is being deleted');
+    assert.equal(read(() => can_act(tree)), 'its repo k is being deleted');
+  });
+
   it('keeps a staged doc_new apart from the shown doc_db until the job settles', async () => {
     const { s, src } = setup();
     const doc = live(s, 'session', 'c', { title: 'old' });
@@ -135,6 +146,43 @@ describe('doc.action records a job at once', () => {
     doc.save();
     await drain();
     assert.deepEqual(src.calls[1].version, { ver_base: 1, ver_g: 2 });
+  });
+
+  it('refuses a save with nothing staged, writing no job', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'unstaged');
+    await assert.rejects(doc.save(), /nothing staged to save/);
+    await drain();
+    assert.equal(jobs(doc).length, 0);
+    assert.equal(src.calls.length, 0);
+  });
+
+  it('refuses an action when the source has no method, writing no job', async () => {
+    const s = new Store({ agent: 'me', source: { sub() {}, unsub() {} } }).register(Session);
+    s.net.link = 'up';
+    const doc = live(s, 'session', 'no-method');
+    await assert.rejects(doc.action('set'), /no method path for action set/);
+    assert.equal(jobs(doc).length, 0);
+  });
+
+  it('settles the job of a via that throws rather than rejects', async () => {
+    const { s } = setup();
+    const doc = live(s, 'session', 'sync-throw');
+    const via = () => { throw new Error('sync'); };
+    await assert.rejects(doc.action('set', {}, { via }), (e) => e.class === 'internal' && e.why === 'sync');
+    assert.equal(jobs(doc).length, 0);
+  });
+
+  it('keeps a change staged while the save was in flight', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'mid-flight', { title: 'a' });
+    doc.stage({ title: 'b' });
+    const saved = doc.save();
+    doc.stage({ title: 'c' });
+    await drain();
+    src.calls[0].resolve({ versions: [] });
+    await saved;
+    assert.equal(read(() => doc.doc_new.title), 'c');
   });
 
   it('keeps doc_new after a failed save, for a retry', async () => {
@@ -398,6 +446,17 @@ describe('interim settling', () => {
     assert.deepEqual(await Promise.all([done, dry]), ['ran', 'ran']);
   });
 
+  it('rejects a dry run its method refuses as an action error, leaving the doc as it was', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'dry-refused');
+    const dry = doc.action('check', { dry_run: true });
+    await drain();
+    src.calls[0].reject({ class: 'denied', why: 'no' });
+    await assert.rejects(dry, (e) => e.class === 'denied' && e.why === 'no' && e.from === 'action');
+    assert.equal(jobs(doc).length, 0);
+    assert.equal(read(() => doc.error), null);
+  });
+
   it('fails a dry run as transient at its deadline, though its method rejects on the signal', async () => {
     const { s } = setup();
     const doc = live(s, 'session', 'dry-late');
@@ -435,6 +494,18 @@ describe('action failure', () => {
     src.calls[0].reject({ class: 'transient', why: 'busy' });
     await assert.rejects(done, (e) => e.why === 'busy');
     assert.deepEqual(read(() => [doc.error.why, doc.state]), ['gone', 'missing']);
+  });
+
+  it('keeps a read error the source wrote while an action that succeeds was in flight', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'f-gone-ok');
+    const done = doc.action('set', { x: 1 });
+    await drain();
+    s.set_facts(doc, { error: gad_error('not_found', 'gone') });
+    src.calls[0].resolve({ result: 'ok', versions: [] });
+    assert.equal(await done, 'ok');
+    assert.equal(jobs(doc).length, 0);
+    assert.deepEqual(read(() => [doc.error?.why, doc.state]), ['gone', 'missing']);
   });
 
   it('turns an unclassed throw into an internal action error', async () => {
@@ -478,6 +549,20 @@ describe('action failure', () => {
     await assert.rejects(doc.action('move'), { message: 'session#f5: the source has no method path for action move' });
     assert.equal(jobs(doc).length, 0);
     await assert.rejects(doc.save(), { message: 'session#f5: nothing staged to save' });
+  });
+});
+
+describe('an action failure that names no class or no why', () => {
+  it('is internal with the thrown value as its why, or keeps its class with its message, else the class, as its why', async () => {
+    const { s } = setup();
+    const doc = live(s, 'session', 'odd-throws');
+    const classed = Object.assign(new Error('stale write'), { class: 'denied' });
+    for (const [thrown, error_class, why] of [[null, 'internal', 'null'], ['x', 'internal', 'x'],
+      [classed, 'denied', 'stale write'], [{ class: 'denied' }, 'denied', 'denied']]) {
+      await assert.rejects(doc.action('set', {}, { via: () => Promise.reject(thrown) }),
+        (e) => e.class === error_class && e.why === why && e.from === 'action');
+      assert.equal(jobs(doc).length, 0);
+    }
   });
 });
 
@@ -527,6 +612,29 @@ describe('can_act', () => {
     assert.match(can_act(pane), /no source/);
 
     assert.match(can_act(live(s, 'session', 'fine'), dead), /not live/, 'the first reason among several');
+  });
+
+  it('gives a reason of its own for a held, unreachable or not live doc without a why', async () => {
+    const { s } = setup();
+    const doc = live(s, 'session', 'no-why');
+    s.set_facts(doc, { held: { of: 'x' } });
+    assert.equal(can_act(doc), 'it changed under the pointer');
+    await assert.rejects(doc.action('set'), (e) => e.reason === 'it changed under the pointer');
+    s.set_facts(doc, { not_live: {} });
+    assert.equal(can_act(doc), 'its source cannot keep it live: not live');
+    s.set_facts(doc, { unreachable: {} });
+    assert.equal(can_act(doc), 'its source is unreachable: source unreachable');
+  });
+
+  it('ends at a cycle of ancestor relations', () => {
+    const { s } = setup();
+    class Loop extends Doc { static kind = 'loop'; static relations = { up: { kind: 'loop', ancestor: true } }; }
+    s.register(Loop);
+    const a = live(s, 'loop', 'a', { up: 'b' });
+    const b = live(s, 'loop', 'b', { up: 'a' });
+    assert.equal(read(() => can_act(a)), '');
+    b.action('delete');
+    assert.equal(read(() => can_act(a)), 'its up b is being deleted');
   });
 
   it('stops on a delete job, not on an update job or an action error', async () => {
