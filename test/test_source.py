@@ -1018,7 +1018,7 @@ class Commit(unittest.TestCase):
                 src.commit([{**B2, 'data': 'y' * 400}])  # the members it keeps count too
             with self.assertRaises(ValueError):  # each fits, the transaction's one tx would not
                 src.commit([{**B2, 'data': 'y'}, {'kind': 'board', 'key': 'b3', 'data': 'x' * 450}, {'kind': 'board', 'key': 'b4', 'data': 'x' * 450}])
-            hub = Hub(src)
+            Hub(src)
             before = src.ver_g
             for doc in (B1, B2):
                 src.commit([{**doc, 'patch': {'n': 1}}])
@@ -1161,7 +1161,7 @@ class Paced(unittest.TestCase):
         for drop in ('commit', 'absent', 'forget'):
             with self.subTest(drop=drop):
                 src, clock, seen = make()
-                hub = Hub(src)
+                Hub(src)
                 src.commit([{**B1, 'data': {'cols': 4}}], pace=5)
                 clock.now = 1
                 src.commit([{**B1, 'data': {'cols': 9}}], pace=5)
@@ -2690,7 +2690,7 @@ class OwningEdges(unittest.TestCase):
 
     def test_the_deadline_is_the_earliest_of_every_connection(self):
         src, clock, _ = make()
-        one, two = Hub(src), Hub(src)
+        one, _ = Hub(src), Hub(src)
         clock.now = 5
         one.say(sub(1))
         self.assertEqual((src.conns[0], src.deadline()), (one.conn, 20), 'the second connection is due first')
