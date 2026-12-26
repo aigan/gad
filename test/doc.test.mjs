@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { detached, reads_of, world } from '../gad/engine.mjs';
 import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING, IDLE_MS, can_act, gad_of } from '../gad/doc.mjs';
-import { merge_patch } from '../gad/wire.mjs';
+import { merge_patch, parse_wire_id, relation_keys, wire_id } from '../gad/wire.mjs';
 import { track, settled } from '../gad/track.mjs';
 
 const { repeat, isObservable } = world;
@@ -85,7 +85,8 @@ describe('identity: one observable per (kind, key)', () => {
     class Other extends Doc { static kind = 'tree'; }
     assert.throws(() => s.register(Other), /already registered/);
     class Plain { static kind = 'plain'; }
-    assert.throws(() => s.register(Plain), { name: 'TypeError', message: 'Plain does not extend Doc' });
+    assert.throws(() => s.register(/** @type {any} */ (Plain)), { name: 'TypeError', message: 'Plain does not extend Doc' });
+    assert.equal(s.kinds.has('plain'), false);
   });
 
   it('refuses a computed value, a prepared value and a relation named cascadeMetadataObject or cascadeTimelinesObject, and does not register the kind', () => {
@@ -123,6 +124,19 @@ describe('three versions and acknowledgement', () => {
     assert.equal(doc.acknowledged, true);
     assert.equal(doc.doc_old, undefined);
     assert.deepEqual(doc.version, { ver_base: 1, ver_g: 1 });
+  });
+
+  it("acknowledges a first version another agent made, and shows that agent's next change against it", () => {
+    const s = store({ agent: 'me' });
+    const doc = live(s, s.doc('session', 'k'));
+    s.apply(doc, { data: { title: 'A' }, version: v(1), by: 'other' });
+    assert.equal(doc.acknowledged, true);
+    assert.equal(doc.doc_old, undefined);
+    assert.equal(doc.state, 'normal');
+    s.apply(doc, { data: { title: 'B' }, version: v(2), by: 'other' });
+    assert.equal(doc.state, 'changed');
+    assert.equal(doc.doc_old.title, 'A');
+    assert.deepEqual(doc.old_version, v(1));
   });
 
   it('moves doc_old to the replaced version while acknowledged, and an own change keeps it acknowledged', () => {
@@ -201,6 +215,21 @@ describe('three versions and acknowledgement', () => {
     assert.equal(doc.state, 'normal');
   });
 
+  it("acknowledges another agent's restore after a deletion the reader acknowledged or made", () => {
+    for (const by of ['ann', 'me']) {
+      const s = store({ agent: 'me' });
+      const doc = live(s, s.doc('session', 'k'));
+      s.apply(doc, { data: { title: 'A' }, version: v(1) });
+      s.apply(doc, { gone: true, version: v(2), by });
+      if (by !== 'me') doc.acknowledge();
+      s.apply(doc, { data: { title: 'C' }, version: v(3), by: 'bo' });
+      live(s, doc);
+      assert.equal(doc.data.title, 'C', by);
+      assert.equal(doc.acknowledged, true, by);
+      assert.equal(doc.state, 'normal', by);
+    }
+  });
+
   it("does not show a readable doc as missing after an action's not_found refusal", () => {
     const s = store();
     const doc = live(s, s.doc('session', 'k'));
@@ -218,6 +247,18 @@ describe('three versions and acknowledgement', () => {
     assert.equal(doc.data.title, 'B');
     assert.equal(doc.data.rows, rows);
     assert.ok(Object.isFrozen(doc.data));
+  });
+
+  it('refuses a change that carries nothing, and leaves the doc as it was', () => {
+    const s = store({ agent: 'me' });
+    const doc = s.doc('session', 'k');
+    s.apply(doc, { data: { title: 'A' }, version: v(1) });
+    const data = doc.data;
+    for (const change of [{}, { by: 'other' }]) {
+      assert.throws(() => s.apply(doc, change), { name: 'TypeError', message: /a change needs/ });
+    }
+    assert.equal(doc.data, data);
+    assert.equal(doc.acknowledged, true);
   });
 
   it('keeps staged doc_new apart from the shown data', () => {
@@ -242,6 +283,19 @@ describe('three versions and acknowledgement', () => {
     assert.equal(doc.data, undefined);
     assert.equal(doc.doc_old.title, 'A');
     assert.equal(doc.live, false);
+  });
+
+  it('keeps the content last shown, not the one accepted, when a doc is deleted while unacknowledged', () => {
+    const s = store({ agent: 'me' });
+    const doc = live(s, s.doc('session', 'k'));
+    s.apply(doc, { data: { title: 'A' }, version: v(1) });
+    s.apply(doc, { data: { title: 'B' }, version: v(2), by: 'other' });
+    s.apply(doc, { data: { title: 'D' }, version: v(3), by: 'other' });
+    assert.equal(doc.doc_old.title, 'A');
+    s.apply(doc, { gone: true, version: v(4), by: 'other' });
+    assert.equal(doc.state, 'deleted');
+    assert.equal(doc.doc_old.title, 'D');
+    assert.deepEqual(doc.old_version, v(3));
   });
 
   it('writes equal content without telling readers (deep-frozen equals)', () => {
@@ -277,6 +331,16 @@ describe('a doc holds an append stream', () => {
     assert.deepEqual(seen, [null, 2, 3, 1]);
     assert.deepEqual([doc.data, doc.acknowledged, doc.state], [{}, true, doc.state], 'an append is no change of the data');
     reader.dispose();
+  });
+
+  it('holds the same stream from its at when that is not the held end, adding nothing to what it held', () => {
+    const store = new Store().register(Session);
+    const doc = store.peek('session', 'k');
+    store.apply(doc, { data: {}, version: { ver_base: 'A', ver_g: 1 }, append: part(0, 20, ['a', 'b']) });
+    store.apply(doc, { data: {}, version: { ver_base: 'A', ver_g: 2 }, append: part(0, 30, ['a', 'b', 'c']) });
+    assert.deepEqual(doc.stream, { id: 's1', at: 0, end: 30, items: ['a', 'b', 'c'], more: false }, 'resent from the start');
+    store.apply(doc, { data: {}, version: { ver_base: 'A', ver_g: 3 }, append: part(50, 60, ['f']) });
+    assert.deepEqual(doc.stream, { id: 's1', at: 50, end: 60, items: ['f'], more: false }, 'after a gap');
   });
 
   it('goes back to the items it had when it sent its offset, for the answer to a resume', () => {
@@ -724,6 +788,24 @@ describe('explain and stats', () => {
     assert.equal(s.stats().observed, 0);
   });
 
+  it('stats counts the failures of computed and prepared values', () => {
+    class Faulty extends Doc {
+      static kind = 'faulty';
+      static computed = { sum() { throw new Error('sum'); } };
+      static prepared = { label() { throw new Error('label'); } };
+    }
+    const s = new Store().register(Faulty);
+    const doc = s.local('faulty', 'a', {});
+    const errors = () => {
+      const { computed, prepared } = s.stats();
+      return [computed['faulty.sum']?.errors ?? 0, prepared['faulty.label']?.errors ?? 0];
+    };
+    const [sum, label] = errors();
+    assert.throws(() => doc.sum, /sum/);
+    assert.throws(() => doc.label, /label/);
+    assert.deepEqual(errors(), [sum + 1, label + 1]);
+  });
+
   it('stats warns once a store holds more docs than its ceiling, and the console hears it once', (t) => {
     const warn = t.mock.method(console, 'warn', () => {});
     assert.equal(store().ceiling, DOC_CEILING);
@@ -956,6 +1038,8 @@ for (const [via, reader, settle] of [
       it('with an argument are values of their own, each torn down when unread', async () => {
         const { s } = lifetime_store();
         const job = answer(s, s.doc('job', 'p5'), { rows: ['a', 'b'] });
+        const count = (name) => s.stats().prepared['job.row']?.[name] ?? 0;
+        const [starts, teardowns] = [count('starts'), count('teardowns')];
         const r0 = reader(() => job.row(0));
         const r1 = reader(() => job.row(1));
         s.apply(job, { patch: { rows: ['a', 'B'] } });
@@ -969,6 +1053,8 @@ for (const [via, reader, settle] of [
         r0.dispose();
         await settle();
         assert.equal(has_own(job, '$row:0'), false);
+        assert.deepEqual([count('starts'), count('teardowns')], [starts + 2, teardowns + 2], 'the arguments share one count');
+        assert.equal('job.row:0' in s.stats().prepared, false);
       });
 
       it('refuse a name a kind gives twice or that shadows Doc', () => {
@@ -1159,6 +1245,22 @@ for (const [via, reader, settle] of [
         await settle();
       });
 
+      it('keeps the reader\'s choice made before any live value arrived', async () => {
+        const { s } = lifetime_store();
+        const waiting = answer(s, s.doc('job', 'h6'), { tab: 'from-cache' }, { cached: true });
+        const unread = answer(s, s.doc('job', 'h7'), { tab: 'from-cache' }, { cached: true });
+        const r = reader(() => waiting.tab);
+        assert.equal(r.value, undefined);
+        waiting.latch_set('tab', 'chosen');
+        unread.latch_set('tab', 'chosen');
+        for (const job of [waiting, unread]) s.apply(job, { data: { tab: 'live' } });
+        await flush();
+        assert.equal(r.value, 'chosen');
+        assert.equal(unread.tab, 'chosen');
+        r.dispose();
+        await settle();
+      });
+
       it('stores a value it cannot freeze as a failure', async () => {
         const { s } = lifetime_store();
         const job = s.doc('job', 'h4');
@@ -1296,6 +1398,51 @@ describe('subscription cache', () => {
     assert.deepEqual([log.length, new Set(log.slice(1000)).size, s.stats().idle], [2000, 1000, 0]);
   });
 
+  it('releases docs left at different times each after its own idle_ms', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const { s, log } = cache_store({ idle_ms: 500 });
+    s.doc('job', 'a');
+    t.mock.timers.tick(0);
+    t.mock.timers.tick(300);
+    s.doc('job', 'b');
+    t.mock.timers.tick(0);
+    t.mock.timers.tick(200);
+    assert.deepEqual([log.slice(2), s.stats().idle], [['unsub job#a'], 1], 'b has waited 200 ms only');
+    t.mock.timers.tick(299);
+    assert.equal(s.stats().idle, 1);
+    t.mock.timers.tick(1);
+    assert.deepEqual([log.slice(2), s.stats().idle], [['unsub job#a', 'unsub job#b'], 0]);
+  });
+
+  it('waits out the idle_ms of the next doc when the one its timer was set for is used again', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const { s, log } = cache_store({ idle_ms: 500 });
+    s.doc('job', 'a');
+    t.mock.timers.tick(0);
+    t.mock.timers.tick(300);
+    s.doc('job', 'b');
+    t.mock.timers.tick(0);
+    const inv = world.invalidateOnChange(() => s.doc('job', 'a').data, () => {});
+    t.mock.timers.tick(0);
+    t.mock.timers.tick(200);
+    assert.deepEqual([log.slice(2), s.stats().idle], [[], 1], 'the time of a releases nothing');
+    t.mock.timers.tick(300);
+    assert.deepEqual([log.slice(2), s.stats().idle], [['unsub job#b'], 0]);
+    inv.dispose();
+    t.mock.timers.tick(0);
+    s.evict_idle();
+  });
+
+  it('never releases an unused doc by time with idle_ms: null', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const { s, log } = cache_store({ idle_ms: null });
+    const job = answer(s, s.doc('job', 'n1'), { v: 1 });
+    t.mock.timers.tick(0);
+    t.mock.timers.tick(10 * IDLE_MS);
+    assert.deepEqual([log, job.live, s.stats().idle], [['sub job#n1'], true, 1]);
+    s.evict_idle();
+  });
+
   it('settled() resolves without waiting for idle_ms', async () => {
     const { s, log } = cache_store({ idle_ms: 60_000 });
     answer(s, s.doc('job', 'long'), { v: 1 });
@@ -1367,6 +1514,14 @@ describe('permitted input at the edges', () => {
     const merged = merge_patch({ target: {}, patch: JSON.parse('{"__proto__":{"x":1},"a":{"__proto__":1}}') });
     assert.equal(Object.getPrototypeOf(merged), Object.prototype);
     assert.equal(JSON.stringify(merged), '{"__proto__":{"x":1},"a":{"__proto__":1}}');
+  });
+
+  it('splits a wire id at its first slash only', () => {
+    assert.deepEqual(parse_wire_id(wire_id({ kind: 'board', key: 'a/b' })), ['board', 'a/b']);
+  });
+
+  it('names the keys of a many relation holding a Set', () => {
+    assert.deepEqual([...relation_keys({ many: true }, new Set(['a', 'b'])) ?? []], ['a', 'b']);
   });
 
   it('refuses data as a relation or a prepared name', () => {
@@ -1592,6 +1747,23 @@ describe('permitted input at the edges', () => {
     assert.equal('provenance' in UNSET, false, 'the thrown error is not written');
   });
 
+  it('rethrows a thrown value that is no Error as an Error with that value as its message', () => {
+    class Texted extends Doc {
+      static kind = 'texted';
+      static computed = { size() { throw 'unset'; } };
+      static prepared = { depth() { throw 'unset'; } };
+    }
+    const doc = new Store().register(Texted).local('texted', 'a', {});
+    for (const name of ['size', 'depth']) {
+      assert.throws(() => doc[name], (e) => {
+        assert.ok(e instanceof Error);
+        assert.equal(e.message, 'unset');
+        assert.deepEqual(e.provenance, [`texted#a.${name}`]);
+        return true;
+      });
+    }
+  });
+
   it('compares the data with the accepted version however deep it is', () => {
     const s = store({ agent: 'me' });
     const doc = live(s, s.doc('session', 'deep'));
@@ -1641,10 +1813,10 @@ describe('failures and odd data between methods', () => {
     const s = store({ source: { sub() { if (++subs === 1) throw new Error('sub failed'); }, unsub() {} } });
     const doc = s.peek('tree', 'thrown');
     assert.throws(() => s.watched(doc), /sub failed/);
-    assert.equal(s.holds(doc).held, false);
     s.watched(doc);
-    assert.equal(subs, 2);
-    assert.equal(s.holds(doc).held, true);
+    assert.equal(subs, 2, 'the sub that threw holds nothing');
+    s.watched(doc);
+    assert.equal(subs, 2, 'the one that did not is held');
   });
 
   it('starts a latch again after a sub that threw under it', async () => {
@@ -1658,6 +1830,17 @@ describe('failures and odd data between methods', () => {
     assert.equal(read(), 'x');
     assert.equal(subs, 2);
     await three_ticks();
+  });
+
+  it('names the relation on the provenance of a failure to resolve it', () => {
+    class Linked extends Doc { static kind = 'linked'; static relations = { ghost: { kind: 'absent' } }; }
+    const s = store().register(Linked);
+    const doc = s.local('linked', 'a', { ghost: 'k' });
+    assert.throws(() => doc.ghost, (e) => {
+      assert.match(e.message, /not registered/);
+      assert.deepEqual(e.provenance, ['linked#a.ghost']);
+      return true;
+    });
   });
 
   it('names nothing by a many relation field that holds no list', () => {
@@ -1680,5 +1863,145 @@ describe('failures and odd data between methods', () => {
     doc.one;
     new Store().register(Recounted);
     assert.equal(s.stats().computed['recounted.one'].reads, 2);
+  });
+
+  it('counts an inherited computed value under the kind of the doc it is read on', () => {
+    class Totalled extends Doc { static computed = { total() { return 1; } }; }
+    class First extends Totalled { static kind = 'first_totalled'; }
+    class Second extends Totalled { static kind = 'second_totalled'; }
+    const s = new Store().register(First, Second);
+    const first = s.doc('first_totalled', 'a');
+    const second = s.doc('second_totalled', 'a');
+    first.total;
+    second.total;
+    second.total;
+    const { computed } = s.stats();
+    assert.deepEqual([computed['first_totalled.total'].reads, computed['second_totalled.total'].reads], [1, 2]);
+  });
+
+  it('counts the values of a kind whose name holds a dot', async () => {
+    class Dotted extends Doc {
+      static kind = 'app.repo';
+      static computed = { title() { return 1; } };
+      static prepared = { size() { return 2; } };
+    }
+    const s = new Store().register(Dotted);
+    const doc = s.doc('app.repo', 'a');
+    doc.title;
+    doc.size;
+    const { computed, prepared } = s.stats();
+    assert.equal(computed['app.repo.title']?.reads, 1);
+    assert.equal(prepared['app.repo.size']?.starts, 1);
+    await three_ticks();
+    assert.equal(s.stats().prepared['app.repo.size'].teardowns, 1);
+  });
+});
+
+describe('what a kind inherits, and facts that give no why', () => {
+  it('derives a kind that inherits its computed data, never subscribing it', async () => {
+    class Subgroup extends Group { static kind = 'subgroup'; }
+    const subs = [];
+    const s = store({ source: { sub(doc) { subs.push(doc.id); }, unsub() {} } }).register(Subgroup);
+    const group = s.doc('subgroup', 'k');
+    s.apply(s.doc('session', 'k'), { data: { todos: ['a', 'b'] } });
+    assert.deepEqual(group.data, { count: 2 });
+    assert.deepEqual(subs, ['session#k']);
+    await assert.rejects(group.action('set', {}), /derived doc has no source/);
+    await three_ticks();
+  });
+
+  it('locks on a lock that gives no why', () => {
+    const s = store();
+    const doc = live(s, s.doc('session', 'k'));
+    s.apply(doc, { data: {} });
+    s.set_facts(doc, { lock: {} });
+    assert.deepEqual([doc.lock_reason, doc.state, can_act(doc)], ['locked', 'locked', 'locked']);
+  });
+
+  it('locks on a denied error with an empty why, giving its class as the reason', () => {
+    const s = store();
+    const doc = live(s, s.doc('session', 'k'));
+    s.apply(doc, { data: {} });
+    s.set_facts(doc, { error: gad_error('denied', '') });
+    assert.deepEqual([doc.lock_reason, doc.state, can_act(doc)], ['denied', 'locked', 'denied']);
+  });
+
+  it('is stale when not live or unreachable without a why', () => {
+    const s = store();
+    const doc = live(s, s.doc('session', 'k'));
+    s.apply(doc, { data: {} });
+    s.set_facts(doc, { not_live: {} });
+    assert.deepEqual([doc.stale, doc.stale_reason], [true, 'not live']);
+    s.set_facts(doc, { unreachable: {} });
+    assert.deepEqual([doc.stale, doc.stale_reason], [true, 'source unreachable']);
+  });
+
+  it('leaves a waiting latch as it was when latch_set cannot freeze the value', async () => {
+    const { s } = lifetime_store();
+    const job = answer(s, s.doc('job', 'h8'), { tab: 'from-cache' }, { cached: true });
+    const r = minimal_reader(() => job.tab);
+    const loop = {};
+    loop.self = loop;
+    assert.throws(() => job.latch_set('tab', loop), RangeError);
+    s.apply(job, { data: { tab: 'live' } });
+    await flush();
+    assert.equal(r.value, 'live');
+    r.dispose();
+    await three_ticks();
+  });
+
+  it('shows the load of a derived doc over prepared values that read each other', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    class Mutual extends Doc { static kind = 'mutual'; static prepared = { a() { return this.b; }, b() { return this.a; } }; }
+    class Over extends Doc { static kind = 'over'; static computed = { data() { return this.store.doc('mutual', this.key).a; } }; }
+    const s = new Store().register(Mutual, Over);
+    const over = s.doc('over', 'k');
+    const reader = repeat(() => over.data);
+    assert.equal(over.shown_state, 'loading');
+    world.retractRepeater(reader);
+    t.mock.timers.runAll();
+  });
+
+  it('releases a collection view hold once, however often its release is called', async () => {
+    const { s, log } = lifetime_store();
+    const doc = s.peek('branch', 'w');
+    const first = s.watch_collection(doc);
+    const second = s.watch_collection(doc);
+    answer(s, doc, {});
+    first();
+    first();
+    assert.deepEqual(log, ['sub branch#w', 'sub branch#w', 'unsub branch#w']);
+    assert.deepEqual([doc.subscribed, doc.cached], [true, false], 'the other view still holds it');
+    second();
+    assert.deepEqual([doc.subscribed, doc.cached], [false, true]);
+    await three_ticks();
+  });
+
+  it('refuses a class that is not the one registered under its kind name', () => {
+    const s = store();
+    class Stray extends Doc { static kind = 'tree'; }
+    assert.throws(() => s.doc(Stray, 'k'), /kind tree is not registered/);
+    assert.throws(() => s.local(Stray, 'k'), /kind tree is not registered/);
+  });
+
+  it('refuses a name its base class declares in another group, and does not register the kind', () => {
+    class Base extends Doc { static computed = { n() { return 1; } }; }
+    class Child extends Base { static kind = 'child'; static prepared = { n() { return 2; } }; }
+    const s = new Store();
+    assert.throws(() => s.register(Child), { name: 'TypeError', message: 'child.n is both prepared and computed' });
+    assert.equal(s.kinds.has('child'), false);
+  });
+
+  it('inherits the relations of a base class, the own entry winning', () => {
+    class Based extends Doc { static relations = { tree: { kind: 'tree' }, owner: { kind: 'tree' } }; }
+    class Heir extends Based { static kind = 'heir'; static relations = { owner: { kind: 'session', push: false } }; }
+    assert.deepEqual(relations_of(Heir), {
+      tree: { kind: 'tree', many: false, push: true, ancestor: false },
+      owner: { kind: 'session', many: false, push: false, ancestor: false },
+    });
+    const s = store().register(Heir);
+    const doc = s.local('heir', 'a', { tree: 't' });
+    s.apply(s.doc('tree', 't'), { data: {} });
+    assert.equal(doc.tree, s.doc('tree', 't'));
   });
 });

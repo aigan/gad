@@ -194,10 +194,10 @@ const base_prototypes = new Set();
  */
 export function reserve_names(Base) { base_prototypes.add(Base.prototype); }
 
-// Counters for stats(): plain, never observed.
-/** @type {Map<string, ComputedCounts>} */
+// Counters for stats(), by kind and then by value name: plain, never observed.
+/** @type {Map<string, Map<string, ComputedCounts>>} */
 const computed_counts = new Map();
-/** @type {Map<string, PreparedCounts>} */
+/** @type {Map<string, Map<string, PreparedCounts>>} */
 const prepared_counts = new Map();
 
 // Release and teardown checks queued in every store: what track's settled() waits for.
@@ -569,7 +569,6 @@ export class Doc {
     if (book === undefined) return undefined;
     const doc = this;
     return started_value(this, name, ({ entry, label }) => {
-      let failed = false;
       const key = prepared_key(name);
       return () => {
         if (entry.latched) return;
@@ -580,13 +579,12 @@ export class Doc {
           // A value that cannot be frozen fails like one `fn` threw.
           if (doc.live && !doc.cached) value = deep_freeze(fn.call(doc));
         } catch (thrown) {
-          failed = true;
           write_latched(doc, key, new Failed(with_provenance(thrown, { label })));
           return;
         }
         if (value === undefined) {
           // The failure of an earlier run is over.
-          if (failed) { failed = false; write_latched(doc, key, undefined); }
+          if (world.withoutRecording(() => doc[key]) instanceof Failed) write_latched(doc, key, undefined);
           return;
         }
         entry.latched = true;
@@ -719,14 +717,22 @@ function stop(store, entry) {
   entry.handle = null;
 }
 
-// The id `stats()` counts a computed or prepared value under, and the kind read back from it.
-/** @type {(kind: string, name: string) => string} */
-const count_id = (kind, name) => `${kind}.${name}`;
-/** @type {(id: string) => string} */
-const kind_of_count = (id) => id.slice(0, id.indexOf('.'));
+// The counts of `kind`'s values by name, an empty map made on the first ask.
+/**
+ * @template {object} T
+ * @param {Map<string, Map<string, T>>} counts
+ * @param {string} kind
+ * @returns {Map<string, T>}
+ */
+function counts_of_kind(counts, kind) {
+  let named = counts.get(kind);
+  if (named === undefined) counts.set(kind, named = new Map());
+  return named;
+}
+
 // The arguments of a prepared value share one count.
-/** @type {(kind: string, name: string) => string} */
-const prepared_id = (kind, name) => count_id(kind, name.split(':')[0]);
+/** @type {(name: string) => string} */
+const prepared_count_name = (name) => name.split(':')[0];
 
 /**
  * @param {string} kind
@@ -734,9 +740,9 @@ const prepared_id = (kind, name) => count_id(kind, name.split(':')[0]);
  * @returns {ComputedCounts}
  */
 function computed_counts_of(kind, name) {
-  const id = count_id(kind, name);
-  let counts = computed_counts.get(id);
-  if (counts === undefined) computed_counts.set(id, counts = { reads: 0, errors: 0 });
+  const named = counts_of_kind(computed_counts, kind);
+  let counts = named.get(name);
+  if (counts === undefined) named.set(name, counts = { reads: 0, errors: 0 });
   return counts;
 }
 
@@ -745,9 +751,10 @@ function computed_counts_of(kind, name) {
  * @returns {PreparedCounts}
  */
 function prepared_counts_of({ kind, name }) {
-  const id = prepared_id(kind, name);
-  let counts = prepared_counts.get(id);
-  if (counts === undefined) prepared_counts.set(id, counts = { starts: 0, runs: 0, errors: 0, teardowns: 0 });
+  const named = counts_of_kind(prepared_counts, kind);
+  const count_name = prepared_count_name(name);
+  let counts = named.get(count_name);
+  if (counts === undefined) named.set(count_name, counts = { starts: 0, runs: 0, errors: 0, teardowns: 0 });
   return counts;
 }
 
@@ -1006,9 +1013,9 @@ export class Store {
       check_names(Kind);
       // Each class's own statics go on its own prototype, so a subclass inherits and overrides as JavaScript does.
       for (let level = Kind; level !== Doc; level = Object.getPrototypeOf(level)) {
-        if (Object.hasOwn(level, 'computed')) install_computed(level, Kind.kind);
-        if (Object.hasOwn(level, 'prepared')) install_prepared(level, Kind.kind);
-        if (Object.hasOwn(level, 'relations')) install_relations(level, Kind.kind);
+        for (const [group, install] of Object.entries(INSTALLERS)) {
+          if (Object.hasOwn(level, group)) install(level, Kind.kind);
+        }
       }
       this.kinds.set(Kind.kind, Kind);
     }
@@ -1297,7 +1304,7 @@ export class Store {
       if (entry.latched || world.hasObservers(doc, key)) return;
       stop(this, entry);
       book_of(doc).prepared.delete(name);
-      const counts = prepared_counts.get(prepared_id(doc.kind, name));
+      const counts = prepared_counts.get(doc.kind)?.get(prepared_count_name(name));
       if (counts !== undefined) counts.teardowns++;
       transaction(() => { delete doc[key]; });
     });
@@ -1549,6 +1556,7 @@ export class Store {
     write_job(doc, id, job);
     return new Promise((resolve, reject) => {
       const send = () => new Promise((done) => {
+        /** @type {(error: DocError|null, ok: boolean, result: unknown) => void} */
         const finish = (error, ok, result) => {
           if (ok) resolve(result); else reject(error);
           done();
@@ -1632,8 +1640,8 @@ export class Store {
   // An action's call: by `via` when it has one, else the source's `method`.
   /**
    * @param {Doc} doc
-   * @param {{name: string, params: Record<string, unknown>, options: {version: unknown, signal?: AbortSignal}, via?: Method}} action
-   * @returns {Promise<any>}
+   * @param {{name: string, params: Record<string, unknown>, options: Parameters<Method>[3], via?: Method}} action
+   * @returns {ReturnType<Method>}
    */
   #call_method(doc, { name, params, options, via }) {
     return call(() => (via ? via(doc, name, params, options) : this.source.method(doc, name, params, options)));
@@ -1707,17 +1715,18 @@ export class Store {
     return out;
   }
 
-  // Copies of the `kind.name` counts whose kind is registered here.
+  // Copies of the counts whose kind is registered here, each under `kind.name`.
   /**
    * @template {object} T
-   * @param {Map<string, T>} counts
+   * @param {Map<string, Map<string, T>>} counts
    * @returns {Record<string, T>}
    */
   #of_registered(counts) {
     /** @type {Record<string, T>} */
     const out = {};
-    for (const [name, count] of counts) {
-      if (this.kinds.get(kind_of_count(name)) !== undefined) out[name] = { ...count };
+    for (const [kind, named] of counts) {
+      if (this.kinds.get(kind) === undefined) continue;
+      for (const [name, count] of named) out[`${kind}.${name}`] = { ...count };
     }
     return out;
   }
@@ -1898,6 +1907,11 @@ export function relations_of(Kind) {
 // (test/engine-facts.test.mjs).
 const ENGINE_NAMES = new Set(['cascadeMetadataObject', 'cascadeTimelinesObject']);
 
+// The static groups of a kind, each with what installs it: `register` installs
+// these, and `declared_names` lists their names for the name checks.
+const INSTALLERS = { computed: install_computed, prepared: install_prepared, relations: install_relations };
+/** @typedef {keyof typeof INSTALLERS} Group */
+
 /**
  * Internal to Gad's modules. The computed, prepared and relation names a kind
  * and its base kinds declare: one list of `[group, name]` for each class below
@@ -1905,12 +1919,12 @@ const ENGINE_NAMES = new Set(['cascadeMetadataObject', 'cascadeTimelinesObject']
  * @param {typeof Doc} Kind
  */
 export function declared_names(Kind) {
-  /** @type {['computed'|'prepared'|'relations', string][][]} */
+  /** @type {[Group, string][][]} */
   const levels = [];
   for (let level = Kind; level && level !== Doc; level = Object.getPrototypeOf(level)) {
-    /** @type {['computed'|'prepared'|'relations', string][]} */
+    /** @type {[Group, string][]} */
     const names = [];
-    for (const group of /** @type {const} */ (['computed', 'prepared', 'relations'])) {
+    for (const group of /** @type {Group[]} */ (Object.keys(INSTALLERS))) {
       if (!Object.hasOwn(level, group)) continue;
       for (const name of Object.keys(level[group])) names.push([group, name]);
     }
@@ -1923,7 +1937,7 @@ export function declared_names(Kind) {
 // along its chain, nor shadow what Doc itself defines or stores, or take a name the engine keeps.
 /** @param {typeof Doc} Kind */
 function check_names(Kind) {
-  /** @type {Map<string, 'computed'|'prepared'|'relations'>} */
+  /** @type {Map<string, Group>} */
   const seen = new Map();
   const bases = [...base_prototypes].filter((base) => base.isPrototypeOf(Kind.prototype));
   // A library base's stored fields are own properties its constructor sets, on no prototype.
@@ -1948,8 +1962,8 @@ function check_names(Kind) {
 /**
  * @param {typeof Doc} Kind the class whose own group is installed
  * @param {string} registered the kind being registered, which `Kind` may be a base of
- * @param {Record<string, unknown>} group
- * @param {(name: string, fn: Function) => (this: Doc) => unknown} getter
+ * @param {Record<string, (this: Doc) => unknown>} group
+ * @param {(name: string, fn: (this: Doc) => unknown) => (this: Doc) => unknown} getter
  */
 function install_getters(Kind, registered, group, getter) {
   for (const [name, fn] of Object.entries(group)) {

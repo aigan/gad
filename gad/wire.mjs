@@ -59,13 +59,14 @@ export function parse_wire_id(id) {
  * The keys a relation field holding `value` names, or `null` when it names nothing: it is absent
  * or `null`, or a `many` field holds no list or set.
  * @param {{many?: boolean}} spec
- * @param {any} value
+ * @param {unknown} value
  * @returns {Iterable<string>|null}
  */
 export function relation_keys(spec, value) {
   if (value === undefined || value === null) return null;
-  if (!spec.many) return [value];
-  return Array.isArray(value) || value instanceof Set ? value : null;
+  // The wire makes a key a non-empty string; nothing here checks it.
+  if (!spec.many) return [/** @type {string} */ (value)];
+  return Array.isArray(value) || value instanceof Set ? /** @type {Iterable<string>} */ (value) : null;
 }
 
 /**
