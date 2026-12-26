@@ -1283,6 +1283,27 @@ describe('action jobs settle on the answer\'s versions', () => {
     await done;
   });
 
+  it('says nothing of a doc it has no owner for, never subscribed or its sub unanswered', () => {
+    const { link, board } = setup();
+    const versions = [{ owner: 'r1', ver_base: 'A', ver_g: 1 }];
+    link.sub(board('asked'));
+    for (const key of ['unread', 'asked']) {
+      assert.equal(link.settled(board(key), versions), undefined, key);
+      assert.equal(link.settled(board(key), versions, { outside: true }), undefined, `${key}, by via`);
+    }
+  });
+
+  it('clears at an answer that names only another owner, also while a resume is owed', async () => {
+    const { b, link, tx, conn } = acting();
+    const done = b.action('set', { n: 6 });
+    await tick();
+    tx(6, [{ kind: 'board', key: 'b', patch: { n: 6 }, base: 5 }]); // tx 5 was lost: the link resumes
+    conn().deliver({ type: 'result', id: 2, versions: [{ owner: 'r2', ver_base: 'A', ver_g: 1 }] });
+    await tick();
+    assert.deepEqual([jobs(b), link.resync], [0, ['board/b']]);
+    await done;
+  });
+
   // An action still sent as an HTTP POST: its answer may come before its tx.
   function posting() {
     const post = {};
@@ -1364,6 +1385,17 @@ describe('action jobs settle on the answer\'s versions', () => {
     post.resolve({ versions: [{ owner: 'r1', ver_base: 'A', ver_g: 5 }] });
     await done;
     assert.equal(jobs(b), 0);
+  });
+
+  it('sent by another path, clears at an answer that names only another owner', async () => {
+    const { b } = acting();
+    const post = posting();
+    const done = b.action('set', { n: 5 }, { via: post.via });
+    await tick();
+    post.resolve({ versions: [{ owner: 'r2', ver_base: 'A', ver_g: 1 }] });
+    await tick();
+    assert.equal(jobs(b), 0);
+    await done;
   });
 
   it('sent by another path, clears on a refusal with the action\'s error', async () => {
