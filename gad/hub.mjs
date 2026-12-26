@@ -188,6 +188,7 @@ let last_edit = 0; // the last `serial` given to an edit: one count for all hubs
 /**
  * @typedef {object} FluxRequest A flux request its source has not answered.
  * @property {string} f its key of `Hub.fluxers`
+ * @property {number} serial higher for a later request, also between the hubs of one source
  * @property {Edit[]} before this hub's edits when it came
  * @property {Edit[]} edits this hub's edits it left. `before` and `edits` are both empty in a request
  *   `#answered` sends, which changes no edit.
@@ -1581,7 +1582,7 @@ export class Hub {
     };
     if (sent) {
       const left = conn.closed; // whether `#left` sends this: a tab's own request comes while it is open
-      const request = { f, before, edits, left, held: previous, latest: standing };
+      const request = { f, serial: ++last_edit, before, edits, left, held: previous, latest: standing };
       this.unanswered.add(request);
       return sent.then(() => {
         if (mine) mine.took = undefined;
@@ -1662,7 +1663,7 @@ export class Hub {
    */
   #answered(source, request, accepted) {
     const { f, latest } = request;
-    const open = [...this.unanswered].filter((r) => r.f === f);
+    const open = this.#open_flux(source, f);
     const at = open.indexOf(request);
     this.unanswered.delete(request);
     const held = accepted ? latest : request.held;
@@ -1680,7 +1681,7 @@ export class Hub {
       const sent = source.flux(kind, key, field, { value: newest?.mark.value, actor: (newest ?? held).mark.by });
       if (sent) {
         /** @type {FluxRequest} */
-        const again = { f, before: [], edits: [], left: false, held, latest: newest };
+        const again = { f, serial: ++last_edit, before: [], edits: [], left: false, held, latest: newest };
         this.unanswered.add(again);
         // A source that refuses this too keeps what it holds, unless the newest edit has changed since.
         sent.then(() => this.#answered(source, again, true), () => this.#answered(source, again, false));
@@ -1749,12 +1750,18 @@ export class Hub {
     return [...source.hubs].flatMap((hub) => (hub === this ? [] : hub.#edits_of(f))).filter((e) => !e.moved);
   }
 
+  // Unanswered flux requests of a field on every hub of `source`, in send order.
+  /** @param {HubSource} source @param {string} f a key of `fluxers` @returns {FluxRequest[]} */
+  #open_flux(source, f) {
+    const hubs = source.hubs.has(this) ? source.hubs : new Set([this, ...source.hubs]);
+    return [...hubs].flatMap((hub) => [...hub.unanswered].filter((r) => r.f === f)).sort((a, b) => a.serial - b.serial);
+  }
+
   // The edits that the unanswered requests of a field name, on every hub of `source`. An edit replaced
   // or withdrawn stands no more, but the owner can hold its mark until they are answered.
   /** @param {HubSource} source @param {string} f a key of `fluxers` @returns {Edit[]} */
   #requested_edits(source, f) {
-    const open = [...source.hubs].flatMap((hub) => [...hub.unanswered].filter((r) => r.f === f));
-    return open.flatMap((r) => [...r.before, r.held, r.latest]).filter((e) => e !== undefined);
+    return this.#open_flux(source, f).flatMap((r) => [...r.before, r.held, r.latest]).filter((e) => e !== undefined);
   }
 
   // Sends connections their view of a doc's marks when the owner committed nothing. It goes at the

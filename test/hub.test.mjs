@@ -1884,6 +1884,27 @@ describe('presence, flux and restarts', () => {
     });
   }
 
+  it('wait for another hub\'s open flux request and hand it the held mark', async () => {
+    const { source, hub, other, ann, bo, send } = await two_hubs();
+    await send(ann, { type: 'flux', field: 'name', value: 'Ma' });
+    const requests = answer_later(source);
+    send(ann, { type: 'unflux', field: 'name' });
+    send(bo, { type: 'flux', field: 'name', value: 'Bo' });
+    await turn();
+    assert.equal(requests.length, 2);
+    requests[0].refuse();
+    await turn();
+    assert.equal(requests.length, 2, 'the other hub\'s request is still open, so no duplicate flux is sent');
+    send(ann, { type: 'unflux', field: 'name' });
+    await turn();
+    requests[1].refuse();
+    await turn();
+    assert.equal(requests.length, 3, 'the other hub received the held mark and now clears it');
+    requests[2].accept();
+    await Promise.all([hub.flush(), other.flush()]);
+    assert.equal(source.docs.get('board/b').fields.flux, null);
+  });
+
   for (const [what, accepted] of [['no mark', []], ['the accepted mark', ['Ann']]]) {
     for (const order of [[0, 1], [1, 0]]) {
       // One connection's flux requests on a doc take turns, so two are open only across a reconnect.
