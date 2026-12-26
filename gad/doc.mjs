@@ -1946,27 +1946,41 @@ function check_names(Kind) {
   }
 }
 
-// A static prepared entry is a getter that asks for the prepared value.
-/** @param {typeof Doc} Kind */
-function install_prepared(Kind) {
-  for (const [name, fn] of Object.entries(Kind.prepared)) {
-    if (typeof fn !== 'function') throw new TypeError(`${Kind.kind}.${name} is not a function`);
-    Object.defineProperty(Kind.prototype, name, {
-      configurable: true,
-      /** @this {Doc} */
-      get() { return this.prepared(name, fn); },
-    });
+// A getter on `Kind`'s prototype for each entry of one of its static groups, each a function.
+/**
+ * @param {typeof Doc} Kind the class whose own group is installed
+ * @param {string} registered the kind being registered, which `Kind` may be a base of
+ * @param {Record<string, unknown>} group
+ * @param {(name: string, fn: Function) => (this: Doc) => unknown} getter
+ */
+function install_getters(Kind, registered, group, getter) {
+  for (const [name, fn] of Object.entries(group)) {
+    if (typeof fn !== 'function') throw new TypeError(`${registered}.${name} is not a function`);
+    Object.defineProperty(Kind.prototype, name, { configurable: true, get: getter(name, fn) });
   }
+}
+
+// A static prepared entry is a getter that asks for the prepared value.
+/**
+ * @param {typeof Doc} Kind
+ * @param {string} registered
+ */
+function install_prepared(Kind, registered) {
+  install_getters(Kind, registered, Kind.prepared,
+    (name, fn) => /** @this {Doc} */ function () { return this.prepared(name, fn); });
 }
 
 // A relation is a lazy computed over the keys in `data[field]`: the referent
 // doc, or a frozen array of them, `undefined` while data or any referent is
 // missing and `null` when the field holds no key. Every referent is read
 // before it decides.
-/** @param {typeof Doc} Kind */
-function install_relations(Kind) {
+/**
+ * @param {typeof Doc} Kind
+ * @param {string} registered
+ */
+function install_relations(Kind, registered) {
   for (const [field, spec] of Object.entries(Kind.relations)) {
-    if (typeof spec?.kind !== 'string') throw new TypeError(`${Kind.kind}.${field} names no kind`);
+    if (typeof spec?.kind !== 'string') throw new TypeError(`${registered}.${field} names no kind`);
     Object.defineProperty(Kind.prototype, field, {
       configurable: true,
       /** @this {Doc} */
@@ -2001,23 +2015,18 @@ function install_relations(Kind) {
  * @param {string} registered the kind being registered, which `Kind` may be a base of
  */
 function install_computed(Kind, registered) {
-  for (const [name, fn] of Object.entries(Kind.computed)) {
-    if (typeof fn !== 'function') throw new TypeError(`${registered}.${name} is not a function`);
+  install_getters(Kind, registered, Kind.computed, (name, fn) => {
     computed_counts_of(registered, name);
-    Object.defineProperty(Kind.prototype, name, {
-      configurable: true,
-      /** @this {Doc} */
-      get() {
-        // The counts of the doc's own kind: several kinds may inherit this getter.
-        const counts = computed_counts_of(world.withoutRecording(() => this.kind), name);
-        if (!inspecting) counts.reads++;
-        try {
-          return fn.call(this);
-        } catch (thrown) {
-          if (!inspecting) counts.errors++;
-          throw with_provenance(thrown, { label: label_of(this, name) });
-        }
-      },
-    });
-  }
+    return /** @this {Doc} */ function () {
+      // The counts of the doc's own kind: several kinds may inherit this getter.
+      const counts = computed_counts_of(world.withoutRecording(() => this.kind), name);
+      if (!inspecting) counts.reads++;
+      try {
+        return fn.call(this);
+      } catch (thrown) {
+        if (!inspecting) counts.errors++;
+        throw with_provenance(thrown, { label: label_of(this, name) });
+      }
+    };
+  });
 }
