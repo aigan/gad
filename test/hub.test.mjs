@@ -545,6 +545,44 @@ describe('collections and pushed relations', () => {
     }
   });
 
+  it('asks a source for nothing on behalf of a connection that a send inside the sub closed', async () => {
+    const remote = new RemoteSource({ kinds: ['list', 'job'] });
+    const hub = new Hub({ ver_base: 'H', sources: [remote], relations: { list: { head: { kind: 'job', push: true } } }, max_buffered: 1000 });
+    const sent = [];
+    const upstream = remote.connect({ send: (line) => sent.push(JSON.parse(line)) });
+    const say = (msg) => upstream.receive(JSON.stringify(msg));
+    const at = (ver_g) => ({ ver_base: 'A', ver_g });
+    const tx = (ver_g, changes) => say({ type: 'tx', owner: 'r', ...at(ver_g), changes });
+    say({ type: 'welcome', owner: 'r', ver_base: 'A', actor: 'hub', proto: 1, build: 's' });
+    let unsent = 0;
+    const conn = hub.connect({ actor: 'ann', buffered: () => unsent });
+    const list = ref('list', 'all');
+    try {
+      conn.receive({ type: 'sub', id: 1, ...list });
+      const initial = hub.flush();
+      tx(1, [{ ...list, data: { head: 'gone' }, members: [] }]);
+      say({ type: 'ready', id: sent.find((m) => m.key === 'all').id, version: at(1) });
+      await tick();
+      // The list names a doc its source does not have, so the connection never subscribes it.
+      say({ type: 'nosub', id: sent.find((m) => m.key === 'gone').id, error: { class: 'not_found', why: 'no job gone' }, version: at(1) });
+      await initial;
+      // Held until the member it adds is answered, so the downgrade is what sends it.
+      tx(2, [{ ...list, members: [ref('job', 'new')] }]);
+      const before = sent.length;
+      unsent = 1001;
+      conn.receive({ type: 'sub', id: 2, ...list, version: at(1), push_members: false });
+      // Not awaited: a sub asked for the closed connection would be waited for without end.
+      hub.flush();
+      await tick();
+      assert.equal(conn.closed, true);
+      assert.deepEqual([...remote.wants.keys()], []);
+      assert.deepEqual(sent.slice(before).map((m) => m.type).filter((t) => t !== 'unsub'), []);
+    } finally {
+      conn.close();
+      remote.close();
+    }
+  });
+
   it('send a list with the members of its own owner in the same tx, each marked pushed, and their pushed referents', async () => {
     const { conn, ask } = setup({ docs, relations });
     const out = await ask({ type: 'sub', kind: 'boards', key: 'all' });

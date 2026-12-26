@@ -966,8 +966,8 @@ export class Hub {
     }
     if (!d) {
       const r = source.reserved.get(id);
-      // The connection a tentative doc is reserved for is answered with it again.
-      if (r?.client === conn) {
+      // The connection a tentative doc is reserved for is answered with it again, a reading source excepted.
+      if (r?.client === conn && !conn.reader) {
         this.tentative(source, r, { pushed: false });
         return this.#answer(conn, { type: 'ready', id: msg.id, version: { ver_base: source.ver_base, ver_g: source.ver_g } });
       }
@@ -1041,7 +1041,7 @@ export class Hub {
   /**
    * Sends a tentative doc to the connection it is reserved for, whole and marked `tentative`, and
    * subscribes it: `pushed` unless the connection subscribes it already or it answers that connection's own `sub`. A connection of another
-   * hub, a closed one, and one that unsubscribed the doc are sent nothing.
+   * hub, a closed one, one that unsubscribed the doc, and a reading source (source.md, *Left out*) are sent nothing.
    * @param {HubSource} source
    * @param {Reservation} r
    * @param {{pushed?: boolean}} [options]
@@ -1049,7 +1049,7 @@ export class Hub {
   tentative(source, r, { pushed = true } = {}) {
     const conn = /** @type {Connection} */ (r.client);
     const id = id_of(r.kind, r.key);
-    if (!this.conns.has(conn) || conn.closed || (pushed && conn.released.has(id))) return;
+    if (!this.conns.has(conn) || conn.closed || conn.reader || (pushed && conn.released.has(id))) return;
     const version = source.sendable_version();
     const c = this.#with_fields(/** @type {TxChange} */ ({ kind: r.kind, key: r.key, data: r.data }), { fields: {} });
     c.tentative = true;
@@ -1154,6 +1154,8 @@ export class Hub {
   // relations, each marked `pushed` and subscribed. One no source has adds nothing: `relay` pushes it
   // when its owner makes it, as it does a doc the tab asked for itself.
   // `waits` collects the answers such a source still owes for what is gathered.
+  // Nothing is gathered for a closed connection, which a send on the way here can leave: `want`
+  // would count it among a doc's readers again, with nothing left to release it.
   /**
    * @param {Connection} conn
    * @param {DocId} id
@@ -1163,7 +1165,7 @@ export class Hub {
    * @param {Promise<unknown>[]} waits
    */
   #gather(conn, id, groups, how, seen, waits) {
-    if (seen.has(id)) return;
+    if (conn.closed || seen.has(id)) return;
     seen.add(id);
     const [kind, key] = split(id);
     const source = this.#source_of(kind, key);

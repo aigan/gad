@@ -317,6 +317,31 @@ describe('the hub says which connections want a doc', () => {
   });
 });
 
+describe('a reading source is sent no tentative doc', () => {
+  for (const quiet of [false, true]) {
+    it(`when its action reserves one${quiet ? ' after it said offline' : ''}`, async () => {
+      const gate = Promise.withResolvers();
+      const todos = new Source({ owner: 'depot', ver_base: 'N', ver_g: 1, kinds: ['todo'],
+        docs: [{ kind: 'todos', key: 'all', data: {} }], authorize: { todo: () => true, todos: () => true },
+        actions: { todos: { async todo_new(_, tx) { await gate.promise; return tx.tentative('todo'); } } } });
+      const w = world({ actor: 'hub', others: [todos] });
+      w.open();
+      w.take();
+      w.feed({ type: 'method', id: 1, req: 's.1', name: 'todo_new', kind: 'todos', key: 'all', params: {}, version: null });
+      w.hub.flush();
+      if (quiet) w.feed({ type: 'offline' });
+      gate.resolve();
+      await w.hub.flush();
+      assert.deepEqual(w.take().map((m) => m.type), ['ack', 'result']);
+      if (quiet) return;
+      w.feed({ type: 'sub', id: 2, kind: 'todo', key: 'todo-1' });
+      await w.hub.flush();
+      assert.deepEqual(w.take().map((m) => [m.type, m.error?.class]), [['nosub', 'not_found']]);
+      assert.equal(w.link.ended, null);
+    });
+  }
+});
+
 describe('one upstream subscription per doc', () => {
   it('sends one sub for two tabs and a reading source, and one unsub after the last of them', async () => {
     // r2 reads a doc of r1 through the hub, beside two tabs.
