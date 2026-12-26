@@ -1901,7 +1901,8 @@ export class Hub {
    * keeps it, and is sent the holder's, or its `not_live` when it cannot read the doc (`#gather_holder`).
    * A change with no body goes as the whole doc to a connection that holds the doc at a version of
    * another source or run, whose data it would otherwise pass for this one's. Of a doc `source` cannot
-   * read, a connection that holds another source's is told only `not_live` (`unread`).
+   * read, only its `not_live` goes, at the version the connection holds (`unread`): at the version of
+   * the change, the tab would drop the doc sent whole there once it is confirmed (wire rule 2).
    * A change's `append` is cut to one part for the connection, and the rest
    * follows in parts (wire rule 20). A doc the tx changes more than once goes
    * as one change (`#one_per_doc`).
@@ -1943,13 +1944,13 @@ export class Hub {
         // is always enough: `patch` is an optimisation, to remove if it ever complicates things.
         const h = conn.held.get(id);
         const bodyless = !('data' in c) && !('patch' in c) && !c.gone;
-        if (bodyless && h && unreadable(d) && this.#sent_by_other(source, h)) {
+        if (bodyless && unreadable(d)) {
           if (c.not_live) unread.push([source, c]);
           continue;
         }
         if ('patch' in c && h && h.ver_base === tx.ver_base && h.ver_g >= c.base) c.base = h.ver_g;
         else if ('patch' in c) { delete c.patch; delete c.base; c.data = d.data; this.#with_fields(c, d); }
-        else if (bodyless && h && h.ver_base !== tx.ver_base && !unreadable(d)) {
+        else if (bodyless && h && h.ver_base !== tx.ver_base) {
           c.data = d.data;
           if (d.members) c.members = d.members;
           this.#with_fields(c, d);

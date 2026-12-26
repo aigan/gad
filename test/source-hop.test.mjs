@@ -1140,6 +1140,33 @@ describe('what the hub keeps and drops of a source', () => {
     }
   });
 
+  it('moves neither a tab nor its own copy past the data held when the fields of an unreadable doc change', async () => {
+    const at = (ver_g) => ({ ver_base: 'r1-a', ver_g });
+    const members = [{ kind: 'board', key: 'm' }];
+    const viewers = ['user:cy'];
+    const w = await listed();
+    w.add(5);
+    const reopen = () => { w.link.handle.closed(); w.open(); return Object.fromEntries(w.take('sub').map((m) => [m.key, m])); };
+    const first = reopen();
+    w.feed({ type: 'tx', owner: 'source:r1', ...at(6), changes: [{ kind: 'board', key: 'l', not_live: { why: 'gone dark' } }] });
+    w.feed({ type: 'ready', id: first.l.id });
+    w.feed(w.doc('m', { name: 'M' }, 6));
+    w.feed({ type: 'ready', id: first.m.id, version: at(6) });
+    await tick();
+    w.feed({ type: 'tx', owner: 'source:r1', ...at(7), changes: [{ kind: 'board', key: 'l', viewers }] });
+    await tick();
+    const before = held_after(w.a, 'l', { ver_g: 4, data: { name: 'All' }, members: [] });
+    assert.deepEqual([before.ver_g, before.not_live], [4, { why: 'gone dark' }]);
+
+    const second = reopen();
+    assert.deepEqual(second.l.version, at(5), 'the version of the data the hub holds');
+    w.feed(w.doc('l', { name: 'New' }, 7, { members, viewers }));
+    w.feed({ type: 'ready', id: second.l.id, version: at(7) });
+    await tick();
+    const tab = held_after(w.a, 'l', before);
+    assert.deepEqual([tab.data, tab.members, tab.viewers, tab.not_live], [{ name: 'New' }, members, viewers, null]);
+  });
+
   it('sends a doc whole once confirmed to a tab that first subscribed it while its source could not read it', async () => {
     const not_live = { why: 'gone dark' };
     for (const ver_g of [4, 9]) {

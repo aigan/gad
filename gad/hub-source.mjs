@@ -1190,7 +1190,9 @@ export class RemoteSource {
       d.data = merge_patch({ target: d.data, patch: ch.patch });
     }
     this.#take_fields(d, ch);
-    d.ver_g = tx.ver_g;
+    // The next resume names the version of the data. No answer has confirmed that of an `unread` doc, and
+    // named at a later change of its fields, data that changed before that would be answered `unchanged`.
+    if ('patch' in ch || !d.unread) d.ver_g = tx.ver_g;
     return true;
   }
 
