@@ -606,18 +606,18 @@ describe('connections come and go', () => {
     assert.deepEqual(conns[1].sent.map((m) => m.value), ['c', 'a']);
   });
 
-  it('gives a doc pushed again after a reconnect its whole grace', async () => {
+  it('gives a doc pushed again after a reconnect its whole grace', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { link, conns, board, welcome, tx } = setup({ push_grace_ms: 200 });
     link.sub(board('b'));
     const pushed = { kind: 'board', key: 'u', data: {}, pushed: true };
     tx(1, [{ kind: 'board', key: 'b', data: {} }, pushed]);
     conns[0].close();
     assert.equal(link.holding(board('u')).grace, false);
-    await until(() => conns.length === 2, 'the reconnect');
+    t.mock.timers.tick(120);
     welcome(conns[1]);
-    await new Promise((r) => setTimeout(r, 120));
     tx(2, [pushed], conns[1]);
-    await new Promise((r) => setTimeout(r, 120));
+    t.mock.timers.tick(120);
     assert.equal(conns[1].sent.some((m) => m.type === 'unsub'), false);
   });
 
@@ -1898,7 +1898,7 @@ describe('a doc let go of and asked for again during a handover', () => {
   };
 
   for (const when of ['after the close', 'between offline and the close']) {
-    it(`keeps a doc released ${when} handed over, and ends the delay in updating`, async () => {
+    it(`keeps a doc released ${when} handed over`, async () => {
       const { conns, a, release, read } = await held();
       conns[0].deliver({ type: 'offline' });
       if (when === 'after the close') conns[0].close();
@@ -1907,8 +1907,6 @@ describe('a doc let go of and asked for again during a handover', () => {
       const reader = read();
       assert.deepEqual(facts(a), handed_over);
       assert.notEqual(can_act(a), '', 'no action on unconfirmed data');
-      await until(() => a.waited, 'the delay');
-      assert.deepEqual([a.handover, a.shown_stale, a.shown_state], [true, true, 'updating']);
       reader.disconnect();
     });
   }

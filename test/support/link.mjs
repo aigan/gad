@@ -1,6 +1,7 @@
 // Transports for the link tests: a scripted one the test speaks the hub's half
 // of, and an in-memory one to a gad/hub.mjs Hub, delivering asynchronously as a
 // socket would.
+import { parse_wire_id } from '../../gad/wire.mjs';
 
 /** A transport whose connections the test drives: `conns[i].sent`, `.deliver(msg)`, `.close()`. */
 export function scripted() {
@@ -66,7 +67,7 @@ export async function within(promise, what, ms = 2000) {
 }
 
 /** What `hub.demand` says of `conn` for the doc `id` (`kind/key`), or `undefined` when it holds it in no way. */
-export const demand_of = (conn, id) => conn.hub.demand(...id.split('/')).find((h) => h.connection === conn.serial);
+export const demand_of = (conn, id) => conn.hub.demand(...parse_wire_id(id)).find((h) => h.connection === conn.serial);
 
 /** Those of the docs `ids` that `hub.demand` says the hub subscribes for `conn`, in the order given. */
 export const subscribed_of = (conn, ids) => ids.filter((id) => demand_of(conn, id)?.subscribed);

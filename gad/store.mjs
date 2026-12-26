@@ -5,7 +5,10 @@
 import { world, deep_freeze } from './engine.mjs';
 import { Trace } from './trace.mjs';
 import { DOC_FIELDS, UPDATING_AFTER_MS, merge_patch } from './wire.mjs';
-import { ACTION_DEADLINE_MS, ERROR_CLASSES, gad_error, EMPTY, MAX_TIMER_MS, gad_of, book_of, in_use, prepared_key, computed_counts, prepared_counts, doc_id, Doc, stop, count_teardown, inspecting, inspect, has_no_source, waits, report_change, install_kind } from './doc.mjs';
+import {
+  ACTION_DEADLINE_MS, ERROR_CLASSES, EMPTY, MAX_TIMER_MS, Doc, gad_error, gad_of, book_of, in_use, prepared_key,
+  computed_counts, prepared_counts, doc_id, stop, count_teardown, inspecting, inspect, has_no_source, waits, report_change, install_kind,
+} from './doc.mjs';
 
 const { observable, transaction } = world;
 
@@ -147,7 +150,7 @@ export class Store {
     this.agent = agent;
     /** @type {Source|null} Where docs are subscribed: `{sub(doc), unsub(doc)}`, the link in the end. */
     this.source = source;
-    /** Release and teardown checks queued and not yet run: stage 4's `settled()` waits on it. */
+    /** Release and teardown checks still queued in this store. */
     this.pending_checks = 0;
     /** The link's state, `connecting`, `up` or `down`, which every doc's state reads. */
     this.net = observable({ link: /** @type {'connecting'|'up'|'down'} */ ('connecting') });
@@ -232,8 +235,8 @@ export class Store {
 
   /**
    * The doc of `kind` (a name or a registered class) and `key`, made once.
-   * Each access is the doc's read path: it is watched, so a doc nothing holds
-   * is subscribed here and released after the flush if nothing observes it.
+   * Reading subscribes the doc. After the flush the store checks for observers
+   * and keeps an unused subscription until idle eviction.
    * `kind` comes before `key`, the order of the doc's `kind#key` id.
    * @param {string|typeof Doc} kind
    * @param {string} key

@@ -265,7 +265,7 @@ describe('acknowledgement of the list', () => {
     change(s, list, ['a', 'b'], { by: 'ann', ver_g: 2, added: ['a', 'b'] });
     assert.equal(list.acknowledged, false);
     assert.deepEqual(tags(list.combined()), ['a:current', 'b:current']);
-    change(s, list, ['b'],{ by: 'ann', ver_g: 3, removed: ['a'] });
+    change(s, list, ['b'], { by: 'ann', ver_g: 3, removed: ['a'] });
     assert.deepEqual(tags(list.combined()), ['a:removed', 'b:current']);
   });
 

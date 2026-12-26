@@ -94,8 +94,7 @@ export const LINE_MAX = 16 * 1024 * 1024;
  * A doc held, as `Source` holds one. `refused`: the source refused its last `sub`, so it sends no
  * change of the doc, and what is held is known at its own version only, until a later `sub` brings
  * the doc or is answered `ready`. `members` is `[]` for a list its source cleared, and undefined for
- * a doc it never named members of: a tab takes `members` for a collection only. `refused` is set
- * while the last resume was refused, and `unread` once one was answered as unreadable.
+ * a doc it never named members of. `unread` marks a resume answered as unreadable.
  * @typedef {{kind: Kind, key: Key, data: unknown, members: {kind: Kind, key: Key}[] | undefined, fields: DocFields,
  *   ver_base: string, ver_g: number, stream: null, deriving: boolean, refused?: boolean, unread?: boolean}} HeldDoc
  */
@@ -1202,7 +1201,6 @@ export class RemoteSource {
       e.id = null;
       if (!RemoteSource.#REQUESTS[e.body.type].lost(e.body)) continue;
       this.requests.splice(this.requests.indexOf(e), 1);
-      // A `sub` has a `req`, and only an action or flux has a caller to reject.
       if (e.req?.entry === e) e.req.entry = null;
       e.reject?.(new Refusal('transient', 'the connection to the source closed'));
     }

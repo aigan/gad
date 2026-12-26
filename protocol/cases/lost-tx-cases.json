@@ -98,7 +98,7 @@
    }
   },
   {
-   "name": "the resume of that doc brings what was lost",
+   "name": "a resume restores lost membership even after data with all four fields at the same version",
    "steps": [
     {
      "event": "connect"
@@ -135,6 +135,7 @@
         "data": {
          "cols": 4
         },
+        "members": [{"kind": "row", "key": "old"}],
         "flux": null,
         "viewers": null,
         "lock": null,
@@ -186,6 +187,9 @@
       }
      }
     },
+    {"from": "server", "msg": {"type": "tx", "owner": "source:r1", "ver_base": "r1-a", "ver_g": 6, "changes": [
+     {"kind": "board", "key": "b1", "data": {"cols": 6}, "flux": null, "viewers": null, "lock": null, "not_live": null}
+    ]}},
     {
      "from": "server",
      "msg": {
@@ -200,6 +204,7 @@
         "data": {
          "cols": 6
         },
+        "members": [],
         "flux": null,
         "viewers": null,
         "lock": null,
@@ -231,7 +236,8 @@
       },
       "data": {
        "cols": 6
-      }
+      },
+      "members": []
      }
     }
    }

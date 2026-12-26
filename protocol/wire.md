@@ -713,7 +713,7 @@ The following fixtures cover members and pushed docs:
 - `19` a pushed change at exactly the version held, confirming a cached member;
 - `94` a collection-only subscription with live member pointers and an explicit subscription
   for one row; `95` rejects a non-boolean member-push setting;
-- `100` a list cleared while the tab was away: its resume sends it whole with `members: []`.
+- `100-cleared-list-on-resume` sends a list cleared while the tab was away with `members: []`.
 
 The fault matrix, `20`–`29`: `20`–`21` a dropped `tx`, `22` reordered `tx` of one owner, `23`
 `tx` of two owners in either order, `24` a duplicate `ver_g`, `25` a `ver_base` change,
@@ -815,7 +815,7 @@ below):
 - `93` a tab sends a `method` for a doc whose kind the source has no handler for. The source
   refuses it as `denied` and sends no `tx`, and the doc is as it was.
 
-Fixture `100` accepts a flux-only change at the current version and drops both an older
+Fixture `100-simultaneous-flux` accepts a flux-only change at the current version and drops both an older
 one and an equal-version change that also carries viewers.
 
 Fixture `101` applies a `not_live` alone at the version held and drops an older one.

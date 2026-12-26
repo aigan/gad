@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { MODULES } from '../examples/features/no-build-platform/isomorphic-imports.mjs';
 import { ROOT, nodeRun } from './support/node-run.mjs';
 
 const GAD = path.join(ROOT, 'gad');
@@ -46,10 +47,7 @@ describe('gad/ as a consumer copies it', () => {
   });
 
   it('has every module listed in the isomorphic imports demo, which a browser cannot derive', () => {
-    const demo = fs.readFileSync(path.join(ROOT, 'examples/features/no-build-platform/isomorphic-imports.mjs'), 'utf8');
-    const list = demo.match(/^const MODULES = \[([^\]]*)\]/m)[1];
-    const listed = [...list.matchAll(/'([^']+)'/g)].map((match) => `${match[1]}.mjs`);
-    assert.deepEqual(listed.sort(), modules(GAD).map((file) => path.relative(GAD, file)).sort());
+    assert.deepEqual(MODULES.map((name) => `${name}.mjs`).sort(), modules(GAD).map((file) => path.relative(GAD, file)).sort());
   });
 
   it('imports only relative paths that stay inside gad/, but for the engine beside it', () => {

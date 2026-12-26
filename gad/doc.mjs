@@ -1,8 +1,8 @@
 // The doc: one engine observable per (kind, key), `observable(new Kind(key))`,
 // holding Gad's three versions of its data and the facts its state is derived
 // from, with the kind's computed and prepared values and its relations on the
-// same object. The store (store.mjs) makes each doc once, subscribes it while it
-// is observed and releases it when nothing is. guide/stack.html shows where the
+// same object. The store (store.mjs) makes each doc once and keeps its subscription
+// while observed and until idle eviction. guide/stack.html shows where the
 // doc and the store sit among Gad's parts; guide/01-doc-and-draw.html and
 // guide/04-waiting-for-data.html show them running.
 //

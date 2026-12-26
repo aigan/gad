@@ -221,7 +221,6 @@ const mark_shown = (/** @type {Connection} */ conn, /** @type {Edit['mark'] | un
   return own || standing[0]?.conn === conn ? other_edit(standing, conn) : mark;
 };
 
-// The keys of `Hub.fluxers`, and of `Connection.turns`.
 // The edit a request of `conn` replaced: the connection's from before, or the closed connection's
 // that it took over, on this hub or on another.
 const prior_edit = (/** @type {Connection} */ conn, /** @type {{before: Edit[], edits: Edit[]}} */ { before, edits }) =>
@@ -231,8 +230,9 @@ function put_back(/** @type {Edit[]} */ list, /** @type {Edit} */ prior) {
   const at = list.findIndex((e) => e.serial < prior.serial);
   list.splice(at < 0 ? list.length : at, 0, prior);
 }
-const flux_key = (/** @type {DocId} */ id, /** @type {Field} */ field) => `${id}\n${field}`;
-const flux_key_parts = (/** @type {string} */ f) => /** @type {[DocId, Field]} */ (f.split('\n'));
+// Both parts may contain a newline or any other separator.
+const flux_key = (/** @type {DocId} */ id, /** @type {Field} */ field) => JSON.stringify([id, field]);
+const flux_key_parts = (/** @type {string} */ f) => /** @type {[DocId, Field]} */ (JSON.parse(f));
 const turn_key = (/** @type {string} */ order, /** @type {DocId} */ id) => `${order} ${id}`;
 
 /** @typedef {{forced: {actor: Actor, jobs: RequestId[]}[]}} StopResult */
@@ -474,7 +474,7 @@ export class Hub {
     this.ids = 0; // the last id of a request this hub sent a source: one count for the hub process (source rule 13)
     this.connected = 0; // the last `serial` given to a connection
     this.conns = new Set();
-    this.fluxers = new Map(); // `${doc id}\n${field}` → standing edits, newest first
+    this.fluxers = new Map(); // [doc id, field] → standing edits, newest first
     this.unanswered = new Set(); // flux requests their source has not answered, oldest first
     this.queue = [];
     this.work = 0; // requests being served that take time: actions, and subs their source loads
@@ -595,7 +595,7 @@ export class Hub {
   unread(source, { kind, key, not_live }, conn) {
     const id = id_of(kind, key);
     const at = conn.held.get(id);
-    if (!at || !conn.subs.has(id) || conn.closed || conn.quiet) return;
+    if (!at || !conn.subs.has(id) || conn.closed || conn.quiet || conn.reader === source) return;
     this.#tell(conn, source);
     conn.deliver({ type: 'tx', owner: source.owner, ...at, changes: [{ kind, key, not_live }] });
   }
@@ -1421,6 +1421,7 @@ export class Hub {
     seen.add(id);
     const [kind, key] = split(id);
     const source = this.#source_of(kind, key);
+    if (source === conn.reader) return;
     let d = source?.docs.get(id);
     // Source rule 7: a hub subscribes each doc its tabs are owed with a `sub` of its own. A source
     // in another process is told here that this connection is owed the doc, held or not.
@@ -1775,7 +1776,7 @@ export class Hub {
     if (!d) return;
     for (const conn of connections) {
       const h = conn.held.get(id);
-      if (conn.closed || !conn.subs.has(id) || h?.ver_base !== source.ver_base) continue;
+      if (conn.closed || conn.reader === source || !conn.subs.has(id) || h?.ver_base !== source.ver_base) continue;
       const change = this.#others_flux(conn, source, { kind, key, flux: d.fields.flux ?? null });
       this.#tell(conn, source);
       conn.deliver({ type: 'tx', owner: source.owner, ver_base: h.ver_base, ver_g: h.ver_g, changes: [change] });
@@ -1872,7 +1873,7 @@ export class Hub {
     const by = new Map(tx.changes.filter((ch) => 'by' in ch).map((ch) => [id_of(ch.kind, ch.key), ch.by]));
     const out = [];
     for (const conn of connections ?? [...this.conns]) {
-      if (conn.closed || conn.quiet) continue;
+      if (conn.closed || conn.quiet || conn.reader === source) continue;
       // A connection waiting for an earlier tx receives later changes in that same delivery.
       if (source.defer?.(conn, tx)) continue;
       const waits = [];

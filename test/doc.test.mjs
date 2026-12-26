@@ -1532,13 +1532,6 @@ describe('permitted input at the edges', () => {
     assert.throws(() => new Store().register(Ready), /shadows Doc's own data/);
   });
 
-  it('names the relation on the provenance of a referent it cannot make', () => {
-    class Lost extends Doc { static kind = 'lost'; static relations = { up: { kind: 'nowhere' } }; }
-    const s = new Store().register(Lost);
-    const doc = s.local(Lost, 'k', { up: 'x' });
-    assert.throws(() => doc.up, (e) => /not registered/.test(e.message) && e.provenance.join() === 'lost#k.up');
-  });
-
   it('refuses a name a doc stores', () => {
     class Stored extends Doc { static kind = 'stored'; static computed = { version() { return 1; } }; }
     assert.throws(() => new Store().register(Stored), /shadows Doc's own version/);

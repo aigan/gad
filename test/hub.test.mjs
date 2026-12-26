@@ -155,17 +155,6 @@ function two_owners(members, jobs, { office_g = 7, depot_g = 3 } = {}) {
 }
 
 describe('actions run in the source', () => {
-  it('send a doc seeded without a ver_g at a ver_g of 1', async () => {
-    const source = new Source({ owner: 'r1', ver_base: 'A', docs: [board('b', {})] });
-    const hub = new Hub({ ver_base: 'H', sources: [source] });
-    const conn = hub.connect({ actor: 'ann' });
-    conn.take();
-    conn.receive({ type: 'sub', id: 1, kind: 'board', key: 'b', version: null });
-    await hub.flush();
-    const [tx, ready] = conn.take();
-    assert.deepEqual([source.ver_g, source.docs.get('board/b').ver_g, tx.ver_g, ready.version.ver_g], [1, 1, 1, 1]);
-  });
-
   it('ack a method on receipt, before it runs', async () => {
     const { hub, conn } = setup({ docs: [board('b', {})] });
     conn.receive({ type: 'method', id: 1, req: 't.1', name: 'set', kind: 'board', key: 'b', params: { n: 1 }, version: null });
@@ -1265,7 +1254,9 @@ describe('a doc sent whole carries its source\'s fields', () => {
   });
 
   it('send a doc of a source made without a ver_g at 1, the lowest the wire has', async () => {
-    const t = talk([new Source({ owner: 'r1', ver_base: 'A', docs: [board('b', { n: 1 })] })]);
+    const source = new Source({ owner: 'r1', ver_base: 'A', docs: [board('b', { n: 1 })] });
+    assert.deepEqual([source.ver_g, source.docs.get('board/b').ver_g], [1, 1]);
+    const t = talk([source]);
     assert.deepEqual(await t.ask({ type: 'sub', kind: 'board', key: 'b' }), [
       { type: 'tx', owner: 'r1', ver_base: 'A', ver_g: 1, changes: [whole({ kind: 'board', key: 'b', data: { n: 1 } })] },
       { type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } },
@@ -1703,25 +1694,27 @@ describe('presence, flux and restarts', () => {
     assert.equal(first.docs.get('board/b').fields.viewers, undefined);
   });
 
-  for (const [when, wait] of [['before', 0], ['after', 40]]) {
-    it(`take back a closed tab's mark when a flux of its field is refused ${when} its delay ends`, async () => {
-      const { source, hub, conn, ask } = setup({ docs: [board('b', {})], leaving_ms: 20 });
-      const mark = { type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' };
-      await ask(mark);
-      const flux = source.flux.bind(source);
-      let refuse;
-      source.flux = () => new Promise((_, reject) => { refuse = reject; });
-      const bo = hub.connect({ actor: 'bo' });
-      bo.receive({ ...mark, id: 1, value: 'Bo' });
-      const idle = hub.flush();
-      source.flux = flux;
-      hub.close(conn);
-      await new Promise((r) => setTimeout(r, wait));
-      refuse(new Refusal('denied', 'no'));
-      await idle;
-      await new Promise((r) => setTimeout(r, 40));
-      assert.equal(source.docs.get('board/b').fields.flux, null);
-    });
+  for (const type of ['flux', 'unflux']) {
+    for (const [when, wait] of [['before', 0], ['after', 40]]) {
+      it(`take back a closed tab's mark when ${type} is refused ${when} its delay ends`, async (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const { source, hub, conn, ask } = setup({ docs: [board('b', {})], leaving_ms: 20 });
+        const field = { kind: 'board', key: 'b', field: 'name' };
+        await ask({ type: 'flux', ...field, value: 'Ma' });
+        const flux = source.flux;
+        const requests = answer_later(source);
+        if (type === 'flux') hub.connect({ actor: 'bo' }).receive({ type, ...field, id: 1, value: 'Bo' });
+        else conn.receive({ type, ...field, id: 9 });
+        const idle = hub.flush();
+        source.flux = flux;
+        hub.close(conn);
+        t.mock.timers.tick(wait);
+        requests[0].refuse();
+        await idle;
+        t.mock.timers.tick(40);
+        assert.equal(source.docs.get('board/b').fields.flux, null);
+      });
+    }
   }
 
   it('end a closed tab\'s views and its other marks when the source throws at one take-back', async (t) => {
@@ -1762,12 +1755,7 @@ describe('presence, flux and restarts', () => {
   it('send no writer its own mark when the source commits it below newer ones still unanswered', async () => {
     const { source, hub, conn, ask } = setup({ docs: [board('b', {})] });
     await ask({ type: 'sub', kind: 'board', key: 'b' });
-    const flux = source.flux.bind(source);
-    const requests = [];
-    source.flux = (...args) => new Promise((resolve, reject) => requests.push({
-      accept: () => { flux(...args); source.commit_pending(); resolve(); },
-      refuse: () => reject(new Refusal('denied', 'no')),
-    }));
+    const requests = answer_later(source);
     for (const [c, value] of [[conn, 'Ma'], [hub.connect({ actor: 'bo' }), 'Bo'], [hub.connect({ actor: 'cy' }), 'Cy']]) {
       c.receive({ type: 'flux', id: 9, kind: 'board', key: 'b', field: 'name', value });
       hub.flush();
@@ -2061,12 +2049,8 @@ describe('presence, flux and restarts', () => {
       const bo = hub.connect({ actor: 'bo' });
       bo.receive({ ...mark, id: 1, value: 'Bo' });
       await hub.flush();
-      const flux = source.flux.bind(source);
-      const requests = [];
-      source.flux = (...args) => new Promise((resolve, reject) => requests.push({
-        accept: () => { flux(...args); source.commit_pending(); resolve(); },
-        refuse: () => reject(new Refusal('denied', 'no')),
-      }));
+      const flux = source.flux;
+      const requests = answer_later(source);
       bo.receive(unflux);
       hub.flush();
       conn.receive(unflux);
@@ -2084,17 +2068,18 @@ describe('presence, flux and restarts', () => {
     });
   }
 
-  it('publish no mark of a removed doc on one made again', async () => {
-    const { source, hub, ask } = setup({ docs: [board('b', {})] });
-    const mark = { type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' };
+  it('publish no mark of a removed doc on one made again, even with a newline in its key', async () => {
+    const doc = ref('board', 'a\nb');
+    const { source, hub, ask } = setup({ docs: [{ ...doc, data: {} }] });
+    const mark = { type: 'flux', ...doc, field: 'name', value: 'Ma' };
     await ask(mark);
-    source.commit([{ kind: 'board', key: 'b', gone: true }]);
-    source.commit([{ kind: 'board', key: 'b', data: {} }]);
+    source.commit([{ ...doc, gone: true }]);
+    source.commit([{ ...doc, data: {} }]);
     const bo = hub.connect({ actor: 'bo' });
     bo.receive({ ...mark, id: 1, value: 'Bo' });
-    bo.receive({ type: 'unflux', id: 2, kind: 'board', key: 'b', field: 'name' });
+    bo.receive({ type: 'unflux', id: 2, ...doc, field: 'name' });
     await hub.flush();
-    assert.equal(source.docs.get('board/b').fields.flux, null);
+    assert.equal(source.docs.get('board/a\nb').fields.flux, null);
   });
 
   it('restore no mark of a removed doc when an unflux of it is refused', async () => {
@@ -2186,12 +2171,8 @@ describe('presence, flux and restarts', () => {
       const bo = hub.connect({ actor: 'bo' });
       bo.receive({ ...mark, id: 1, value: 'Bo' });
       await hub.flush();
-      const flux = source.flux.bind(source);
-      const requests = [];
-      source.flux = (...args) => new Promise((resolve, reject) => requests.push({
-        accept: () => { flux(...args); source.commit_pending(); resolve(); },
-        refuse: () => reject(new Refusal('denied', 'no')),
-      }));
+      const flux = source.flux;
+      const requests = answer_later(source);
       bo.receive(unflux);
       hub.flush();
       conn.receive(unflux);
@@ -2242,25 +2223,6 @@ describe('presence, flux and restarts', () => {
     assert.deepEqual([results(bo), results(conn)], [[{ class: 'denied', why: 'no' }], [null]]);
   });
 
-  for (const [when, wait] of [['before', 0], ['after', 40]]) {
-    it(`take back a closed tab's mark when its unflux is refused ${when} its delay ends`, async () => {
-      const { source, hub, conn, ask } = setup({ docs: [board('b', {})], leaving_ms: 20 });
-      await ask({ type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' });
-      const flux = source.flux.bind(source);
-      let refuse;
-      source.flux = () => new Promise((_, reject) => { refuse = reject; });
-      conn.receive({ type: 'unflux', id: 9, kind: 'board', key: 'b', field: 'name' });
-      const idle = hub.flush();
-      source.flux = flux;
-      hub.close(conn);
-      await new Promise((r) => setTimeout(r, wait));
-      refuse(new Refusal('denied', 'no'));
-      await idle;
-      await new Promise((r) => setTimeout(r, 40));
-      assert.equal(source.docs.get('board/b').fields.flux, null);
-    });
-  }
-
   it('re-send every held doc under the new ver_base when the source restarts', async () => {
     const { source, conn, ask } = setup({ docs: [board('b', { n: 1 }), board('c', { n: 2 }), board('d', {})] });
     await ask({ type: 'sub', kind: 'board', key: 'b' });
@@ -2305,34 +2267,25 @@ describe('presence, flux and restarts', () => {
     assert.deepEqual([seen.violation, seen.docs['job/j1'].data, seen.docs['job/j1'].cached, seen.resync], [null, { n: 2 }, false, []]);
   });
 
-  it('answer a resume with the doc, never unchanged, when it pushed the doc at another version on this connection', async () => {
-    const { office, depot } = two_owners([ref('job', 'j1')], [{ ...job('j1', { n: 1 }), ver_g: 3 }], { depot_g: 8 });
-    const cache = [{ kind: 'job', key: 'j1', owner: 'depot', version: { ver_base: 'N', ver_g: 5 }, data: { n: 1 } }];
-    const t = talk([office, depot]);
-    const first = await t.ask({ type: 'sub', kind: 'boards', key: 'all' });
-    assert.deepEqual(first.find((m) => m.owner === 'depot').ver_g, 8, 'pushed at the owner\'s current ver_g');
-    const out = await t.ask({ type: 'sub', kind: 'job', key: 'j1', version: { ver_base: 'N', ver_g: 5 } });
-    assert.deepEqual(out.map((m) => [m.type, m.unchanged ?? false, m.version?.ver_g ?? m.ver_g]), [['tx', false, 8], ['ready', false, 8]]);
-    depot.commit([{ kind: 'job', key: 'j1', patch: { n: 2 } }]);
-    assert.equal(t.heard()[0].changes[0].base, 8, 'a later patch is based on what the connection holds');
-    const seen = t.replayed(cache);
-    assert.deepEqual([seen.violation, seen.docs['job/j1'].data, seen.resync], [null, { n: 2 }, []]);
-  });
-
-  it('answer a resume with the doc, never unchanged, when the tab unsubscribed it after its push at another version', async () => {
-    const { office, depot } = two_owners([ref('job', 'j1')], [{ ...job('j1', { n: 1 }), ver_g: 3 }], { depot_g: 8 });
-    const cache = [{ kind: 'job', key: 'j1', owner: 'depot', version: { ver_base: 'N', ver_g: 5 }, data: { n: 1 } }];
-    const t = talk([office, depot]);
-    const first = await t.ask({ type: 'sub', kind: 'boards', key: 'all' });
-    await t.ask({ type: 'unsub', kind: 'job', key: 'j1' });
-    assert.deepEqual([first.find((m) => m.owner === 'depot').ver_g, subscribed_of(t.conn, ['job/j1'])], [8, []], 'pushed at the owner\'s current ver_g, then released');
-    const out = await t.ask({ type: 'sub', kind: 'job', key: 'j1', version: { ver_base: 'N', ver_g: 5 } });
-    assert.deepEqual(out.map((m) => [m.type, m.unchanged ?? false, m.version?.ver_g ?? m.ver_g]), [['tx', false, 8], ['ready', false, 8]]);
-    depot.commit([{ kind: 'job', key: 'j1', patch: { n: 2 } }]);
-    assert.equal(t.heard()[0].changes[0].base, 8, 'a later patch is based on what the connection holds');
-    const seen = t.replayed(cache);
-    assert.deepEqual([seen.violation, seen.docs['job/j1'].data, seen.resync], [null, { n: 2 }, []]);
-  });
+  for (const released of [false, true]) {
+    it(`send the doc on resume after pushing another version${released ? ' and unsubscribing' : ''}`, async () => {
+      const { office, depot } = two_owners([ref('job', 'j1')], [{ ...job('j1', { n: 1 }), ver_g: 3 }], { depot_g: 8 });
+      const cache = [{ kind: 'job', key: 'j1', owner: 'depot', version: { ver_base: 'N', ver_g: 5 }, data: { n: 1 } }];
+      const t = talk([office, depot]);
+      const first = await t.ask({ type: 'sub', kind: 'boards', key: 'all' });
+      assert.deepEqual(first.find((m) => m.owner === 'depot').ver_g, 8, 'pushed at the owner\'s current ver_g');
+      if (released) {
+        await t.ask({ type: 'unsub', kind: 'job', key: 'j1' });
+        assert.deepEqual(subscribed_of(t.conn, ['job/j1']), []);
+      }
+      const out = await t.ask({ type: 'sub', kind: 'job', key: 'j1', version: { ver_base: 'N', ver_g: 5 } });
+      assert.deepEqual(out.map((m) => [m.type, m.unchanged ?? false, m.version?.ver_g ?? m.ver_g]), [['tx', false, 8], ['ready', false, 8]]);
+      depot.commit([{ kind: 'job', key: 'j1', patch: { n: 2 } }]);
+      assert.equal(t.heard()[0].changes[0].base, 8, 'a later patch is based on what the connection holds');
+      const seen = t.replayed(cache);
+      assert.deepEqual([seen.violation, seen.docs['job/j1'].data, seen.resync], [null, { n: 2 }, []]);
+    });
+  }
 
   it('answer a resume of a removed doc as gone from the owner whose ver_base it names', async () => {
     const office = new Source({ owner: 'r1', ver_base: 'A', ver_g: 3, kinds: ['job'] });
@@ -2968,6 +2921,21 @@ describe('the hub sends a stream by offset and in parts', () => {
     await hub.flush();
     return conn.take();
   };
+
+  it('never sends a reading source its own changes to a doc it asked of another owner', async () => {
+    const { hub, source } = setup({ docs: [board('b', {})] });
+    const other = hub.add(new Source({ owner: 'r2', ver_base: 'B' }));
+    const reader = hub.connect({ actor: 'hub', reader: other });
+    reader.receive({ type: 'sub', id: 1, kind: 'board', key: 'b' });
+    reader.receive({ type: 'sub', id: 2, kind: 'board', key: 'missing' });
+    await hub.flush();
+    assert.deepEqual(reader.take().map((m) => m.type), ['tx', 'ready', 'nosub']);
+    other.commit([board('b', {}), board('missing', {})]);
+    hub.unread(other, { kind: 'board', key: 'b', not_live: { why: 'busy' } }, reader);
+    source.commit([board('b', { n: 2 })]);
+    await hub.flush();
+    assert.deepEqual(reader.take().map((m) => m.owner), ['r1']);
+  });
 
   it('refuses a reading source a doc with a stream, and sends it nothing of it later', async () => {
     const { source, hub } = logs();

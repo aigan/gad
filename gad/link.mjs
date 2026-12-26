@@ -161,7 +161,7 @@ export const on_wake = ({ what, error }) => (what === 'request' && error?.why ==
 const OFFLINE = Object.freeze({ class: 'transient', why: 'offline' });
 const id_of = (/** @type {Ref} */ ref) => wire_id(ref); // of a doc too: it has `kind` and `key`
 // The key of `fluxing` and `flux_calls`: one doc field.
-const flux_key = (/** @type {Ref} */ doc, /** @type {string} */ field) => `${id_of(doc)}\n${field}`;
+const flux_key = (/** @type {Ref} */ doc, /** @type {string} */ field) => JSON.stringify([id_of(doc), field]);
 // `value` as the wire carries it (JSON), detached from the caller's object; throws for one it cannot.
 const as_wire = (/** @type {unknown} */ value) => {
   const text = JSON.stringify(value);
@@ -306,9 +306,9 @@ export class Link {
     /** @type {Map<string, number>} */
     this.viewing = new Map(); // doc id → viewed without leaving
     /** @type {Map<string, Standing>} */
-    this.fluxing = new Map(); // `${doc id}\n${field}` → {doc, field, value}: fluxed and not unfluxed
+    this.fluxing = new Map(); // [doc id, field] → {doc, field, value}: fluxed and not unfluxed
     /** @type {Map<string, number>} */
-    this.flux_calls = new Map(); // `${doc id}\n${field}` → the `flux` and `unflux` calls made of it
+    this.flux_calls = new Map(); // [doc id, field] → the `flux` and `unflux` calls made of it
     /** @type {Map<string, Meta>} */
     this.meta = new Map(); // doc id → {doc, owner, by, pushed, resync, sub, grace}
     /** @type {Set<string>} */

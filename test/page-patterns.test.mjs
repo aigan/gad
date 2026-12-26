@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import { world } from '../gad/engine.mjs';
 import { Doc, can_act } from '../gad/doc.mjs';
+import { parse_wire_id } from '../gad/wire.mjs';
 import { Store } from '../gad/store.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { Cache } from '../gad/cache.mjs';
@@ -167,7 +168,7 @@ describe('a host that draws hosts', () => {
     const link = new Link({ store: s, transport: in_memory(() => hub).transport, retry_ms: 1 });
     link.start();
     const wanted = () => ['card/a', 'card/b', 'column/todo', 'person/ann', 'person/bo']
-      .filter((id) => link.holding(s.peek(...id.split('/'))).holds);
+      .filter((id) => link.holding(s.peek(...parse_wire_id(id))).holds);
 
     // The card host: its own docs, read in its own draw.
     const cards = new Map();

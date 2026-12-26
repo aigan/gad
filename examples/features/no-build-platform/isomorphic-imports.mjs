@@ -11,7 +11,7 @@ import { in_memory } from '../../lib/in-memory.mjs';
 class Note extends Doc { static kind = 'note'; }
 
 // Every module of gad/, by name.
-const MODULES = ['cache', 'collection', 'devtools', 'doc', 'engine', 'hub', 'hub-common', 'hub-session',
+export const MODULES = ['cache', 'collection', 'devtools', 'doc', 'engine', 'hub', 'hub-common', 'hub-session',
   'hub-source', 'hub-ws', 'link', 'memory-source', 'session', 'store', 'test-hub', 'trace', 'track', 'wire', 'ws'];
 
 export default function demo(stage) {

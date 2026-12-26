@@ -238,7 +238,6 @@ it('holds the members of a full view for a reader of row ids alone, until it and
   const log = [];
   const source = { sub: (doc) => log.push(`sub ${doc.id}`), unsub: (doc) => log.push(`unsub ${doc.id}`) };
   const store = new Store({ agent: 'me', source, max_idle: 0 }).register(Cards, Card);
-  const flushed = () => new Promise((r) => setTimeout(r, 5)); // the release checks run after the flush
   const view = collection_view(store, Cards, ['first']);
   // Not `track`, which watches each doc a draw reads and so would hold the members itself.
   let ids, reading;
@@ -251,14 +250,14 @@ it('holds the members of a full view for a reader of row ids alone, until it and
   store.apply(list, { data: {}, members: [{ kind: 'card', key: 'a' }] });
   // Another agent's addition: its row's tag reads nothing of the doc, so only the view holds it.
   store.apply(list, { members: [{ kind: 'card', key: 'a' }, { kind: 'card', key: 'b' }], by: 'someone' });
-  await flushed();
+  await settled();
   assert.deepEqual(ids, ['card#a', 'card#b']);
   assert.deepEqual(view.combined().rows.map((r) => r.tag), ['current', 'added']);
-  assert.deepEqual(log,['sub cards#first', 'sub card#a', 'sub card#b'], 'nothing is released while it reads');
+  assert.deepEqual(log, ['sub cards#first', 'sub card#a', 'sub card#b'], 'nothing is released while it reads');
   disposed = true;
   reading.dispose();
   view.dispose();
-  await flushed();
+  await settled();
   assert.deepEqual(log.slice(3).sort(), ['unsub card#a', 'unsub card#b', 'unsub cards#first']);
 });
 

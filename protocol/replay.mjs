@@ -463,7 +463,8 @@ function apply_tx(m, c, tx) {
     // One held at no version, cached, or owed a resume keeps the version it holds, which the doc whole moves
     // on; only an append that continues its stream is added (rule 19).
     // So does a change of the data that is not whole, to a doc a tab owes a resume.
-    const partial = !m.source && 'data' in ch && !DOC_FIELDS.every((f) => f in ch);
+    const partial = !m.source && 'data' in ch &&
+      (!DOC_FIELDS.every((f) => f in ch) || (d.members !== null && !('members' in ch)));
     if ((bodyless && (!d.version || d.cached || resync.has(id))) || (partial && d.version && resync.has(id))) {
       // A `not_live` that is set says of the source that it cannot read the doc, and names no version either.
       if (ch.not_live) {

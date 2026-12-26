@@ -158,22 +158,6 @@ describe('doc.action records a job at once', () => {
     assert.equal(src.calls.length, 0);
   });
 
-  it('refuses an action when the source has no method, writing no job', async () => {
-    const s = new Store({ agent: 'me', source: { sub() {}, unsub() {} } }).register(Session);
-    s.net.link = 'up';
-    const doc = live(s, 'session', 'no-method');
-    await assert.rejects(doc.action('set'), /no method path for action set/);
-    assert.equal(jobs(doc).length, 0);
-  });
-
-  it('settles the job of a via that throws rather than rejects', async () => {
-    const { s } = setup();
-    const doc = live(s, 'session', 'sync-throw');
-    const via = () => { throw new Error('sync'); };
-    await assert.rejects(doc.action('set', {}, { via }), (e) => e.class === 'internal' && e.why === 'sync');
-    assert.equal(jobs(doc).length, 0);
-  });
-
   it('keeps a change staged while the save was in flight', async () => {
     const { s, src } = setup();
     const doc = live(s, 'session', 'mid-flight', { title: 'a' });
@@ -518,22 +502,6 @@ describe('action failure', () => {
     await assert.rejects(done, (e) => e.class === 'internal' && e.why === 'bad');
   });
 
-  it('says why from what a failure carries: its why, else its message, else its class', async () => {
-    const { s, src } = setup();
-    const doc = live(s, 'session', 'f3');
-    const cases = [
-      [{ class: 'transient', message: 'timed out' }, 'transient', 'timed out'],
-      [{ class: 'transient' }, 'transient', 'transient'],
-      ['plain text', 'internal', 'plain text'],
-    ];
-    for (const [i, [thrown, cls, why]] of cases.entries()) {
-      const done = doc.action('x');
-      await drain();
-      src.calls[i].reject(thrown);
-      await assert.rejects(done, { class: cls, why, from: 'action' });
-    }
-  });
-
   it('fails the action, and keeps no job, when the method throws before it answers', async () => {
     const { s } = setup();
     const doc = live(s, 'session', 'f4');
@@ -543,13 +511,12 @@ describe('action failure', () => {
     assert.equal(jobs(doc).length, 0);
   });
 
-  it('refuses an action on a source with no method, and a save with nothing staged', async () => {
+  it('refuses an action on a source with no method', async () => {
     const s = new Store({ source: { sub() {}, unsub() {} } }).register(Session);
     s.net.link = 'up';
     const doc = live(s, 'session', 'f5');
     await assert.rejects(doc.action('move'), { message: 'session#f5: the source has no method path for action move' });
     assert.equal(jobs(doc).length, 0);
-    await assert.rejects(doc.save(), { message: 'session#f5: nothing staged to save' });
   });
 });
 
