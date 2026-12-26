@@ -2,7 +2,8 @@
 // a policy that allows script from its own origin only. This demo first proves the policy is
 // in force, by trying the two things it forbids, then runs one round trip of a doc in the page
 // and the same one in a module worker (strict-csp-worker.mjs).
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { world } from '../../../gad/engine.mjs';
 
 class Counter extends Doc { static kind = 'counter'; }

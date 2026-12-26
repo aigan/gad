@@ -19,7 +19,7 @@ const { observable, transaction, withoutRecording } = world;
 /** @typedef {import('./doc.mjs').ActionOptions} ActionOptions */
 /** @typedef {import('./doc.mjs').Book} Book */
 /** @typedef {import('./doc.mjs').Ref} Ref */
-/** @typedef {import('./doc.mjs').Store} Store */
+/** @typedef {import('./store.mjs').Store} Store */
 /** @typedef {'added'|'removed'|'current'|'new'} Tag */
 /** @typedef {Readonly<{id: string, kind: string, key: string, tag: Tag, held: boolean}>} Row */
 /** @typedef {Readonly<{id: string, kind: string, key: string, removed?: boolean}>} AdoptedRef */

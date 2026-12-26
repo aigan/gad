@@ -117,7 +117,7 @@ decides again, on the new data.</p>
 as stale. An action sent with <code>{queue: true}</code> waits until the doc's earlier queued actions have
 settled, and then carries the version they produced. <code>doc.save()</code> always queues. Other actions are
 sent at once.</p>
-<p class="api">gad/doc.mjs: Doc.action(name, params, {queue: true}), Doc.save, Store.act</p>
+<p class="api">gad/doc.mjs: Doc.action(name, params, {queue: true}), Doc.save · gad/store.mjs: Store.act</p>
 <gad-demo src="../../examples/features/transactions/queued-saves.mjs">
   <p><b>Try</b> Press <em>Add 1 twice, queued</em>, wait for 2, then press <em>Add 1 twice, not queued</em>.</p>
   <p><b>Expect</b> Queued: the log shows the second method leaving after the first result, at version 2, and the
@@ -131,7 +131,7 @@ sent at once.</p>
 <p>While an action is pending, its doc carries a job. The hub sends the action's tx before its result, and the
 result lists the versions the action produced. The tab keeps the job until the doc shows those versions, so a
 "saving" mark never ends while the old value is still on screen.</p>
-<p class="api">gad/doc.mjs: doc.jobs, Store.act, Store.answer_versions · gad/link.mjs: Link.settled(doc, versions) ·
+<p class="api">gad/doc.mjs: doc.jobs · gad/store.mjs: Store.act, Store.answer_versions · gad/link.mjs: Link.settled(doc, versions) ·
 <a href="../../protocol/wire.md">protocol/wire.md</a> rule 10</p>
 <gad-demo src="../../examples/features/transactions/result-versions-settle.mjs">
   <p><b>Try</b> Press the item. The hub is 0.4 s away.</p>
@@ -166,7 +166,7 @@ with the next action that succeeds.</p>
 <p>Built so far: the job, the error and the staged value.</p>
 <p>Not yet: taking back flux. A tab that announced a coming change with <code>flux</code> must send
 <code>unflux</code> itself when its action fails.</p>
-<p class="api">gad/doc.mjs: Store.send, Doc.save, Doc.stage, doc.error ({class, why, from: 'action'}), can_act</p>
+<p class="api">gad/doc.mjs: Doc.save, Doc.stage, doc.error ({class, why, from: 'action'}), can_act · gad/store.mjs: Store.send</p>
 <gad-demo src="../../examples/features/transactions/failed-action-cleanup.mjs">
   <p><b>Try</b> Type <em>Oat milk</em>, tick <em>The source fails the save</em> and press <em>Save</em>. Untick it
   and press <em>Save</em> again.</p>
@@ -182,7 +182,7 @@ with the next action that succeeds.</p>
 <h3>One message, one visible change <span class="status built">built</span></h3>
 <p>A tab applies all the changes of a tx inside one reactive transaction. A draw that reads several of the
 changed docs runs once and sees them all changed: membership and data together, never one without the other.</p>
-<p class="api">gad/link.mjs: Link (each tx applied in one transaction) · gad/doc.mjs: Store.apply · gad/engine.mjs: world</p>
+<p class="api">gad/link.mjs: Link (each tx applied in one transaction) · gad/store.mjs: Store.apply · gad/engine.mjs: world</p>
 <gad-demo src="../../examples/features/transactions/one-tx-one-change.mjs">
   <p><b>Try</b> Press <em>The source moves Milk to the other list</em> a few times.</p>
   <p><b>Expect</b> Each press changes three docs and adds exactly one to the draw count. The line always names
@@ -209,7 +209,7 @@ that is not there.</p>
 <p>A tab's <code>sub</code> for a collection is answered with one tx that carries the collection and its members,
 then <code>ready</code>. In the tab, <code>need()</code> takes every value a draw wants before it decides to wait,
 so every doc is asked for in one pass. A list fills in one round trip and is drawn whole, not row by row.</p>
-<p class="api">gad/hub.mjs: Hub (the answer to a sub, pushed docs) · gad/track.mjs: need · gad/doc.mjs: Store.gather ·
+<p class="api">gad/hub.mjs: Hub (the answer to a sub, pushed docs) · gad/track.mjs: need · gad/store.mjs: Store.gather ·
 <a href="../../protocol/wire.md">protocol/wire.md</a> rules 5 and 6</p>
 <gad-demo src="../../examples/features/transactions/initial-docs-together.mjs">
   <p><b>Try</b> Press <em>Open the page</em>.</p>

@@ -1,6 +1,7 @@
 // Step 1: a doc and a tracked draw. One kind, one store, one doc that lives in the page, and a
 // draw that follows it. No hub yet.
-import { Doc, Store } from '../../gad/doc.mjs';
+import { Doc } from '../../gad/doc.mjs';
+import { Store } from '../../gad/store.mjs';
 import { track } from '../../gad/track.mjs';
 
 class Item extends Doc { static kind = 'item'; }

@@ -7,7 +7,8 @@
 //
 // @tt-about track
 import { world, observed_by, guard_writes, invalidation_of } from './engine.mjs';
-import { Doc, checks_pending, label_read, name_of, prepared_cause } from './doc.mjs';
+import { Doc, label_read, name_of, prepared_cause } from './doc.mjs';
+import { checks_pending } from './store.mjs';
 import { traced, within } from './trace.mjs';
 
 /** @typedef {import('./trace.mjs').Cause} Cause */

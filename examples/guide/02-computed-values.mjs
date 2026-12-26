@@ -1,6 +1,7 @@
 // Step 2: values a kind computes. The item of step 1 gains three values that are worked out
 // from its data: two computed ones and a prepared one. The draw reads them like fields.
-import { Doc, Store } from '../../gad/doc.mjs';
+import { Doc } from '../../gad/doc.mjs';
+import { Store } from '../../gad/store.mjs';
 import { track } from '../../gad/track.mjs';
 
 const runs = { long: 0, letters: 0 };   // how often each function below has run, for the page

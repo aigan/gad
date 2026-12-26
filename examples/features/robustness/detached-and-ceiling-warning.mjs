@@ -1,7 +1,8 @@
 // Two guards against work that runs away. detached() starts work that follows its own reads: the
 // host that started it is not drawn again when those change. And a store that holds more docs
 // than its ceiling (5 here, 10,000 by default) says so in stats() and once on the console.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { detached } from '../../../gad/engine.mjs';
 import { track } from '../../../gad/track.mjs';
 

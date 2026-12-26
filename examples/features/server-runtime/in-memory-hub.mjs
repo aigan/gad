@@ -1,6 +1,7 @@
 // A Source and a Hub in the page. The source owns three todos, the hub serves them, and two
 // tabs each have a store and a link. The log shows the messages on ann's connection.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { Hub, Source } from '../../../gad/hub.mjs';
 import { Link } from '../../../gad/link.mjs';
 import { track } from '../../../gad/track.mjs';

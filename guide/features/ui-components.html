@@ -45,7 +45,7 @@ are a later layer on top of <code>track</code>; they are listed under <a href="#
 <p>A view names a doc by kind and key and reads it from the store inside its draw. The store subscribes the doc
 while a draw reads it and lets the subscription go when none does, so no component carries code to fetch, to
 subscribe or to clean up.</p>
-<p class="api">gad/doc.mjs: Store.doc(kind, key), Store.gather(kind, keys) · gad/track.mjs: track, need</p>
+<p class="api">gad/store.mjs: Store.doc(kind, key), Store.gather(kind, keys) · gad/track.mjs: track, need</p>
 <gad-demo src="../../examples/features/ui-components/view-reads-doc-in-draw.mjs">
   <p><b>Try</b> Press <em>Bo renames it</em>. Press <em>Remove ann's view</em>, then <em>Bo renames it</em> again,
   then <em>Put ann's view back</em>.</p>
@@ -166,7 +166,7 @@ and not a part of <code>gad/</code>.</p>
 computed value and names its result and every stored field it read. <code>store.stats()</code> counts the docs
 by kind and state, how many are observed, the lookups per doc and the reads per computed value. A track handle
 keeps <code>draws</code> and the newest sixteen <code>reasons</code> for its draws.</p>
-<p class="api">gad/doc.mjs: Doc.explain(name), Store.stats(), DOC_CEILING · gad/track.mjs: handle.draws, handle.reasons, REASONS_KEPT</p>
+<p class="api">gad/doc.mjs: Doc.explain(name) · gad/store.mjs: Store.stats(), DOC_CEILING · gad/track.mjs: handle.draws, handle.reasons, REASONS_KEPT</p>
 <gad-demo src="../../examples/features/ui-components/explain-and-stats.mjs">
   <p><b>Try</b> Press <em>Refresh the developer view</em>. Press <em>Tick Sow beans</em>, then refresh again.</p>
   <p><b>Expect</b> The first view gives <code>explain.value</code> 50 with the inputs

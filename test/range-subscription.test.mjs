@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { Collection, collection_view } from '../gad/collection.mjs';
-import { Doc, Store } from '../gad/doc.mjs';
+import { Doc } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 import { detached } from '../gad/engine.mjs';
 import { RemoteSource, decode, encode } from '../gad/hub-source.mjs';
 import { Hub, Source } from '../gad/hub.mjs';

@@ -5,7 +5,8 @@
 // member without data drawn in its own slot with its state, and every row the
 // same element from its first draw to the last.
 import { world } from '../gad/engine.mjs';
-import { Doc, Store } from '../gad/doc.mjs';
+import { Doc } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { Link } from '../gad/link.mjs';
 import { html, render } from './lit-html/lit-html.mjs';

@@ -1,6 +1,7 @@
 // A host that is disconnected is not drawn, and loses nothing by it. The doc changes twice
 // while the line is out of the page; connect() draws it once, from the doc as it is then.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { track } from '../../../gad/track.mjs';
 
 class Item extends Doc { static kind = 'item'; }

@@ -1,6 +1,7 @@
 // A tab id per page load. A Link given no `tab` makes a random id and keeps it in memory. The id
 // goes into the `req` of each action it sends, which is how the hub knows a repeat of an action.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { Link } from '../../../gad/link.mjs';
 import { track, need } from '../../../gad/track.mjs';
 import { make_world } from '../../lib/world.mjs';

@@ -5,7 +5,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { world, reads_of } from '../gad/engine.mjs';
-import { Doc, Store } from '../gad/doc.mjs';
+import { Doc } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { formatter_doc } from '../gad/devtools.mjs';
 

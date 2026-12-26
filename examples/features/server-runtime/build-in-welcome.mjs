@@ -2,7 +2,8 @@
 // build welcomes it, the link calls on_reload once. A real page would reload there; this one
 // shows a notice, and keeps working. +1 is off while the counter is unconfirmed: from the old hub's
 // close until the new hub answers its resume, `can_act` refuses it.
-import { Doc, Store, can_act } from '../../../gad/doc.mjs';
+import { Doc, can_act } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { Hub, Source } from '../../../gad/hub.mjs';
 import { Link } from '../../../gad/link.mjs';
 import { track } from '../../../gad/track.mjs';

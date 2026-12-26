@@ -10,7 +10,8 @@
 //   const ann = world.tab('ann');                      // {name, actor, store, link, conns}
 //   …draw with track(host, () => ann.store.doc('item', 'i1') …)…
 //   world.stop();                                      // every link stopped
-import { Store, relations_of } from '../../gad/doc.mjs';
+import { relations_of } from '../../gad/doc.mjs';
+import { Store } from '../../gad/store.mjs';
 import { Hub, Source } from '../../gad/hub.mjs';
 import { Link } from '../../gad/link.mjs';
 import { in_memory } from './in-memory.mjs';

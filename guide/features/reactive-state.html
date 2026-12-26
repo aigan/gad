@@ -84,7 +84,7 @@ it is not ready. A draw reads these as plain values, so it needs no promise and 
 <p>A doc's data is plain JSON, frozen all the way down. A view cannot change it by accident: a change is a new
 version applied to the doc. Because the data never changes in place, the engine can compare two versions by
 content, which is what makes an equal write cost nothing.</p>
-<p class="api">gad/engine.mjs: deep_freeze(value) · gad/doc.mjs: Doc.data, Store.apply</p>
+<p class="api">gad/engine.mjs: deep_freeze(value) · gad/doc.mjs: Doc.data · gad/store.mjs: Store.apply</p>
 <gad-demo src="../../examples/features/reactive-state/frozen-data.mjs">
   <p><b>Try</b> Press the two <em>Run …</em> buttons, then <em>Apply a patch instead</em>.</p>
   <p><b>Expect</b> Both frozen checks say <code>true</code>. Each <em>Run</em> button shows a
@@ -102,7 +102,7 @@ source that sends a whole doc on every save therefore costs the page nothing whe
 <p>Not yet: a guard of Gad's own against a reaction that writes what it reads. The engine runs such a reaction
 again until it writes an equal value, which <code>node --test test/engine-facts.test.mjs</code> pins; one that
 never writes an equal value is not stopped by Gad.</p>
-<p class="api">gad/engine.mjs: deep_freeze · gad/doc.mjs: Store.apply, static prepared</p>
+<p class="api">gad/engine.mjs: deep_freeze · gad/doc.mjs: static prepared · gad/store.mjs: Store.apply</p>
 <gad-demo src="../../examples/features/reactive-state/equal-write-cutoff.mjs">
   <p><b>Try</b> Press the three buttons from left to right.</p>
   <p><b>Expect</b> Ten commits of the same data: both draw counts stay at 1. Another short name: the host that
@@ -119,7 +119,7 @@ with <code>===</code>. Nothing is changed in place: the patched object and the d
 untouched parts shared.</p>
 <p>Not yet: a patch for every change. What an action changes with <code>tx.set</code> reaches the tab as the
 whole doc, so then every nested object is new.</p>
-<p class="api">gad/wire.mjs: merge_patch({target, patch}) · gad/doc.mjs: Store.apply(doc, {patch}) · gad/hub.mjs: Source.commit([{kind, key, patch}])</p>
+<p class="api">gad/wire.mjs: merge_patch({target, patch}) · gad/store.mjs: Store.apply(doc, {patch}) · gad/hub.mjs: Source.commit([{kind, key, patch}])</p>
 <gad-demo src="../../examples/features/reactive-state/merge-patch-identity.mjs">
   <p><b>Try</b> Press <em>The source patches row b</em>, then <em>The source sends an equal patch</em>, then
   <em>An action changes row b</em>.</p>
@@ -135,7 +135,7 @@ whole doc, so then every nested object is new.</p>
 value that is costly or read in several places is declared <code>static prepared</code> instead: it starts at its
 first read, is kept current while something reads it, and is torn down when nothing does. Neither runs for a doc
 nobody looks at.</p>
-<p class="api">gad/doc.mjs: static computed, static prepared, Doc.prepared(name, fn), Store.register, Store.stats</p>
+<p class="api">gad/doc.mjs: static computed, static prepared, Doc.prepared(name, fn) · gad/store.mjs: Store.register, Store.stats</p>
 <gad-demo src="../../examples/features/reactive-state/lazy-computed.mjs">
   <p><b>Try</b> Press <em>Change the data</em> five times, then <em>Mount a reader</em>, <em>Change the data</em>,
   <em>Unmount it</em> and <em>Change the data</em> once more.</p>
@@ -150,7 +150,7 @@ nobody looks at.</p>
 <p>Reading a doc is what loads it. <code>store.doc(kind, key)</code> subscribes the doc the first time it is
 read, and the store releases it a moment after the last draw that read it has stopped. A page never keeps a list
 of what it is subscribed to, so it cannot leak a subscription or forget one.</p>
-<p class="api">gad/doc.mjs: Store.doc(kind, key), Store.gather(kind, keys), Store.watched, Store.release · gad/link.mjs: Link</p>
+<p class="api">gad/store.mjs: Store.doc(kind, key), Store.gather(kind, keys), Store.watched, Store.release · gad/link.mjs: Link</p>
 <gad-demo src="../../examples/features/reactive-state/read-driven-loading.mjs">
   <p><b>Try</b> Press <em>Show the list</em>, then <em>Hide it</em>, and read the log under the demo.</p>
   <p><b>Expect</b> Before the first press the tab has sent nothing. <em>Show</em> sends one message,
@@ -165,7 +165,7 @@ of what it is subscribed to, so it cannot leak a subscription or forget one.</p>
 referents of the relations a kind declares along with the doc, unless the relation says
 <code>push: false</code>. And where the tab does have to ask, a relation and <code>need()</code> read every
 referent before they decide, so one level is asked for together.</p>
-<p class="api">gad/doc.mjs: Store.gather, static relations {field: {kind, many, push}}, relations_of · gad/track.mjs: need · gad/hub.mjs: Hub({relations})</p>
+<p class="api">gad/doc.mjs: static relations {field: {kind, many, push}}, relations_of · gad/store.mjs: Store.gather · gad/track.mjs: need · gad/hub.mjs: Hub({relations})</p>
 <gad-demo src="../../examples/features/reactive-state/gather-and-push.mjs">
   <p><b>Try</b> Press <em>Load both boards</em>.</p>
   <p><b>Expect</b> Both sides end at <em>Milk, Bread | Stamps</em>. The pushed side says <em>1 sub in 1 round
@@ -182,7 +182,7 @@ known to be empty, so a draw can tell the two apart.</p>
 <p>Built so far: <code>undefined</code> against an empty frozen array, for relations and for
 <code>Store.gather</code>.</p>
 <p>Not yet: <code>ready</code> and <code>empty</code> flags on the array itself.</p>
-<p class="api">gad/doc.mjs: Store.gather(kind, keys), static relations {field: {kind, many: true}}</p>
+<p class="api">gad/doc.mjs: static relations {field: {kind, many: true}} · gad/store.mjs: Store.gather(kind, keys)</p>
 <gad-demo src="../../examples/features/reactive-state/empty-flag.mjs">
   <p><b>Try</b> Wait for the todo, then press <em>Remove the last todo</em>.</p>
   <p><b>Expect</b> <em>Shown so far</em> ends as <em>loading… → Buy milk → No todos</em>: <em>No todos</em>
@@ -313,7 +313,7 @@ works without the rest.</p>
 <gad-demo src="../../examples/features/reactive-state/standalone-library.mjs">
   <p><b>Try</b> Press <em>Add one</em>, then <em>Follow the imports of track.mjs</em>.</p>
   <p><b>Expect</b> The count goes from <em>n = 0</em> to <em>n = 1</em>, with only <code>engine.mjs</code>
-  imported. The list of files names <code>gad/track.mjs</code>, <code>gad/engine.mjs</code>, <code>gad/doc.mjs</code>
+  imported. The list of files names <code>gad/track.mjs</code>, <code>gad/engine.mjs</code>, <code>gad/doc.mjs</code>, <code>gad/store.mjs</code>
   and files under <code>reactive/</code>, and the imports from outside <code>gad/</code> and <code>reactive/</code> are 0.</p>
 </gad-demo>
 </section>

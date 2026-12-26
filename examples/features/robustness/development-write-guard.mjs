@@ -1,7 +1,8 @@
 // Development mode. With configure({development: true}) a draw that writes to a doc throws,
 // and the message names the doc and the first field the write reached. With it off the same write goes through
 // unnoticed. This page keeps it on; the checkbox turns it off for as long as the demo runs.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { configure, track, settled } from '../../../gad/track.mjs';
 
 class Tally extends Doc { static kind = 'tally'; }

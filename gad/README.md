@@ -364,7 +364,7 @@ checkout to read them beside their running demos.
 ## Layout
 
 - `engine.mjs` holds the one engine world every module shares. `doc.mjs`, `track.mjs`,
-  `collection.mjs` and `link.mjs` run in a page and in Node; `cache.mjs` needs a browser's
+  `store.mjs`, `collection.mjs` and `link.mjs` run in a page and in Node; `cache.mjs` needs a browser's
   IndexedDB.
 - `wire.mjs` holds the rules of the wire both ends follow: ids, `merge_patch`, the fields a
   source sets and what a doc's relations name.

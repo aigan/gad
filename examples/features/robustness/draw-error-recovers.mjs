@@ -1,7 +1,8 @@
 // A draw that throws does not end the host. What it read before the throw stays subscribed, the
 // host is marked data-gad-state="error" and its handle keeps the error. The next change draws
 // it again, and a draw that succeeds clears both.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { configure, track, settled } from '../../../gad/track.mjs';
 
 class Todo extends Doc { static kind = 'todo'; }

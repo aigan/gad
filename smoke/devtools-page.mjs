@@ -2,7 +2,8 @@
 // node half): the module pushes onto window.devtoolsFormatters beside what is
 // there, and a logged doc reaches Chrome's console. The smoke script reads the
 // two console lines: the doc, which Chrome formats, and the page's own outcome.
-import { Doc, Store } from '../gad/doc.mjs';
+import { Doc } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 
 const other = { header: () => null, hasBody: () => false };
 window.devtoolsFormatters = [other];

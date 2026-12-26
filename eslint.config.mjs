@@ -2,7 +2,7 @@
 // dependency for it: the rules that catch real mistakes are named here rather
 // than taken from @eslint/js. reactive/ is the engine's npm package, upstream's
 // code, and is not linted here; docs/ holds lab material.
-const node = Object.fromEntries(['AbortController', 'DOMException', 'process', 'console', 'URL', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'TextEncoder', 'TextDecoder', 'btoa', 'atob', 'Buffer', 'WebSocket', 'fetch', 'queueMicrotask', 'structuredClone', 'globalThis', 'AbortSignal', 'performance', 'setImmediate']
+const node = Object.fromEntries(['AbortController', 'DOMException', 'process', 'console', 'URL', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'TextEncoder', 'TextDecoder', 'btoa', 'atob', 'Buffer', 'WebSocket', 'fetch', 'queueMicrotask', 'structuredClone', 'globalThis', 'AbortSignal', 'performance', 'setImmediate', 'Event', 'EventTarget']
   .map((name) => [name, 'readonly']));
 const browser = Object.fromEntries(['AbortController', 'document', 'window', 'Worker', 'HTMLElement', 'customElements', 'postMessage', 'self', 'console', 'URL', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'TextEncoder', 'TextDecoder', 'btoa', 'atob', 'WebSocket', 'fetch', 'location', 'queueMicrotask', 'globalThis',
   'indexedDB', 'sessionStorage', 'URLSearchParams', 'performance', 'EventSource', 'requestAnimationFrame',

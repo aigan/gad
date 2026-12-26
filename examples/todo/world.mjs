@@ -3,7 +3,8 @@
 // store and link to it. upgrade() replaces the hub the way a server upgrade
 // does: a new hub on the same source takes new connections while the old one
 // drains its open requests.
-import { Store, relations_of } from '../../gad/doc.mjs';
+import { relations_of } from '../../gad/doc.mjs';
+import { Store } from '../../gad/store.mjs';
 import { Hub, Source } from '../../gad/hub.mjs';
 import { Link } from '../../gad/link.mjs';
 import { in_memory } from '../lib/in-memory.mjs';

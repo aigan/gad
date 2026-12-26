@@ -5,7 +5,8 @@
 // the hub sent and reloads the page for real; the scenarios after it run on
 // fresh stores and links in this page.
 import { detached } from '../gad/engine.mjs';
-import { Doc, Store, can_act } from '../gad/doc.mjs';
+import { Doc, can_act } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { Link, websocket_transport } from '../gad/link.mjs';
 import { Cache } from '../gad/cache.mjs';

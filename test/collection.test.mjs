@@ -5,7 +5,8 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
 import { world } from '../gad/engine.mjs';
-import { Doc, Store, can_act, ANSWERED_KEPT } from '../gad/doc.mjs';
+import { Doc, can_act } from '../gad/doc.mjs';
+import { Store, ANSWERED_KEPT } from '../gad/store.mjs';
 import { merge_patch } from '../gad/wire.mjs';
 import { Collection, ACTION_WINDOW_MS, collection_view } from '../gad/collection.mjs';
 

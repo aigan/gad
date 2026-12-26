@@ -1,6 +1,7 @@
 // The development guard. This draw makes a mistake: it acknowledges the todo it draws, which
 // writes the doc. With development checks on, that write throws and names the doc and the field.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { track, configure } from '../../../gad/track.mjs';
 
 class Todo extends Doc { static kind = 'todo'; }

@@ -1,7 +1,8 @@
 // A custom element drawn by track(). The class extends HTMLElement and nothing else: it has no
 // base class of Gad's, no properties to declare and no render method. Connecting starts the
 // draw, disconnecting ends it.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { track } from '../../../gad/track.mjs';
 
 class Item extends Doc { static kind = 'item'; }

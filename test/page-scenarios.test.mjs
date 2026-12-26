@@ -5,7 +5,8 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { world, detached } from '../gad/engine.mjs';
-import { Doc, Store } from '../gad/doc.mjs';
+import { Doc } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 import { Hub, Source } from '../gad/hub.mjs';
 import { Link } from '../gad/link.mjs';
 import { track, settled, configure } from '../gad/track.mjs';

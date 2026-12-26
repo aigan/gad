@@ -5,7 +5,8 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { world, observed_by } from '../gad/engine.mjs';
-import { Doc, Store, UPDATING_AFTER_MS } from '../gad/doc.mjs';
+import { Doc, UPDATING_AFTER_MS } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 import { track, WAIT, need, row, settled, configure, REASONS_KEPT } from '../gad/track.mjs';
 import { stand_in } from './support/host.mjs';
 

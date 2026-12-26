@@ -1,6 +1,6 @@
 import '../examples/search-field/search-field.mjs';
 import { Collection, collection_view } from '../gad/collection.mjs';
-import { Store } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 import { detached } from '../gad/engine.mjs';
 
 class Matches extends Collection { static kind = 'matches'; }

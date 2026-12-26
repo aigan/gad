@@ -94,7 +94,7 @@ page.</p>
 the tab unsubscribes. <code>connect()</code> draws afresh and subscribes again, so nothing left over from before the
 disconnect can hold back work after it. An element must call <code>disconnect()</code> from its
 <code>disconnectedCallback</code>; a host that never does stays subscribed.</p>
-<p class="api">gad/track.mjs: handle.disconnect(), handle.connect() · gad/doc.mjs: Store.stats()</p>
+<p class="api">gad/track.mjs: handle.disconnect(), handle.connect() · gad/store.mjs: Store.stats()</p>
 <gad-demo src="../../examples/features/robustness/disconnect-then-reconnect-redraws.mjs">
   <p><b>Try</b> Press <em>Remove the line</em>, then <em>The source renames the todo</em>, then <em>Add it
   back</em>.</p>
@@ -262,7 +262,7 @@ it in a browser.</p>
 it from its draw is not drawn again when that work's inputs change. A store that holds more docs than its ceiling,
 10,000 by default, adds a warning to <code>stats()</code> and warns once on the console, so a loop that keeps making
 docs is noticed.</p>
-<p class="api">gad/engine.mjs: detached · gad/doc.mjs: DOC_CEILING, new Store({ceiling}), Store.stats().warning</p>
+<p class="api">gad/engine.mjs: detached · gad/store.mjs: DOC_CEILING, new Store({ceiling}), Store.stats().warning</p>
 <gad-demo src="../../examples/features/robustness/detached-and-ceiling-warning.mjs">
   <p><b>Try</b> Press <em>Change what the detached work reads</em> twice, then <em>Change what the host reads</em>.
   Then press <em>A loop reads 3 new notes</em> three times.</p>
@@ -281,7 +281,7 @@ docs is noticed.</p>
 from the data, a read that was denied, and the page-level lock of the store. <code>can_act()</code> returns the reason
 as text. A doc locked by its own lock or its kind's has the state <code>locked</code>, and a host that drew it is
 marked so; the page lock stops every action and leaves the docs' states alone.</p>
-<p class="api">gad/doc.mjs: Doc.lock, lock_reason, kind_lock, Store.page_lock(why), can_act(...docs) · gad/hub.mjs: DOC_FIELDS</p>
+<p class="api">gad/doc.mjs: Doc.lock, lock_reason, kind_lock, can_act(...docs) · gad/store.mjs: Store.page_lock(why) · gad/hub.mjs: DOC_FIELDS</p>
 <gad-demo src="../../examples/features/robustness/lock-as-doc-fact.mjs">
   <p><b>Try</b> Press the six buttons of the top row in pairs: lock and unlock, archive and restore, lock the page and
   unlock it. Then press <em>Rename</em>.</p>

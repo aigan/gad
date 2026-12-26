@@ -106,7 +106,8 @@ it('the copied app guide reads Python updates and commits only allowed actions',
   assert.equal((await fetch(new URL('/source.py', address))).status, 404, 'source script stays off HTTP');
 
   const module = (name) => import(pathToFileURL(path.join(app, 'gad', name)).href);
-  const { Doc, Store } = await module('doc.mjs');
+  const { Doc } = await module('doc.mjs');
+  const { Store } = await module('store.mjs');
   const { Link, websocket_transport } = await module('link.mjs');
   const { track, need, settled } = await module('track.mjs');
   class Counter extends Doc { static kind = 'counter'; }

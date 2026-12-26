@@ -38,7 +38,7 @@ A draw reads all three the way it reads any doc, and runs again when one of them
 <p>Built so far: <code>store.local</code>, <code>static computed</code>, <code>latch</code> and
 <code>latch_set</code>, and <code>track</code> to draw them.</p>
 <p>Not yet: nothing connects them to the URL, so this state is gone after a reload.</p>
-<p class="api">gad/doc.mjs: Store.local(kind, key, data), Store.apply(doc, {data}), static computed, Doc.latch(name, fn), Doc.latch_set(name, value) · gad/track.mjs: track</p>
+<p class="api">gad/doc.mjs: static computed, Doc.latch(name, fn), Doc.latch_set(name, value) · gad/store.mjs: Store.local(kind, key, data), Store.apply(doc, {data}) · gad/track.mjs: track</p>
 <gad-demo src="../../examples/features/routing-and-pages/view-state-building-blocks.mjs">
   <p><b>Try</b> Note the count of messages. In ann's tab tick <em>Open only</em> and untick it, then press
   <em>Milk</em>. Then press <em>The source suggests Eggs</em>.</p>
@@ -97,7 +97,7 @@ Without the cache the same page stays empty until the answer arrives.</p>
 <p>Built so far: the data comes back from the cache.</p>
 <p>Not yet: the view does not. Which tab was open or which filter was set is local state, and it starts over on
 every load until the URL carries it.</p>
-<p class="api">gad/cache.mjs: Cache.open({store, build, user}), cache.restore(link), cache.attach(link) · gad/doc.mjs: Store.local</p>
+<p class="api">gad/cache.mjs: Cache.open({store, build, user}), cache.restore(link), cache.attach(link) · gad/store.mjs: Store.local</p>
 <gad-demo src="../../examples/features/routing-and-pages/reload-restores-data.mjs">
   <p><b>Try</b> Wait for the list, press <em>Ann ticks Milk</em> and wait for the ☑. Tick <em>Open only</em>.
   Press <em>Reload the page</em>, then <em>Clear the cache and reload</em>.</p>

@@ -4,7 +4,8 @@
 // each commit that reaches it, it records how long the commit took and times
 // one `fetch`, and after the last commit posts what it saw. Nothing waits on a
 // timer, which the browser throttles in a background tab.
-import { Doc, Store } from '../gad/doc.mjs';
+import { Doc } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 import { Link, websocket_transport } from '../gad/link.mjs';
 
 class Board extends Doc { static kind = 'board'; }

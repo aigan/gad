@@ -94,7 +94,7 @@ array whole, in the order written. A reader never sees two writers' arrays mixed
 <p>A store makes one doc object for each kind and key and returns that object every time it is asked. A row of
 <code>combined()</code> carries that doc and the id <code>kind#key</code>. A draw can therefore key what it keeps
 for a row, an element or a typed note, by <code>row.id</code>.</p>
-<p class="api">gad/doc.mjs: Store.doc(kind, key) · gad/collection.mjs: row.id, row.doc</p>
+<p class="api">gad/store.mjs: Store.doc(kind, key) · gad/collection.mjs: row.id, row.doc</p>
 <gad-demo src="../../examples/features/list-handling/row-identity.mjs">
   <p><b>Try</b> Press <em>Bo renames Milk</em> a few times, then <em>Bo adds an item</em>.</p>
   <p><b>Expect</b> <em>draws</em> goes up with every press while <em>doc objects seen in all draws</em> stays 2,
@@ -302,7 +302,7 @@ removal leaves at once, in every tab of that user.</p>
 <p>Not yet: while a list already waits on another agent's change, the reader's own addition is tagged
 <code>added</code> and the reader's own removal is drawn as <code>removed</code> until the list is
 acknowledged.</p>
-<p class="api">gad/doc.mjs: Store.agent, Store.apply (change.by), Store.answer_versions</p>
+<p class="api">gad/store.mjs: Store.agent, Store.apply (change.by), Store.answer_versions</p>
 <gad-demo src="../../examples/features/list-handling/own-changes-apply-at-once.mjs">
   <p><b>Try</b> Press <em>Ann adds an item</em>, then <em>Ann removes the first item</em>. Then press
   <em>Bo adds an item</em>, and <em>Ann removes the first item</em> again.</p>
@@ -319,7 +319,7 @@ acknowledged.</p>
 own actions were answered with, and leaves the doc acknowledged or not. A notice such as "bo changed Bread" is
 made from these two facts, which is why none is due for the reader's own changes. A doc's first version is never
 a surprise.</p>
-<p class="api">gad/doc.mjs: Store.apply (change.by), doc.acknowledged · gad/link.mjs: new Link({on_doc}),
+<p class="api">gad/doc.mjs: doc.acknowledged · gad/store.mjs: Store.apply (change.by) · gad/link.mjs: new Link({on_doc}),
 Link.model(doc).by</p>
 <gad-demo src="../../examples/features/list-handling/surprise-with-author.mjs">
   <p><b>Try</b> Press the three buttons from left to right.</p>

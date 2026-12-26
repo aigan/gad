@@ -1,7 +1,8 @@
 // No request waterfall. A board names two lists, and each list names its items: three levels.
 // Left, the kinds declare plain relations and the hub pushes the referents with the board.
 // Right, the same relations say push: false, so the tab has to ask, level by level.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { track, need } from '../../../gad/track.mjs';
 import { Link } from '../../../gad/link.mjs';
 import { make_world } from '../../lib/world.mjs';

@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import { world } from '../gad/engine.mjs';
-import { Doc, Store, can_act } from '../gad/doc.mjs';
+import { Doc, can_act } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { Cache } from '../gad/cache.mjs';
 import { Hub, Source } from '../gad/hub.mjs';

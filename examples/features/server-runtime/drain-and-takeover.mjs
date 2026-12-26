@@ -1,7 +1,8 @@
 // A hub upgrade under a running action. Hub H1 says offline and drains with a deadline; the tab
 // moves to H2 at once, and when H1 closes its connection the tab sends the open request again
 // under the same request id. The source runs it once. The log is what ann's link sends.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { Hub, Source } from '../../../gad/hub.mjs';
 import { Link } from '../../../gad/link.mjs';
 import { track } from '../../../gad/track.mjs';

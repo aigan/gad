@@ -1,7 +1,8 @@
 // One redraw per burst, and paced redraws. track() draws on one shared flush, so a hundred
 // changes made in one go cost each host one draw. A host can also ask for at most one draw per
 // so many milliseconds, or one per display frame.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { track } from '../../../gad/track.mjs';
 
 class Meter extends Doc { static kind = 'meter'; }

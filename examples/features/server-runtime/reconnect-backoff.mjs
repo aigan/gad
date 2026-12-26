@@ -1,7 +1,8 @@
 // A lost connection. The link asks its `wait` policy how long to wait before each reconnect;
 // the default policy is backoff(). Here it runs with short waits (100 ms doubling to 800 ms) so
 // the doubling shows in a few seconds, and the log names each wait as the link asks for it.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { Hub, Source } from '../../../gad/hub.mjs';
 import { Link, backoff } from '../../../gad/link.mjs';
 import { track } from '../../../gad/track.mjs';

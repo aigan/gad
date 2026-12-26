@@ -1,6 +1,7 @@
 // Nothing in gad starts by being imported. Each press builds one whole world out of four
 // constructors, and the worlds share nothing: no registry holds a "current" hub or store.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { Hub, Source } from '../../../gad/hub.mjs';
 import { Link } from '../../../gad/link.mjs';
 import { track } from '../../../gad/track.mjs';

@@ -2,7 +2,8 @@
 // first draw and each connect after, 'change' when a doc it read changed, or the word
 // handed to request_update. It keeps the newest REASONS_KEPT (16) of them. With diagnostics
 // configured, handle.causes also names the doc and field behind each 'change'.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { track, settled, configure, REASONS_KEPT } from '../../../gad/track.mjs';
 
 class Counter extends Doc { static kind = 'counter'; }

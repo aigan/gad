@@ -6,7 +6,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { detached, reads_of, world } from '../gad/engine.mjs';
-import { Doc, Store, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, DOC_CEILING, IDLE_MS, can_act, gad_of } from '../gad/doc.mjs';
+import { Doc, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, can_act, gad_of } from '../gad/doc.mjs';
+import { Store, DOC_CEILING, IDLE_MS } from '../gad/store.mjs';
 import { merge_patch, parse_wire_id, relation_keys, wire_id } from '../gad/wire.mjs';
 import { track, settled } from '../gad/track.mjs';
 

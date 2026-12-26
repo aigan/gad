@@ -40,7 +40,7 @@ value is a computed value that is kept while something reads it; see
 <a href="reactive-state.html#lazy-computed">Reactive state</a>.) A draw reads
 <code>todo.data.name</code> and <code>todo.label</code> from the same object, so there is one thing to pass around
 and one thing to follow.</p>
-<p class="api">gad/doc.mjs: class Doc, Store.register, Store.doc, Store.peek, static computed, static prepared, static relations</p>
+<p class="api">gad/doc.mjs: class Doc, static computed, static prepared, static relations · gad/store.mjs: Store.register, Store.doc, Store.peek</p>
 <gad-demo src="../../examples/features/data-model/computed-on-doc.mjs">
   <p><b>Try</b> Type a name longer than ten characters into the field and leave it, then press <em>Toggle done</em>.</p>
   <p><b>Expect</b> Both answers in the line above the table say <code>true</code>. <code>todo.long</code> turns to
@@ -57,7 +57,7 @@ the same object and a change reaches both.</p>
 <code>kind#key</code>.</p>
 <p>Not built: an id that names a doc without its kind. The key is the source's own, and a doc is always named by
 kind and key together.</p>
-<p class="api">gad/hub.mjs: Source.new_key(kind), tx.create(kind, data[, key]) · gad/doc.mjs: Store.doc, Store.peek, Doc.id</p>
+<p class="api">gad/hub.mjs: Source.new_key(kind), tx.create(kind, data[, key]) · gad/doc.mjs: Doc.id · gad/store.mjs: Store.doc, Store.peek</p>
 <gad-demo src="../../examples/features/data-model/identity.mjs">
   <p><b>Try</b> Press <em>Add a todo</em> three times.</p>
   <p><b>Expect</b> The left list shows <code>todo#todo-1</code>, <code>todo#todo-2</code> and
@@ -91,7 +91,7 @@ key up by hand.</p>
 <p>Only <code>kind</code> is required. <code>many</code> says the field holds a list of keys. <code>push</code>, on
 unless declared <code>false</code>, has the hub send the docs referred to along with the doc. <code>ancestor</code>
 makes a delete job on the doc referred to stop actions on this one.</p>
-<p class="api">gad/doc.mjs: static relations, relations_of(Kind), Store.doc, Store.gather</p>
+<p class="api">gad/doc.mjs: static relations, relations_of(Kind) · gad/store.mjs: Store.doc, Store.gather</p>
 <gad-demo src="../../examples/features/data-model/relations.mjs">
   <p><b>Try</b> Change the key list to <code>c3, c1</code> and leave the field.</p>
   <p><b>Expect</b> The box first shows project#p1, its board#b1 and the cards c1 and c2, all reached through
@@ -108,7 +108,7 @@ or any doc it refers to is still missing, and <code>null</code> when the field h
 "not known yet" from "none".</p>
 <p>Built so far: the outgoing side, from the doc that holds the keys.</p>
 <p>Not yet: the incoming side, a relation read from the doc that is referred to.</p>
-<p class="api">gad/doc.mjs: static relations (installed by Store.register), Store.gather</p>
+<p class="api">gad/doc.mjs: static relations (installed by Store.register) · gad/store.mjs: Store.gather</p>
 <gad-demo src="../../examples/features/data-model/outgoing-relations.mjs">
   <p><b>Try</b> Press <em>Give the card to bo</em>, then <em>Clear the owner</em>, then <em>Bo watches it too</em>.</p>
   <p><b>Expect</b> The owner line starts <code>undefined → person#ann</code> and ends as
@@ -156,7 +156,7 @@ a count or a grouping reads one doc instead of repeating the arithmetic.</p>
 <code>store.local</code>; no source feeds it and the store never subscribes it, yet it has computed and prepared
 values like any doc and a draw follows it the same way. Each call makes a doc of its own, so two copies of a view
 do not share state by accident.</p>
-<p class="api">gad/doc.mjs: Store.local(kind, key, data), Store.apply</p>
+<p class="api">gad/store.mjs: Store.local(kind, key, data), Store.apply</p>
 <gad-demo src="../../examples/features/data-model/local-docs.mjs">
   <p><b>Try</b> Press <em>done</em> in the left copy and <em>open</em> in the right copy.</p>
   <p><b>Expect</b> The left copy shows one todo and the right copy two; neither filter moves the other. The store
@@ -174,7 +174,7 @@ also reads the same and is marked <code>cached</code> until the hub confirms it.
 On the hub's side, a source's <code>load</code> runs when a doc is subscribed, and the subscription is answered
 once it has ended. A slow one shows as <code>loading</code>.</p>
 <p>Not part of Gad: where a source gets its data. That is the application's code.</p>
-<p class="api">gad/link.mjs: Link · gad/hub.mjs: Source({load}) · gad/cache.mjs: Cache.open · gad/doc.mjs: Store.local, Doc.derived, Doc.cached, fresh(doc)</p>
+<p class="api">gad/link.mjs: Link · gad/hub.mjs: Source({load}) · gad/cache.mjs: Cache.open · gad/doc.mjs: Doc.derived, Doc.cached, fresh(doc) · gad/store.mjs: Store.local</p>
 <gad-demo src="../../examples/features/data-model/resource-origin.mjs">
   <p><b>Try</b> Press the three buttons in turn.</p>
   <p><b>Expect</b> Four rows, drawn by one function. <em>The source commits</em> changes the first row and the

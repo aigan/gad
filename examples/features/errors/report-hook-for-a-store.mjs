@@ -1,6 +1,7 @@
 // A home-made toast on the report hook. gad has no notification store yet; configure({report})
 // is where an application connects its own. Here each reported error becomes a banner.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { configure, row, track } from '../../../gad/track.mjs';
 
 class Item extends Doc { static kind = 'item'; }

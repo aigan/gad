@@ -122,7 +122,7 @@ above shows that case.</p>
 refused read, a delete on its way), and <code>doc.action</code> refusing while there is one.</p>
 <p>Not yet: fields that hide or disable themselves from what the actor may do. <code>can_act</code> does not ask
 the source's handler in advance, so a button can be enabled for an action the source will refuse.</p>
-<p class="api">gad/doc.mjs: can_act, doc.lock_reason, doc.kind_lock, Store.page_lock</p>
+<p class="api">gad/doc.mjs: can_act, doc.lock_reason, doc.kind_lock · gad/store.mjs: Store.page_lock</p>
 <gad-demo src="../../examples/features/authorization/can-act-and-lock-reason.mjs">
   <p><b>Try</b> Press <em>The source locks it</em>, then <em>The source unlocks it</em>. Press <em>Lock the
   page</em>, then <em>Unlock the page</em>. Press <em>Delete</em>, then <em>The source finishes the delete</em>.

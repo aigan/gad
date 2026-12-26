@@ -1,6 +1,7 @@
 // pace: how often a host may redraw. Three hosts draw the same doc while it changes 200 times
 // in about a second: one with no pace, one with pace 250 (ms), one with pace 'frame'.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { track } from '../../../gad/track.mjs';
 
 class Meter extends Doc { static kind = 'meter'; }

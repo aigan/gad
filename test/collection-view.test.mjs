@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { it, mock } from 'node:test';
 import { Collection, collection_view, ACTION_WINDOW_MS } from '../gad/collection.mjs';
-import { Store, Doc, can_act } from '../gad/doc.mjs';
+import { Doc, can_act } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 import { world } from '../gad/engine.mjs';
 import { track, settled } from '../gad/track.mjs';
 
@@ -342,7 +343,7 @@ it('keeps the first pointer snapshot on focus and counts a surprise removal once
 });
 
 it('draws the members of a range whose first list came as a surprise after the data', () => {
-  const { store, page } = fixture();
+  const { store } = fixture();
   const list = store.peek(Cards, 'first');
   store.apply(list, { data: {} });
   const view = collection_view(store, Cards, ['first'], { push_members: false });

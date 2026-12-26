@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Cache, plan_restore, plan_evict, scope_of, shape_of } from '../gad/cache.mjs';
 import { Collection } from '../gad/collection.mjs';
-import { Doc, Store, doc_id } from '../gad/doc.mjs';
+import { Doc, doc_id } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 import { Link } from '../gad/link.mjs';
 import { scripted } from './support/link.mjs';
 

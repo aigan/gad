@@ -39,7 +39,7 @@ a store alone, and every demo has a check that a headless browser runs.</p>
 <code>doc.explain(name)</code> says why a computed value is what it is, and <code>store.stats()</code> says what
 the store holds. Each returns plain data at the moment it is asked, so nothing has to be switched on before the
 problem happens.</p>
-<p class="api">gad/track.mjs: handle.reasons, handle.draws · gad/doc.mjs: doc.explain(name), store.stats()</p>
+<p class="api">gad/track.mjs: handle.reasons, handle.draws · gad/doc.mjs: doc.explain(name) · gad/store.mjs: store.stats()</p>
 <gad-demo src="../../examples/features/developer-tooling/ask-dont-switch-diagnostics.mjs">
   <p><b>Try</b> Press <em>The source ticks "Sweep"</em>, then <em>Ask</em>.</p>
   <p><b>Expect</b> The reasons start with <code>connect, change</code> and end with <code>change</code>. The
@@ -97,7 +97,7 @@ docs nobody draws.</p>
 <p>Built so far: the numbers, as one plain object.</p>
 <p>Not yet: a panel that shows them. The demo below and the developer view of
 <a href="../../examples/todo/index.html">the todo example</a> draw their own.</p>
-<p class="api">gad/doc.mjs: Store.stats() → {docs, ceiling, locals, observed, kinds, hits, computed, prepared, pending_checks, warning?}</p>
+<p class="api">gad/store.mjs: Store.stats() → {docs, ceiling, locals, observed, kinds, hits, computed, prepared, pending_checks, warning?}</p>
 <gad-demo src="../../examples/features/developer-tooling/store-stats.mjs">
   <p><b>Try</b> When the three books show, press <em>Ask stats()</em>. Then press <em>Close the list</em>, and <em>Open the list</em> again.</p>
   <p><b>Expect</b> Open: 3 docs, 3 observed, states <code>normal 3</code>, and 3 <code>words</code> running.
@@ -114,7 +114,7 @@ state <code>missing</code> or <code>unavailable</code>. <code>stats().kinds[kind
 a kind under each state, so a refused read is seen in the numbers.</p>
 <p>Built so far: a count per state and kind.</p>
 <p>Not yet: a list of the reads that failed. Each doc's own <code>error</code> says why it did.</p>
-<p class="api">gad/doc.mjs: Store.stats().kinds[kind].states</p>
+<p class="api">gad/store.mjs: Store.stats().kinds[kind].states</p>
 <gad-demo src="../../examples/features/developer-tooling/stats-shows-refused-docs.mjs">
   <p><b>Try</b> Press <em>Read a letter the source does not have</em>, then <em>Read a letter the source
   refuses</em>.</p>
@@ -129,7 +129,7 @@ a kind under each state, so a refused read is seen in the numbers.</p>
 <code>stats()</code> carries a <code>warning</code> that names the count and the three kinds with the most docs,
 and the console is warned once, not again for every new doc. It makes a loop that keeps reading new keys
 visible without anyone asking.</p>
-<p class="api">gad/doc.mjs: DOC_CEILING, new Store({ceiling}), Store.stats().warning</p>
+<p class="api">gad/store.mjs: DOC_CEILING, new Store({ceiling}), Store.stats().warning</p>
 <gad-demo src="../../examples/features/developer-tooling/doc-ceiling-warning.mjs">
   <p><b>Try</b> Press <em>A loop reads 10 new notes</em> four times.</p>
   <p><b>Expect</b> At 20 docs the warning is <code>none</code>. At 30 it reads <code>30 docs, past the ceiling of
@@ -160,7 +160,7 @@ page can do for its reader. The demo asks the same formatter and draws the answe
 <h3>Writing an equal value changes nothing <span class="status built">built</span></h3>
 <p>A doc's data is frozen all the way down, and the engine compares frozen content when it is written. Writing
 data equal to what the doc holds is not a change, so no host is drawn again and a needless write costs no draw.</p>
-<p class="api">gad/engine.mjs: deep_freeze · gad/doc.mjs: Store.apply</p>
+<p class="api">gad/engine.mjs: deep_freeze · gad/store.mjs: Store.apply</p>
 <gad-demo src="../../examples/features/developer-tooling/equal-write-cutoff.mjs">
   <p><b>Try</b> Press <em>Write an equal value</em> three times, then <em>Write a different value</em>.</p>
   <p><b>Expect</b> The writes go to 3 while the draws stay at 1. The different value makes it 2 draws.</p>
@@ -232,7 +232,7 @@ after it, <code>stats().observed</code> says what is still held.</p>
 <p>Built so far: run counts and observation counts, and a measurement of ten tabs on one origin in Chrome
 (<code>npm run measure:tabs</code>).</p>
 <p>Not yet: load tests, floods of reads, or stress tests of subscription limits.</p>
-<p class="api">gad/track.mjs: handle.draws, settled() · gad/doc.mjs: Store.stats() · test/track.test.mjs, test/doc.test.mjs</p>
+<p class="api">gad/track.mjs: handle.draws, settled() · gad/store.mjs: Store.stats() · test/track.test.mjs, test/doc.test.mjs</p>
 <gad-demo src="../../examples/features/developer-tooling/health-checks-by-counts.mjs">
   <p><b>Try</b> Press <em>Mount the list</em>, then <em>Unmount it</em>, then <em>Mount and unmount 10
   times</em>.</p>

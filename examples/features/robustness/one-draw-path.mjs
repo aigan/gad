@@ -1,7 +1,8 @@
 // Three hosts read one doc. A change queues each of them, and one shared flush draws them, each
 // in its own try. The middle host throws while the count is odd: its siblings are drawn all the
 // same. Three changes made in one click are one draw per host.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { configure, track } from '../../../gad/track.mjs';
 
 class Counter extends Doc { static kind = 'counter'; }

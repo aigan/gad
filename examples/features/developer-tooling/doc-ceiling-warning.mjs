@@ -1,7 +1,8 @@
 // A ceiling on how many docs a store holds. This store's ceiling is 20 (the default is
 // DOC_CEILING, 10,000). A loop that keeps reading new keys passes it: stats() then carries a
 // warning, and the console is told once.
-import { Doc, Store, DOC_CEILING } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store, DOC_CEILING } from '../../../gad/store.mjs';
 
 class Note extends Doc { static kind = 'note'; }
 

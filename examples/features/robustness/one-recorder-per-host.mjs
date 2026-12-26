@@ -1,7 +1,8 @@
 // One host, one recording, however often it is connected. The line is moved between two
 // columns: each move disconnects and connects it. The doc is still subscribed once, and one
 // change to it draws the line once, not once per move.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { track } from '../../../gad/track.mjs';
 
 class Item extends Doc { static kind = 'item'; }

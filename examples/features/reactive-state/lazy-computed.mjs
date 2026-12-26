@@ -1,6 +1,7 @@
 // Lazy computed values and prepared values. Both count their runs here. A computed value runs on
 // each read and keeps nothing; a prepared value is kept current while something reads it.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { track, settled } from '../../../gad/track.mjs';
 
 const runs = { computed: 0, prepared: 0 };

@@ -1,7 +1,8 @@
 // One failed draw is one report. The report callback is called once, with the error and the
 // handle of the host, when the draw throws. Nothing repeats it later, and a change the host
 // never read does not bring it back. A second report means a second draw failed.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { configure, track } from '../../../gad/track.mjs';
 
 class Item extends Doc { static kind = 'item'; }

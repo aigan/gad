@@ -1,7 +1,8 @@
 // Catch-up after a disconnect. A tab that reconnects asks for each doc it holds again and says
 // which version it has; the hub answers unchanged, the doc again, or gone. The log shows both
 // sides of that exchange.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { Hub, Source } from '../../../gad/hub.mjs';
 import { Link, on_wake } from '../../../gad/link.mjs';
 import { track } from '../../../gad/track.mjs';

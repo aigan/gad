@@ -8,7 +8,7 @@
 import { world } from './engine.mjs';
 
 /** @typedef {import('./doc.mjs').Doc} Doc */
-/** @typedef {import('./doc.mjs').Store} Store */
+/** @typedef {import('./store.mjs').Store} Store */
 
 /**
  * Why a reader runs: `reason`, and for a `change` the doc written (`from`, as

@@ -40,7 +40,7 @@ reason no action runs.</p>
 that confirms the docs again.</p>
 <p>Not yet: nothing in Gad reads the browser's own online flag, and Gad ships no element that tells the user the
 page is offline. A page draws that itself from <code>store.net.link</code>, as this demo does.</p>
-<p class="api">gad/doc.mjs: store.net.link, doc.cached, doc.live, can_act · gad/link.mjs: Link, on_wake, link.wake()</p>
+<p class="api">gad/doc.mjs: doc.cached, doc.live, can_act · gad/store.mjs: store.net.link · gad/link.mjs: Link, on_wake, link.wake()</p>
 <gad-demo src="../../examples/features/offline-client-cache/knows-link-state.mjs">
   <p><b>Try</b> Press <em>Drop the connection</em>, read the lines, then press <em>Wake the link</em>.</p>
   <p><b>Expect</b> The link goes from <code>up</code> to <code>down</code>. The todo keeps its name, with
@@ -91,8 +91,7 @@ source feeds it, and the link neither subscribes nor sends it. A change staged o
 <p>Built so far: local docs, and staged changes that stay in the page until they are saved.</p>
 <p>Not yet: a kind cannot opt out of the cache, so the confirmed docs of every registered kind are written to it,
 and there is no store in the client for secrets.</p>
-<p class="api">gad/doc.mjs: Store.local(kind, key, data), store.apply(doc, {data}), doc.stage(patch), doc.unstage(),
-doc.doc_new, doc.save()</p>
+<p class="api">gad/doc.mjs: doc.stage(patch), doc.unstage(), doc.doc_new, doc.save() · gad/store.mjs: Store.local(kind, key, data), store.apply(doc, {data})</p>
 <gad-demo src="../../examples/features/offline-client-cache/local-docs-stay-local.mjs">
   <p><b>Try</b> Note the count of messages. Type in <em>Filter</em>, then in <em>New name</em>, then press
   <em>Save</em>.</p>
@@ -108,7 +107,7 @@ doc.doc_new, doc.save()</p>
 link alone, so it stores data and never state, and the doc and store code know nothing of IndexedDB.</p>
 <p>Built so far: the separation itself, which follows from how local docs and the cache are made.</p>
 <p>Not yet: there is no further API for page state, such as keeping some of it across a reload.</p>
-<p class="api">gad/doc.mjs: Store.local, Store.doc · gad/cache.mjs: Cache.attach(link) · gad/link.mjs: link.on_doc</p>
+<p class="api">gad/store.mjs: Store.local, Store.doc · gad/cache.mjs: Cache.attach(link) · gad/link.mjs: link.on_doc</p>
 <gad-demo src="../../examples/features/offline-client-cache/state-apart-from-data.mjs">
   <p><b>Try</b> Type <kbd>milk</kbd> in <em>Filter</em>, read the "in IndexedDB" line, then press <em>Reload the
   page</em>.</p>

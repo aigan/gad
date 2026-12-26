@@ -176,7 +176,7 @@ replace.</p>
 <p>Built so far: the tab's side, which is the reconnect, its waits and the doc states that follow from a link
 that is down.</p>
 <p>Not yet: anything on the server that watches the health of its services and restarts one.</p>
-<p class="api">gad/link.mjs: Link({retry_ms, retry_max_ms, wait}), backoff({retry_ms, retry_max_ms}), on_wake, Link.wake(), RETRY_MS, RETRY_MAX_MS · gad/doc.mjs: store.net.link, doc.state</p>
+<p class="api">gad/link.mjs: Link({retry_ms, retry_max_ms, wait}), backoff({retry_ms, retry_max_ms}), on_wake, Link.wake(), RETRY_MS, RETRY_MAX_MS · gad/doc.mjs: doc.state · gad/store.mjs: store.net.link</p>
 <gad-demo src="../../examples/features/server-runtime/reconnect-backoff.mjs">
   <p><b>Try</b> Press <em>Cut the connection</em>, then <em>Open t2</em>, and watch the log for two seconds. Then
   press <em>Restore the hub</em>. This link's waits are shortened to 100 ms doubling to 800 ms.</p>

@@ -149,7 +149,7 @@ session's. A draw reads it like any doc and runs again when it changes.</p>
 actions. Each call makes a doc of its own, also when two calls give the same kind and key.</p>
 <p>Not yet: keeping it across a reload. Nothing writes a local doc to <code>sessionStorage</code> or anywhere
 else.</p>
-<p class="api">gad/doc.mjs: Store.local(kind, key, data), Store.apply(doc, {data | patch}), can_act</p>
+<p class="api">gad/doc.mjs: can_act · gad/store.mjs: Store.local(kind, key, data), Store.apply(doc, {data | patch})</p>
 <gad-demo src="../../examples/features/sessions-users/local-doc.mjs">
   <p><b>Try</b> Tick <em>open only</em> in the left copy. Then press <em>Toggle Mend the fence</em> in the right
   copy.</p>

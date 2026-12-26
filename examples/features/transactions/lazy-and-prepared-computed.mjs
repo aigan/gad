@@ -1,7 +1,8 @@
 // Lazy and prepared computed values. A computed value is a getter: it caches nothing and runs
 // each time it is read. A prepared value runs once per change of what it reads, however many
 // hosts read it, and tells its readers only when its result differs.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { track, settled } from '../../../gad/track.mjs';
 
 const runs = { label: 0, summary: 0, unread: 0 };

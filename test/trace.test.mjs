@@ -3,7 +3,8 @@
 // reads, and docs the hub pushes, over a scripted link.
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
-import { Doc, Store } from '../gad/doc.mjs';
+import { Doc } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { Link } from '../gad/link.mjs';
 import { track, settled } from '../gad/track.mjs';

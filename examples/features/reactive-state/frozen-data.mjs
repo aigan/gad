@@ -1,6 +1,7 @@
 // Doc data is plain JSON, frozen all the way down. A view cannot change it in place; a change is
 // a new version, applied to the doc.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { track } from '../../../gad/track.mjs';
 
 class Todo extends Doc { static kind = 'todo'; }

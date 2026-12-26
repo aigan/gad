@@ -1,7 +1,8 @@
 // Two questions a test can ask the engine. observed_by(recorder): what does this host's
 // draw depend on? reads_of(fn): what did this function read? Neither leaves anything
 // observing, so asking changes nothing.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { observed_by, reads_of, world } from '../../../gad/engine.mjs';
 import { track } from '../../../gad/track.mjs';
 

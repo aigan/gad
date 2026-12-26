@@ -1,7 +1,8 @@
 // Writing an equal value changes nothing. A doc's data is frozen all the way down, and a
 // write is compared by content: the same size in a new object is not a change, so the host
 // that drew it is not drawn again.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { track } from '../../../gad/track.mjs';
 
 class Box extends Doc { static kind = 'box'; }

@@ -1,6 +1,7 @@
 // Paced redraws. One counter changes 100 times in about half a second. Three hosts draw it: one
 // on every change, one at most every 250 ms, one at most once per display frame.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { track } from '../../../gad/track.mjs';
 
 class Progress extends Doc { static kind = 'progress'; }

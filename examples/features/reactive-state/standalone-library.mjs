@@ -55,6 +55,6 @@ export async function check(stage, { click, text, until }) {
   const engine = [...(await graph('gad/engine.mjs')).seen.keys()];
   const ok = first === 'n = 0' && added === 'n = 1' && text('#outside') === '0'
     && engine.includes('gad/engine.mjs') && engine.every((file) => file === 'gad/engine.mjs' || file.startsWith('reactive/'))
-    && ['gad/track.mjs', 'gad/engine.mjs', 'gad/doc.mjs', 'reactive/src/cascade.js'].every((file) => files.includes(file));
+    && ['gad/track.mjs', 'gad/engine.mjs', 'gad/doc.mjs', 'gad/store.mjs', 'reactive/src/cascade.js'].every((file) => files.includes(file));
   return { ok, first, added, files, engine, outside: text('#outside') };
 }

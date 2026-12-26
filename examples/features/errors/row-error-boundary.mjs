@@ -1,6 +1,7 @@
 // A failing row. The same five items are drawn twice: the left list draws each row inside
 // row(), the right list does not. Then one item loses its price, which the row draw needs.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { configure, row, track } from '../../../gad/track.mjs';
 
 class Item extends Doc { static kind = 'item'; }

@@ -208,7 +208,8 @@ hub exits when its child dies; restarting either process and durable state are t
 ## page.mjs
 
 ```js
-import { Doc, Store, can_act } from './gad/doc.mjs';
+import { Doc, can_act } from './gad/doc.mjs';
+import { Store } from './gad/store.mjs';
 import { Link, websocket_transport } from './gad/link.mjs';
 import { track, need } from './gad/track.mjs';
 

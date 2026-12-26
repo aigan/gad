@@ -1,7 +1,8 @@
 // The same files in the browser and in Node. gad/hub.mjs is the module a Node server imports
 // to run a hub. This page imports that very file and runs a Hub and a Source inside the tab;
 // a store and a link in the same tab read a doc from it.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { Hub, Source } from '../../../gad/hub.mjs';
 import { Link } from '../../../gad/link.mjs';
 import { track } from '../../../gad/track.mjs';

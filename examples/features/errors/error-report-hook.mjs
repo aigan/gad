@@ -1,7 +1,8 @@
 // The report hook. configure({report}) names the one function that hears every error a draw
 // or a row threw, with the handle of the host it came from. This page gives it to the demo
 // that holds the host, which writes a line. doc.explain(name) then says why the value failed.
-import { Doc, Store } from '../../../gad/doc.mjs';
+import { Doc } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { configure, track } from '../../../gad/track.mjs';
 
 class Todo extends Doc {

@@ -1,6 +1,7 @@
 // A kind's class declares its shape in code: what it computes, what it keeps prepared, which
 // docs it refers to. Store.register checks the names before it installs anything.
-import { Doc, Store, relations_of } from '../../../gad/doc.mjs';
+import { Doc, relations_of } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { shape_of } from '../../../gad/cache.mjs';
 
 class Person extends Doc { static kind = 'person'; }

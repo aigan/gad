@@ -15,7 +15,7 @@ import { wire_id, parse_wire_id } from './wire.mjs';
 
 /** @typedef {import('./doc.mjs').Ref} Ref */
 /** @typedef {import('./doc.mjs').Doc & {members?: readonly Ref[]}} Doc a collection also holds `members` */
-/** @typedef {import('./doc.mjs').Store} Store */
+/** @typedef {import('./store.mjs').Store} Store */
 /** @typedef {import('./doc.mjs').Stream} Stream */
 /** @typedef {import('./doc.mjs').Version} Version */
 /** @typedef {import('./link.mjs').Link} Link */

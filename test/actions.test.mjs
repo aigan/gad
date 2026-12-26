@@ -8,7 +8,8 @@
 import assert from 'node:assert/strict';
 import { describe, it, afterEach } from 'node:test';
 import { world, detached } from '../gad/engine.mjs';
-import { Doc, Store, ACTION_DEADLINE_MS, gad_error, can_act } from '../gad/doc.mjs';
+import { Doc, ACTION_DEADLINE_MS, gad_error, can_act } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 
 class Session extends Doc { static kind = 'session'; }
 class Paid extends Doc { static kind = 'paid'; get kind_lock() { return this.data?.paid ? 'already paid' : ''; } }

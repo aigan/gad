@@ -4,7 +4,7 @@
 // connection given no device is welcomed as before and makes no doc.
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
-import { Store } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 import { Hub, Source } from '../gad/hub.mjs';
 import { SessionSource } from '../gad/hub-session.mjs';
 import { Link } from '../gad/link.mjs';

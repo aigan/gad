@@ -1,7 +1,8 @@
 // The browser half of track's tests (test/track.test.mjs is the node half,
 // on a DOM-free stand-in). Each scenario returns {ok, ...what it saw}.
 import { world } from '../gad/engine.mjs';
-import { Doc, Store, UPDATING_AFTER_MS } from '../gad/doc.mjs';
+import { Doc, UPDATING_AFTER_MS } from '../gad/doc.mjs';
+import { Store } from '../gad/store.mjs';
 import { track, need, settled, configure } from '../gad/track.mjs';
 
 const errors = [];

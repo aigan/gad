@@ -31,10 +31,11 @@ describe('gad/ as a consumer copies it', () => {
     assert.deepEqual(out, [1, 3]);
   });
 
-  it('loads doc.mjs the same way and derives a computed value from applied data', () => {
+  it('loads doc.mjs and store.mjs the same way and derives a computed value from applied data', () => {
     const out = nodeRun('gad/doc.mjs', `
       class Session extends m.Doc { static kind = 'session'; static computed = { label() { return this.data?.title; } }; }
-      const store = new m.Store().register(Session);
+      const { Store } = await import(new URL('./store.mjs', ${JSON.stringify(new URL('../gad/doc.mjs', import.meta.url).href)}));
+      const store = new Store().register(Session);
       const doc = store.doc('session', 'r:1');
       const seen = [];
       const e = await import(new URL('./engine.mjs', ${JSON.stringify(new URL('../gad/doc.mjs', import.meta.url).href)}));

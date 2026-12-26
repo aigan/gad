@@ -1,6 +1,7 @@
 // Step 3: a source, a hub and a link. The item moves out of the page: a source owns it, a hub
 // serves it, and a link keeps the store's copy current. The draw is the draw of step 1.
-import { Doc, Store } from '../../gad/doc.mjs';
+import { Doc } from '../../gad/doc.mjs';
+import { Store } from '../../gad/store.mjs';
 import { Hub, Source } from '../../gad/hub.mjs';
 import { Link } from '../../gad/link.mjs';
 import { track } from '../../gad/track.mjs';

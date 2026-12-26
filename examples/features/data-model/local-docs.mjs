@@ -1,7 +1,8 @@
 // Local docs. The same view is made twice. Each copy makes a `filter` doc of its own with
 // store.local: no source feeds it, the store never subscribes it, and the kind's computed
 // value works on it as on any doc. This demo has no hub at all.
-import { Doc, Store, can_act } from '../../../gad/doc.mjs';
+import { Doc, can_act } from '../../../gad/doc.mjs';
+import { Store } from '../../../gad/store.mjs';
 import { track } from '../../../gad/track.mjs';
 
 const TODOS = [{ name: 'Sow beans', done: true }, { name: 'Mend the fence', done: false }, { name: 'Order compost', done: false }];

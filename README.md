@@ -13,7 +13,8 @@ subscribes what it reads, sets `data-gad-state` and `aria-busy` on the host, and
 those docs change:
 
 ```js
-import { Doc, Store } from '/gad/doc.mjs';
+import { Doc } from '/gad/doc.mjs';
+import { Store } from '/gad/store.mjs';
 import { Link, websocket_transport } from '/gad/link.mjs';
 import { need, track } from '/gad/track.mjs';
 
@@ -71,7 +72,8 @@ npm install github:aigan/gad
 The package holds `gad/` with the engine beside it as `reactive/`, and every import inside it is
 relative, so the same files load in each setup:
 
-- **A bundler or Node** (Vite, webpack, esbuild, Rollup): `import { Doc, Store } from '@aigan/gad/doc.mjs';`
+- **A bundler or Node** (Vite, webpack, esbuild, Rollup): `import { Doc } from '@aigan/gad/doc.mjs';` and
+  `import { Store } from '@aigan/gad/store.mjs';`
 - **A page with no build step:** serve `node_modules/` and map the name once, or import
   `/node_modules/@aigan/gad/gad/doc.mjs` by path where the page's policy forbids inline script.
   Once the package is on npm, a CDN serves the same files, for example

@@ -20,7 +20,7 @@ import { world } from './engine.mjs';
 
 const { transaction } = world;
 
-/** @typedef {import('./doc.mjs').Store} Store */
+/** @typedef {import('./store.mjs').Store} Store */
 /** @typedef {import('./doc.mjs').DocError} DocError */
 /** @typedef {import('./doc.mjs').Doc} BaseDoc */
 /** @typedef {BaseDoc & {members?: readonly Ref[]}} Doc a collection also holds `members`, pointers to its member docs */

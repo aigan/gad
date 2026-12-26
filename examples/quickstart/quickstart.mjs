@@ -1,5 +1,6 @@
 // Quickstart: a source owns one counter, a hub serves it, and two tabs follow it and change it.
-import { Doc, Store } from '../../gad/doc.mjs';
+import { Doc } from '../../gad/doc.mjs';
+import { Store } from '../../gad/store.mjs';
 import { Hub, Source } from '../../gad/hub.mjs';
 import { Link } from '../../gad/link.mjs';
 import { need, track } from '../../gad/track.mjs';
