@@ -115,7 +115,7 @@ describe('a change of fields alone before the doc whole', () => {
     const got = replay({ steps: [...START, client(1, { type: 'sub', id: 1, ...B1 }), tx(1, 4, { data: { cols: 3 } }),
       server(1, { type: 'ready', id: 1, version: at(4) }), { event: 'close' }, { event: 'connect' }, welcome(2),
       client(2, { type: 'sub', id: 2, ...B1, version: at(4) }), tx(2, 6, VIEWERS),
-      tx(2, 6, { data: { cols: 5 } }), server(2, { type: 'ready', id: 2, version: at(6) })] });
+      tx(2, 6, { data: { cols: 5 }, flux: null, viewers: null, lock: null, not_live: null }), server(2, { type: 'ready', id: 2, version: at(6) })] });
     assert.deepEqual(compare({ open: [], resync: [], docs: { 'board/b1': { version: at(6), data: { cols: 5 }, cached: false } } }, got), []);
   });
 });

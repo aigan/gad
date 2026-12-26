@@ -156,6 +156,9 @@ function setup({ kinds = [], ...options } = {}) {
   return { link, store, conns, conn, welcome, tx, board };
 }
 
+// Board `b` sent whole, as the answer to a resume is: with all four fields.
+const whole = (data) => ({ kind: 'board', key: 'b', data, flux: null, viewers: null, lock: null, not_live: null });
+
 // The conversations about a loss before the ready and an owner two hubs cannot reach, as both
 // replayers replay them.
 describe('the link keeps a loss and an unreachable owner as the replayers do', () => {
@@ -279,7 +282,9 @@ describe('the link subscribes once per doc', () => {
     assert.deepEqual([resume.type, resume.version], ['sub', { ver_base: 'A', ver_g: 7 }]);
     tx(10, [{ kind: 'board', key: 'b', viewers: ['user:bo'] }]); // sent before the hub read the resume
     assert.deepEqual([b.data, b.version.ver_g, link.resync], [{ n: 0 }, 7, ['board/b']], 'nothing builds on what it lost');
-    tx(10, [{ kind: 'board', key: 'b', data: { n: 1, m: 2 }, viewers: ['user:bo'] }]);
+    tx(10, [{ kind: 'board', key: 'b', data: { n: 1 } }]); // the data alone is not the doc whole
+    assert.deepEqual([b.data, b.version.ver_g, link.resync], [{ n: 0 }, 7, ['board/b']]);
+    tx(10, [{ kind: 'board', key: 'b', data: { n: 1, m: 2 }, flux: null, viewers: ['user:bo'], lock: null, not_live: null }]);
     conn().deliver({ type: 'ready', id: resume.id, version: { ver_base: 'A', ver_g: 10 } });
     assert.deepEqual([b.data, b.version.ver_g, b.cached, link.resync], [{ n: 1, m: 2 }, 10, false, []]);
   });
@@ -373,7 +378,7 @@ describe('a tx is one transaction', () => {
     conn().deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 4 } });
     assert.deepEqual(link.resync, ['board/b']);
     assert.deepEqual(conn().sent.at(-1), { type: 'sub', id: 2, kind: 'board', key: 'b', version: { ver_base: 'A', ver_g: 4 } });
-    tx(6, [{ kind: 'board', key: 'b', data: { n: 6 } }]);
+    tx(6, [whole({ n: 6 })]);
     conn().deliver({ type: 'ready', id: 2, version: { ver_base: 'A', ver_g: 6 } });
     assert.deepEqual([b.data, link.resync, conn().sent.length], [{ n: 6 }, [], 2]);
   });
@@ -1195,7 +1200,7 @@ describe('action jobs settle on the answer\'s versions', () => {
     assert.equal(jobs(b), 1, 'the effect is not shown yet');
     const seen = [];
     const r = world.repeat(() => { seen.push([b.data.n, jobs(b)]); });
-    tx(6, [{ kind: 'board', key: 'b', data: { n: 6 } }]);
+    tx(6, [whole({ n: 6 })]);
     conn().deliver({ type: 'ready', id: 3, version: { ver_base: 'A', ver_g: 6 } });
     world.retractRepeater?.(r);
     await done;
@@ -1210,7 +1215,7 @@ describe('action jobs settle on the answer\'s versions', () => {
     conn().deliver({ type: 'result', id: 2, versions: [{ owner: 'r1', ver_base: 'A', ver_g: 6 }] });
     await tick();
     assert.equal(jobs(b), 1);
-    conn().deliver({ type: 'tx', owner: 'r1', ver_base: 'B', ver_g: 1, changes: [{ kind: 'board', key: 'b', data: { n: 6 } }] });
+    conn().deliver({ type: 'tx', owner: 'r1', ver_base: 'B', ver_g: 1, changes: [whole({ n: 6 })] });
     await done;
     assert.equal(jobs(b), 0);
   });
@@ -1746,7 +1751,8 @@ describe('the link holds a stream by its offset', () => {
     assert.deepEqual([resume.type, resume.offset], ['sub', { stream: 's1', end: 20 }]);
     tx(4, [{ ...LOG, append: part(20, 31, ['third line']) }]); // sent before the hub read the resume
     assert.equal(log.stream.end, 31);
-    tx(5, [{ ...LOG, data: { name: 'x' }, append: part(20, 45, ['third line', 'fourth line']) }]);
+    tx(5, [{ ...LOG, data: { name: 'x' }, append: part(20, 45, ['third line', 'fourth line']),
+      flux: null, viewers: null, lock: null, not_live: null }]);
     conn().deliver({ type: 'ready', id: resume.id, version: { ver_base: 'A', ver_g: 5 } });
     assert.deepEqual(log.stream.items, ['first line', 'second line', 'third line', 'fourth line'], 'each line once');
     assert.deepEqual([log.stream.end, link.resync, log.data], [45, [], { name: 'x' }]);

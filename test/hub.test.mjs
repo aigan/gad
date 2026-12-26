@@ -493,6 +493,40 @@ describe('collections and pushed relations', () => {
     assert.equal(t.replayed().violation, null);
   });
 
+  for (const loads of [true, false]) {
+    it(`brings a resuming tab the members and lock it missed, past a data-only change ${loads ? 'during the load' : 'sent before the resume is read'}`, async () => {
+      let loading;
+      const list = ref('list', 'l');
+      const source = new Source({ owner: 'r', ver_base: 'A', ver_g: 5, load: () => loading?.promise,
+        docs: [{ ...list, data: { n: 0 }, members: [ref('job', 'm1')] }, job('m1', {}), job('m2', {})] });
+      const t = talk([source]);
+      await t.ask({ type: 'sub', ...list });
+      const version = { ver_base: 'A', ver_g: 5 };
+      // Version 6 is lost on the way: the tab is never given it.
+      source.commit([{ ...list, members: [ref('job', 'm1'), ref('job', 'm2')], lock: { why: 'held' } }]);
+      t.conn.take();
+      source.commit([{ ...list, patch: { n: 1 } }]);
+      t.heard();
+      const resume = { type: 'sub', ...list, version };
+      if (loads) {
+        loading = Promise.withResolvers();
+        t.send(resume);
+        source.commit([{ ...list, data: { n: 2 } }]);
+        loading.resolve();
+        await t.hub.flush();
+      } else {
+        source.commit([{ ...list, data: { n: 2 } }]);
+        t.send(resume);
+        await t.hub.flush();
+      }
+      t.heard();
+      const { violation, docs } = t.replayed();
+      assert.equal(violation, null);
+      const doc = docs['list/l'];
+      assert.deepEqual([doc.data, doc.members.map((m) => m.key), doc.lock], [{ n: 2 }, ['m1', 'm2'], { why: 'held' }]);
+    });
+  }
+
   it('answers overlapping eager subs after their shared missing row arrives once', async () => {
     const child = Promise.withResolvers();
     const row = Promise.withResolvers();
@@ -560,7 +594,8 @@ describe('collections and pushed relations', () => {
       assert.deepEqual(eager.take(), []);
       eager.receive({ type: 'sub', id: 2, ...list, version: at(2), push_members: false });
       await hub.flush();
-      assert.deepEqual(eager.take().map((m) => m.changes?.map((c) => c.key) ?? m.type), [['all'], 'ready']);
+      // The held list, then the resume's own answer: the doc whole.
+      assert.deepEqual(eager.take().map((m) => m.changes?.map((c) => c.key) ?? m.type), [['all'], ['all'], 'ready']);
       assert.deepEqual([...remote.wants.keys()].sort(), ['job/new', 'list/all']);
       assert.equal(sent.at(-1).type, 'unsub');
     } finally {

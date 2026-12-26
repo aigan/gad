@@ -1490,7 +1490,10 @@ export class Link {
     // moves on: else the answer at that version would be dropped and stale data confirmed as current.
     // Only an append that continues its stream is added (rule 19), and a `not_live` that is set, which
     // says of the source that it cannot read the doc and names no version either.
-    if (bodyless && (!held || doc.cached || m.resync)) {
+    // So does a change of the data that is not whole, to a doc owed a resume: what was lost may be
+    // members or fields it does not carry, and the answer at its version would be dropped.
+    const partial = 'data' in ch && !(DOC_FIELDS.every((f) => f in ch) && (!doc.takes_members || 'members' in ch));
+    if ((bodyless && (!held || doc.cached || m.resync)) || (partial && held && m.resync)) {
       if (ch.not_live) this.#unreadable(doc, m, tx.owner, ch.not_live);
       if (continues) { this.store.apply(doc, append()); this.on_doc(doc); }
       return;

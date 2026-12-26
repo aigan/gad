@@ -256,7 +256,9 @@ replaces its previous value in full:
    `null`, which says of the source that it cannot read the doc and confirms no data. The doc keeps the version
    it holds until the doc whole or `gone` arrives. Otherwise a tab that lost a `tx` would take a
    later change of fields, hold its version, and drop as equal the whole doc answering its
-   resume at that version: stale data confirmed as current.
+   resume at that version: stale data confirmed as current. For the same reason a doc the tab
+   owes a resume and holds a version of drops a change with `data` that lacks one of `flux`,
+   `viewers`, `lock` and `not_live`, or a collection's `members`: it is not the doc whole.
    The tab decides whether to apply `append` from its offset, as specified in rule 19.
 3. A patch whose `base` is not the doc's held `ver_g` (or whose `ver_base` differs) is not
    applied: a `tx` that touched the doc was lost. The tab resumes the doc (sends `sub` with its

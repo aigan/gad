@@ -645,7 +645,9 @@ def new_model(key, conns, rules, strict):
             # Rule 2: a change with no body names no version it builds on, so it applies only to a doc held current.
             # One held at no version, cached, or owed a resume keeps the version it holds, which the doc whole moves
             # on; only an append that continues its stream is added (rule 19).
-            if bodyless and (not ver or d['cached'] or i in resync):
+            # So does a change of the data that is not whole, to a doc a tab owes a resume.
+            partial = not rules and 'data' in ch and not all(f in ch for f in DOC_FIELDS)
+            if (bodyless and (not ver or d['cached'] or i in resync)) or (partial and ver and i in resync):
                 # A `not_live` that is set says of the source that it cannot read the doc, and names no version either.
                 if ch.get('not_live'):
                     d['not_live'] = ch['not_live']

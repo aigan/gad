@@ -1049,9 +1049,10 @@ export class Hub {
     const unchanged = version && this.#unchanged(conn, source, d, version);
     // A sub that waited for its source, of a doc the connection was pushed whole meanwhile at the
     // version its source holds now, is answered without the doc again: that push is a `tx` on its
-    // connection that carried the doc whole since the sub (rule 5).
+    // connection that carried the doc whole since the sub (rule 5). A resume is sent it again: a
+    // change of the data alone records its version too, without the members or fields the tab lost.
     const h = conn.held.get(id);
-    const pushed = waited && conn.subs.has(id) && !d.stream && h && h.ver_base === source.ver_base && h.ver_g === d.ver_g;
+    const pushed = waited && !version && conn.subs.has(id) && !d.stream && h && h.ver_base === source.ver_base && h.ver_g === d.ver_g;
     conn.subs.add(id);
     const groups = new Map([[source, []]]);
     // Rule 6: the list goes out now, and its `ready` after every member a source in another process
