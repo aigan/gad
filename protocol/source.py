@@ -674,6 +674,7 @@ class Source:
         returns `(doc id, the change as it is sent)`."""
         if c.get('gone'):
             self.docs.pop(i)
+            self.fluxes.pop(i, None)  # a removed doc keeps no flux (source.md, rule 12)
             if i in self.wanted:
                 self.missing.add(i)
             return i, {'kind': c['kind'], 'key': c['key'], 'gone': True, **({'by': by} if by else {})}

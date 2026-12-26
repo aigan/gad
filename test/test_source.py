@@ -1330,7 +1330,7 @@ class Presence(unittest.TestCase):
 
 
 class Flux(unittest.TestCase):
-    def test_a_flux_stands_until_its_unflux_whatever_becomes_of_the_doc(self):
+    def test_a_flux_stands_until_its_unflux_also_when_the_source_forgets_the_doc(self):
         src, _, _ = make()
         hub = Hub(src)
         hub.say(sub(1))
@@ -2199,7 +2199,7 @@ class MoreOwning(unittest.TestCase):
         src.stop()
         self.assertEqual((one.types(), two.types(), one.ended, two.ended, src.conns), (['offline'], ['offline'], True, True, []))
 
-    def test_flux_is_per_field_by_its_last_actor_and_stays_with_a_doc_that_goes_and_is_made_again(self):
+    def test_flux_is_per_field_by_its_last_actor_and_is_dropped_with_a_removed_doc(self):
         src, _, _ = make()
         hub = Hub(src)
         hub.say(sub(1))
@@ -2212,7 +2212,7 @@ class MoreOwning(unittest.TestCase):
         self.assertEqual(hub.take()[0]['changes'], [{**B1, 'flux': {'name': want['name']}}])
         src.commit([{**B1, 'gone': True}])
         src.commit([{**B1, 'data': {}}])
-        self.assertEqual(hub.take()[-1]['changes'][0]['flux'], {'name': want['name']})
+        self.assertEqual((hub.take()[-1]['changes'][0]['flux'], src.fluxes), (None, {}))
 
     def test_an_action_that_commits_twice_names_its_last_transaction(self):
         record = {}

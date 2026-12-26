@@ -1034,6 +1034,41 @@ describe('what the hub keeps and drops of a source', () => {
     assert.equal(a.take().at(-1).error?.class, 'not_found');
   });
 
+  // Ann and Bob flux the name of board b1, Bob the newer, and the source removes the doc.
+  // Returns what the hub tells the source when Bob then takes his edit back.
+  async function unflux_after_removal({ held, changes }) {
+    const w = world();
+    w.open();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    const b = w.hub.connect({ actor: 'user:bob' });
+    tab_sub(a, 1, 'b1');
+    if (held) {
+      w.feed(w.doc('b1', { x: 1 }, 5));
+      w.feed({ type: 'ready', id: 1, version: { ver_base: 'r1-a', ver_g: 5 } });
+    }
+    a.receive({ type: 'flux', id: 2, kind: 'board', key: 'b1', field: 'name', value: 'old' });
+    b.receive({ type: 'flux', id: 1, kind: 'board', key: 'b1', field: 'name', value: 'new' });
+    w.hub.flush();
+    const fluxes = w.take().filter((m) => m.type === 'flux');
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 6, changes });
+    // A connection's `unflux` waits for the answer of its `flux`.
+    for (const { id } of fluxes) w.feed({ type: 'result', id });
+    await tick();
+    b.receive({ type: 'unflux', id: 2, kind: 'board', key: 'b1', field: 'name' });
+    w.hub.flush();
+    return w.take().map((m) => [m.type, m.value]);
+  }
+
+  it('publishes no mark of a removed doc when one tx removes it and makes it anew', async () => {
+    const gone = { kind: 'board', key: 'b1', gone: true };
+    const anew = { kind: 'board', key: 'b1', data: { x: 2 }, flux: null, viewers: null, lock: null, not_live: null };
+    assert.deepEqual(await unflux_after_removal({ held: true, changes: [gone, anew] }), [['unflux', undefined]]);
+  });
+
+  it('publishes no mark of a removed doc it did not hold', async () => {
+    assert.deepEqual(await unflux_after_removal({ held: false, changes: [{ kind: 'board', key: 'b1', gone: true }] }), [['unflux', undefined]]);
+  });
+
   it('drops a doc that a tx of the subscription before brought when its sub is answered not_found', async () => {
     const w = world();
     w.open();

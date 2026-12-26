@@ -1018,7 +1018,9 @@ export class RemoteSource {
     if (ch.gone) {
       if (same_run && tx.ver_g <= d.ver_g) return false;
       if (r.entry) r.entry.carried = true;
-      return this.docs.delete(id);
+      this.docs.delete(id);
+      // Also for a doc not held: the hub's tabs may have edits standing on it.
+      return true;
     }
     if ('data' in ch) {
       // Wire rule 2 drops a doc at or below the version held. The doc that answers a resume is
