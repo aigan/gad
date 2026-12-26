@@ -84,6 +84,8 @@ describe('identity: one observable per (kind, key)', () => {
     assert.throws(() => s.register(Nameless), /no static kind/);
     class Other extends Doc { static kind = 'tree'; }
     assert.throws(() => s.register(Other), /already registered/);
+    class Plain { static kind = 'plain'; }
+    assert.throws(() => s.register(Plain), { name: 'TypeError', message: 'Plain does not extend Doc' });
   });
 
   it('refuses a computed value, a prepared value and a relation named cascadeMetadataObject or cascadeTimelinesObject, and does not register the kind', () => {
@@ -1146,6 +1148,17 @@ for (const [via, reader, settle] of [
         await settle();
       });
 
+      it('holds what latch_set gave before the latch first ran', async () => {
+        const { s } = lifetime_store();
+        const job = answer(s, s.doc('job', 'h5'), { tab: 'a' });
+        job.latch_set('tab', 'chosen');
+        const r = reader(() => job.tab);
+        await flush();
+        assert.equal(r.value, 'chosen');
+        r.dispose();
+        await settle();
+      });
+
       it('stores a value it cannot freeze as a failure', async () => {
         const { s } = lifetime_store();
         const job = s.doc('job', 'h4');
@@ -1361,6 +1374,13 @@ describe('permitted input at the edges', () => {
     class Ready extends Doc { static kind = 'data_prep'; static prepared = { data() { return 1; } }; }
     assert.throws(() => new Store().register(Related), /shadows Doc's own data/);
     assert.throws(() => new Store().register(Ready), /shadows Doc's own data/);
+  });
+
+  it('names the relation on the provenance of a referent it cannot make', () => {
+    class Lost extends Doc { static kind = 'lost'; static relations = { up: { kind: 'nowhere' } }; }
+    const s = new Store().register(Lost);
+    const doc = s.local(Lost, 'k', { up: 'x' });
+    assert.throws(() => doc.up, (e) => /not registered/.test(e.message) && e.provenance.join() === 'lost#k.up');
   });
 
   it('refuses a name a doc stores', () => {
