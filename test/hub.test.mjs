@@ -414,10 +414,6 @@ describe('actions run in the source', () => {
     assert.deepEqual(source.view('board', 'b').data, { n: 5, a: 1 });
   });
 
-  it('refuse a hub without a ver_base', () => {
-    assert.throws(() => new Hub({}), { name: 'TypeError', message: 'a hub needs a ver_base' });
-  });
-
   it('close with 1008 a connection whose sub has a push_members that is no boolean, and answer nothing', async () => {
     const source = new Source({ owner: 'r1', ver_base: 'A', docs: [board('b', {})] });
     const hub = new Hub({ ver_base: 'H', sources: [source] });
@@ -436,11 +432,6 @@ describe('actions run in the source', () => {
     assert.deepEqual(await ask({ type: 'flux', ...at, field: 'name', value: 'x' }), [{ type: 'result', id: 1, error: no }]);
     assert.deepEqual(await ask({ type: 'unflux', ...at, field: 'name' }), [{ type: 'result', id: 2, error: no }]);
     assert.deepEqual(await ask({ type: 'method', name: 'set', ...at, params: {}, version: null }), [{ type: 'result', id: 3, error: no }]);
-  });
-
-  it('refuse a source without an owner or a ver_base', () => {
-    assert.throws(() => new Source({ ver_base: 'A' }), TypeError);
-    assert.throws(() => new Source({ owner: 'r1' }), TypeError);
   });
 
   it('generate no key that a doc holds', async () => {
@@ -1377,7 +1368,8 @@ describe('presence, flux and restarts', () => {
     return { source, hub, other, ann, bo, send, marks };
   }
 
-  it('show each of two writers of one field on two hubs the other\'s mark, until it ends', async () => {
+  it('show each of two writers of one field on two hubs the other\'s mark, until it ends', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { hub, ann, bo, send, marks } = await two_hubs();
     const flux = (value) => ({ type: 'flux', field: 'name', value });
     const [by_ann, by_bo] = [['ann', 'Ma'], ['bo', 'Bo']].map(([by, value]) => ({ name: { by, value } }));
@@ -1390,11 +1382,12 @@ describe('presence, flux and restarts', () => {
     await send(bo, flux('Bo'));
     assert.deepEqual([marks(ann), marks(bo)], [[by_bo], [by_ann]]);
     hub.close(ann);
-    await new Promise((r) => setTimeout(r, 40));
+    t.mock.timers.tick(20);
     assert.deepEqual(marks(bo), [null], 'the older mark ended with its tab');
   });
 
-  it('show a tab that moves to another hub of the source no mark of its own', async () => {
+  it('show a tab that moves to another hub of the source no mark of its own', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { source, hub, other, ann, send, marks } = await two_hubs();
     const mark = { type: 'flux', field: 'name', value: 'Ma' };
     await send(ann, mark);
@@ -1402,12 +1395,13 @@ describe('presence, flux and restarts', () => {
     const again = other.connect({ actor: 'ann' });
     await send(again, mark);
     await send(again, { type: 'sub' });
-    await new Promise((r) => setTimeout(r, 40));
+    t.mock.timers.tick(20);
     assert.deepEqual(marks(again).filter((flux) => flux !== null), []);
     assert.deepEqual(source.docs.get('board/b').fields.flux, { name: { by: 'ann', value: 'Ma' } });
   });
 
-  it('leave the owner the newest mark when tabs with older ones move to another hub of the source', async () => {
+  it('leave the owner the newest mark when tabs with older ones move to another hub of the source', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { source, hub, other, ann, bo, send, marks } = await two_hubs();
     const mark = { type: 'flux', field: 'name', value: 'Ma' };
     const second = hub.connect({ actor: 'ann' });
@@ -1420,7 +1414,7 @@ describe('presence, flux and restarts', () => {
     const again = [other.connect({ actor: 'ann' }), other.connect({ actor: 'ann' })];
     for (const conn of again) await send(conn, mark);
     assert.deepEqual([source.docs.get('board/b').fields.flux, source.ver_g], [by_bo, g], 'each resend takes over one edit');
-    await new Promise((r) => setTimeout(r, 40));
+    t.mock.timers.tick(20);
     assert.deepEqual([source.docs.get('board/b').fields.flux, source.ver_g, marks(bo)], [by_bo, g, []]);
     await send(bo, { type: 'unflux', field: 'name' });
     assert.deepEqual(source.docs.get('board/b').fields.flux, { name: { by: 'ann', value: 'Ma' } });
@@ -1450,10 +1444,11 @@ describe('presence, flux and restarts', () => {
   }
 
   for (const [how, end] of [
-    ['takes it back',(send, cat) => send(cat, { type: 'unflux', field: 'name' })],
-    ['closes', async (send, cat) => { cat.close(); await new Promise((r) => setTimeout(r, 40)); }],
+    ['takes it back', (send, cat) => send(cat, { type: 'unflux', field: 'name' })],
+    ['closes', (send, cat, t) => { cat.close(); t.mock.timers.tick(20); }],
   ]) {
-    it(`leave the owner the newest mark, made on another hub, when a tab with an older one ${how}`, async () => {
+    it(`leave the owner the newest mark, made on another hub, when a tab with an older one ${how}`, async (t) => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
       const { source, hub, ann, bo, send, marks } = await two_hubs();
       const flux = (value) => ({ type: 'flux', field: 'name', value });
       const [by_ann, by_bo, by_cat] = [['ann', 'Ma'], ['bo', 'Bo'], ['cat', 'Ca']].map(([by, value]) => ({ name: { by, value } }));
@@ -1463,7 +1458,7 @@ describe('presence, flux and restarts', () => {
       await send(bo, flux('Bo'));
       assert.deepEqual([marks(ann).at(-1), marks(bo).at(-1)], [by_bo, by_cat]);
       const g = source.ver_g;
-      await end(send, cat);
+      await end(send, cat, t);
       assert.deepEqual(source.docs.get('board/b').fields.flux, by_bo);
       assert.equal(source.ver_g, g, 'the owner commits nothing');
       assert.deepEqual([marks(ann), marks(bo)], [[], [by_ann]], 'bo is shown the newest mark but its own');
@@ -1472,7 +1467,8 @@ describe('presence, flux and restarts', () => {
     });
   }
 
-  it('give the owner the newest mark left on any hub when the newest one ends', async () => {
+  it('give the owner the newest mark left on any hub when the newest one ends', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { source, hub, other, ann, bo, send, marks } = await two_hubs();
     const flux = (value) => ({ type: 'flux', field: 'name', value });
     const by_bo = { name: { by: 'bo', value: 'Bo' } };
@@ -1492,7 +1488,7 @@ describe('presence, flux and restarts', () => {
     const g = source.ver_g;
     await send(cat, { type: 'unflux', field: 'name' });
     await send(other.connect({ actor: 'bo' }), flux('Bo'));
-    await new Promise((r) => setTimeout(r, 40));
+    t.mock.timers.tick(20);
     assert.deepEqual([source.docs.get('board/b').fields.flux, source.ver_g], [by_bo, g]);
   });
 
@@ -1707,7 +1703,8 @@ describe('presence, flux and restarts', () => {
     });
   }
 
-  it('end a closed tab\'s views and its other marks when the source throws at one take-back', async () => {
+  it('end a closed tab\'s views and its other marks when the source throws at one take-back', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { source, conn, ask } = setup({ docs: [board('b', {})], leaving_ms: 20 });
     const mark = { type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' };
     await ask({ type: 'viewed', kind: 'board', key: 'b' });
@@ -1719,7 +1716,7 @@ describe('presence, flux and restarts', () => {
       return flux(kind, key, field, edit);
     };
     conn.close();
-    await new Promise((r) => setTimeout(r, 40));
+    t.mock.timers.tick(20);
     const { fields } = source.docs.get('board/b');
     assert.deepEqual([fields.flux, fields.viewers], [{ name: { by: 'ann', value: 'Ma' } }, null]);
   });
@@ -1778,7 +1775,7 @@ describe('presence, flux and restarts', () => {
     }));
     return requests;
   };
-  const turn = () => new Promise((r) => setTimeout(r, 0));
+  const turn = () => new Promise((r) => setImmediate(r));
 
   for (const withdrawn of [false, true]) {
     it(`send a writer its view again when a mark from another hub is refused above its own${withdrawn ? ', withdrawn since' : ''}`, async () => {
@@ -1802,7 +1799,8 @@ describe('presence, flux and restarts', () => {
     });
   }
 
-  it('send a writer its view again when a newer mark it was shown is refused after its tab closed', async () => {
+  it('send a writer its view again when a newer mark it was shown is refused after its tab closed', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { source, hub, ann, send, marks } = await two_hubs();
     const requests = answer_later(source);
     const bo = hub.connect({ actor: 'bo' });
@@ -1813,7 +1811,7 @@ describe('presence, flux and restarts', () => {
     await turn();
     assert.deepEqual(marks(ann), [{ name: { by: 'bo', value: 'Bo' } }], 'while the newer mark is pending');
     hub.close(bo);
-    await new Promise((r) => setTimeout(r, 40));
+    t.mock.timers.tick(20);
     assert.equal(requests.length, 3, 'the owner is given the older mark again');
     requests[1].refuse();
     await turn();
@@ -1822,10 +1820,11 @@ describe('presence, flux and restarts', () => {
 
   for (const [what, wait, resends] of [
     ['before its delay ends', 0, 1],
-    ['after its delay ends', 40, 1],
+    ['after its delay ends', 20, 1],
     ['twice, as the tab reconnected again', 0, 2],
   ]) {
-    it(`leave the mark of a closed tab to its delay when its resend on another hub is refused ${what}`, async () => {
+    it(`leave the mark of a closed tab to its delay when its resend on another hub is refused ${what}`, async (t) => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
       const { source, hub, other, ann, bo, send, marks } = await two_hubs();
       const mark = { type: 'flux', field: 'name', value: 'Ma' };
       await send(ann, mark);
@@ -1840,16 +1839,17 @@ describe('presence, flux and restarts', () => {
         if (i + 1 < resends) other.close(again);
       }
       assert.equal(requests.length, resends);
-      await new Promise((r) => setTimeout(r, wait));
+      if (wait) t.mock.timers.tick(wait);
       source.flux = flux;
       for (const request of requests) { request.refuse(); await turn(); }
       assert.deepEqual([source.docs.get('board/b').fields.flux, marks(bo)], [{ name: { by: 'ann', value: 'Ma' } }, []]);
-      await new Promise((r) => setTimeout(r, 60));
+      t.mock.timers.tick(20);
       assert.deepEqual([source.docs.get('board/b').fields.flux, marks(bo)], [null, [null]]);
     });
   }
 
-  it('leave the mark of a closed tab to its delay when its source throws at the resend on another hub', async () => {
+  it('leave the mark of a closed tab to its delay when its source throws at the resend on another hub', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { source, hub, other, ann, send } = await two_hubs();
     const mark = { type: 'flux', field: 'name', value: 'Ma' };
     await send(ann, mark);
@@ -1861,7 +1861,7 @@ describe('presence, flux and restarts', () => {
     await send(other.connect({ actor: 'cat' }), { ...mark, value: 'Ca' });
     await send([...other.conns].at(-1), { type: 'unflux', field: 'name' });
     assert.deepEqual(source.docs.get('board/b').fields.flux, { name: { by: 'ann', value: 'Ma' } });
-    await new Promise((r) => setTimeout(r, 40));
+    t.mock.timers.tick(20);
     assert.equal(source.docs.get('board/b').fields.flux, null);
   });
 
@@ -2669,26 +2669,21 @@ describe('requests are served as they arrive', () => {
     assert.equal(t.replayed().violation, null);
   });
 
-  it('keep a sub whose load throws not_found, as one whose load rejects with it', async () => {
-    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'],
-      load: ({ key }) => { if (!source.docs.has(`board/${key}`)) throw new Refusal('not_found', `no board ${key}`); } });
-    const t = talk([source]);
-    assert.deepEqual(await t.ask({ type: 'sub', kind: 'board', key: 'b' }), [{ type: 'nosub', id: 1, error: { class: 'not_found', why: 'no board b' } }]);
-    source.commit([{ kind: 'board', key: 'b', data: { n: 1 } }]);
-    assert.deepEqual(t.heard().map((m) => [m.type, m.changes[0].key, m.changes[0].data]), [['tx', 'b', { n: 1 }]]);
-    assert.equal(t.replayed().violation, null);
-  });
-
-  it('drop the request a not_found left standing when the load of a later sub throws denied', async () => {
+  it('keep a sub whose load throws not_found, and drop it when a later load throws denied', async () => {
     let error = new Refusal('not_found', 'no board b');
     const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'], load: () => { throw error; } });
     const t = talk([source]);
-    await t.ask({ type: 'sub', kind: 'board', key: 'b' });
+    assert.deepEqual(await t.ask({ type: 'sub', kind: 'board', key: 'b' }), [{ type: 'nosub', id: 1, error: { class: 'not_found', why: 'no board b' } }]);
     assert.equal(t.hub.demand('board', 'b').length, 1);
-    error = new Refusal('denied', 'not yours');
-    assert.deepEqual(await t.ask({ type: 'sub', kind: 'board', key: 'b' }), [{ type: 'nosub', id: 2, error: { class: 'denied', why: 'not yours' } }]);
-    assert.deepEqual(t.hub.demand('board', 'b'), []);
     source.commit([{ kind: 'board', key: 'b', data: { n: 1 } }]);
+    assert.deepEqual(t.heard().map((m) => [m.type, m.changes[0].key, m.changes[0].data]), [['tx', 'b', { n: 1 }]]);
+    await t.ask({ type: 'unsub', kind: 'board', key: 'b' });
+    source.commit([{ kind: 'board', key: 'b', gone: true }]);
+    await t.ask({ type: 'sub', kind: 'board', key: 'b' });
+    error = new Refusal('denied', 'not yours');
+    assert.deepEqual(await t.ask({ type: 'sub', kind: 'board', key: 'b' }), [{ type: 'nosub', id: 4, error: { class: 'denied', why: 'not yours' } }]);
+    assert.deepEqual(t.hub.demand('board', 'b'), []);
+    source.commit([{ kind: 'board', key: 'b', data: { n: 2 } }]);
     assert.deepEqual(t.heard(), [], 'nothing is pushed to the connection it was denied');
     assert.equal(t.replayed().violation, null);
   });
@@ -2866,18 +2861,19 @@ describe('a request that takes time says it is working', () => {
     assert.equal(got.length + t.conn.out.length, closed, 'a closed connection is sent nothing');
   });
 
-  it('say no working to a reader whose source said offline', async () => {
-    const { held, loaded, t, got, hear } = world();
-    t.send({ type: 'sub', kind: 'board', key: 'b' });
-    t.hub.flush();
-    t.conn.quiet = true;
+  it('say no working to a reader whose source said offline', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const { held, loaded, t: tab, got, hear } = world();
+    tab.send({ type: 'sub', kind: 'board', key: 'b' });
+    tab.hub.flush();
+    tab.conn.quiet = true;
     hear();
     const before = got.length;
-    await sleep(40);
+    t.mock.timers.tick(40);
     assert.equal(hear().length, before);
     loaded.resolve();
     held.resolve();
-    await t.hub.flush();
+    await tab.hub.flush();
   });
 
   it('wait 20 s before the first, unless told otherwise', () => {

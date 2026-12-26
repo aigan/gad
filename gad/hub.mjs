@@ -1918,13 +1918,15 @@ export class Hub {
       // While a `sub` of the doc is open, its data goes with the list and the fields: the tab may have lost
       // a change of those before this tx, and would drop the doc sent again at this version (wire rule 2).
       // The list is no change here, so it pushes no member: the answer to the sub does.
-      const open = new Set(conn.open_subs.values());
-      for (const c of changes.slice(0, direct)) {
-        const id = id_of(c.kind, c.key);
-        if (!('data' in c) || !open.has(id)) continue;
-        const d = source.docs.get(id);
-        if (d.members) c.members = d.members;
-        this.#with_fields(c, d);
+      if (conn.open_subs.size) {
+        const open = new Set(conn.open_subs.values());
+        for (const c of changes.slice(0, direct)) {
+          const id = id_of(c.kind, c.key);
+          if (!('data' in c) || !open.has(id)) continue;
+          const d = source.docs.get(id);
+          if (d.members) c.members = d.members;
+          this.#with_fields(c, d);
+        }
       }
       // A doc this tx made or changed and a change here names keeps the tx's `by`.
       for (const c of changes.slice(direct)) if (by.has(id_of(c.kind, c.key))) c.by = by.get(id_of(c.kind, c.key));

@@ -1911,27 +1911,15 @@ describe('what a kind inherits, and facts that give no why', () => {
     await three_ticks();
   });
 
-  it('locks on a lock that gives no why', () => {
+  it('uses its own reason for a lock, denied error, not_live or unreachable without a why', () => {
     const s = store();
     const doc = live(s, s.doc('session', 'k'));
     s.apply(doc, { data: {} });
     s.set_facts(doc, { lock: {} });
     assert.deepEqual([doc.lock_reason, doc.state, can_act(doc)], ['locked', 'locked', 'locked']);
-  });
-
-  it('locks on a denied error with an empty why, giving its class as the reason', () => {
-    const s = store();
-    const doc = live(s, s.doc('session', 'k'));
-    s.apply(doc, { data: {} });
-    s.set_facts(doc, { error: gad_error('denied', '') });
+    s.set_facts(doc, { lock: null, error: gad_error('denied', '') });
     assert.deepEqual([doc.lock_reason, doc.state, can_act(doc)], ['denied', 'locked', 'denied']);
-  });
-
-  it('is stale when not live or unreachable without a why', () => {
-    const s = store();
-    const doc = live(s, s.doc('session', 'k'));
-    s.apply(doc, { data: {} });
-    s.set_facts(doc, { not_live: {} });
+    s.set_facts(doc, { error: null, not_live: {} });
     assert.deepEqual([doc.stale, doc.stale_reason], [true, 'not live']);
     s.set_facts(doc, { unreachable: {} });
     assert.deepEqual([doc.stale, doc.stale_reason], [true, 'source unreachable']);

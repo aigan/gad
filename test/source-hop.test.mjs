@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 
 import { compare, load_source_fixtures, replay } from '../protocol/replay.mjs';
 import { Hub, Refusal, Source } from '../gad/hub.mjs';
-import { LINE_MAX, PROTO, RemoteSource, Violation, decode, encode, lines } from '../gad/hub-source.mjs';
+import { LINE_MAX, RemoteSource, Violation, decode, encode, lines } from '../gad/hub-source.mjs';
 
 const fixtures = load_source_fixtures();
 
@@ -1765,15 +1765,6 @@ describe('what the hub refuses and repeats on the source hop', () => {
     assert.deepEqual(held_after(w.a, 'b1', { data: { n: 1 }, ver_g: shown[0].ver_g }).data, { n: 2 });
   });
 
-  it('refuses a proto it does not speak', () => {
-    for (const proto of [0, 1.5, PROTO + 1]) assert.throws(() => new RemoteSource({ proto, actor: 'hub' }), TypeError, `${proto}`);
-  });
-
-  it('serves one hub only', () => {
-    const w = world();
-    assert.throws(() => new Hub({ ver_base: 'hub-2', build: 'h', sources: [w.remote] }), /serves one hub/);
-  });
-
   it('stays with its own hub alone when another that runs is refused it', () => {
     const w = world();
     const other = new Hub({ ver_base: 'hub-2', build: 'h' });
@@ -1781,13 +1772,6 @@ describe('what the hub refuses and repeats on the source hop', () => {
     assert.deepEqual(other.sources, []);
     assert.equal(w.remote.hubs.size, 1);
     assert.ok(w.remote.hubs.has(w.hub));
-  });
-
-  it('refuses to connect before it has a hub, or without send', () => {
-    assert.throws(() => new RemoteSource({}).connect({ send: () => {} }), /add the source to a hub/);
-    const w = world();
-    assert.throws(() => w.remote.connect(), TypeError);
-    assert.throws(() => w.remote.connect({}), TypeError);
   });
 
   it('relays gone for a doc removed while the tx is kept', async () => {

@@ -25,7 +25,7 @@ import { world } from './engine.mjs';
  * @typedef {{path: readonly string[], cause: Cause | null, handle?: Handle, host?: string | null}} Frame
  */
 /**
- * One life of a subscription; `Store.subscriptions()` in `gad/doc.mjs` says what
+ * One life of a subscription; `Store.subscriptions()` in `gad/store.mjs` says what
  * the fields hold. Times are ms since the trace was made, null until they happen.
  * @typedef {object} Entry
  * @property {Doc} doc
@@ -83,7 +83,7 @@ const host_of = (reader) => reader?.handle?.name ?? reader?.host ?? null;
 /** @type {(recorder: object) => Doc[]} */
 const held_by = (recorder) => world.sourcesOf(recorder).filter(({ key }) => key === 'doc_db').map(({ object }) => object);
 
-/** Internal to Gad's modules. What one store records; `gad/doc.mjs`, `link.mjs` and `track.mjs` report to it. */
+/** Internal to Gad's modules. What one store records; `gad/store.mjs`, `gad/doc.mjs`, `link.mjs` and `track.mjs` report to it. */
 export class Trace {
   constructor() {
     traced = true;
