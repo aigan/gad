@@ -1,3 +1,4 @@
+// @tt-exercises gad/trace.mjs
 // A traced store's subscription trace, on one page: a
 // view's docs read through a prepared value and a relation, a hold no view
 // reads, and docs the hub pushes, over a scripted link.
