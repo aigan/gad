@@ -1263,6 +1263,35 @@ describe('a doc sent whole carries its source\'s fields', () => {
     ]);
     assert.equal(t.replayed().violation, null);
   });
+
+  it('clear the not_live of an unreadable doc when another source creates it', async () => {
+    const dark = new Source({ owner: 'r1', ver_base: 'A', kinds: ['board'] });
+    const other = new Source({ owner: 'r2', ver_base: 'B', kinds: ['board'] });
+    const t = talk([dark, other]);
+    await t.ask({ type: 'sub', kind: 'board', key: 'b' });
+    dark.commit([{ kind: 'board', key: 'b', not_live: { why: 'dark' } }]);
+    t.heard();
+    other.commit([board('b', { n: 1 })]);
+    assert.deepEqual(t.heard().map((m) => m.changes), [[whole(board('b', { n: 1 }))]]);
+    const seen = t.replayed();
+    assert.deepEqual([seen.violation, seen.docs['board/b'].not_live], [null, null]);
+  });
+
+  it('clear the not_live another source set when the source of the data held makes the doc again', async () => {
+    const source = new Source({ owner: 'r1', ver_base: 'A', docs: [board('b', { n: 0 })] });
+    const dark = new Source({ owner: 'r2', ver_base: 'B', kinds: ['board'] });
+    const t = talk([source, dark]);
+    await t.ask({ type: 'sub', kind: 'board', key: 'b' });
+    dark.commit([{ kind: 'board', key: 'b', not_live: { why: 'dark' } }]);
+    source.commit([{ kind: 'board', key: 'b', gone: true }]);
+    t.heard();
+    source.commit([board('b', { n: 1 })]);
+    assert.deepEqual(t.heard().map((m) => m.changes), [[whole(board('b', { n: 1 }))]]);
+    source.commit([board('b', { n: 2 })]);
+    assert.deepEqual(t.heard().map((m) => m.changes), [[board('b', { n: 2 })]]);
+    const seen = t.replayed();
+    assert.deepEqual([seen.violation, seen.docs['board/b'].not_live], [null, null]);
+  });
 });
 
 describe('presence, flux and restarts', () => {

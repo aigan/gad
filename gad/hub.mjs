@@ -270,6 +270,7 @@ class Connection {
   /** @type {Map<DocId, {stream: string, end: number}>} */ streams;
   /** @type {Map<DocId, Promise<unknown>>} */ parts;
   /** @type {Map<DocId, Version>} */ held;
+  /** @type {Set<DocId>} */ marked;
   /** @type {Set<DocId>} */ released;
   /** @type {Set<DocId>} */ asked;
   /** @type {Set<DocId>} */ without_members;
@@ -309,6 +310,7 @@ class Connection {
     this.streams = new Map(); // doc id → {stream, end}: how far this connection was sent the doc's stream
     this.parts = new Map(); // doc id → the transfer still sending the rest of its stream in parts (wire rule 20)
     this.held = new Map(); // doc id → the {ver_base, ver_g} this connection was sent it at, or `NO_DATA`, kept after an unsub
+    this.marked = new Set(); // doc ids whose `not_live` `unread` sent beside the version held: no change since has carried the field
     this.released = new Set(); // doc ids the tab unsubscribed and has not asked for again: never pushed
     this.asked = new Set(); // doc ids the tab sent `sub` for, served or `not_found`, and has not unsubscribed or been refused since
     this.without_members = new Set(); // explicit subscriptions whose members the hub should leave to the reader
@@ -611,6 +613,7 @@ export class Hub {
     this.#tell(conn, source);
     const version = from ? at : { ver_base: source.ver_base, ver_g: source.docs.get(id)?.ver_g ?? source.sendable_version().ver_g };
     conn.deliver({ type: 'tx', owner: (from ?? source).owner, ...version, changes: [{ kind, key, not_live }] });
+    conn.marked.add(id);
   }
 
   // The source other than `source` whose present run a version is of.
@@ -1856,6 +1859,7 @@ export class Hub {
       if (c.append) conn.streams.set(id, { stream: c.append.stream, end: c.append.end });
       if (c.pushed) conn.subs.add(id);
       if ('data' in c) for (const [sub, doc] of conn.open_subs) if (doc === id) conn.sent_whole.set(sub, { ver_base: tx.ver_base, ver_g: tx.ver_g });
+      if (c.gone || 'not_live' in c) conn.marked.delete(id);
       if (c.gone) { conn.held.delete(id); conn.subs.delete(id); conn.streams.delete(id); continue; }
       // A change with no body moves the version of data sent before, of the same run. It brings none itself.
       const has_data = 'data' in c || 'patch' in c || c.append !== undefined || conn.held.get(id)?.ver_base === tx.ver_base;
@@ -1903,7 +1907,9 @@ export class Hub {
    * A `gone` of a doc another source holds is not passed on: a connection that subscribes the doc
    * keeps it, and is sent the holder's, or its `not_live` when it cannot read the doc (`#gather_holder`).
    * A change with no body goes as the whole doc to a connection that holds the doc at a version of
-   * another source or run, whose data it would otherwise pass for this one's. Of a doc `source` cannot
+   * another source or run, whose data it would otherwise pass for this one's. A change with `data`
+   * goes whole to a connection that holds another source's version or none, or was told a `not_live`
+   * beside the version it holds: a tab keeps a field no change carries. Of a doc `source` cannot
    * read, only its `not_live` goes, at the version the connection holds (`unread`): at the version of
    * the change, the tab would drop the doc sent whole there once it is confirmed (wire rule 2).
    * A change's `append` is cut to one part for the connection, and the rest
@@ -1951,10 +1957,16 @@ export class Hub {
           if (c.not_live) unread.push([source, c]);
           continue;
         }
-        if ('patch' in c && h && h.ver_base === tx.ver_base && h.ver_g >= c.base) c.base = h.ver_g;
+        const marked = conn.marked.has(id);
+        if ('patch' in c && !marked && h && h.ver_base === tx.ver_base && h.ver_g >= c.base) c.base = h.ver_g;
         else if ('patch' in c) { delete c.patch; delete c.base; c.data = d.data; this.#with_fields(c, d); }
         else if (bodyless && h && h.ver_base !== tx.ver_base) {
           c.data = d.data;
+          if (d.members) c.members = d.members;
+          this.#with_fields(c, d);
+        }
+        // Fields the tab holds from another source, or from none, do not describe this data.
+        else if ('data' in c && d && (marked || !h || h === NO_DATA || this.#sent_by_other(source, h))) {
           if (d.members) c.members = d.members;
           this.#with_fields(c, d);
         }
