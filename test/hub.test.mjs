@@ -1232,14 +1232,14 @@ describe('a doc sent whole carries its source\'s fields', () => {
     assert.equal(source.view('board', 'b').members, null);
   });
 
-  it('send every field with a whole doc that stands in for a patch the connection cannot apply', async () => {
-    const { source, conn, ask } = setup({ docs: [board('b', { n: 1 })] });
-    await ask({ type: 'sub', kind: 'board', key: 'b' });
-    source.commit([{ kind: 'board', key: 'b', lock: { why: 'closing' } }]);
-    conn.take();
-    conn.held.delete('board/b'); // the connection was not sent the version the patch builds on
+  it('send every field and the cleared list when a patch replaces a different source\'s copy', async () => {
+    const first = new Source({ owner: 'r1', ver_base: 'A', docs: [{ ...board('b', {}), members: [ref('job', 'a')] }] });
+    const list = { ...board('b', { n: 1 }), members: [], lock: { why: 'closing' } };
+    const source = new Source({ owner: 'r2', ver_base: 'B', docs: [list] });
+    const t = talk([first, source]);
+    await t.ask({ type: 'sub', kind: 'board', key: 'b' });
     source.commit([{ kind: 'board', key: 'b', patch: { n: 2 } }]);
-    assert.deepEqual(conn.take()[0].changes, [{ kind: 'board', key: 'b', data: { n: 2 }, flux: null, viewers: null, lock: { why: 'closing' }, not_live: null }]);
+    assert.deepEqual(t.heard()[0].changes, [whole({ ...list, data: { n: 2 } })]);
   });
 
   it('send the first data of a list made without any with the members its source already holds', async () => {

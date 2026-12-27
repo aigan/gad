@@ -1604,8 +1604,8 @@ describe('a host decides when the link tries again', () => {
     assert.equal(conns[0].sent.length, 2, 'a second event sends nothing more');
   });
 
-  it('owes no resume to a doc released while its refused sub waits for the host', async () => {
-    const { link, conns, board, welcome, tx } = setup({ wait: on_wake });
+  function resuming(wait) {
+    const { link, conns, board, welcome, tx } = setup({ wait });
     const b = board('b');
     link.sub(b);
     tx(4, [{ kind: 'board', key: 'b', data: { n: 1 } }]);
@@ -1613,32 +1613,29 @@ describe('a host decides when the link tries again', () => {
     conns[0].close();
     link.wake();
     welcome(conns[1]);
-    conns[1].deliver({ type: 'nosub', id: 2, error: busy });
+    return { link, b, conn: conns[1] };
+  }
+
+  it('owes no resume to a doc released while its refused sub waits for the host', () => {
+    const { link, b, conn } = resuming(on_wake);
+    conn.deliver({ type: 'nosub', id: 2, error: busy });
     assert.deepEqual(link.resync, ['board/b']);
     link.unsub(b);
     assert.deepEqual([link.resync, b.subscribed], [[], false]);
     link.wake();
-    await pause();
-    assert.deepEqual(conns[1].sent.map((m) => m.type), ['sub', 'unsub'], 'the refused sub is not sent again');
+    assert.deepEqual(conn.sent.map((m) => m.type), ['sub', 'unsub'], 'the refused sub is not sent again');
   });
 
-  it('ends a sub refused `offline` after its doc was released, and asks anew for the next hold', async () => {
+  it('ends a sub refused `offline` after its doc was released, and asks anew for the next hold', () => {
     // A request refused `offline` waits for the host too, where `on_wake` would give it a time.
-    const { link, conns, board, welcome, tx } = setup({ wait: () => null });
-    const b = board('b');
-    link.sub(b);
-    tx(4, [{ kind: 'board', key: 'b', data: { n: 1 } }]);
-    conns[0].deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 4 } });
-    conns[0].close();
-    link.wake();
-    welcome(conns[1]);
+    const { link, b, conn } = resuming(() => null);
     link.unsub(b);
-    conns[1].deliver({ type: 'nosub', id: 2, error: { class: 'transient', why: 'offline' } });
+    conn.deliver({ type: 'nosub', id: 2, error: { class: 'transient', why: 'offline' } });
     assert.deepEqual([link.resync, b.subscribed], [[], false], 'no resume is owed');
     link.sub(b);
-    assert.deepEqual(conns[1].sent.map((m) => m.type), ['sub', 'unsub', 'sub'], 'the next hold is asked for at once');
+    assert.deepEqual(conn.sent.map((m) => m.type), ['sub', 'unsub', 'sub'], 'the next hold is asked for at once');
     link.wake();
-    assert.equal(conns[1].sent.length, 3, 'the refused sub is not sent again');
+    assert.equal(conn.sent.length, 3, 'the refused sub is not sent again');
   });
 
   it('sends again an action a stopping hub refused unrun, under its req, with no event from the host', async () => {

@@ -1,5 +1,6 @@
-// Local actions (gad/doc.mjs, stage 6): `doc.action` writes a job at once and
-// sends the method with the doc's version; an action is sent at once, and the
+// @tt-exercises gad/actions.mjs
+// Local actions through `doc.action` write a job at once and
+// send the method with the doc's version. An action is sent at once, and the
 // queued ones on a doc (`save()`, `{queue: true}`) wait in order;
 // dry runs are their caller's; the interim settling (answer, then the next
 // applied version; no change; a late job past the deadline); action errors; `save` of `doc_new`;
@@ -76,24 +77,16 @@ const read = (fn) => world.withoutRecording(fn);
 const jobs = (doc) => read(() => Object.values(doc.jobs));
 
 describe('doc.action records a job at once', () => {
-  it('refuses cyclic params, writing no job, and sends the next action', async () => {
+  it('refuses cyclic params without a job, then shows updating and sends shared values with the version', async () => {
     const { s, src } = setup();
-    const doc = live(s, 'session', 'cycle');
+    const doc = live(s, 'session', 'a', { n: 1 }, 7);
     const params = {};
     params.self = params;
     await assert.rejects(doc.action('rename', params), { name: 'TypeError', message: /action rename: params: .*cyclic/ });
     assert.equal(jobs(doc).length, 0);
 
     const shared = { name: 'x' };
-    doc.action('rename', { a: shared, b: [shared] });
-    await drain();
-    assert.equal(src.calls.length, 1);
-  });
-
-  it('writes an update job, shows updating, and sends the params with the version', async () => {
-    const { s, src } = setup();
-    const doc = live(s, 'session', 'a', { n: 1 }, 7);
-    const done = doc.action('rename', { name: 'x' }, { label: 'Rename' });
+    const done = doc.action('rename', { a: shared, b: [shared] }, { label: 'Rename' });
     assert.equal(jobs(doc).length, 1);
     assert.equal(jobs(doc)[0].kind, 'update');
     assert.equal(jobs(doc)[0].label, 'Rename');
@@ -101,7 +94,7 @@ describe('doc.action records a job at once', () => {
     assert.equal(read(() => doc.shown_state), 'updating');
     await drain();
     assert.equal(src.calls.length, 1);
-    assert.deepEqual(src.calls[0].params, { name: 'x' });
+    assert.deepEqual(src.calls[0].params, { a: { name: 'x' }, b: [{ name: 'x' }] });
     assert.deepEqual(src.calls[0].version, { ver_base: 1, ver_g: 7 });
     assert.equal(typeof jobs(doc)[0].deadline, 'number');
     src.calls[0].resolve({ result: 'ok', versions: [] });

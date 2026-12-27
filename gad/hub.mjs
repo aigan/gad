@@ -1348,7 +1348,7 @@ export class Hub {
     const id = id_of(r.kind, r.key);
     if (!this.conns.has(conn) || conn.closed || conn.reader || (pushed && conn.released.has(id))) return;
     const version = source.sendable_version();
-    const c = this.#with_fields(/** @type {TxChange} */ ({ kind: r.kind, key: r.key, data: r.data }), { fields: {} });
+    const c = this.#with_fields(/** @type {TxChange} */ ({ kind: r.kind, key: r.key, data: r.data }), { fields: {}, members: null });
     c.tentative = true;
     // A doc the connection subscribes already is no push: a restarted owner sends it again as its own.
     if (pushed && !conn.subs.has(id)) c.pushed = true;
@@ -1383,13 +1383,15 @@ export class Hub {
   // A doc sent whole carries all four fields, `null` for each one unset: a tab
   // keeps a field no change carries, so one it holds from before it lost the doc
   // or the connection would outlive the source's clearing it. A field the
-  // change already carries stays.
+  // change already carries stays. A list carries its members even when empty,
+  // since the tab may still show another source's rows.
   /**
    * @param {TxChange} c
-   * @param {Pick<DocRecord, 'fields' | 'deriving'>} d
+   * @param {Pick<DocRecord, 'fields' | 'deriving' | 'members'>} d
    * @returns {TxChange}
    */
   #with_fields(c, d) {
+    if (d.members) c.members = d.members;
     for (const f of DOC_FIELDS) if (!(f in c)) c[f] = field_of(d, f);
     // A doc its source is reading again says so each time it is sent whole.
     if (d.deriving) c.deriving = true;
@@ -1486,7 +1488,6 @@ export class Hub {
     if (unreadable(d)) conn.held.set(id, NO_DATA);
     /** @type {TxChange} */
     const c = { kind, key, ...(unreadable(d) ? {} : { data: d.data }) };
-    if (d.members) c.members = d.members;
     this.#with_fields(c, d);
     if (!unreadable(d)) this.#with_stream(conn, c, d);
     if (how === 'pushed') c.pushed = true;
@@ -1887,10 +1888,7 @@ export class Hub {
       const d = source.docs.get(id);
       /** @type {TxChange} */
       let c = { kind, key, gone: true };
-      if (d) {
-        c = this.#with_fields(/** @type {TxChange} */ ({ kind, key, ...(d.data === undefined ? {} : { data: d.data }) }), d);
-        if (d.members) c.members = d.members;
-      }
+      if (d) c = this.#with_fields(/** @type {TxChange} */ ({ kind, key, ...(d.data === undefined ? {} : { data: d.data }) }), d);
       const by = ch.by ?? before.by;
       out.set(id, by === undefined ? c : { ...c, by });
     }
@@ -1968,14 +1966,10 @@ export class Hub {
         else if ('patch' in c) { delete c.patch; delete c.base; c.data = d.data; this.#with_fields(c, d); }
         else if (bodyless && h && h.ver_base !== tx.ver_base) {
           c.data = d.data;
-          if (d.members) c.members = d.members;
           this.#with_fields(c, d);
         }
         // Fields the tab holds from another source, or from none, do not describe this data.
-        else if ('data' in c && d && (marked || !h || h === NO_DATA || this.#sent_by_other(source, h))) {
-          if (d.members) c.members = d.members;
-          this.#with_fields(c, d);
-        }
+        else if ('data' in c && d && (marked || !h || h === NO_DATA || this.#sent_by_other(source, h))) this.#with_fields(c, d);
         // An append goes out from where this connection was sent the stream (rule 19). While its
         // parts are still going out they bring these items too, so the append is left to them; a
         // connection that was sent another place, or none, gets the doc whole.
@@ -2014,9 +2008,7 @@ export class Hub {
         for (const c of changes.slice(0, direct)) {
           const id = id_of(c.kind, c.key);
           if (!('data' in c) || !open.has(id)) continue;
-          const d = source.docs.get(id);
-          if (d.members) c.members = d.members;
-          this.#with_fields(c, d);
+          this.#with_fields(c, source.docs.get(id));
         }
       }
       // A doc this tx made or changed and a change here names keeps the tx's `by`.
