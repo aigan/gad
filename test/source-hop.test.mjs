@@ -853,6 +853,32 @@ describe('two sources of one kind', () => {
   });
 
   // Tab `a` was sent `x` by the in-memory source, and the source `r1` holds it too.
+  it('counts a tab sent the copy another source answers a second reader with', async () => {
+    const other = mem();
+    const w = world({ others: [other] });
+    w.open();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    const b = w.hub.connect({ actor: 'user:bob' });
+    tab_sub(b, 1, 'x');
+    const [asked] = w.take('sub');
+    make(other, { from: 'mem' });
+    w.hub.flush();
+    tab_sub(a, 1, 'x');
+    w.feed(w.doc('x', { from: 'r1' }, 2));
+    w.feed({ type: 'ready', id: asked.id, version: { ver_base: 'r1-a', ver_g: 2 } });
+    await tick();
+    assert.deepEqual(sent(a).at(-1), ['source:r1', { from: 'r1' }]);
+    b.receive({ type: 'unsub', id: 2, kind: 'board', key: 'x' });
+    w.hub.flush();
+    assert.deepEqual(w.take('unsub'), []);
+    w.feed(w.doc('x', { n: 3 }, 3));
+    await tick();
+    assert.deepEqual(sent(a), [['source:r1', { n: 3 }]]);
+    a.receive({ type: 'unsub', id: 2, kind: 'board', key: 'x' });
+    w.hub.flush();
+    assert.deepEqual(w.take('unsub').map((m) => m.key), ['x']);
+  });
+
   async function sent_by_other() {
     const other = mem();
     const w = await subscribed(other);

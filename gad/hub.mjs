@@ -406,8 +406,8 @@ class Connection {
  * source in another process counts its readers (gad/hub-source.mjs):
  * `serves(kind, key)` claims a doc it does not hold yet, `load` is given the
  * connection as `client`, `want(kind, key, client)` says a connection is owed a
- * doc another doc names, or one its tab asked for before the source was added,
- * and `unwant(kind, key, client)` that it stopped reading one. Every source with `unwant` is told
+ * doc another doc names, one its tab asked for before the source was added, or
+ * one the hub sends it from that source, and `unwant(kind, key, client)` that it stopped reading one. Every source with `unwant` is told
  * that, also one that does not count the connection, for which it does nothing.
  * `release(client)` ends everything of a closed connection, and the optional `joined(client)` is told of each new one before its `welcome`.
  * The optional `wanted_by(kind, key, client)` tells `demand` whether the source
@@ -1558,6 +1558,12 @@ export class Hub {
   // owner met twice in a chain has one tx, so this order is not a promise.
   /** @param {Connection} conn @param {Map<HubSource, TxChange[]>} groups */
   #send_groups(conn, groups) {
+    // A source can send a copy to a connection it does not count, as one that answers another's
+    // `sub` of a doc this connection had from elsewhere. Count it, so that the other's `unsub` does
+    // not end the changes of what it shows. Before any send: a send can close the connection.
+    if (!conn.closed) for (const [s, changes] of groups) {
+      for (const c of changes) if (!c.gone) s.want?.(c.kind, c.key, conn);
+    }
     for (const [s, changes] of [...groups].reverse()) {
       if (!changes.length) continue;
       /** @type {TxMessage} */
