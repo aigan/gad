@@ -196,11 +196,12 @@ function call_method(store, doc, { name, params, options, via }) {
  */
 function dry_run(store, doc, name, params, { deadline, via }) {
   const abort = new AbortController();
+  const timeout_error = gad_error('transient', `no answer in ${Math.round(deadline / 1000)} s`, 'action');
   let timer;
   const late = new Promise((_, reject) => {
     timer = setTimeout(() => {
-      // Rejected before the abort: a method that rejects on the signal would win the race.
-      reject(gad_error('transient', `no answer in ${Math.round(deadline / 1000)} s`, 'action'));
+      // Reject before aborting so the deadline wins if the method also rejects.
+      reject(timeout_error);
       abort.abort();
     }, Math.min(MAX_TIMER_MS, deadline));
   });
@@ -209,7 +210,7 @@ function dry_run(store, doc, name, params, { deadline, via }) {
   const answer = call_method(store, doc, { name, params, options, via });
   return Promise.race([answer, late]).then(
     (reply) => reply?.result,
-    (thrown) => { throw thrown?.from === 'action' ? thrown : action_error(thrown); },
+    (thrown) => { throw thrown === timeout_error ? timeout_error : action_error(thrown); },
   ).finally(() => clearTimeout(timer));
 }
 

@@ -540,6 +540,15 @@ describe('interim settling', () => {
     assert.equal(read(() => doc.error), null);
   });
 
+  it('normalizes a malformed action error from a dry run method', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'dry-malformed-error');
+    const dry = doc.action('check', { dry_run: true });
+    await drain();
+    src.calls[0].reject({ from: 'action', why: 42 });
+    await assert.rejects(dry, { class: 'internal', why: '[object Object]', from: 'action' });
+  });
+
   it('fails a dry run as transient at its deadline, though its method rejects on the signal', async () => {
     const { s } = setup();
     const doc = live(s, 'session', 'dry-late');
