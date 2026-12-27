@@ -453,8 +453,11 @@ function apply_tx(m, c, tx) {
       if (gone_again) part.subs.delete(id);
       // Duplicate or older. A pushed doc sent whole at exactly the version held confirms a cached one.
       if (ch.pushed && 'data' in ch && tx.ver_g === d.version.ver_g) { d.cached = false; resync.delete(id); }
-      // A whole doc at exactly the version held still says whether its source is reading it again.
-      if ('data' in ch && tx.ver_g === d.version.ver_g) d.deriving = ch.deriving === true;
+      // A whole doc at exactly the version held still says whether its source is reading it again, and its `not_live`.
+      if ('data' in ch && tx.ver_g === d.version.ver_g) {
+        d.deriving = ch.deriving === true;
+        if ('not_live' in ch) d.not_live = ch.not_live;
+      }
       // The parts of one transfer share a ver_g: an append that continues is added whatever rule 2 says.
       if (continues) extend();
       continue;

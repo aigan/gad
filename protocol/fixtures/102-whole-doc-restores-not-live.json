@@ -1,0 +1,199 @@
+{
+  "name": "102-whole-doc-restores-not-live",
+  "about": "A doc sent whole at exactly the held version gives its not_live: one said at that version is cleared, and data and version stay.",
+  "start": {
+    "build": "b1"
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "source:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "source:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "not_live": {
+              "why": "its source is away"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "source:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Other",
+              "cols": 1
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "reload": false,
+    "actor": "user:ann",
+    "open": [],
+    "docs": {
+      "board/b1": {
+        "data": {
+          "name": "Main",
+          "cols": 3
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "cached": false,
+        "owner": "source:r1",
+        "not_live": null
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "source:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "board"
+        ],
+        "docs": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "5": [
+        {
+          "op": "inject",
+          "conn": 1,
+          "tx": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "not_live": {
+                  "why": "its source is away"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "6": [
+        {
+          "op": "inject",
+          "conn": 1,
+          "tx": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Other",
+                  "cols": 1
+                },
+                "flux": null,
+                "viewers": null,
+                "lock": null,
+                "not_live": null
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

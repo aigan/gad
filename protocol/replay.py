@@ -635,9 +635,11 @@ def new_model(key, conns, rules, strict):
                 if ch.get('pushed') and 'data' in ch and g == ver['ver_g']:
                     d['cached'] = False
                     resync.discard(i)
-                # A whole doc at exactly the version held still says whether its source is reading it again.
+                # A whole doc at exactly the version held still says whether its source is reading it again, and its not_live.
                 if 'data' in ch and g == ver['ver_g']:
                     d['deriving'] = ch.get('deriving') is True
+                    if 'not_live' in ch:
+                        d['not_live'] = ch['not_live']
                 # The parts of one transfer share a ver_g: an append that continues is added whatever rule 2 says.
                 if continues:
                     extend()

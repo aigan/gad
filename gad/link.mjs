@@ -1502,10 +1502,16 @@ export class Link {
         this.on_doc(doc);
       }
       // A whole doc at exactly the version held changes no data, and still says whether its source
-      // is reading it again: the answer to a resume the hub could not call `unchanged` for that reason.
-      if ('data' in ch && tx.ver_g === held.ver_g && doc.deriving !== (ch.deriving === true)) {
-        this.store.set_facts(doc, { deriving: ch.deriving === true });
-        this.on_doc(doc);
+      // is reading it again, the answer to a resume the hub could not call `unchanged` for that reason,
+      // and its `not_live`, which undoes one said at this version while the source could not read it.
+      if ('data' in ch && tx.ver_g === held.ver_g) {
+        const facts = { deriving: ch.deriving === true, ...('not_live' in ch ? { not_live: ch.not_live } : {}) };
+        const differs = doc.deriving !== facts.deriving ||
+          ('not_live' in ch && doc.not_live?.why !== ch.not_live?.why);
+        if (differs) {
+          this.store.set_facts(doc, facts);
+          this.on_doc(doc);
+        }
       }
       // The parts of one transfer share a ver_g (rule 20): one that continues is added all the same.
       if (continues) { this.store.apply(doc, append()); this.on_doc(doc); }

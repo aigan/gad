@@ -657,8 +657,8 @@ export class RemoteSource {
   }
 
   // A resume confirmed the doc held, and no `tx` brought it. What `#relay_kept` withheld of it while
-  // it was `refused` or `unread` is current after all: each connection behind the version held is
-  // sent it whole, its list too, a cleared one as `members: []`.
+  // it was `refused` or `unread` is current after all: each connection behind the version held, or
+  // told a `not_live` beside it, is sent it whole, its list too, a cleared one as `members: []`.
   /** @param {HeldDoc} d */
   #relay_withheld(d) {
     const { kind, key } = d;
@@ -666,7 +666,7 @@ export class RemoteSource {
     const tx = this.#tx_now([{ kind, key }]);
     for (const client of [...this.wants.get(id) ?? []]) {
       const h = client.held.get(id);
-      if (h && (h.ver_base !== d.ver_base || h.ver_g < d.ver_g)) this.#relay_kept(client, [tx]);
+      if (h && (h.ver_base !== d.ver_base || h.ver_g < d.ver_g || client.marked.has(id))) this.#relay_kept(client, [tx]);
     }
   }
 

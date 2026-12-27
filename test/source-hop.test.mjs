@@ -1300,25 +1300,29 @@ describe('what the hub keeps and drops of a source', () => {
   });
 
   it('puts back the not_live a doc had before its resume was answered unreadable, once confirmed', async () => {
-    const w = await listed();
-    const not_live = { why: 'slow disk' };
-    w.add(5, { members: [], not_live });
-    await tick();
-    const reopen = () => { w.link.handle.closed(); w.open(); return w.take('sub')[0]; };
-    const dark = { why: 'gone dark' };
-    const unreadable = reopen();
-    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'l', not_live: dark }] });
-    w.feed({ type: 'ready', id: unreadable.id });
-    await tick();
-    const b = w.hub.connect({ actor: 'user:bo' });
-    tab_sub(b, 1, 'l');
-    await tick();
-    assert.deepEqual(changes_of(b, 'l').map((c) => [c.data, c.not_live]), [[undefined, dark]]);
+    for (const not_live of [{ why: 'slow disk' }, null]) {
+      const w = await listed();
+      w.add(5, { members: [], not_live });
+      await tick();
+      const reopen = () => { w.link.handle.closed(); w.open(); return w.take('sub')[0]; };
+      const dark = { why: 'gone dark' };
+      const unreadable = reopen();
+      w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'l', not_live: dark }] });
+      w.feed({ type: 'ready', id: unreadable.id });
+      await tick();
+      const b = w.hub.connect({ actor: 'user:bo' });
+      tab_sub(b, 1, 'l');
+      await tick();
+      assert.deepEqual(changes_of(b, 'l').map((c) => [c.data, c.not_live]), [[undefined, dark]]);
+      w.a.take();
 
-    const confirmed = reopen();
-    w.feed({ type: 'ready', id: confirmed.id, version: confirmed.version, unchanged: true });
-    await tick();
-    assert.deepEqual(changes_of(b, 'l').map((c) => [c.data, c.not_live]), [[{ name: 'All' }, not_live]]);
+      const confirmed = reopen();
+      w.feed({ type: 'ready', id: confirmed.id, version: confirmed.version, unchanged: true });
+      await tick();
+      for (const tab of [w.a, b]) {
+        assert.deepEqual(changes_of(tab, 'l').map((c) => [c.data, c.members, c.not_live]), [[{ name: 'All' }, [], not_live]]);
+      }
+    }
   });
 
   it('keeps what an unreadable answer carries beside not_live, for a doc not held and for one held', async () => {

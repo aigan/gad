@@ -247,8 +247,10 @@ replaces its previous value in full:
    A change with no body that sets `not_live` to other than `null` also applies at exactly the held
    version, and only its `not_live` is taken: a source that cannot read a doc commits nothing
    (rule 5). One below the held version is dropped.
-   A doc sent whole at exactly the held `ver_g` still says whether it is `deriving`: no data
-   changes, and the tab takes the mark or its absence.
+   A doc sent whole at exactly the held `ver_g` still says whether it is `deriving`, and its
+   `not_live`: no data changes, and the tab takes the mark or its absence, and the `not_live`,
+   `null` included. That is how the reason said at this version while the source could not read
+   the doc (rule 5) gives way to the one before it.
    A change with no body — no `data`, `patch` or `gone` — names no version it builds on, so it
    applies only to a doc the tab holds current: one it holds a version of, that is not `cached`
    (rules 4, 14, 15), and for which it has no resume pending (rules 3, 19). For any other doc it is dropped,
@@ -294,7 +296,9 @@ replaces its previous value in full:
    a doc the tab holds no data of has none. The answer commits nothing, so its `tx` may name the
    held version (rule 2). It is not `gone`, and not an empty `data`, which
    replaces what the tab holds. The connection subscribes the doc, and once the source reads it,
-   sends it whole, with `not_live: null`.
+   sends it whole, with `not_live: null`. A hub that has the data confirmed `unchanged` instead
+   sends it whole to each connection it told that `not_live`, with the `not_live` the doc had
+   before, `null` for none; the tab takes it also at the version it holds (rule 2).
 6. A collection's `members` is a list of pointers. The answer for the list
    does not confirm any member's data, version or resume. Each member has its own change and
    its own resume answer.
@@ -818,7 +822,8 @@ below):
 Fixture `100-simultaneous-flux` accepts a flux-only change at the current version and drops both an older
 one and an equal-version change that also carries viewers.
 
-Fixture `101` applies a `not_live` alone at the version held and drops an older one.
+Fixture `101` applies a `not_live` alone at the version held and drops an older one. Fixture
+`102` clears it with a doc sent whole at that version, whose data is not taken.
 
 Fixtures `40`–`65`, `69`, `71`–`72` and `83`–`86` are conversations a replayer must refuse, each for one violation. `45` is a
 member's data in its list's `tx` without the `pushed` mark (`unsubscribed_change`). `56` is

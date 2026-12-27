@@ -174,6 +174,21 @@ describe('the link keeps a loss and an unreachable owner as the replayers do', (
   }
 });
 
+describe('the link takes not_live from a doc sent whole at the version held', () => {
+  for (const [name, not_live] of [['a reason', { why: 'slow disk' }], ['null', null]]) {
+    it(`replaces the one said at that version with ${name}, and keeps data and version`, () => {
+      const { link, board, tx } = setup();
+      const b = board('b');
+      link.sub(b);
+      tx(5, [whole({ n: 1 })]);
+      tx(5, [{ kind: 'board', key: 'b', not_live: { why: 'gone dark' } }]);
+      assert.deepEqual(b.not_live, { why: 'gone dark' });
+      tx(5, [{ ...whole({ n: 2 }), not_live }]);
+      assert.deepEqual([b.not_live, b.data.n, b.version.ver_g], [not_live, 1, 5]);
+    });
+  }
+});
+
 describe('the link subscribes once per doc', () => {
   it('counts holds: one sub for two holds, unsub only when the last ends', () => {
     const { link, conn, board } = setup();
