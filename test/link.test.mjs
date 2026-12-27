@@ -250,6 +250,19 @@ describe('the link subscribes once per doc', () => {
     assert.equal(store.agent, 'ann', 'the actor becomes the store\'s agent');
   });
 
+  it('leaves an agent the host set, whatever actor a welcome names', async () => {
+    const { transport, conns } = scripted();
+    const store = new Store({ agent: 'me' });
+    const link = new Link({ store, transport, retry_ms: 0 }).start();
+    links.push(link);
+    conns[0].deliver({ type: 'welcome', ver_base: 'H', build: 'x', actor: 'ann' });
+    assert.equal(store.agent, 'me');
+    conns[0].close({ code: 1006 });
+    await until(() => conns.length === 2, 'the next connection');
+    conns[1].deliver({ type: 'welcome', ver_base: 'H', build: 'x', actor: 'bob' });
+    assert.equal(store.agent, 'me');
+  });
+
   it('marks a doc subscribed once its sub is on the wire, so it is loading, not initiating, until its data', async () => {
     const { link, conn, tx, board } = setup();
     const b = board('b');
