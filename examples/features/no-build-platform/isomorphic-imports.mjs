@@ -11,7 +11,7 @@ import { in_memory } from '../../lib/in-memory.mjs';
 class Note extends Doc { static kind = 'note'; }
 
 // Every module of gad/, by name.
-export const MODULES = ['actions', 'cache', 'collection', 'devtools', 'doc', 'engine', 'hub', 'hub-common', 'hub-session',
+export const MODULES = ['actions', 'cache', 'collection', 'devtools', 'doc', 'engine', 'hub', 'hub-common', 'hub-flux', 'hub-session',
   'hub-source', 'hub-ws', 'link', 'memory-source', 'session', 'store', 'test-hub', 'trace', 'trace-print', 'track', 'wire', 'ws'];
 
 export default function demo(stage) {
@@ -66,6 +66,6 @@ export async function check(stage, { click, text, until }) {
   await until(() => text('#loads') !== 'loading', 'every module imported');
   const loads = { loads: text('#loads'), refused: text('#refused') };
   const ok = first.where === 'a browser tab' && first.hub === 'H1'
-    && loads.loads === '20 of 21' && loads.refused === 'gad/test-hub.mjs';
+    && loads.loads === '21 of 22' && loads.refused === 'gad/test-hub.mjs';
   return { ok, first, after: text('#note'), ...loads };
 }

@@ -3,7 +3,7 @@
 // and `DOC_FIELDS` from gad/hub.mjs.
 //
 // @tt-about memory-hub
-import { DOC_FIELDS, wire_id } from './wire.mjs';
+import { DOC_FIELDS, parse_wire_id, wire_id } from './wire.mjs';
 
 export { DOC_FIELDS };
 
@@ -19,7 +19,8 @@ export { DOC_FIELDS };
 export const field_of = (d, f) => d?.fields[f] ?? null;
 
 export const id_of = (/** @type {Kind} */ kind, /** @type {Key} */ key) => /** @type {DocId} */ (wire_id({ kind, key }));
-export const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+export const split = /** @type {(id: DocId) => [Kind, Key]} */ (parse_wire_id);
+export const same =(a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /** @param {Stream} st @returns {number} */
 export const stream_end = (st) => st.items.at(-1)?.end ?? st.at;

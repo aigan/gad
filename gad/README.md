@@ -374,7 +374,7 @@ checkout to read them beside their running demos.
   formatter, so `console.log(doc)` shows `kind#key`, the doc's state and a table of what it holds
   once "Custom formatters" is enabled in the DevTools settings. It registers no formatter in Node.
 - `hub.mjs` is the hub, and exports the in-memory source of `memory-source.mjs` for tests and
-  demos; `hub-common.mjs` is what the two share. `ws.mjs` and `hub-ws.mjs`
+  demos; `hub-common.mjs` is what the two share, and `hub-flux.mjs` keeps the hub's flux edits. `ws.mjs` and `hub-ws.mjs`
   serve a hub over WebSocket in Node. A hub welcomes every connection with its one `build`. When
   your server names the build per upgrade, give `attach` a `build_of(req)`, sync or async: its
   value is that connection's `welcome.build`, and null gives the hub's own. Name the build your

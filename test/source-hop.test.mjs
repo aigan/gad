@@ -852,6 +852,23 @@ describe('two sources of one kind', () => {
     assert.deepEqual(sent(a), [], 'the tab has the holder\'s doc already');
   });
 
+  it('clears the lock of a doc sent by an earlier run of another source when a source here makes it', async () => {
+    const other = mem();
+    const w = await subscribed(other);
+    const [asked] = w.take('sub');
+    w.feed(w.doc('x', { from: 'r1' }, 5, { lock: { why: 'gate' } }));
+    w.feed({ type: 'ready', id: asked.id, version: { ver_base: 'r1-a', ver_g: 5 } });
+    await tick();
+    assert.deepEqual(changes_of(w.a, 'x').at(-1).lock, { why: 'gate' });
+    w.link.handle.closed();
+    w.open({ ver_base: 'r1-b' });
+    // The resume is not answered yet.
+    make(other, { from: 'mem' });
+    w.hub.flush();
+    const [change] = changes_of(w.a, 'x');
+    assert.deepEqual([change.data, change.lock], [{ from: 'mem' }, null]);
+  });
+
   // Tab `a` was sent `x` by the in-memory source, and the source `r1` holds it too.
   it('counts a tab sent the copy another source answers a second reader with', async () => {
     const other = mem();
@@ -1192,6 +1209,42 @@ describe('what the hub keeps and drops of a source', () => {
     assert.deepEqual([tab.data, tab.members, tab.viewers, tab.not_live], [{ name: 'New' }, members, viewers, null]);
   });
 
+  it('names the version of a patch to an unreadable doc in its next resume', async () => {
+    const at = (ver_g) => ({ ver_base: 'r1-a', ver_g });
+    const w = await listed();
+    const reopen = () => { w.link.handle.closed(); w.open(); return w.take('sub'); };
+    const patched = (base, ver_g, name) => w.feed({ type: 'tx', owner: 'source:r1', ...at(ver_g),
+      changes: [{ kind: 'board', key: 'l', base, patch: { name } }] });
+    const [resume] = reopen();
+    w.feed({ type: 'tx', owner: 'source:r1', ...at(6), changes: [{ kind: 'board', key: 'l', not_live: { why: 'gone dark' } }] });
+    w.feed({ type: 'ready', id: resume.id });
+    await tick();
+    patched(4, 7, 'New');
+    await tick();
+    assert.deepEqual(reopen().map((m) => m.version), [at(7)]);
+    patched(7, 8, 'Newer');
+    await tick();
+    assert.deepEqual(w.take('sub'), [], 'a patch based on that version is taken');
+  });
+
+  it('sends only not_live of an unreadable doc that one tx changes twice', async () => {
+    const at = (ver_g) => ({ ver_base: 'r1-a', ver_g });
+    const w = await listed();
+    w.link.handle.closed();
+    w.open();
+    const [resume] = w.take('sub');
+    w.feed({ type: 'tx', owner: 'source:r1', ...at(6), changes: [{ kind: 'board', key: 'l', not_live: { why: 'gone dark' } }] });
+    w.feed({ type: 'ready', id: resume.id });
+    await tick();
+    w.a.take();
+    const not_live = { why: 'still dark' };
+    w.feed({ type: 'tx', owner: 'source:r1', ...at(9), changes: [{ kind: 'board', key: 'l', not_live },
+      { kind: 'board', key: 'l', viewers: ['user:cy'] }] });
+    await tick();
+    assert.deepEqual(w.a.take().filter((m) => m.type === 'tx').map((m) => [m.ver_g, m.changes]),
+      [[4, [{ kind: 'board', key: 'l', not_live }]]]);
+  });
+
   it('sends a doc whole once confirmed to a tab that first subscribed it while its source could not read it', async () => {
     const not_live = { why: 'gone dark' };
     for (const ver_g of [4, 9]) {
@@ -1214,6 +1267,58 @@ describe('what the hub keeps and drops of a source', () => {
       await tick();
       assert.deepEqual(changes_of(b, 'l').map((c) => [c.data, c.not_live]), [[{ name: 'All' }, null]], `at ${ver_g}`);
     }
+  });
+
+  it('confirms a doc with the source\'s latest not_live after its resume was answered unreadable', async () => {
+    const at = (ver_g) => ({ ver_base: 'r1-a', ver_g });
+    const dark = { why: 'gone dark' };
+    const newer = { why: 'still dark' };
+    for (const [then, not_live] of [['answered unreadable again', null], ['changed by a later tx', newer]]) {
+      const w = await listed();
+      const reopen = () => { w.link.handle.closed(); w.open(); return w.take('sub')[0]; };
+      const unreadable = async (resume) => {
+        w.feed({ type: 'tx', owner: 'source:r1', ...at(6), changes: [{ kind: 'board', key: 'l', not_live: dark }] });
+        w.feed({ type: 'ready', id: resume.id });
+        await tick();
+      };
+      await unreadable(reopen());
+      if (not_live) {
+        w.feed({ type: 'tx', owner: 'source:r1', ...at(7), changes: [{ kind: 'board', key: 'l', not_live }] });
+        await tick();
+      } else {
+        await unreadable(reopen());
+      }
+      const b = w.hub.connect({ actor: 'user:bo' });
+      tab_sub(b, 1, 'l');
+      await tick();
+
+      w.feed({ type: 'ready', id: reopen().id, version: at(4), unchanged: true });
+      await tick();
+      const last = changes_of(b, 'l').at(-1);
+      assert.deepEqual([last.data, last.not_live], [{ name: 'All' }, not_live], then);
+    }
+  });
+
+  it('puts back the not_live a doc had before its resume was answered unreadable, once confirmed', async () => {
+    const w = await listed();
+    const not_live = { why: 'slow disk' };
+    w.add(5, { members: [], not_live });
+    await tick();
+    const reopen = () => { w.link.handle.closed(); w.open(); return w.take('sub')[0]; };
+    const dark = { why: 'gone dark' };
+    const unreadable = reopen();
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'l', not_live: dark }] });
+    w.feed({ type: 'ready', id: unreadable.id });
+    await tick();
+    const b = w.hub.connect({ actor: 'user:bo' });
+    tab_sub(b, 1, 'l');
+    await tick();
+    assert.deepEqual(changes_of(b, 'l').map((c) => [c.data, c.not_live]), [[undefined, dark]]);
+
+    const confirmed = reopen();
+    w.feed({ type: 'ready', id: confirmed.id, version: confirmed.version, unchanged: true });
+    await tick();
+    assert.deepEqual(changes_of(b, 'l').map((c) => [c.data, c.not_live]), [[{ name: 'All' }, not_live]]);
   });
 
   it('keeps what an unreadable answer carries beside not_live, for a doc not held and for one held', async () => {

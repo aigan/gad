@@ -9,8 +9,9 @@
 // guide/03-source-hub-link.html and guide/05-two-tabs.html show them running.
 //
 // @tt-about memory-hub
-import { parse_wire_id, referents, UPDATING_AFTER_MS } from './wire.mjs';
-import { DOC_FIELDS, field_of, id_of, Refusal, same, stream_end } from './hub-common.mjs';
+import { referents, UPDATING_AFTER_MS } from './wire.mjs';
+import { DOC_FIELDS, field_of, id_of, Refusal, same, split, stream_end } from './hub-common.mjs';
+import { FluxLedger, flux_key_parts } from './hub-flux.mjs';
 
 export { DOC_FIELDS, Refusal };
 export { KEEP_REQS, Source } from './memory-source.mjs';
@@ -92,7 +93,7 @@ export { KEEP_REQS, Source } from './memory-source.mjs';
  * @property {(hub: Hub) => void} [attach]
  * @property {(kind: Kind, key: Key) => boolean} [serves]
  * @property {Load} [load]
- * @property {(kind: Kind, key: Key, client: Connection) => unknown} [want]
+ * @property {(kind: Kind, key: Key, client: Connection) => Promise<unknown> | undefined} [want]
  * @property {(kind: Kind, key: Key, client: Connection) => void} [unwant]
  * @property {(client: Connection) => void} [joined]
  * @property {(kind: Kind, key: Key, client: Connection) => boolean} [wanted_by]
@@ -124,8 +125,6 @@ export { KEEP_REQS, Source } from './memory-source.mjs';
  * @property {() => number} [buffered]
  * @property {HubSource | null} [reader]
  */
-
-const split = /** @type {(id: DocId) => [Kind, Key]} */ (parse_wire_id);
 
 const utf8 = new TextEncoder();
 
@@ -174,70 +173,12 @@ export const MAX_BUFFERED = 16 * 1024 * 1024;
 
 // What `Connection.held` has of a doc sent without its data, as when its source could not read it: a version
 // of no source, so whoever compares it sends the doc whole once there is data to send.
-/** @type {Version} */
-const NO_DATA = Object.freeze({ ver_base: '', ver_g: 0 });
+/** @type {OwnerVersion} */
+const NO_DATA = Object.freeze({ owner: '', ver_base: '', ver_g: 0 });
 
-/**
- * @typedef {object} Edit A connection's standing edit of a field.
- * @property {Connection} conn
- * @property {{by: Actor, value: unknown}} mark
- * @property {number} serial higher for a newer edit, also between the hubs of one source
- * @property {boolean} [moved] whether its tab, closed here, goes on with it on another hub of the
- *   source. It counts for nothing from then on, and ends with its delay.
- * @property {boolean} [settled] whether a closed connection's edit that matches it is of another tab:
- *   it goes on with one already, or its connection had another value here before, so it is no resend
- * @property {Edit} [took] the closed connection's edit on another hub it goes on with, which is `moved`
- *   since. Kept until a request of this edit is accepted: when it is refused, that one stands again
- */
-let last_edit = 0; // the last `serial` given to an edit: one count for all hubs of this process
-/**
- * @typedef {object} FluxRequest A flux request its source has not answered.
- * @property {string} f its key of `Hub.fluxers`
- * @property {number} serial higher for a later request, also between the hubs of one source
- * @property {Edit[]} before this hub's edits when it came
- * @property {Edit[]} edits this hub's edits it left. `before` and `edits` are both empty in a request
- *   `#answered` sends, which changes no edit.
- * @property {boolean} left whether `#left` sent it: a refusal of that one is final
- * @property {Edit | undefined} held the edit whose mark the owner holds if it refuses this. It can
- *   have ended since, and so be in neither list. Correct once every earlier request is answered.
- *   Undefined once the doc is removed: the owner dropped the mark with it.
- * @property {Edit | undefined} latest the edit whose mark the owner holds if it accepts this. Both this
- *   and `held` are an edit of another hub on the source when that is the newest. When a
- *   later request is accepted first, `held` and `latest` both become that one's `latest`. It outlives
- *   a removal of the doc: the owner can still accept this on a doc made again at that id.
- */
-/** @param {Edit[]} edits @param {Connection} conn */
-const other_edit = (edits, conn) => edits.find((e) => e.conn !== conn)?.mark;
-// The newest edit with the mark a doc has for the field.
-const edit_of = (/** @type {Edit[]} */ edits, /** @type {Edit['mark'] | undefined} */ mark) => edits.find((e) => same(e.mark, mark));
-// The standing edits of a field on every hub of its source: one hub's `own`, and `others` from
-// `Hub.#edits_elsewhere`.
-const newest_first = (/** @type {{own: Edit[], others: Edit[]}} */ { own, others }) =>
-  [...own.filter((e) => !e.moved), ...others].sort((a, b) => b.serial - a.serial);
-// What a connection is shown of a field the owner holds `mark` for: that mark, unless the connection
-// wrote it or the newest of `standing`. Then it is the newest standing edit besides its own. While a
-// newer edit is unanswered, the owner's mark is an older one's, which can have ended since: its writer
-// is then found in `requested`, from `Hub.#requested_edits`.
-const mark_shown = (/** @type {Connection} */ conn, /** @type {Edit['mark'] | undefined} */ mark,
-  /** @type {{standing: Edit[], requested: Edit[]}} */ { standing, requested }) => {
-  if (!mark) return undefined;
-  const written = edit_of(standing, mark);
-  const own = written ? written.conn === conn : requested.some((e) => e.conn === conn && same(e.mark, mark));
-  return own || standing[0]?.conn === conn ? other_edit(standing, conn) : mark;
-};
+// The record `Connection.held` keeps of a doc sent with its data.
+const held_at = (/** @type {string} */ owner, /** @type {Version} */ { ver_base, ver_g }) => ({ owner, ver_base, ver_g });
 
-// The edit a request of `conn` replaced: the connection's from before, or the closed connection's
-// that it took over, on this hub or on another.
-const prior_edit = (/** @type {Connection} */ conn, /** @type {{before: Edit[], edits: Edit[]}} */ { before, edits }) =>
-  before.find((e) => e.conn === conn) ?? before.find((e) => !edits.includes(e)) ?? edits.find((e) => e.conn === conn)?.took;
-// Puts `prior` into `list` above the edits older than it.
-function put_back(/** @type {Edit[]} */ list, /** @type {Edit} */ prior) {
-  const at = list.findIndex((e) => e.serial < prior.serial);
-  list.splice(at < 0 ? list.length : at, 0, prior);
-}
-// Both parts may contain a newline or any other separator.
-const flux_key = (/** @type {DocId} */ id, /** @type {Field} */ field) => JSON.stringify([id, field]);
-const flux_key_parts = (/** @type {string} */ f) => /** @type {[DocId, Field]} */ (JSON.parse(f));
 const turn_key = (/** @type {string} */ order, /** @type {DocId} */ id) => `${order} ${id}`;
 
 /** @typedef {{forced: {actor: Actor, jobs: RequestId[]}[]}} StopResult */
@@ -269,7 +210,7 @@ class Connection {
   /** @type {Set<DocId>} */ subs;
   /** @type {Map<DocId, {stream: string, end: number}>} */ streams;
   /** @type {Map<DocId, Promise<unknown>>} */ parts;
-  /** @type {Map<DocId, Version>} */ held;
+  /** @type {Map<DocId, OwnerVersion>} */ held;
   /** @type {Set<DocId>} */ marked;
   /** @type {Set<DocId>} */ released;
   /** @type {Set<DocId>} */ asked;
@@ -309,7 +250,7 @@ class Connection {
     this.subs = new Set(); // doc ids subscribed, pushed ones included
     this.streams = new Map(); // doc id → {stream, end}: how far this connection was sent the doc's stream
     this.parts = new Map(); // doc id → the transfer still sending the rest of its stream in parts (wire rule 20)
-    this.held = new Map(); // doc id → the {ver_base, ver_g} this connection was sent it at, or `NO_DATA`, kept after an unsub
+    this.held = new Map(); // doc id → the {owner, ver_base, ver_g} this connection was sent it at, or `NO_DATA`, kept after an unsub
     this.marked = new Set(); // doc ids whose `not_live` `unread` sent beside the version held: no change since has carried the field
     this.released = new Set(); // doc ids the tab unsubscribed and has not asked for again: never pushed
     this.asked = new Set(); // doc ids the tab sent `sub` for, served or `not_found`, and has not unsubscribed or been refused since
@@ -427,8 +368,7 @@ export class Hub {
   /** @type {number} */ ids;
   /** @type {number} */ connected;
   /** @type {Set<Connection>} */ conns;
-  /** @type {Map<string, Edit[]>} */ fluxers;
-  /** @type {Set<FluxRequest>} */ unanswered;
+  /** @type {FluxLedger} */ ledger;
   /** @type {[Connection, WireMessage, boolean][]} */ queue;
   /** @type {number} */ work;
   /** @type {Promise<void> | null} */ running;
@@ -481,8 +421,10 @@ export class Hub {
     this.ids = 0; // the last id of a request this hub sent a source: one count for the hub process (source rule 13)
     this.connected = 0; // the last `serial` given to a connection
     this.conns = new Set();
-    this.fluxers = new Map(); // [doc id, field] → standing edits, newest first
-    this.unanswered = new Set(); // flux requests their source has not answered, oldest first
+    this.ledger = new FluxLedger({
+      send_flux: (source, kind, key, connections) => this.#send_flux(source, kind, key, connections),
+      leave_later: (conn, fluxed) => this.#leave_later(conn, fluxed),
+    });
     this.queue = [];
     this.work = 0; // requests being served that take time: actions, and subs their source loads
     this.running = null; // while `work` is not 0, the promise that settles when the hub is idle again
@@ -906,8 +848,8 @@ export class Hub {
     conn.sent_whole.clear();
     // Its presence and flux end one delay after the close (`#left`): a tab that reconnects within it
     // says `viewed` and its standing flux again (gad/link.mjs), and no other tab sees a change.
-    const fluxed = [...this.fluxers].filter(([, edits]) => edits.some((e) => e.conn === conn)).map(([f]) => f);
-    if (conn.viewing.size || fluxed.length) setTimeout(() => this.#left(conn, fluxed), this.leaving_ms).unref?.();
+    const fluxed = this.ledger.fields_of(conn);
+    if (conn.viewing.size || fluxed.length) this.#leave_later(conn, fluxed);
     // The tentative docs it reserved and nobody added end with it. A release can commit, so when a send
     // of `relay` brought this close on, it waits until every connection of every hub has the tx being
     // relayed: a tab sent the newer one first would drop that tx (wire rule 2).
@@ -918,8 +860,12 @@ export class Hub {
     this.#settled();
   }
 
+  // Has `#left` run for a closed connection one delay from now.
+  /** @param {Connection} conn @param {string[]} fluxed as `#left` takes them */
+  #leave_later(conn, fluxed) { setTimeout(() => this.#left(conn, fluxed), this.leaving_ms).unref?.(); }
+
   // A transport's close may have no hub pass after it. Commit the end of presence and edits here.
-  /** @param {Connection} conn @param {string[]} fluxed the keys of `fluxers` */
+  /** @param {Connection} conn @param {string[]} fluxed keys of fields, as `FluxLedger.fields_of` gives them */
   #left(conn, fluxed) {
     /** @type {Set<HubSource>} */
     const sources = new Set();
@@ -931,12 +877,12 @@ export class Hub {
     }
     conn.viewing.clear(); // ended: a later call for one of its flux fields ends none twice
     for (const f of fluxed) {
-      if (!this.fluxers.get(f)?.some((e) => e.conn === conn)) continue;
+      if (!this.ledger.has_edit(f, conn)) continue;
       const [id, field] = flux_key_parts(f);
       const [kind, key] = split(id);
       const source = this.#source_of(kind, key);
       if (!source) continue;
-      try { this.#edit(source, conn, kind, key, { field, value: undefined })?.catch(() => {}); } catch { continue; } // a source that refuses to take it back
+      try { this.ledger.edit(source, conn, kind, key, { field, value: undefined })?.catch(() => {}); } catch { continue; } // a source that refuses to take it back
       sources.add(source);
     }
     for (const s of sources) s.commit_pending();
@@ -1188,7 +1134,7 @@ export class Hub {
     const answer = (/** @type {WireError | undefined} */ error = undefined) => this.#answer(conn, { type: 'result', id: msg.id, ...(error ? { error } : {}) });
     try {
       if (!source) throw new Refusal('not_found', `no ${kind} ${key}`);
-      const sent = this.#edit(source, conn, kind, key, { field: msg.field, value });
+      const sent = this.ledger.edit(source, conn, kind, key, { field: msg.field, value });
       if (sent) return sent.then(() => answer(), (e) => answer(error_of(e)));
       return answer();
     } catch (e) { return answer(error_of(e)); }
@@ -1296,7 +1242,7 @@ export class Hub {
       at = unchanged ? { ver_base: version.ver_base, ver_g: version.ver_g } : h;
       if (unchanged) {
         this.#tell(conn, source);
-        conn.held.set(id, at);
+        conn.held.set(id, held_at(source.owner, at));
         conn.missing_pushes.delete(id);
       }
       // An upgrade also asks for members when the list is unchanged. A push that answered
@@ -1330,7 +1276,7 @@ export class Hub {
       // A `tx` of the doc sent meanwhile, `gone` included, ended the version `unchanged` confirms
       // (rule 7). The resume is served again from the load on, and is then answered with the doc or
       // `gone`: a `ready` that named the version of a patch would be wrong too (rule 5).
-      if (unchanged && !same(conn.held.get(id), at)) return this.#load(conn, msg, false);
+      if (unchanged && !same(conn.held.get(id), held_at(source.owner, at))) return this.#load(conn, msg, false);
       finish();
     })();
   }
@@ -1570,255 +1516,11 @@ export class Hub {
       /** @type {TxMessage} */
       const tx = { type: 'tx', owner: s.owner, ver_base: s.ver_base, ver_g: s.ver_g, changes };
       this.#tell(conn, s);
-      tx.changes = changes.map((c) => this.#others_flux(conn, s, c));
+      tx.changes = changes.map((c) => this.ledger.others_flux(conn, s, c));
       this.#sent(conn, tx);
       conn.deliver(tx);
       for (const c of changes) if (c.append?.more) this.#send_parts(conn, id_of(c.kind, c.key));
     }
-  }
-
-  // One mark per field crosses the source hop. Keep the others here so ending one edit
-  // reveals the previous one, and each writer can see the newest edit besides its own.
-  /**
-   * @param {HubSource} source
-   * @param {Connection} conn
-   * @param {Kind} kind
-   * @param {Key} key
-   * @param {{field: Field, value: unknown}} mark `value` undefined takes the mark back
-   */
-  #edit(source, conn, kind, key, { field, value }) {
-    const id = id_of(kind, key);
-    const f = flux_key(id, field);
-    const before = this.#edits_of(f);
-    const others = this.#edits_elsewhere(source, id, f);
-    const previous = newest_first({ own: before, others })[0];
-    const edits = before.filter((e) => e.conn !== conn);
-    const own = before.find((e) => e.conn === conn);
-    const left_by_closed = (/** @type {Edit['mark']} */ mark) => (/** @type {Edit} */ e) => e.conn.closed && !e.moved && same(e.mark, mark);
-    // A tab can resend its edit here before its connection to another hub closes. The edit it left
-    // there, one for each resent, is over once that has closed.
-    const left_there = own && !own.settled && !conn.closed ? others.find(left_by_closed(own.mark)) : undefined;
-    /** @type {Edit | undefined} */
-    let elsewhere;
-    if (value !== undefined) {
-      const mark = { by: conn.actor, value };
-      // A reconnect resends the standing edit before subscribing, and it replaces one closed connection's
-      // in place, on whichever hub that is (rule 22). A connection with an edit here already is no
-      // reconnect: what it sends is newer, and a closed connection's edit is left to its own reconnect.
-      const old = own ? -1 : edits.findIndex(left_by_closed(mark));
-      if (old >= 0) edits[old] = { ...edits[old], conn, settled: true, took: undefined };
-      else {
-        elsewhere = own ? undefined : newest_first({ own: [], others }).find(left_by_closed(mark));
-        if (elsewhere) put_back(edits, { ...elsewhere, conn, settled: true, took: elsewhere });
-        else {
-          const settled = own !== undefined && (own.settled === true || left_there !== undefined || !same(own.mark, mark));
-          edits.unshift({ conn, mark, serial: ++last_edit, settled });
-        }
-      }
-    }
-    const taken = left_there ?? elsewhere;
-    const others_left = others.filter((e) => e !== taken);
-    // The owner holds the newest edit of every hub: withdrawing an older one, on this hub or below
-    // another hub's, leaves its mark alone.
-    const standing = newest_first({ own: edits, others: others_left })[0];
-    const sent = standing && standing === previous ? undefined
-      : source.flux(kind, key, field, { value: standing?.mark.value, actor: standing?.mark.by ?? conn.actor });
-    // Only now: a source that throws leaves every edit as it was.
-    if (taken) taken.moved = true;
-    if (left_there) Object.assign(own, { settled: true, took: left_there });
-    const mine = edits.find((e) => e.conn === conn);
-    // Filter the owner's tx before the result arrives.
-    if (edits.length) this.fluxers.set(f, edits); else this.fluxers.delete(f);
-    const accepted = () => {
-      if (!same(previous?.mark, standing?.mark)) return;
-      // The owner committed nothing. Only the writers of the old and the new newest edit, on any hub,
-      // can see a difference.
-      const [was, now] = [newest_first({ own: before, others }), newest_first({ own: edits, others: others_left })];
-      const writers = new Set([was[0], now[0]].flatMap((e) => (e ? [e.conn] : [])));
-      for (const c of writers) if (!same(other_edit(was, c), other_edit(now, c))) c.hub.#send_flux(source, kind, key, [c]);
-    };
-    if (sent) {
-      const left = conn.closed; // whether `#left` sends this: a tab's own request comes while it is open
-      const request = { f, serial: ++last_edit, before, edits, left, held: previous, latest: standing };
-      this.unanswered.add(request);
-      return sent.then(() => {
-        if (mine) mine.took = undefined;
-        this.#answered(source, request, true);
-        accepted();
-      }, (error) => {
-        this.#refused_edit(source, conn, f, request);
-        this.#unmake_edit(source, conn, request);
-        this.#answered(source, request, false);
-        throw error;
-      });
-    }
-    if (mine) mine.took = undefined;
-    if (!conn.closed) source.commit_pending(); // #left commits the closed tab's fields together
-    accepted();
-  }
-
-  // Takes a refused request's edit back out of `fluxers`. Only what that request did is undone: the
-  // other edits, those of closed connections included, stand until their `#left`, and so does one it
-  // took over from another hub.
-  /**
-   * @param {HubSource} source
-   * @param {Connection} conn
-   * @param {string} f a key of `fluxers`
-   * @param {FluxRequest} request
-   */
-  #refused_edit(source, conn, f, { before, edits, left }) {
-    const here = this.#edits_of(f);
-    const mine = edits.find((e) => e.conn === conn);
-    if (!mine && (left || here.some((e) => e.conn === conn))) return;
-    const [id, field] = flux_key_parts(f);
-    const [kind, key] = split(id);
-    const requested = this.#requested_edits(source, f);
-    const view = (/** @type {Edit[]} */ own) => ({ standing: newest_first({ own, others: this.#edits_elsewhere(source, id, f) }), requested });
-    // An edit replaced or taken back since stands no more, and nothing is put back for it. A writer can
-    // still be shown its mark, sent while it stood: the owner commits nothing that would end that view.
-    const stands = !mine || here.includes(mine);
-    const was = view(stands ? here : [...here, mine]);
-    if (stands) {
-      const current = here.filter((e) => e !== mine);
-      if (current.length) this.fluxers.set(f, current); else this.fluxers.delete(f);
-      // Once another hub took this edit over, the one before it is left to the edit there (`#unmake_edit`).
-      const prior = mine?.moved ? undefined : prior_edit(conn, { before, edits });
-      if (prior) prior.conn.hub.#restore_edit(f, prior);
-    }
-    const now = view(this.#edits_of(f));
-    // The owner committed nothing, so only a writer, on any hub, can be shown another mark than before.
-    const mark = source.docs.get(id)?.fields.flux?.[field];
-    const writers = new Set([...was.standing, ...now.standing, ...requested].map((e) => e.conn));
-    for (const c of writers) {
-      if (!same(mark_shown(c, mark, was), mark_shown(c, mark, now))) c.hub.#send_flux(source, kind, key, [c]);
-    }
-  }
-
-  // Has an edit made on this hub stand again, once the one that replaced it or took it over is refused.
-  /** @param {string} f a key of `fluxers` @param {Edit} edit */
-  #restore_edit(f, edit) {
-    edit.moved = false;
-    const edits = [...this.#edits_of(f)];
-    if (!edits.includes(edit)) put_back(edits, edit);
-    this.fluxers.set(f, edits);
-    // Its delay may have passed, or its close not listed the field, while the other held its place.
-    if (edit.conn.closed) setTimeout(() => this.#left(edit.conn, [f]), this.leaving_ms).unref?.();
-  }
-
-  // Ends an answered request, and has the owner hold the newest standing edit once no request of the
-  // field is open. The answer says which mark the owner holds: `latest` when it accepted, `held` when
-  // it refused. A refusal can have changed which edit is the newest since the last request went out,
-  // and an edit below an open request's ends without a word to the owner. While requests are open the
-  // mark held is only passed on to them, as what is sent now would undo what the later ones ask.
-  // The owner takes requests in order, so the ones before an accepted one no longer change its mark.
-  // What is sent here is itself a request in `unanswered`: its doc can be removed and made again before
-  // the owner takes it, and a mark the owner then accepts is taken back.
-  /**
-   * @param {HubSource} source
-   * @param {FluxRequest} request
-   * @param {boolean} accepted
-   */
-  #answered(source, request, accepted) {
-    const { f, latest } = request;
-    const open = this.#open_flux(source, f);
-    const at = open.indexOf(request);
-    this.unanswered.delete(request);
-    const held = accepted ? latest : request.held;
-    if (accepted) for (const earlier of open.slice(0, at)) earlier.held = earlier.latest = held;
-    if (at + 1 < open.length) open[at + 1].held = held;
-    if (open.length > 1) return;
-    const [id, field] = flux_key_parts(f);
-    const newest = newest_first({ own: this.#edits_of(f), others: this.#edits_elsewhere(source, id, f) })[0];
-    // What the owner holds needs no word, nor does what it just refused. A reconnect that takes an
-    // edit over in place makes a new edit with the same mark.
-    if (newest?.mark === held?.mark || newest?.mark === latest?.mark) return;
-    const [kind, key] = split(id);
-    try {
-      // Without a newest edit, the mark of `held` is taken back: the two differ.
-      const sent = source.flux(kind, key, field, { value: newest?.mark.value, actor: (newest ?? held).mark.by });
-      if (sent) {
-        /** @type {FluxRequest} */
-        const again = { f, serial: ++last_edit, before: [], edits: [], left: false, held, latest: newest };
-        this.unanswered.add(again);
-        // A source that refuses this too keeps what it holds, unless the newest edit has changed since.
-        sent.then(() => this.#answered(source, again, true), () => this.#answered(source, again, false));
-      }
-      source.commit_pending();
-    } catch (e) { console.error('gad hub:', e); }
-  }
-
-  // A refused request is undone in the later unanswered requests of its field too, so that refusing
-  // one of those restores no mark the owner never accepted: the refused edit is taken out, and the
-  // one it replaced or withdrew is put back. That can change which edit is the newest after the later
-  // requests went out: `#answered` tells the owner when the last of them is answered. An edit on another
-  // hub that took the refused one over has the one before it to put back instead.
-  /**
-   * @param {HubSource} source
-   * @param {Connection} conn
-   * @param {FluxRequest} refused still in `unanswered`
-   */
-  #unmake_edit(source, conn, refused) {
-    const { f, before, edits, left } = refused;
-    const mine = edits.find((e) => e.conn === conn);
-    if (!mine && left) return; // `#refused_edit` puts back no edit that `#left` withdrew
-    const prior = prior_edit(conn, { before, edits });
-    const all = [...this.unanswered];
-    for (const request of all.slice(all.indexOf(refused) + 1)) {
-      if (request.f !== f) continue;
-      for (const list of [request.before, request.edits]) {
-        if (mine) {
-          const at = list.indexOf(mine);
-          if (at < 0) continue;
-          list.splice(at, 1);
-        }
-        // Where the connection has a newer edit, that one has replaced it.
-        if (prior && !list.includes(prior) && !list.some((e) => e.conn === conn)) put_back(list, prior);
-      }
-    }
-    if (!mine?.moved) return;
-    for (const hub of source.hubs) {
-      for (const request of hub.unanswered) for (const e of request.edits) if (e.took === mine) e.took = prior;
-    }
-  }
-
-  // A removed doc keeps no mark at its source, so none of its edits stands here, nor is one restored
-  // when a request made before the removal is refused. The owner takes a request still open here after
-  // the removal, and can accept it on the doc made again. So its `latest` is kept: `#answered` then
-  // finds that mark held with no edit behind it, and takes it back.
-  /** @param {DocId} id */
-  #forget_edits(id) {
-    for (const f of this.fluxers.keys()) if (flux_key_parts(f)[0] === id) this.fluxers.delete(f);
-    for (const request of this.unanswered) {
-      if (flux_key_parts(request.f)[0] !== id) continue;
-      request.before.length = 0;
-      request.held = undefined;
-    }
-  }
-
-  // This hub's standing edits of a field, newest first.
-  /** @param {string} f a key of `fluxers` @returns {Edit[]} */
-  #edits_of(f) { return this.fluxers.get(f) ?? []; }
-
-  // The standing edits of a field on the other hubs of `source`, as after an upgrade in one process.
-  // A removed doc has none: its mark can only be taken back.
-  /** @param {HubSource} source @param {DocId} id @param {string} f a key of `fluxers` @returns {Edit[]} */
-  #edits_elsewhere(source, id, f) {
-    if (!source.docs.has(id)) return [];
-    return [...source.hubs].flatMap((hub) => (hub === this ? [] : hub.#edits_of(f))).filter((e) => !e.moved);
-  }
-
-  // Unanswered flux requests of a field on every hub of `source`, in send order.
-  /** @param {HubSource} source @param {string} f a key of `fluxers` @returns {FluxRequest[]} */
-  #open_flux(source, f) {
-    const hubs = new Set([...source.hubs, this]); // this one too once it is detached
-    return [...hubs].flatMap((hub) => [...hub.unanswered].filter((r) => r.f === f)).sort((a, b) => a.serial - b.serial);
-  }
-
-  // The edits that the unanswered requests of a field name, on every hub of `source`. An edit replaced
-  // or withdrawn stands no more, but the owner can hold its mark until they are answered.
-  /** @param {HubSource} source @param {string} f a key of `fluxers` @returns {Edit[]} */
-  #requested_edits(source, f) {
-    return this.#open_flux(source, f).flatMap((r) => [...r.before, r.held, r.latest]).filter((e) => e !== undefined);
   }
 
   // Sends connections their view of a doc's marks when the owner committed nothing. It goes at the
@@ -1833,27 +1535,10 @@ export class Hub {
     for (const conn of connections) {
       const h = conn.held.get(id);
       if (conn.closed || conn.reader === source || !conn.subs.has(id) || h?.ver_base !== source.ver_base) continue;
-      const change = this.#others_flux(conn, source, { kind, key, flux: d.fields.flux ?? null });
+      const change = this.ledger.others_flux(conn, source, { kind, key, flux: d.fields.flux ?? null });
       this.#tell(conn, source);
       conn.deliver({ type: 'tx', owner: source.owner, ver_base: h.ver_base, ver_g: h.ver_g, changes: [change] });
     }
-  }
-
-  // The owner's mark of a field is the newest edit of every hub on the source, and goes to each
-  // connection but its writer, who is shown the newest edit besides its own (`mark_shown`), on
-  // whichever hub that is.
-  /** @param {Connection} conn @param {HubSource} source @param {TxChange} c @returns {TxChange} */
-  #others_flux(conn, source, c) {
-    if (!c.flux) return c;
-    const id = id_of(c.kind, c.key);
-    const flux = { ...c.flux };
-    for (const field of Object.keys(flux)) {
-      const f = flux_key(id, /** @type {Field} */ (field));
-      const standing = newest_first({ own: this.#edits_of(f), others: this.#edits_elsewhere(source, id, f) });
-      const mark = mark_shown(conn, flux[field], { standing, requested: this.#requested_edits(source, f) });
-      if (mark) flux[field] = mark; else delete flux[field];
-    }
-    return { ...c, flux: Object.keys(flux).length ? flux : null };
   }
 
   /** @param {Connection} conn @param {TxMessage} tx */
@@ -1870,12 +1555,13 @@ export class Hub {
       if (c.gone) { conn.held.delete(id); conn.subs.delete(id); conn.streams.delete(id); continue; }
       // A change with no body moves the version of data sent before, of the same run. It brings none itself.
       const has_data = 'data' in c || 'patch' in c || c.append !== undefined || conn.held.get(id)?.ver_base === tx.ver_base;
-      conn.held.set(id, has_data ? { ver_base: tx.ver_base, ver_g: tx.ver_g } : NO_DATA);
+      conn.held.set(id, has_data ? held_at(tx.owner, tx) : NO_DATA);
     }
   }
 
   // A tab drops a second change of a doc at one `ver_g` (wire rule 2), so a doc a tx changes more
-  // than once goes as one change: whole, as its source holds it after the tx, or `gone`.
+  // than once goes as one change: whole, as its source holds it after the tx, or `gone`. One its
+  // source cannot read goes without data, so `relay` passes on only its `not_live`.
   /** @param {HubSource} source @param {TxChange[]} changes @returns {TxChange[]} */
   #one_per_doc(source, changes) {
     /** @type {Map<DocId, TxChange>} */
@@ -1888,7 +1574,7 @@ export class Hub {
       const d = source.docs.get(id);
       /** @type {TxChange} */
       let c = { kind, key, gone: true };
-      if (d) c = this.#with_fields(/** @type {TxChange} */ ({ kind, key, ...(d.data === undefined ? {} : { data: d.data }) }), d);
+      if (d) c = this.#with_fields(/** @type {TxChange} */ ({ kind, key, ...(unreadable(d) ? {} : { data: d.data }) }), d);
       const by = ch.by ?? before.by;
       out.set(id, by === undefined ? c : { ...c, by });
     }
@@ -1912,8 +1598,10 @@ export class Hub {
    * keeps it, and is sent the holder's, or its `not_live` when it cannot read the doc (`#gather_holder`).
    * A change with no body goes as the whole doc to a connection that holds the doc at a version of
    * another source or run, whose data it would otherwise pass for this one's. A change with `data`
-   * goes whole to a connection that holds another source's version or none, or was told a `not_live`
-   * beside the version it holds: a tab keeps a field no change carries. Of a doc `source` cannot
+   * goes whole to a connection that holds a version of another source, whichever its run, or none, or
+   * was told a `not_live` beside the version it holds: a tab keeps a field no change carries. Over a
+   * version of an earlier run of `source` it goes as it is: a source that starts again keeps a doc's
+   * fields but those its change carries, and the tab holds the same ones. Of a doc `source` cannot
    * read, only its `not_live` goes, at the version the connection holds (`unread`): at the version of
    * the change, the tab would drop the doc sent whole there once it is confirmed (wire rule 2).
    * A change's `append` is cut to one part for the connection, and the rest
@@ -1930,7 +1618,7 @@ export class Hub {
     // Only for a new tx: an edit made since a removal was first relayed is one of the doc made again.
     if (!connections) for (const ch of tx.changes) {
       const id = id_of(ch.kind, ch.key);
-      if (ch.gone && !this.#holder_beside(source, id)) this.#forget_edits(id);
+      if (ch.gone && !this.#holder_beside(source, id)) this.ledger.forget_edits(id);
     }
     tx = { ...tx, changes: this.#one_per_doc(source, tx.changes) };
     const by = new Map(tx.changes.filter((ch) => 'by' in ch).map((ch) => [id_of(ch.kind, ch.key), ch.by]));
@@ -1963,13 +1651,10 @@ export class Hub {
         }
         const marked = conn.marked.has(id);
         if ('patch' in c && !marked && h && h.ver_base === tx.ver_base && h.ver_g >= c.base) c.base = h.ver_g;
-        else if ('patch' in c) { delete c.patch; delete c.base; c.data = d.data; this.#with_fields(c, d); }
-        else if (bodyless && h && h.ver_base !== tx.ver_base) {
-          c.data = d.data;
-          this.#with_fields(c, d);
-        }
-        // Fields the tab holds from another source, or from none, do not describe this data.
-        else if ('data' in c && d && (marked || !h || h === NO_DATA || this.#sent_by_other(source, h))) this.#with_fields(c, d);
+        // So does a change with no body, over a version of another source or run.
+        else if ('patch' in c || (bodyless && h && h.ver_base !== tx.ver_base)) { delete c.patch; delete c.base; c.data = d.data; this.#with_fields(c, d); }
+        // Fields the tab holds from another source, whichever its run, or from none, do not describe this data.
+        else if ('data' in c && d && (marked || h?.owner !== source.owner)) this.#with_fields(c, d);
         // An append goes out from where this connection was sent the stream (rule 19). While its
         // parts are still going out they bring these items too, so the append is left to them; a
         // connection that was sent another place, or none, gets the doc whole.

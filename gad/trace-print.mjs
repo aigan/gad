@@ -69,9 +69,13 @@ function print_tree({ entries, all }, out) {
   const parents = parents_of({ entries, all });
   for (const entry of entries) {
     const before = parents.get(entry);
-    if (before === undefined) roots.push(entry);
-    else if (dependents.has(before)) dependents.get(before)?.push(entry);
-    else dependents.set(before, [entry]);
+    if (before === undefined) {
+      roots.push(entry);
+      continue;
+    }
+    const list = dependents.get(before);
+    if (list === undefined) dependents.set(before, [entry]);
+    else list.push(entry);
   }
   /** @type {(entry: Listed, nested: boolean) => void} */
   const print = (entry, nested) => {
