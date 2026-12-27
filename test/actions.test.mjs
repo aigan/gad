@@ -242,36 +242,20 @@ describe('an action error stays until a later action succeeds', () => {
     assert.equal(read(() => doc.error), null);
   });
 
-  it('counts the newest failure when an older action fails after it', async () => {
-    const { s, src } = setup();
-    const doc = live(s, 'session', 'order-two');
-    const first = doc.action('a');
-    const middle = doc.action('b');
-    const last = doc.action('c');
-    await drain();
-    src.calls[2].reject({ class: 'denied', why: 'last' });
-    await assert.rejects(last);
-    src.calls[0].reject({ class: 'denied', why: 'first' });
-    await assert.rejects(first);
-    src.calls[1].resolve({ versions: [] });
-    await middle;
-    assert.notEqual(read(() => doc.error), null);
-  });
-
-  it('counts the newest failure when two failures carry equal errors', async () => {
-    const { s, src } = setup();
-    const doc = live(s, 'session', 'order-equal');
-    const first = doc.action('a');
-    const middle = doc.action('b');
-    const last = doc.action('c');
-    await drain();
-    src.calls[0].reject({ class: 'denied', why: 'no' });
-    await assert.rejects(first);
-    src.calls[2].reject({ class: 'denied', why: 'no' });
-    await assert.rejects(last);
-    src.calls[1].resolve({ versions: [] });
-    await middle;
-    assert.equal(read(() => doc.error?.why), 'no', 'b was sent before c failed');
+  it('keeps the error when the middle action succeeds after reversed or equal failures', async () => {
+    for (const failures of [[[2, 'last'], [0, 'first']], [[0, 'no'], [2, 'no']]]) {
+      const { s, src } = setup();
+      const doc = live(s, 'session', 'order');
+      const jobs = ['a', 'b', 'c'].map((name) => doc.action(name));
+      await drain();
+      for (const [index, why] of failures) {
+        src.calls[index].reject({ class: 'denied', why });
+        await assert.rejects(jobs[index]);
+      }
+      src.calls[1].resolve({ versions: [] });
+      await jobs[1];
+      assert.equal(read(() => doc.error?.why), failures[1][1], 'b was sent before c');
+    }
   });
 
   it('is cleared by a queued action sent after the failure, though called before the failed one', async () => {
@@ -638,6 +622,7 @@ describe('an action failure that names no class or no why', () => {
     const doc = live(s, 'session', 'odd-throws');
     const classed = Object.assign(new Error('stale write'), { class: 'denied' });
     for (const [thrown, error_class, why] of [[null, 'internal', 'null'], ['x', 'internal', 'x'],
+      [Object.assign(new Error(), { message: 42 }), 'internal', '42'],
       [classed, 'denied', 'stale write'], [{ class: 'denied' }, 'denied', 'denied'],
       [{ class: 'denied', why: 42, message: 'no' }, 'denied', 'no'], [{ class: 'denied', why: {}, message: 7 }, 'denied', 'denied']]) {
       await assert.rejects(doc.action('set', {}, { via: () => Promise.reject(thrown) }),

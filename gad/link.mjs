@@ -220,6 +220,8 @@ export function websocket_transport(url, { WebSocket: WS = globalThis.WebSocket 
  * and no `wait` changes them.
  */
 export class Link {
+  #sets_agent = false;
+
   // A `flux` and an `unflux` are each a change of one field's mark.
   /** @type {RequestKind} */
   static #FIELD_CHANGE = {
@@ -735,8 +737,9 @@ export class Link {
     conn.hello = null;
     // A welcome ends a run of failures, except during a handover: a stopping hub welcomes too.
     if (!conn.handover) this.failures = 0;
-    // `store.agent` follows the actor, which a later connection can name anew, unless the host set it.
-    if (this.store.agent === null || this.store.agent === this.actor) this.store.agent = msg.actor;
+    // A host can set its own agent even when it happens to match the first actor.
+    this.#sets_agent = this.store.agent === null || (this.#sets_agent && this.store.agent === this.actor);
+    if (this.#sets_agent) this.store.agent = msg.actor;
     this.actor = msg.actor;
     this.session_key = msg.session ?? null;
     this.tab_key = msg.tab ?? null;

@@ -696,7 +696,8 @@ describe("the reader's own addition", () => {
     assert.deepEqual({ ...list.error }, { class: 'transient', why: 'addition not seen in 0 s', from: 'action' });
   });
 
-  it('clears the unseen-add error on the success of a job sent after it, not of an older one', async () => {
+  it('clears the unseen-add error on the success of a job sent after it, not of an older one', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { s, calls } = acting_store();
     const list = board(s, ['a']);
     live(s, list);
@@ -707,7 +708,7 @@ describe("the reader's own addition", () => {
     await turn();
     calls[1].resolve({ result: 'ok', versions: [] });
     await done;
-    await sleep(30);
+    t.mock.timers.tick(20);
     assert.equal(list.error.why, 'addition not seen in 0 s');
     s.apply(list, { patch: { name: 'x' }, version: v(2), by: 'me' });
     await older;

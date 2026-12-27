@@ -23,7 +23,7 @@ export { KEEP_REQS, Source } from './memory-source.mjs';
  * @property {string} ver_base
  * @property {string} [build] what `welcome` names when the connection has no `build` of its own
  * @property {HubSource[]} [sources]
- * @property {Relations} [relations] the kinds' relation declarations: `relations_of(Kind)` gives a kind's
+ * @property {Relations} [relations] maps each kind to the declarations returned by `relations_of(Kind)`
  * @property {boolean} [auto] starts what arrives on a macrotask, for live use, where tests call `flush()` themselves
  * @property {number} [working_ms] how long a request is open before each `working` (wire rule 18)
  * @property {number} [part_bytes] the most of a stream one `tx` carries, as bytes of JSON (wire rule 20)

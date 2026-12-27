@@ -255,7 +255,7 @@ describe('the link subscribes once per doc', () => {
     const store = new Store({ agent: 'me' });
     const link = new Link({ store, transport, retry_ms: 0 }).start();
     links.push(link);
-    conns[0].deliver({ type: 'welcome', ver_base: 'H', build: 'x', actor: 'ann' });
+    conns[0].deliver({ type: 'welcome', ver_base: 'H', build: 'x', actor: 'me' });
     assert.equal(store.agent, 'me');
     conns[0].close({ code: 1006 });
     await until(() => conns.length === 2, 'the next connection');

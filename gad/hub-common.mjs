@@ -70,7 +70,7 @@ export { DOC_FIELDS };
  *   another process counts the readers of its docs (gad/hub-source.mjs).
  * @property {string | null} owner null until the first `welcome` of a source in another process. It holds no doc and has
  *   answered no `sub` before that, so the hub sends nothing in its name
- * @property {string | null} ver_base null as long as `owner` is
+ * @property {string | null} ver_base null until the first `welcome` sets `owner`
  * @property {number} ver_g
  * @property {Set<Kind>} kinds
  * @property {Map<DocId, DocRecord>} docs
@@ -90,8 +90,8 @@ export { DOC_FIELDS };
  * @property {(hub: Hub) => void} [attach]
  * @property {(kind: Kind, key: Key) => boolean} [serves] claims a doc it does not hold yet
  * @property {Load} [load] makes a `sub` wait for the promise it returns
- * @property {(kind: Kind, key: Key, client: Connection) => Promise<unknown> | undefined} [want] says a connection is owed a doc: one another
- *   doc names, one its tab asked for before the source was added, or one the hub sends it from this source
+ * @property {(kind: Kind, key: Key, client: Connection) => Promise<unknown> | undefined} [want] counts a connection as a reader
+ *   when another doc names this one, the tab asked for it before the source joined, or the hub sends it from this source
  * @property {(kind: Kind, key: Key, client: Connection) => void} [unwant] says a connection stopped reading a doc. Every
  *   source is told, also one that does not count the connection: it does nothing then
  * @property {(client: Connection) => void} [joined] is told of each new connection before its `welcome`

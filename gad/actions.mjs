@@ -238,7 +238,7 @@ function action_error(thrown) {
       const message = typeof named.message === 'string' ? named.message : '';
       return gad_error(error_class, why || message || error_class, 'action');
     }
-    return gad_error('internal', thrown instanceof Error ? thrown.message : String(thrown), 'action');
+    return gad_error('internal', String(thrown instanceof Error ? thrown.message : thrown), 'action');
   } catch {
     // Reading a thrown value can throw too (no string conversion); `send` must still settle its job.
     return gad_error('internal', 'the method failed with a value that cannot be read', 'action');
