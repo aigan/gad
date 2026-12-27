@@ -454,6 +454,35 @@ test('a cached or not-live doc is never written, and leaves the confirmed entry 
   }
 });
 
+test('a restored doc whose resume is answered not_found leaves storage', async () => {
+  class Board extends Doc { static kind = 'board'; }
+  const db = memory_db();
+  seed(db, [entry('board', 'b', { scope: scope_of({ build: 'b1', user: 'u1' }), owner: 'r1' })]);
+  const store = new Store().register(Board);
+  const { transport, conns } = scripted();
+  const link = new Link({ store, transport });
+  const cache = cache_over(db, { store }).attach(link);
+  assert.deepEqual((await cache.restore(link)).restored, ['board/b']);
+  link.sub(store.peek('board', 'b'));
+  link.start();
+  conns[0].deliver({ type: 'welcome', ver_base: 'A', build: 'b1', actor: 'u1' });
+  const { id } = conns[0].sent.find((m) => m.type === 'sub');
+  conns[0].deliver({ type: 'nosub', id, error: { class: 'not_found', why: 'no board b' } });
+  await cache.flush();
+  link.stop();
+  assert.deepEqual([...db.tables.docs.keys()], []);
+  assert.deepEqual([...db.tables.meta.keys()], []);
+});
+
+test('an action\'s not_found removes nothing', async () => {
+  const db = memory_db();
+  const cache = cache_over(db);
+  const card = doc_of('card', 'c');
+  await flush_docs(cache, [card]);
+  await flush_docs(cache, [{ ...card, error: { class: 'not_found', why: 'no such row', from: 'action' } }]);
+  assert.deepEqual([...db.tables.docs.keys()], ['card/c']);
+});
+
 test('a tentative doc is never written', async () => {
   const db = memory_db();
   await flush_docs(cache_over(db), [{ ...doc_of('card', 'c'), tentative: true }]);

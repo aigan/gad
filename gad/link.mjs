@@ -203,8 +203,9 @@ export function websocket_transport(url, { WebSocket: WS = globalThis.WebSocket 
  * and returns `{send(msg), close(code)}`; `build` is the page's, and a
  * `welcome` naming another calls `on_reload(build)` once. `tab` names this page
  * load in each action's `req` (random by default). `on_doc(doc, actor)` hears each doc a `tx`
- * changed and each whose resume was confirmed. `actor` names the confirming connection's actor
- * when the doc's contents came from that actor, and is null otherwise (the cache persists them).
+ * changed, each whose resume was confirmed and each whose `sub` was answered `not_found`.
+ * For persistence, `actor` names the confirming connection's actor when the contents came from
+ * that actor, and is null otherwise. For a refusal, it names the answering connection's actor.
  * The link becomes `store.source`.
  *
  * `wait({what, attempt, error})` is the host's retry policy. The link calls it
@@ -1324,6 +1325,8 @@ export class Link {
       // Rule 8: the hub drops a request refused other than `not_found`, so the doc is subscribed only if something else feeds it.
       if (msg.error.class !== 'not_found' && !this.#on_wire(id_of(doc))) facts.subscribed = false;
       this.store.set_facts(doc, facts);
+      // The refusal confirms removal under the answering actor's scope.
+      if (msg.error.class === 'not_found') this.on_doc(doc, conn.actor);
       return;
     }
     const ready = /** @type {ReadyAnswer} */ (msg); // a `sub` is answered `nosub` or `ready`
