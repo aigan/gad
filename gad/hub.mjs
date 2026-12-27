@@ -1226,8 +1226,10 @@ export class Hub {
     } else conn.streams.delete(id);
     const unchanged = version && this.#unchanged(conn, source, d, version);
     // A sub whose doc the connection was sent whole since the sub arrived, as while its source loaded
-    // it, at the version its source holds now, is answered without the doc again (rule 5). `held` does
-    // not tell: a patch, a change with no body and a send from before the sub write it too, and the
+    // it, at the version its source holds now, is answered without the doc again (rule 5). A whole
+    // send from before the sub does not count, as of a push the sub crossed: that `tx` may be lost,
+    // a sub with no `version` does not say, and rule 5 takes a `ready` only for a doc carried since
+    // the sub. `held` does not tell either: a patch and a change with no body write it too, and the
     // tab may have lost what they build on. While the sub is open, `relay` sends the list and the
     // fields with every `data`.
     const h = conn.sent_whole.get(msg.id);
