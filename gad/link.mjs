@@ -25,7 +25,7 @@ const { transaction } = world;
 /** @typedef {import('./doc.mjs').Doc} BaseDoc */
 /** @typedef {BaseDoc & {members?: readonly Ref[]}} Doc a collection also holds `members`, pointers to its member docs */
 /** @typedef {ReturnType<typeof setTimeout>} Timer */
-/** @typedef {{class: 'not_found'|'denied'|'transient'|'internal', why: string}} ErrorInfo */
+/** @typedef {{class: import('./doc.mjs').ErrorClass, why: string}} ErrorInfo */
 /** @typedef {{ver_base: string, ver_g: number}} Version */
 /** @typedef {Version & {owner: string}} OwnerVersion */
 /** @typedef {{kind: string, key: string}} Ref */
