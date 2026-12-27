@@ -15,7 +15,7 @@ export { DOC_FIELDS };
 /** @typedef {string & {readonly __brand: 'doc_id'}} DocId `kind/key`. */
 /** @typedef {string & {readonly __brand: 'actor'}} Actor Who a connection or an action is for. */
 /** @typedef {string & {readonly __brand: 'field'}} Field A field of a doc that a flux marks. */
-/** @typedef {number | string} RequestId */
+/** @typedef {number} RequestId */
 /** @typedef {'not_found' | 'denied' | 'transient' | 'internal'} ErrorClass */
 /** @typedef {{class: ErrorClass, why: string}} WireError */
 /** @typedef {{ver_base: string, ver_g: number}} Version */
@@ -52,7 +52,10 @@ export { DOC_FIELDS };
  *   append?: unknown[], stream?: StreamInit, gone?: boolean, by?: Actor, deriving?: boolean,
  *   tentative?: boolean, pushed?: boolean}} Change One doc's change, as a source commits it.
  */
-/** @typedef {Omit<Change, 'append'> & {append?: StreamPart}} TxChange A change as a `tx` carries it: its `append` is a part of the stream. */
+/**
+ * @typedef {Omit<Change, 'append' | 'members' | 'stream'> & {members?: Ref[], append?: StreamPart, stream?: never}} TxChange
+ *   A change as a `tx` carries it: a cleared list is `[]`, and stream items, a new stream's too, are a part in `append`.
+ */
 /** @typedef {{type: 'tx', owner: string, ver_base: string, ver_g: number, changes: TxChange[]}} TxMessage */
 /**
  * @typedef {Record<string, unknown> & {type: string, id?: RequestId, kind?: Kind, key?: Key, version?: Version | null,
