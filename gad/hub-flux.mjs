@@ -180,8 +180,8 @@ export class FluxLedger {
     if (!c.flux) return c;
     const id = id_of(c.kind, c.key);
     const flux = { ...c.flux };
-    for (const field of Object.keys(flux)) {
-      const f = flux_key(id, /** @type {Field} */ (field));
+    for (const field of /** @type {Field[]} */ (Object.keys(flux))) {
+      const f = flux_key(id, field);
       const standing = newest_first({ own: this.#edits_of(f), others: this.#edits_elsewhere(source, id, f) });
       const mark = mark_shown(conn, flux[field], { standing, requested: this.#requested_edits(source, f) });
       if (mark) flux[field] = mark; else delete flux[field];

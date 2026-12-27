@@ -16,7 +16,7 @@ export { DOC_FIELDS };
 /** @typedef {string & {readonly __brand: 'actor'}} Actor Who a connection or an action is for. */
 /** @typedef {string & {readonly __brand: 'field'}} Field A field of a doc that a flux marks. */
 /** @typedef {number} RequestId */
-/** @typedef {'not_found' | 'denied' | 'transient' | 'internal'} ErrorClass */
+/** @typedef {import('./doc.mjs').ErrorClass} ErrorClass */
 /** @typedef {{class: ErrorClass, why: string}} WireError */
 /** @typedef {{ver_base: string, ver_g: number}} Version */
 /** @typedef {{owner: string, ver_base: string, ver_g: number}} OwnerVersion */
@@ -26,9 +26,9 @@ export { DOC_FIELDS };
 /** @typedef {Record<string, unknown> & {dry_run?: boolean}} ActionParams */
 /**
  * @typedef {object} DocFields
- * @property {Record<string, {by: Actor, value: unknown}> | null} [flux]
+ * @property {Record<Field, {by: Actor, value: unknown}> | null} [flux]
  * @property {Actor[] | null} [viewers]
- * @property {unknown} [lock]
+ * @property {{why?: string} | null} [lock]
  * @property {{why?: string} | null} [not_live]
  */
 /** @typedef {{id: string, at?: number, items?: unknown[]}} StreamInit */
@@ -39,10 +39,10 @@ export { DOC_FIELDS };
  * @property {Kind} kind
  * @property {Key} key
  * @property {DocData | undefined} data
- * @property {Ref[] | null} members
+ * @property {Ref[] | null | undefined} members `null` for a doc with no list in this process; from another process, undefined
+ *   for one its source never named members of
  * @property {DocFields} fields
  * @property {number} ver_g
- * @property {number} data_g
  * @property {Stream | null} stream
  * @property {boolean} [deriving]
  * @property {boolean} [unread] set by a source in another process that could not read the doc it holds
@@ -62,14 +62,15 @@ export { DOC_FIELDS };
  *   push_members?: boolean, offset?: {stream: string, end: number}, field?: Field, value?: unknown, name?: string,
  *   params?: ActionParams, req?: string, error?: WireError}} WireMessage
  */
-/** @typedef {Ref & {data: DocData, actor?: Actor, client?: object}} Reservation */
+/** @typedef {Ref & {data: DocData, actor?: Actor, client?: Connection}} Reservation */
 /** @typedef {{result: unknown, versions: OwnerVersion[], tentative?: Reservation[]}} RunAnswer */
 /** @typedef {(asked: {kind: Kind, key: Key, actor: Actor, version: Version | null, client: Connection}) => unknown} Load */
 /**
  * @typedef {object} HubSource What a hub needs of a source: `Source`, or `RemoteSource`. What is optional is how a source in
  *   another process counts the readers of its docs (gad/hub-source.mjs).
- * @property {string} owner
- * @property {string} ver_base
+ * @property {string | null} owner null until the first `welcome` of a source in another process. It holds no doc and has
+ *   answered no `sub` before that, so the hub sends nothing in its name
+ * @property {string | null} ver_base null as long as `owner` is
  * @property {number} ver_g
  * @property {Set<Kind>} kinds
  * @property {Map<DocId, DocRecord>} docs
@@ -77,13 +78,14 @@ export { DOC_FIELDS };
  * @property {Map<DocId, Reservation>} reserved
  * @property {{why: string} | null} unreachable
  * @property {(name: string, kind: Kind, key: Key, params: ActionParams | undefined,
- *   opts: {actor: Actor, version?: Version | null, req?: string, client?: object}) => Promise<RunAnswer>} run
+ *   opts: {actor: Actor, version?: Version | null, req?: string, client?: Connection}) => Promise<RunAnswer>} run
  * @property {(kind: Kind, key: Key, field: Field, mark: {value: unknown, actor: Actor}) => (void | Promise<unknown>)} flux
  * @property {(kind: Kind, key: Key, actor: Actor, on: boolean) => void} presence
- * @property {(client: object) => void} release ends everything of a closed connection
+ * @property {(client: Connection) => void} release ends everything of a closed connection
  * @property {(id: DocId) => boolean} [stale] whether the doc held may be older than the version it would be sent at
  * @property {(kind: Kind, key: Key) => void} unreserve
- * @property {() => Version} sendable_version the version, its `ver_g` at least 1, of what the hub sends in the owner's name
+ * @property {() => Version} sendable_version the version, its `ver_g` at least 1, of what the hub sends in the owner's name:
+ *   called only once `ver_base` is set
  * @property {() => unknown} commit_pending
  * @property {(hub: Hub) => void} [attach]
  * @property {(kind: Kind, key: Key) => boolean} [serves] claims a doc it does not hold yet

@@ -352,10 +352,14 @@ export class RemoteSource {
     return this.wants.get(id_of(kind, key))?.has(client) ?? false;
   }
 
-  /** The version to send what is no `tx` of the owner's at: `ver_g` is at least 1 from then on. */
+  /**
+   * The version to send what is no `tx` of the owner's at: `ver_g` is at least 1 from then on. The hub
+   * asks only once the source answered or sent something, so after its `welcome` set `ver_base`.
+   * @returns {Version}
+   */
   sendable_version() {
     if (this.ver_g < 1) this.ver_g = 1;
-    return { ver_base: this.ver_base, ver_g: this.ver_g };
+    return { ver_base: /** @type {string} */ (this.ver_base), ver_g: this.ver_g };
   }
 
   /**

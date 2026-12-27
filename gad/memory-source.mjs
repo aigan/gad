@@ -27,8 +27,10 @@ import { DOC_FIELDS, field_of, id_of, Refusal, same, stream_end } from './hub-co
 /** @typedef {import('./hub-common.mjs').Reservation} Reservation */
 /** @typedef {import('./hub-common.mjs').RunAnswer} RunAnswer */
 /** @typedef {import('./hub-common.mjs').Load} Load */
+/** @typedef {import('./hub-common.mjs').Connection} Connection */
 /** @typedef {import('./hub.mjs').Hub} Hub */
 
+/** @typedef {DocRecord & {data_g: number}} MemoryRecord A doc as `Source` holds it. `data_g`: the `ver_g` of its last change other than its flux and viewers. */
 /** @typedef {Ref & {data: DocData | undefined, members: Ref[] | null, appended?: unknown[]}} WorkDoc A doc as a transaction has it. */
 /**
  * @typedef {Ref & {created?: {data: DocData, members: null, held: boolean}, patches: Patch[], members?: Ref[],
@@ -88,7 +90,7 @@ function append_of(st, from = 0) {
 /**
  * @param {{kind: Kind, key: Key, data: DocData | undefined, members?: Ref[] | null, fields?: DocFields,
  *   ver_g: number, stream?: Stream | null}} doc
- * @returns {DocRecord}
+ * @returns {MemoryRecord}
  */
 function new_record({ kind, key, data, members = null, fields = {}, ver_g, stream = null }) {
   return { kind, key, data, members, fields, ver_g, data_g: ver_g, stream };
@@ -315,7 +317,7 @@ export class Source {
   /** @type {(item: unknown) => number} */ measure;
   /** @type {{why: string} | null} */ unreachable;
   /** @type {Set<Kind>} */ kinds;
-  /** @type {Map<DocId, DocRecord>} */ docs;
+  /** @type {Map<DocId, MemoryRecord>} */ docs;
   /** @type {Set<Hub>} */ hubs;
   /** @type {number} */ keys;
   /** @type {Map<DocId, Map<Actor, number>>} */ viewing;
@@ -400,7 +402,7 @@ export class Source {
     if (!(g > this.ver_g)) throw new RangeError(`${this.owner} commits ver_g ${g} after ${this.ver_g}`);
     // Each doc the batch touches is changed in a copy, and `undo` keeps the record it replaced and
     // its stream's length, so a change that throws puts every doc back as it was.
-    /** @type {Map<DocId, {rec?: DocRecord, len?: number}>} */
+    /** @type {Map<DocId, {rec?: MemoryRecord, len?: number}>} */
     const undo = new Map();
     /** @type {{kind: Kind, id: DocId}[]} */
     const created = [];
@@ -434,7 +436,7 @@ export class Source {
   /**
    * @param {Change} ch
    * @param {number} g
-   * @param {Map<DocId, {rec?: DocRecord, len?: number}>} undo
+   * @param {Map<DocId, {rec?: MemoryRecord, len?: number}>} undo
    * @param {{kind: Kind, id: DocId}[]} created
    * @returns {TxChange}
    */
@@ -594,7 +596,7 @@ export class Source {
   // Reserving and releasing each take a `ver_g` and publish nothing: a `gone` that later answers a
   // resume of the tentative doc is then above the version it was sent at, so a tab applies it (rule 2).
   // The source owns the kind from then on, as of a doc it stores: a hub finds a tentative doc's source by it.
-  /** @param {Reservation[]} list @param {Actor} actor @param {object} [client] */
+  /** @param {Reservation[]} list @param {Actor} actor @param {Connection} [client] */
   #reserve(list, actor, client) {
     for (const t of list) {
       this.kinds.add(t.kind);
@@ -603,7 +605,7 @@ export class Source {
     this.ver_g++;
   }
 
-  /** Ends every reservation of `client`, as when its connection closes: nobody added those docs. @param {object} client */
+  /** Ends every reservation of `client`, as when its connection closes: nobody added those docs. @param {Connection} client */
   release(client) {
     let any = false;
     for (const [id, r] of this.reserved) if (r.client === client) { this.reserved.delete(id); any = true; }
@@ -629,14 +631,14 @@ export class Source {
    * that reach the source together run in the order they came, each on what
    * the one before committed. One that waits commits when it ends, and others
    * run meanwhile. `client` is whoever the docs the action reserves
-   * (`tx.tentative`) are for, an opaque token: a hub gives its connection. The
+   * (`tx.tentative`) are for: a hub gives its connection, which the source only compares. The
    * answer lists them as `tentative: [{kind, key, data}]` when it reserved any. A run that reserved
    * and changed nothing keeps no `req` either: sent again, it reserves anew.
    * @param {string} name
    * @param {Kind} kind
    * @param {Key} key
    * @param {ActionParams} [params]
-   * @param {{actor: Actor, version?: Version | null, req?: string, client?: object}} opts
+   * @param {{actor: Actor, version?: Version | null, req?: string, client?: Connection}} opts
    * @returns {Promise<RunAnswer>}
    */
   run(name, kind, key, params = {}, { actor, version = null, req, client }) {
@@ -666,7 +668,7 @@ export class Source {
    * @param {Kind} kind
    * @param {Key} key
    * @param {ActionParams} params
-   * @param {{actor: Actor, version: Version | null, client?: object}} options
+   * @param {{actor: Actor, version: Version | null, client?: Connection}} options
    * @returns {Promise<RunAnswer>}
    */
   async #run(name, kind, key, params, { actor, version, client }) {
