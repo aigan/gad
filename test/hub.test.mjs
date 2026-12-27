@@ -1723,6 +1723,22 @@ describe('presence, flux and restarts', () => {
     assert.equal(first.docs.get('board/b').fields.viewers, undefined);
   });
 
+  it('keep a closed tab\'s view through its delay when the doc moves to another source', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const [first, second] = ['A', 'B'].map((ver_base) => new Source({ owner: ver_base, ver_base, ver_g: 1,
+      docs: [board('b', {})], authorize: { board: open } }));
+    const hub = new Hub({ ver_base: 'H', sources: [first, second], leaving_ms: 20 });
+    const bo = hub.connect({ actor: 'bo' });
+    bo.receive({ type: 'viewed', kind: 'board', key: 'b' });
+    await hub.flush();
+    bo.close();
+    first.commit([{ kind: 'board', key: 'b', gone: true }]);
+    await Promise.resolve(); // the moved view commits on a microtask
+    assert.deepEqual(second.docs.get('board/b').fields.viewers, ['bo']);
+    t.mock.timers.tick(20);
+    assert.equal(second.docs.get('board/b').fields.viewers, null);
+  });
+
   for (const type of ['flux', 'unflux']) {
     for (const [when, wait] of [['before', 0], ['after', 40]]) {
       it(`take back a closed tab's mark when ${type} is refused ${when} its delay ends`, async (t) => {
@@ -1944,6 +1960,43 @@ describe('presence, flux and restarts', () => {
       assert.deepEqual(marks(ann), [{ note: { by: 'cat', value: 'x' }, ...shown }]);
     });
   }
+
+  it('restore the accepted mark when an open flux and its resend on another hub are both refused', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { source, hub, other, ann, send } = await two_hubs();
+    const mark = { type: 'flux', field: 'name', value: 'Max' };
+    await send(ann, { ...mark, value: 'Ma' });
+    const flux = source.flux.bind(source);
+    const requests = answer_later(source);
+    send(ann, mark);
+    await turn();
+    hub.close(ann);
+    send(other.connect({ actor: 'ann' }), mark);
+    await turn();
+    assert.equal(requests.length, 2);
+    source.flux = flux;
+    for (const request of requests) { request.refuse(); await turn(); }
+    // Another tab's mark, taken back again, gives the owner the newest mark left standing.
+    const cat = hub.connect({ actor: 'cat' });
+    await send(cat, { ...mark, value: 'Cat' });
+    await send(cat, { type: 'unflux', field: 'name' });
+    assert.deepEqual(source.docs.get('board/b').fields.flux, { name: { by: 'ann', value: 'Ma' } });
+    t.mock.timers.tick(20);
+    assert.equal(source.docs.get('board/b').fields.flux, null);
+  });
+
+  it('send no flux when a detached hub\'s request is answered while another hub\'s is open', async () => {
+    const { source, hub, ann, bo, send } = await two_hubs();
+    const requests = answer_later(source);
+    send(ann, { type: 'flux', field: 'name', value: 'Ma' });
+    send(bo, { type: 'flux', field: 'name', value: 'Bo' });
+    await turn();
+    hub.detach();
+    requests[0].accept();
+    await turn();
+    assert.equal(requests.length, 2);
+    assert.deepEqual(source.docs.get('board/b').fields.flux, { name: { by: 'ann', value: 'Ma' } });
+  });
 
   it('wait for another hub\'s open flux request and hand it the held mark', async () => {
     const { source, hub, other, ann, bo, send } = await two_hubs();
@@ -2387,6 +2440,18 @@ describe('request accounting, faults and the drain', () => {
     assert.deepEqual([conn.closed, code, other.closed, other.take()], [true, 1001, false, []]);
     assert.equal(hub.stopping, false);
     hub.connect({ actor: 'bo' });
+  });
+
+  it('leave a reading source open and answering when told to take it offline', async () => {
+    const { hub } = setup({ docs: [board('b', {})] });
+    let closes = 0;
+    const reader = hub.connect({ actor: 'hub', reader: new Source({ owner: 'r2', ver_base: 'B' }), on_close: () => { closes += 1; } });
+    hub.offline(reader);
+    await hub.flush();
+    assert.deepEqual([reader.take(), reader.closed, closes], [[], false, 0]);
+    reader.receive({ type: 'sub', id: 1, kind: 'board', key: 'b' });
+    await hub.flush();
+    assert.deepEqual(reader.take().map((m) => m.type), ['tx', 'ready']);
   });
 
   // `second` is given 10 ms after `first`, and the hub closes `at` ms after `first`.
