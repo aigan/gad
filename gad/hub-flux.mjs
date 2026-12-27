@@ -1,17 +1,10 @@
 // The hub's ledger of standing flux edits and unanswered flux requests, reconciled across the hubs
 // of a source.
 //
-// @tt-about memory-hub
+// @tt-about flux-ledger
 import { id_of, same, split } from './hub-common.mjs';
 
-/** @typedef {import('./hub.mjs').Kind} Kind */
-/** @typedef {import('./hub.mjs').Key} Key */
-/** @typedef {import('./hub.mjs').DocId} DocId */
-/** @typedef {import('./hub.mjs').Actor} Actor */
-/** @typedef {import('./hub.mjs').Field} Field */
-/** @typedef {import('./hub.mjs').HubSource} HubSource */
-/** @typedef {import('./hub.mjs').TxChange} TxChange */
-/** @typedef {ReturnType<import('./hub.mjs').Hub['connect']>} Connection */
+/** @import {Actor, Connection, DocId, Field, HubSource, Key, Kind, TxChange} from './hub-common.mjs' */
 /**
  * @typedef {object} LedgerHost What a ledger asks of its hub.
  * @property {(source: HubSource, kind: Kind, key: Key, connections: Connection[]) => void} send_flux sends
@@ -25,12 +18,9 @@ import { id_of, same, split } from './hub-common.mjs';
  * @property {Connection} conn
  * @property {{by: Actor, value: unknown}} mark
  * @property {number} serial higher for a newer edit, also between the hubs of one source
- * @property {boolean} [moved] whether its tab, closed here, goes on with it on another hub of the
- *   source. It counts for nothing from then on, and ends with its delay.
- * @property {boolean} [settled] whether a closed connection's edit that matches it is of another tab:
- *   it goes on with one already, or its connection had another value here before, so it is no resend
- * @property {Edit} [took] the closed connection's edit on another hub it goes on with, which is `moved`
- *   since. Kept until a request of this edit is accepted: when it is refused, that one stands again
+ * @property {boolean} [moved] whether its tab goes on with it on another hub: it counts for nothing from then on
+ * @property {boolean} [settled] whether it is no resend, so a closed connection's edit with its mark is another tab's
+ * @property {Edit} [took] the edit on another hub it goes on with, until a request of this one is accepted
  */
 let last_edit = 0; // the last `serial` given to an edit: one count for all hubs of this process
 /**
@@ -38,16 +28,11 @@ let last_edit = 0; // the last `serial` given to an edit: one count for all hubs
  * @property {string} f its key of `FluxLedger.#fluxers`
  * @property {number} serial higher for a later request, also between the hubs of one source
  * @property {Edit[]} before this hub's edits when it came
- * @property {Edit[]} edits this hub's edits it left. `before` and `edits` are both empty in a request
- *   `#answered` sends, which changes no edit.
+ * @property {Edit[]} edits this hub's edits it left. A request `#answered` sends changes none: both lists are empty
  * @property {boolean} left whether `Hub.#left` sent it: a refusal of that one is final
- * @property {Edit | undefined} held the edit whose mark the owner holds if it refuses this. It can
- *   have ended since, and so be in neither list. Correct once every earlier request is answered.
- *   Undefined once the doc is removed: the owner dropped the mark with it.
- * @property {Edit | undefined} latest the edit whose mark the owner holds if it accepts this. Both this
- *   and `held` are an edit of another hub on the source when that is the newest. When a
- *   later request is accepted first, `held` and `latest` both become that one's `latest`. It outlives
- *   a removal of the doc: the owner can still accept this on a doc made again at that id.
+ * @property {Edit | undefined} held the edit whose mark the owner holds if it refuses this, of any hub, and
+ *   possibly ended since. Correct once every earlier request is answered.
+ * @property {Edit | undefined} latest the edit whose mark the owner holds if it accepts this, of any hub
  */
 /** @param {Edit[]} edits @param {Connection} conn */
 const other_edit = (edits, conn) => edits.find((e) => e.conn !== conn)?.mark;
@@ -57,10 +42,9 @@ const edit_of = (/** @type {Edit[]} */ edits, /** @type {Edit['mark'] | undefine
 // `FluxLedger.#edits_elsewhere`.
 const newest_first = (/** @type {{own: Edit[], others: Edit[]}} */ { own, others }) =>
   [...own.filter((e) => !e.moved), ...others].sort((a, b) => b.serial - a.serial);
-// What a connection is shown of a field the owner holds `mark` for: that mark, unless the connection
-// wrote it or the newest of `standing`. Then it is the newest standing edit besides its own. While a
-// newer edit is unanswered, the owner's mark is an older one's, which can have ended since: its writer
-// is then found in `requested`, from `FluxLedger.#requested_edits`.
+// What a connection is shown of a field the owner holds `mark` for: that mark, unless the connection wrote it
+// or the newest of `standing`. Then it is the newest standing edit besides its own. The mark's edit can have
+// ended while a newer one is unanswered: its writer is then found in `requested`.
 const mark_shown = (/** @type {Connection} */ conn, /** @type {Edit['mark'] | undefined} */ mark,
   /** @type {{standing: Edit[], requested: Edit[]}} */ { standing, requested }) => {
   if (!mark) return undefined;
@@ -103,9 +87,8 @@ export class FluxLedger {
   /** @param {string} f a key from `fields_of` @param {Connection} conn @returns {boolean} */
   has_edit(f, conn) { return this.#edits_of(f).some((e) => e.conn === conn); }
 
-  // One mark per field crosses the source hop. Keep the others here so ending one edit
-  // reveals the previous one, and each writer can see the newest edit besides its own.
   /**
+   * Makes, replaces or takes back a connection's edit, and has the owner hold the newest that is left.
    * @param {HubSource} source
    * @param {Connection} conn
    * @param {Kind} kind
@@ -122,16 +105,14 @@ export class FluxLedger {
     const own = before.find((e) => e.conn === conn);
     // A tab told `offline` resends its edit while its old connection is still answering.
     const left_by_closed = (/** @type {Edit['mark']} */ mark) => (/** @type {Edit} */ e) => (e.conn.closed || e.conn.offline) && !e.moved && same(e.mark, mark);
-    // A tab can resend its edit here before its connection to another hub closes. The edit it left
-    // there, one for each resent, is over once that has closed.
+    // A tab can resend its edit here before its connection to another hub closes. The one it left there is over then.
     const left_there = own && !own.settled && !conn.closed ? others.find(left_by_closed(own.mark)) : undefined;
     /** @type {Edit | undefined} */
     let elsewhere;
     if (value !== undefined) {
       const mark = { by: conn.actor, value };
-      // A reconnect resends the standing edit before subscribing, and it replaces one closed connection's
-      // in place, on whichever hub that is (rule 22). A connection with an edit here already is no
-      // reconnect: what it sends is newer, and a closed connection's edit is left to its own reconnect.
+      // A reconnect's resend replaces one closed connection's edit in place, on whichever hub that is (rule 22). What
+      // a connection with an edit here already sends is newer, and no resend.
       const old = own ? -1 : edits.findIndex(left_by_closed(mark));
       if (old >= 0) edits[old] = { ...edits[old], conn, settled: true, took: undefined };
       else {
@@ -145,21 +126,18 @@ export class FluxLedger {
     }
     const taken = left_there ?? elsewhere;
     const others_left = others.filter((e) => e !== taken);
-    // The owner holds the newest edit of every hub: withdrawing an older one, on this hub or below
-    // another hub's, leaves its mark alone.
+    // Withdrawing an edit older than the newest of every hub leaves the owner's mark alone.
     const standing = newest_first({ own: edits, others: others_left })[0];
     const sent = standing && standing === previous ? undefined
       : source.flux(kind, key, field, { value: standing?.mark.value, actor: standing?.mark.by ?? conn.actor });
-    // Only now: a source that throws leaves every edit as it was.
+    // Only now, as a source that throws leaves every edit as it was, and before the owner's tx is filtered by them.
     if (taken) taken.moved = true;
     if (left_there) Object.assign(own, { settled: true, took: left_there });
     const mine = edits.find((e) => e.conn === conn);
-    // Filter the owner's tx before the result arrives.
     if (edits.length) this.#fluxers.set(f, edits); else this.#fluxers.delete(f);
     const accepted = () => {
       if (!same(previous?.mark, standing?.mark)) return;
-      // The owner committed nothing. Only the writers of the old and the new newest edit, on any hub,
-      // can see a difference.
+      // The owner committed nothing: only the writers of the old and the new newest edit can see a difference.
       const [was, now] = [newest_first({ own: before, others }), newest_first({ own: edits, others: others_left })];
       const writers = new Set([was[0], now[0]].flatMap((e) => (e ? [e.conn] : [])));
       for (const c of writers) if (!same(other_edit(was, c), other_edit(now, c))) c.hub.ledger.#send_flux(source, kind, key, [c]);
@@ -184,10 +162,8 @@ export class FluxLedger {
     accepted();
   }
 
-  // A removed doc keeps no mark at its source, so none of its edits stands here, nor is one restored
-  // when a request made before the removal is refused. The owner takes a request still open here after
-  // the removal, and can accept it on the doc made again. So its `latest` is kept: `#answered` then
-  // finds that mark held with no edit behind it, and takes it back.
+  // Ends the edits of a removed doc. The owner can still accept an open request on the doc made again, so its
+  // `latest` is kept: `#answered` then finds that mark held with no edit behind it, and takes it back.
   /** @param {DocId} id */
   forget_edits(id) {
     for (const f of this.#fluxers.keys()) if (flux_key_parts(f)[0] === id) this.#fluxers.delete(f);
@@ -198,9 +174,7 @@ export class FluxLedger {
     }
   }
 
-  // The owner's mark of a field is the newest edit of every hub on the source, and goes to each
-  // connection but its writer, who is shown the newest edit besides its own (`mark_shown`), on
-  // whichever hub that is.
+  // A change with its flux as `conn` is shown it (`mark_shown`).
   /** @param {Connection} conn @param {HubSource} source @param {TxChange} c @returns {TxChange} */
   others_flux(conn, source, c) {
     if (!c.flux) return c;
@@ -215,9 +189,7 @@ export class FluxLedger {
     return { ...c, flux: Object.keys(flux).length ? flux : null };
   }
 
-  // Takes a refused request's edit back out of `#fluxers`. Only what that request did is undone: the
-  // other edits, those of closed connections included, stand until their `Hub.#left`, and so does one it
-  // took over from another hub.
+  // Takes a refused request's edit back out of `#fluxers`. Only what that request did is undone.
   /**
    * @param {HubSource} source
    * @param {Connection} conn
@@ -232,8 +204,7 @@ export class FluxLedger {
     const [kind, key] = split(id);
     const requested = this.#requested_edits(source, f);
     const view = (/** @type {Edit[]} */ own) => ({ standing: newest_first({ own, others: this.#edits_elsewhere(source, id, f) }), requested });
-    // An edit replaced or taken back since stands no more, and nothing is put back for it. A writer can
-    // still be shown its mark, sent while it stood: the owner commits nothing that would end that view.
+    // Nothing is put back for an edit replaced or taken back since. A writer can still be shown its mark.
     const stands = !mine || here.includes(mine);
     const was = view(stands ? here : [...here, mine]);
     if (stands) {
@@ -263,19 +234,10 @@ export class FluxLedger {
     if (edit.conn.closed) this.#leave_later(edit.conn, [f]);
   }
 
-  // Ends an answered request, and has the owner hold the newest standing edit once no request of the
-  // field is open. The answer says which mark the owner holds: `latest` when it accepted, `held` when
-  // it refused. A refusal can have changed which edit is the newest since the last request went out,
-  // and an edit below an open request's ends without a word to the owner. While requests are open the
-  // mark held is only passed on to them, as what is sent now would undo what the later ones ask.
-  // The owner takes requests in order, so the ones before an accepted one no longer change its mark.
-  // What is sent here is itself a request in `#unanswered`: its doc can be removed and made again before
-  // the owner takes it, and a mark the owner then accepts is taken back.
-  /**
-   * @param {HubSource} source
-   * @param {FluxRequest} request
-   * @param {boolean} accepted
-   */
+  // Ends an answered request, and has the owner hold the newest standing edit once no request of the field is open:
+  // what is sent before would undo what the later ones ask. The owner holds `latest` when it accepted, `held` when
+  // it refused. It takes requests in order, so the ones before an accepted one no longer change its mark.
+  /** @param {HubSource} source @param {FluxRequest} request @param {boolean} accepted */
   #answered(source, request, accepted) {
     const { f, latest } = request;
     const open = this.#open_flux(source, f);
@@ -287,8 +249,7 @@ export class FluxLedger {
     if (open.length > 1) return;
     const [id, field] = flux_key_parts(f);
     const newest = newest_first({ own: this.#edits_of(f), others: this.#edits_elsewhere(source, id, f) })[0];
-    // What the owner holds needs no word, nor does what it just refused. A reconnect that takes an
-    // edit over in place makes a new edit with the same mark.
+    // What the owner holds needs no word, nor does what it just refused.
     if (newest?.mark === held?.mark || newest?.mark === latest?.mark) return;
     const [kind, key] = split(id);
     try {
@@ -305,16 +266,10 @@ export class FluxLedger {
     } catch (e) { console.error('gad hub:', e); }
   }
 
-  // A refused request is undone in the later unanswered requests of its field too, so that refusing
-  // one of those restores no mark the owner never accepted: the refused edit is taken out, and the
-  // one it replaced or withdrew is put back. That can change which edit is the newest after the later
-  // requests went out: `#answered` tells the owner when the last of them is answered. An edit on another
-  // hub that took the refused one over has the one before it to put back instead.
-  /**
-   * @param {HubSource} source
-   * @param {Connection} conn
-   * @param {FluxRequest} refused still in `#unanswered`
-   */
+  // Undoes a refused request in the later unanswered requests of its field too, so that refusing one of those
+  // restores no mark the owner never accepted: the refused edit is taken out, and the one it replaced or withdrew
+  // is put back. An edit on another hub that took the refused one over has the one before it to put back instead.
+  /** @param {HubSource} source @param {Connection} conn @param {FluxRequest} refused still in `#unanswered` */
   #unmake_edit(source, conn, refused) {
     const { f, before, edits, left } = refused;
     const mine = edits.find((e) => e.conn === conn);
@@ -358,8 +313,8 @@ export class FluxLedger {
     return [...ledgers].flatMap((l) => [...l.#unanswered].filter((r) => r.f === f)).sort((a, b) => a.serial - b.serial);
   }
 
-  // The edits that the unanswered requests of a field name, on every hub of `source`. An edit replaced
-  // or withdrawn stands no more, but the owner can hold its mark until they are answered.
+  // The edits that the unanswered requests of a field name, on every hub of `source`: the owner can hold the mark
+  // of one that stands no more until they are answered.
   /** @param {HubSource} source @param {string} f a key of `#fluxers` @returns {Edit[]} */
   #requested_edits(source, f) {
     return this.#open_flux(source, f).flatMap((r) => [...r.before, r.held, r.latest]).filter((e) => e !== undefined);

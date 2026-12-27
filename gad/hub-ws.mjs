@@ -13,7 +13,7 @@ import { refuse, upgrade } from './ws.mjs';
  * @property {(event: string, listener: (...args: any[]) => void) => unknown} off
  * @typedef {import('./ws.mjs').WsOptions & {
  *   path?: string,
- *   actor_of?: (req: Request) => import('./hub.mjs').Actor | null | Promise<import('./hub.mjs').Actor | null>,
+ *   actor_of?: (req: Request) => import('./hub-common.mjs').Actor | null | Promise<import('./hub-common.mjs').Actor | null>,
  *   device_of?: (req: Request) => string | null | Promise<string | null>,
  *   build_of?: (req: Request) => string | null | Promise<string | null>,
  * }} AttachOptions
@@ -34,7 +34,7 @@ import { refuse, upgrade } from './ws.mjs';
  * @param {import('./hub.mjs').Hub} hub
  * @param {AttachOptions} [options]
  */
-export function attach(server, hub, { path = '/gad', actor_of = () => /** @type {import('./hub.mjs').Actor} */ ('anonymous'), device_of = () => null, build_of = () => null, ...ws_opts } = {}) {
+export function attach(server, hub, { path = '/gad', actor_of = () => /** @type {import('./hub-common.mjs').Actor} */ ('anonymous'), device_of = () => null, build_of = () => null, ...ws_opts } = {}) {
   const sockets = /** @type {Set<import('./ws.mjs').WsSocket>} */ (new Set());
   // Upgrades not (yet) in `sockets`, such as one waiting for `actor_of`: `stop` ends these too.
   const pending = /** @type {Set<import('./ws.mjs').Socket>} */ (new Set());

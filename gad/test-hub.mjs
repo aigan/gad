@@ -34,10 +34,10 @@ import { RemoteSource, decode, encode, lines } from './hub-source.mjs';
 
 /** @typedef {{ destroy: () => unknown }} Socket what `close` needs of each open connection */
 /** @typedef {ReturnType<Hub['connect']>} Connection */
-/** @typedef {import('./hub.mjs').Kind} Kind */
-/** @typedef {import('./hub.mjs').Actor} Actor */
+/** @typedef {import('./hub-common.mjs').Kind} Kind */
+/** @typedef {import('./hub-common.mjs').Actor} Actor */
 /** One stdin command, as the header describes it.
- *  @typedef {{id: number | string, commit?: import('./hub.mjs').Change[],
+ *  @typedef {{id: number | string, commit?: import('./hub-common.mjs').Change[],
  *    tab?: string, actor?: Actor, send?: object, drop?: string}} Command */
 
 /** Serves a hub as the config says. `out(event)` takes each report. Returns `{hub, command, close}`; `close()` resolves when every server closed.

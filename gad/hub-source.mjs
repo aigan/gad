@@ -27,7 +27,7 @@ export const LINE_MAX = 16 * 1024 * 1024;
 
 /** @typedef {import('./hub.mjs').Hub} Hub */
 /** @typedef {ReturnType<Hub['connect']>} HubConnection One connection to the hub: a tab's, or a reader's. */
-/** @typedef {import('./hub.mjs').DocId} DocId */
+/** @typedef {import('./hub-common.mjs').DocId} DocId */
 // Branded, so that two names passed in each other's place do not type-check.
 /** @typedef {string & {readonly __brand: 'kind'}} Kind */
 /** @typedef {string & {readonly __brand: 'key'}} Key */
@@ -38,10 +38,10 @@ export const LINE_MAX = 16 * 1024 * 1024;
  * @typedef {'shape' | 'welcome_not_first' | 'before_welcome' | 'above_proto' | 'send_on_offline' | 'duplicate_id'
  *   | 'unknown_id' | 'wrong_answer' | 'unchanged_mismatch' | 'ready_before_data'} ViolationCode
  */
-/** @typedef {import('./hub.mjs').Version} Version */
-/** @typedef {import('./hub.mjs').OwnerVersion} OwnerVersion */
-/** @typedef {import('./hub.mjs').ErrorClass} ErrorClass */
-/** @typedef {import('./hub.mjs').DocFields} DocFields */
+/** @typedef {import('./hub-common.mjs').Version} Version */
+/** @typedef {import('./hub-common.mjs').OwnerVersion} OwnerVersion */
+/** @typedef {import('./hub-common.mjs').ErrorClass} ErrorClass */
+/** @typedef {import('./hub-common.mjs').DocFields} DocFields */
 /** @typedef {{why: string}} Down Why something cannot be had. */
 /**
  * One change of a `tx`, as protocol/wire.md has it.

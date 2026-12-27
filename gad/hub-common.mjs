@@ -7,20 +7,100 @@ import { DOC_FIELDS, parse_wire_id, wire_id } from './wire.mjs';
 
 export { DOC_FIELDS };
 
-/** @typedef {import('./hub.mjs').Kind} Kind */
-/** @typedef {import('./hub.mjs').Key} Key */
-/** @typedef {import('./hub.mjs').DocId} DocId */
-/** @typedef {import('./hub.mjs').ErrorClass} ErrorClass */
-/** @typedef {import('./hub.mjs').DocFields} DocFields */
-/** @typedef {import('./hub.mjs').DocRecord} DocRecord */
-/** @typedef {import('./hub.mjs').Stream} Stream */
+/** @typedef {import('./hub.mjs').Hub} Hub */
+/** @typedef {ReturnType<Hub['connect']>} Connection */
+// The brands keep apart texts that stand beside each other in signatures; on the wire all are strings.
+/** @typedef {string & {readonly __brand: 'kind'}} Kind A kind's name. */
+/** @typedef {string & {readonly __brand: 'key'}} Key A doc's key among those of its kind. */
+/** @typedef {string & {readonly __brand: 'doc_id'}} DocId `kind/key`. */
+/** @typedef {string & {readonly __brand: 'actor'}} Actor Who a connection or an action is for. */
+/** @typedef {string & {readonly __brand: 'field'}} Field A field of a doc that a flux marks. */
+/** @typedef {number | string} RequestId */
+/** @typedef {'not_found' | 'denied' | 'transient' | 'internal'} ErrorClass */
+/** @typedef {{class: ErrorClass, why: string}} WireError */
+/** @typedef {{ver_base: string, ver_g: number}} Version */
+/** @typedef {{owner: string, ver_base: string, ver_g: number}} OwnerVersion */
+/** @typedef {{kind: Kind, key: Key}} Ref */
+/** @typedef {Record<string, unknown>} DocData */
+/** @typedef {Record<string, unknown>} Patch A JSON merge patch (RFC 7396). */
+/** @typedef {Record<string, unknown> & {dry_run?: boolean}} ActionParams */
+/**
+ * @typedef {object} DocFields
+ * @property {Record<string, {by: Actor, value: unknown}> | null} [flux]
+ * @property {Actor[] | null} [viewers]
+ * @property {unknown} [lock]
+ * @property {{why?: string} | null} [not_live]
+ */
+/** @typedef {{id: string, at?: number, items?: unknown[]}} StreamInit */
+/** @typedef {{id: string, at: number, items: {item: unknown, end: number}[]}} Stream Each item with the offset after it. */
+/** @typedef {{stream: string, at: number, end: number, items: unknown[], more?: true}} StreamPart */
+/**
+ * @typedef {object} DocRecord A doc as its source holds it.
+ * @property {Kind} kind
+ * @property {Key} key
+ * @property {DocData | undefined} data
+ * @property {Ref[] | null} members
+ * @property {DocFields} fields
+ * @property {number} ver_g
+ * @property {number} data_g
+ * @property {Stream | null} stream
+ * @property {boolean} [deriving]
+ * @property {boolean} [unread] set by a source in another process that could not read the doc it holds
+ */
+/**
+ * @typedef {Ref & DocFields & {data?: DocData, patch?: Patch, base?: number, members?: Ref[] | null,
+ *   append?: unknown[], stream?: StreamInit, gone?: boolean, by?: Actor, deriving?: boolean,
+ *   tentative?: boolean, pushed?: boolean}} Change One doc's change, as a source commits it.
+ */
+/** @typedef {Omit<Change, 'append'> & {append?: StreamPart}} TxChange A change as a `tx` carries it: its `append` is a part of the stream. */
+/** @typedef {{type: 'tx', owner: string, ver_base: string, ver_g: number, changes: TxChange[]}} TxMessage */
+/**
+ * @typedef {Record<string, unknown> & {type: string, id?: RequestId, kind?: Kind, key?: Key, version?: Version | null,
+ *   push_members?: boolean, offset?: {stream: string, end: number}, field?: Field, value?: unknown, name?: string,
+ *   params?: ActionParams, req?: string, error?: WireError}} WireMessage
+ */
+/** @typedef {Ref & {data: DocData, actor?: Actor, client?: object}} Reservation */
+/** @typedef {{result: unknown, versions: OwnerVersion[], tentative?: Reservation[]}} RunAnswer */
+/** @typedef {(asked: {kind: Kind, key: Key, actor: Actor, version: Version | null, client: Connection}) => unknown} Load */
+/**
+ * @typedef {object} HubSource What a hub needs of a source: `Source`, or `RemoteSource`. What is optional is how a source in
+ *   another process counts the readers of its docs (gad/hub-source.mjs).
+ * @property {string} owner
+ * @property {string} ver_base
+ * @property {number} ver_g
+ * @property {Set<Kind>} kinds
+ * @property {Map<DocId, DocRecord>} docs
+ * @property {Set<Hub>} hubs
+ * @property {Map<DocId, Reservation>} reserved
+ * @property {{why: string} | null} unreachable
+ * @property {(name: string, kind: Kind, key: Key, params: ActionParams | undefined,
+ *   opts: {actor: Actor, version?: Version | null, req?: string, client?: object}) => Promise<RunAnswer>} run
+ * @property {(kind: Kind, key: Key, field: Field, mark: {value: unknown, actor: Actor}) => (void | Promise<unknown>)} flux
+ * @property {(kind: Kind, key: Key, actor: Actor, on: boolean) => void} presence
+ * @property {(client: object) => void} release ends everything of a closed connection
+ * @property {(id: DocId) => boolean} [stale] whether the doc held may be older than the version it would be sent at
+ * @property {(kind: Kind, key: Key) => void} unreserve
+ * @property {() => Version} sendable_version the version, its `ver_g` at least 1, of what the hub sends in the owner's name
+ * @property {() => unknown} commit_pending
+ * @property {(hub: Hub) => void} [attach]
+ * @property {(kind: Kind, key: Key) => boolean} [serves] claims a doc it does not hold yet
+ * @property {Load} [load] makes a `sub` wait for the promise it returns
+ * @property {(kind: Kind, key: Key, client: Connection) => Promise<unknown> | undefined} [want] says a connection is owed a doc: one another
+ *   doc names, one its tab asked for before the source was added, or one the hub sends it from this source
+ * @property {(kind: Kind, key: Key, client: Connection) => void} [unwant] says a connection stopped reading a doc. Every
+ *   source is told, also one that does not count the connection: it does nothing then
+ * @property {(client: Connection) => void} [joined] is told of each new connection before its `welcome`
+ * @property {(kind: Kind, key: Key, client: Connection) => boolean} [wanted_by] whether it counts a connection among a doc's readers
+ * @property {(client: Connection, tx: TxMessage, waits?: Promise<unknown>[]) => boolean} [defer]
+ * @property {(client: Connection) => void} [reconsider]
+ */
 
 /** A doc's field as it stands, `null` when unset. @param {Pick<DocRecord, 'fields'> | undefined} d @param {keyof DocFields} f */
 export const field_of = (d, f) => d?.fields[f] ?? null;
 
 export const id_of = (/** @type {Kind} */ kind, /** @type {Key} */ key) => /** @type {DocId} */ (wire_id({ kind, key }));
 export const split = /** @type {(id: DocId) => [Kind, Key]} */ (parse_wire_id);
-export const same =(a, b) => JSON.stringify(a) === JSON.stringify(b);
+export const same = (/** @type {unknown} */ a, /** @type {unknown} */ b) => JSON.stringify(a) === JSON.stringify(b);
 
 /** @param {Stream} st @returns {number} */
 export const stream_end = (st) => st.items.at(-1)?.end ?? st.at;

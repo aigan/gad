@@ -1,32 +1,32 @@
 // `Source`, an in-memory owner of docs: it holds them, numbers its transactions, runs the kinds'
 // actions and keeps presence and flux. A hub (gad/hub.mjs) reads it through the `HubSource`
-// contract declared there, and exports it.
+// contract of gad/hub-common.mjs, and exports it.
 //
 // @tt-about memory-hub
 import { merge_patch } from './wire.mjs';
 import { deep_freeze } from './engine.mjs';
 import { DOC_FIELDS, field_of, id_of, Refusal, same, stream_end } from './hub-common.mjs';
 
-/** @typedef {import('./hub.mjs').Kind} Kind */
-/** @typedef {import('./hub.mjs').Key} Key */
-/** @typedef {import('./hub.mjs').DocId} DocId */
-/** @typedef {import('./hub.mjs').Actor} Actor */
-/** @typedef {import('./hub.mjs').Field} Field */
-/** @typedef {import('./hub.mjs').Version} Version */
-/** @typedef {import('./hub.mjs').OwnerVersion} OwnerVersion */
-/** @typedef {import('./hub.mjs').Ref} Ref */
-/** @typedef {import('./hub.mjs').DocData} DocData */
-/** @typedef {import('./hub.mjs').Patch} Patch */
-/** @typedef {import('./hub.mjs').ActionParams} ActionParams */
-/** @typedef {import('./hub.mjs').DocFields} DocFields */
-/** @typedef {import('./hub.mjs').StreamInit} StreamInit */
-/** @typedef {import('./hub.mjs').Stream} Stream */
-/** @typedef {import('./hub.mjs').DocRecord} DocRecord */
-/** @typedef {import('./hub.mjs').Change} Change */
-/** @typedef {import('./hub.mjs').TxChange} TxChange */
-/** @typedef {import('./hub.mjs').Reservation} Reservation */
-/** @typedef {import('./hub.mjs').RunAnswer} RunAnswer */
-/** @typedef {import('./hub.mjs').Load} Load */
+/** @typedef {import('./hub-common.mjs').Kind} Kind */
+/** @typedef {import('./hub-common.mjs').Key} Key */
+/** @typedef {import('./hub-common.mjs').DocId} DocId */
+/** @typedef {import('./hub-common.mjs').Actor} Actor */
+/** @typedef {import('./hub-common.mjs').Field} Field */
+/** @typedef {import('./hub-common.mjs').Version} Version */
+/** @typedef {import('./hub-common.mjs').OwnerVersion} OwnerVersion */
+/** @typedef {import('./hub-common.mjs').Ref} Ref */
+/** @typedef {import('./hub-common.mjs').DocData} DocData */
+/** @typedef {import('./hub-common.mjs').Patch} Patch */
+/** @typedef {import('./hub-common.mjs').ActionParams} ActionParams */
+/** @typedef {import('./hub-common.mjs').DocFields} DocFields */
+/** @typedef {import('./hub-common.mjs').StreamInit} StreamInit */
+/** @typedef {import('./hub-common.mjs').Stream} Stream */
+/** @typedef {import('./hub-common.mjs').DocRecord} DocRecord */
+/** @typedef {import('./hub-common.mjs').Change} Change */
+/** @typedef {import('./hub-common.mjs').TxChange} TxChange */
+/** @typedef {import('./hub-common.mjs').Reservation} Reservation */
+/** @typedef {import('./hub-common.mjs').RunAnswer} RunAnswer */
+/** @typedef {import('./hub-common.mjs').Load} Load */
 /** @typedef {import('./hub.mjs').Hub} Hub */
 
 /** @typedef {Ref & {data: DocData | undefined, members: Ref[] | null, appended?: unknown[]}} WorkDoc A doc as a transaction has it. */
