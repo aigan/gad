@@ -1473,7 +1473,12 @@ export class Link {
       // nothing of it, so the pushed doc gets its grace.
       if (!this.wants.get(id) && m.sub?.conn !== conn) { m.pushed = true; this.#grace(doc); }
     }
-    if (m.sub?.conn === conn && (ch.gone || ch.not_live)) m.sub.unread = !ch.gone;
+    const held = doc.version;
+    const same_run = held && held.ver_base === tx.ver_base;
+    // A notice below the held version cannot keep an outage alive through an unchanged resume.
+    if (m.sub?.conn === conn && (ch.gone || ch.not_live) && !(same_run && tx.ver_g < held.ver_g)) {
+      m.sub.unread = !ch.gone;
+    }
     // Rule 19: an append is decided by its offset, not by rule 2. It continues the stream the doc
     // holds, at the held `end` of the same stream, or repeats what the doc already holds, or neither.
     const a = ch.append;
@@ -1489,9 +1494,8 @@ export class Link {
     };
     const continues = rewinds || (!!a && s !== null && s.id === a.stream && a.at === s.end);
     const repeats = !!a && s !== null && s.id === a.stream && a.end <= s.end && !continues;
-    const held = doc.version;
     const bodyless = !('data' in ch) && !('patch' in ch) && !ch.gone;
-    if (held && held.ver_base === tx.ver_base && tx.ver_g <= held.ver_g) {
+    if (same_run && tx.ver_g <= held.ver_g) {
       // A source that cannot read the doc commits nothing, so it says so at the version held too.
       if (tx.ver_g === held.ver_g && bodyless && ch.not_live) this.#unreadable(doc, m, tx.owner, ch.not_live);
       // Another tab can start or end the same edit without a new owner version.

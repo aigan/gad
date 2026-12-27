@@ -574,6 +574,9 @@ def new_model(key, conns, rules, strict):
         for ch in tx['changes']:
             i = doc_id(ch['kind'], ch['key'])
             bodyless = 'data' not in ch and 'patch' not in ch and not ch.get('gone')
+            d = docs.setdefault(i, new_doc())
+            ver = d['version']
+            same_run = bool(ver) and ver['ver_base'] == vb
             for o in open_.values():
                 if o['type'] != 'sub' or o['doc'] != i or o['conn'] is not c:
                     continue
@@ -581,9 +584,8 @@ def new_model(key, conns, rules, strict):
                     o['gone'] = True
                 elif 'data' in ch:
                     o['sent'].append({'ver_base': vb, 'ver_g': g})
-                elif bodyless and ch.get('not_live'):
+                elif bodyless and ch.get('not_live') and not (same_run and g < ver['ver_g']):
                     o['unread'] = True
-            d = docs.setdefault(i, new_doc())
             # Rule 20: what this connection last said of the doc's stream, whether or not the change applies.
             a = ch.get('append')
             if a and a.get('more'):
@@ -616,8 +618,7 @@ def new_model(key, conns, rules, strict):
                 fail('unsubscribed_change', f'tx pushes {i}, whose request does not stand on this connection')
             if ch.get('pushed') and not ch.get('gone'):
                 part.subs.add(i)  # the hub subscribed this connection to a pushed doc
-            ver = d['version']
-            dropped = bool(ver) and ver['ver_base'] == vb and g <= ver['ver_g']
+            dropped = same_run and g <= ver['ver_g']
             # The gone the doc went by, once more: from another connection's hub, or repeated by the transport.
             gone_again = dropped and bool(ch.get('gone')) and d['gone'] and g == ver['ver_g']
             # Rule 8, tested before the change is applied: a gone change ends the subscription it is tested against.

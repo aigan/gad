@@ -208,8 +208,9 @@ describe('the link reads not_live from an unchanged resume', () => {
     return { b, tx, unchanged };
   };
 
-  it('clears the reason held from the connection before', async () => {
-    const { b, unchanged } = await resumed();
+  it('clears the previous reason even if an older outage notice arrives during the resume', async () => {
+    const { b, tx, unchanged } = await resumed();
+    tx(4, told);
     unchanged();
     assert.deepEqual([b.not_live, b.live, b.data.n], [null, true, 1]);
   });

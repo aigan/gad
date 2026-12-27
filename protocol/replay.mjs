@@ -407,13 +407,14 @@ function apply_tx(m, c, tx) {
   for (const ch of tx.changes) {
     const id = doc_id(ch.kind, ch.key);
     const bodyless = !('data' in ch) && !('patch' in ch) && !ch.gone;
+    const d = (docs[id] ??= new_doc());
+    const same_run = !!d.version && d.version.ver_base === tx.ver_base;
     for (const o of open.values()) {
       if (o.type !== 'sub' || o.doc !== id || o.conn !== c) continue;
       if (ch.gone) o.gone = true;
       else if ('data' in ch) o.sent.push({ ver_base: tx.ver_base, ver_g: tx.ver_g });
-      else if (bodyless && ch.not_live) o.unread = true;
+      else if (bodyless && ch.not_live && !(same_run && tx.ver_g < d.version.ver_g)) o.unread = true;
     }
-    const d = (docs[id] ??= new_doc());
     // Rule 20: what this connection last said of the doc's stream, whether or not the change applies.
     const a = ch.append;
     if (a?.more) part.more.add(id); else if (a || 'data' in ch || ch.gone) part.more.delete(id);
@@ -438,7 +439,7 @@ function apply_tx(m, c, tx) {
       fail('unsubscribed_change', `tx pushes ${id}, whose request does not stand on this connection`);
     }
     if (ch.pushed && !ch.gone) part.subs.add(id); // the hub subscribed this connection to a pushed doc
-    const dropped = !!d.version && d.version.ver_base === tx.ver_base && tx.ver_g <= d.version.ver_g;
+    const dropped = same_run && tx.ver_g <= d.version.ver_g;
     // The gone the doc went by, once more: from another connection's hub, or repeated by the transport.
     const gone_again = dropped && !!ch.gone && d.gone && tx.ver_g === d.version.ver_g;
     // Rule 8, tested before the change is applied: a gone change ends the subscription it is tested against.
