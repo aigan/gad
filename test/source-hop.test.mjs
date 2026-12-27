@@ -1322,6 +1322,14 @@ describe('what the hub keeps and drops of a source', () => {
       for (const tab of [w.a, b]) {
         assert.deepEqual(changes_of(tab, 'l').map((c) => [c.data, c.members, c.not_live]), [[{ name: 'All' }, [], not_live]]);
       }
+
+      // A connection that resumes after the recovery was told nothing of it.
+      const next = w.hub.connect({ actor: 'user:cy' });
+      tab_sub(next, 1, 'l', { version: { ver_base: 'r1-a', ver_g: 5 } });
+      await tick();
+      const [ready, ...after] = next.take().filter((m) => m.type !== 'welcome');
+      assert.deepEqual([ready.type, ready.unchanged], ['ready', true]);
+      assert.deepEqual(after.flatMap((m) => m.changes), not_live ? [{ kind: 'board', key: 'l', not_live }] : []);
     }
   });
 

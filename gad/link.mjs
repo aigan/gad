@@ -1326,6 +1326,8 @@ export class Link {
       const facts = { subscribed: !doc.gone, live: !doc.gone };
       // A `ready` with no version confirms no data: the doc is gone, or its source cannot read it.
       if (ready.version) facts.cached = false;
+      // `unchanged` brings no field, so it says the doc has no `not_live`, unless one arrived while this sub was open (rule 7).
+      if (ready.unchanged && !entry.unread) facts.not_live = null;
       if (doc.error && doc.error.from !== 'action') facts.error = null;
       this.store.set_facts(doc, facts);
     });

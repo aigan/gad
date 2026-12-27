@@ -368,6 +368,11 @@ replaces its previous value in full:
      (`ready_version` when it carries one);
    - for a doc its source cannot read, the answer rule 5 gives.
 
+   `unchanged` also says that the doc has no `not_live`: a tab clears the one it holds, unless a
+   change that sets it arrived while that `sub` was open. A hub whose doc stands with a `not_live`
+   beside its data sends it after the `ready`, in a `tx` whose change has no body, at the version
+   confirmed (rule 2).
+
    `unchanged` answers for the doc alone. A collection's `unchanged` confirms that its membership list has not changed.
    It does not confirm any member: each member has its own resume, since versions of different owners
    are never compared. Apart from switching member push to eager on the same connection (rule 6),
@@ -823,7 +828,9 @@ Fixture `100-simultaneous-flux` accepts a flux-only change at the current versio
 one and an equal-version change that also carries viewers.
 
 Fixture `101` applies a `not_live` alone at the version held and drops an older one. Fixture
-`102` clears it with a doc sent whole at that version, whose data is not taken.
+`102` clears it with a doc sent whole at that version, whose data is not taken. `103` resumes
+two docs `unchanged` on a new connection: one reason is over and is cleared, and one stands and is
+sent again.
 
 Fixtures `40`–`65`, `69`, `71`–`72` and `83`–`86` are conversations a replayer must refuse, each for one violation. `45` is a
 member's data in its list's `tx` without the `pushed` mark (`unsubscribed_change`). `56` is

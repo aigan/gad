@@ -189,6 +189,39 @@ describe('the link takes not_live from a doc sent whole at the version held', ()
   }
 });
 
+describe('the link reads not_live from an unchanged resume', () => {
+  const dark = { why: 'gone dark' };
+  const told = [{ kind: 'board', key: 'b', not_live: dark }];
+  // Board `b` held at version 5 and told `not_live`, then resumed on a new connection.
+  const resumed = async () => {
+    const { link, conns, conn, welcome, tx, board } = setup();
+    const b = board('b');
+    link.sub(b);
+    tx(5, [whole({ n: 1 })]);
+    conn().deliver({ type: 'ready', id: conn().sent.at(-1).id, version: { ver_base: 'A', ver_g: 5 } });
+    tx(5, told);
+    conn().close({ code: 1006 });
+    await until(() => conns.length === 2, 'the next connection');
+    welcome();
+    const { id, version } = conn().sent.find((m) => m.type === 'sub');
+    const unchanged = () => conn().deliver({ type: 'ready', id, version, unchanged: true });
+    return { b, tx, unchanged };
+  };
+
+  it('clears the reason held from the connection before', async () => {
+    const { b, unchanged } = await resumed();
+    unchanged();
+    assert.deepEqual([b.not_live, b.live, b.data.n], [null, true, 1]);
+  });
+
+  it('keeps one that arrived while the sub was open', async () => {
+    const { b, tx, unchanged } = await resumed();
+    tx(5, told);
+    unchanged();
+    assert.deepEqual(b.not_live, dark);
+  });
+});
+
 describe('the link subscribes once per doc', () => {
   it('counts holds: one sub for two holds, unsub only when the last ends', () => {
     const { link, conn, board } = setup();

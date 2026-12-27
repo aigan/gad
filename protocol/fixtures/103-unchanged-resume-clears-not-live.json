@@ -1,0 +1,296 @@
+{
+  "name": "103-unchanged-resume-clears-not-live",
+  "about": "An unchanged answer on a new connection says the doc has no not_live: one held from before is cleared, and one that stands follows the answer.",
+  "start": {
+    "build": "b1"
+  },
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "card",
+        "key": "a"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "source:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "card",
+            "key": "a",
+            "data": {
+              "name": "a"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": null
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 2,
+        "kind": "card",
+        "key": "b"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "source:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "card",
+            "key": "b",
+            "data": {
+              "name": "b"
+            },
+            "flux": null,
+            "viewers": null,
+            "lock": null,
+            "not_live": {
+              "why": "slow disk"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 2,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "source:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "card",
+            "key": "a",
+            "not_live": {
+              "why": "its source is away"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "close"
+    },
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 3,
+        "kind": "card",
+        "key": "a",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 4,
+        "kind": "card",
+        "key": "b",
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 3,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 4,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "source:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "card",
+            "key": "b",
+            "not_live": {
+              "why": "slow disk"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "reload": false,
+    "actor": "user:ann",
+    "open": [],
+    "docs": {
+      "card/a": {
+        "data": {
+          "name": "a"
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "cached": false,
+        "not_live": null
+      },
+      "card/b": {
+        "data": {
+          "name": "b"
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        },
+        "cached": false,
+        "not_live": {
+          "why": "slow disk"
+        }
+      }
+    }
+  },
+  "hub": {
+    "ver_base": "hub-1",
+    "build": "b1",
+    "actor": "user:ann",
+    "sources": [
+      {
+        "owner": "source:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "kinds": [
+          "card"
+        ],
+        "docs": [
+          {
+            "kind": "card",
+            "key": "a",
+            "data": {
+              "name": "a"
+            }
+          },
+          {
+            "kind": "card",
+            "key": "b",
+            "data": {
+              "name": "b"
+            },
+            "not_live": {
+              "why": "slow disk"
+            }
+          }
+        ]
+      }
+    ],
+    "events": {
+      "8": [
+        {
+          "op": "inject",
+          "conn": 1,
+          "tx": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "card",
+                "key": "a",
+                "not_live": {
+                  "why": "its source is away"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

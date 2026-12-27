@@ -516,6 +516,9 @@ def new_model(key, conns, rules, strict):
             # Rule 19: a tab that was told more of the stream follows holds less than its source.
             if (d['stream'] or {}).get('more'):
                 fail('unchanged_mismatch', f"unchanged answers a resume of {o['doc']}, whose stream the tab holds only part of")
+            # Rule 7: it says the doc has no not_live, unless one arrived while this sub was open.
+            if not o['unread']:
+                d['not_live'] = None
         else:
             # A change that only says `not_live` answers for a doc its source cannot read (rule 5).
             if not o['sent'] and not o['gone'] and not o['unread']:

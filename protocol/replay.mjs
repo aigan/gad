@@ -337,6 +337,8 @@ function answered(m, c, msg) {
     }
     // Rule 19: a tab that was told more of the stream follows holds less than its source.
     if (d.stream?.more) fail('unchanged_mismatch', `unchanged answers a resume of ${o.doc}, whose stream the tab holds only part of`);
+    // Rule 7: it says the doc has no `not_live`, unless one arrived while this sub was open.
+    if (!o.unread) d.not_live = null;
   } else {
     // A change that only says `not_live` answers for a doc its source cannot read (rule 5).
     if (!o.sent.length && !o.gone && !o.unread) fail('ready_before_data', `ready for ${o.doc} came before any tx on its connection carrying it`);

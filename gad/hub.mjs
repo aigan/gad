@@ -1265,6 +1265,9 @@ export class Hub {
     const ready = { type: 'ready', id: msg.id, ...(unreadable(d) ? {} : { version: at }), ...(unchanged ? { unchanged: true } : {}) };
     const finish = () => {
       this.#answer(conn, ready);
+      // The tab takes `unchanged` to say the doc has no `not_live`, so one the doc stands with follows (rule 7).
+      const not_live = unchanged && source.docs.get(id)?.fields.not_live;
+      if (not_live) conn.deliver({ type: 'tx', owner: source.owner, ...at, changes: [{ kind, key, not_live }] });
       // Another edit may have ended while this tab was away without changing the owner version.
       // Send the view after ready, when the receiver can apply a bodyless change.
       if (unchanged && !conn.reader && source.docs.get(id)?.fields.flux) this.#send_flux(source, kind, key, [conn]);
