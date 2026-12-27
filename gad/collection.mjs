@@ -12,6 +12,7 @@
 //
 // @tt-about collection
 import { world } from './engine.mjs';
+import { number_action_error, takes_action_error } from './actions.mjs';
 import { ACTION_DEADLINE_MS, MAX_TIMER_MS, Doc, data_changed, doc_id, gad_error, gad_of as book_record, report_change, reserve_names } from './doc.mjs';
 
 const { observable, transaction, withoutRecording } = world;
@@ -111,9 +112,11 @@ export class Collection extends Doc {
         refresh_range_holds(this);
         report_change(this);
         this.update_range_metadata();
-        // As `send` in actions.mjs: an action's error never replaces a read error.
         const was = withoutRecording(() => this.error);
-        if (error && (was === null || was.from === 'action')) this.store.set_facts(this, { error });
+        if (error && takes_action_error(was)) {
+          this.store.set_facts(this, { error });
+          number_action_error(this);
+        }
       });
     };
     if (listed) pending.delete(id);

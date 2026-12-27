@@ -696,6 +696,29 @@ describe("the reader's own addition", () => {
     assert.deepEqual({ ...list.error }, { class: 'transient', why: 'addition not seen in 0 s', from: 'action' });
   });
 
+  it('clears the unseen-add error on the success of a job sent after it, not of an older one', async () => {
+    const { s, calls } = acting_store();
+    const list = board(s, ['a']);
+    live(s, list);
+    const older = list.action('rename');
+    await turn();
+    calls[0].resolve({ result: 'ok', versions: [{ owner: 'source:r1', ...v(2) }] });
+    const done = list.add(card(s, 'b'), 'add', { key: 'b' }, { deadline: 20 });
+    await turn();
+    calls[1].resolve({ result: 'ok', versions: [] });
+    await done;
+    await sleep(30);
+    assert.equal(list.error.why, 'addition not seen in 0 s');
+    s.apply(list, { patch: { name: 'x' }, version: v(2), by: 'me' });
+    await older;
+    assert.equal(list.error.why, 'addition not seen in 0 s');
+    const newer = list.action('touch');
+    await turn();
+    calls[2].resolve({ result: 'ok', versions: [] });
+    await newer;
+    assert.equal(list.error, null);
+  });
+
   it('keeps the read error on the list when an answered add never shows in it', async () => {
     const { s, calls } = acting_store();
     const list = board(s, ['a']);

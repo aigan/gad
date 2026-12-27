@@ -218,6 +218,82 @@ describe('an action is sent at once, beside one still pending', () => {
   });
 });
 
+describe('an action error stays until a later action succeeds', () => {
+  const version = { ver_base: 1, ver_g: 2 };
+
+  it('is not cleared by an older action settling after the newer one failed', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'order');
+    const older = doc.action('inc');
+    const newer = doc.action('set');
+    await drain();
+    src.calls[0].resolve({ versions: [{ owner: 'r', ...version }] });
+    await drain();
+    src.calls[1].reject({ class: 'denied', why: 'no' });
+    await assert.rejects(newer);
+    s.apply(doc, { data: { n: 2 }, version, by: 'me' });
+    await older;
+    assert.equal(read(() => doc.error?.why), 'no');
+
+    const later = doc.action('inc');
+    await drain();
+    src.calls[2].resolve({ versions: [] });
+    await later;
+    assert.equal(read(() => doc.error), null);
+  });
+
+  it('counts the newest failure when an older action fails after it', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'order-two');
+    const first = doc.action('a');
+    const middle = doc.action('b');
+    const last = doc.action('c');
+    await drain();
+    src.calls[2].reject({ class: 'denied', why: 'last' });
+    await assert.rejects(last);
+    src.calls[0].reject({ class: 'denied', why: 'first' });
+    await assert.rejects(first);
+    src.calls[1].resolve({ versions: [] });
+    await middle;
+    assert.notEqual(read(() => doc.error), null);
+  });
+
+  it('counts the newest failure when two failures carry equal errors', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'order-equal');
+    const first = doc.action('a');
+    const middle = doc.action('b');
+    const last = doc.action('c');
+    await drain();
+    src.calls[0].reject({ class: 'denied', why: 'no' });
+    await assert.rejects(first);
+    src.calls[2].reject({ class: 'denied', why: 'no' });
+    await assert.rejects(last);
+    src.calls[1].resolve({ versions: [] });
+    await middle;
+    assert.equal(read(() => doc.error?.why), 'no', 'b was sent before c failed');
+  });
+
+  it('is cleared by a queued action sent after the failure, though called before the failed one', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'order-queued');
+    const first = doc.action('a', {}, { queue: true });
+    const waiting = doc.action('b', {}, { queue: true });
+    await drain();
+    const failing = doc.action('c');
+    await drain();
+    src.calls[1].reject({ class: 'denied', why: 'no' });
+    await assert.rejects(failing);
+    src.calls[0].resolve({ versions: [] });
+    await first;
+    assert.equal(read(() => doc.error?.why), 'no', 'a was sent before the failure');
+    await drain();
+    src.calls[2].resolve({ versions: [] });
+    await waiting;
+    assert.equal(read(() => doc.error), null);
+  });
+});
+
 describe('queued actions on one doc wait in order', () => {
   it('shows both as jobs and sends the second after the first settles, with the newer version', async () => {
     const { s, src } = setup();
@@ -277,6 +353,21 @@ describe('queued actions on one doc wait in order', () => {
     await assert.rejects(first, (e) => e.class === 'internal' && e.why === 'boom');
     await drain();
     assert.equal(src.calls[1].name, 'b');
+    src.calls[1].resolve({ versions: [] });
+    await second;
+  });
+
+  it('settles a failure with a thrown value that has no string conversion', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'qn');
+    const first = doc.action('a', {}, { queue: true });
+    const second = doc.action('b', {}, { queue: true });
+    await drain();
+    src.calls[0].reject(Object.create(null));
+    await assert.rejects(first, (e) => e.class === 'internal' && e.from === 'action');
+    await drain();
+    assert.equal(src.calls[1].name, 'b');
+    assert.equal(jobs(doc).length, 1);
     src.calls[1].resolve({ versions: [] });
     await second;
   });
@@ -452,9 +543,14 @@ describe('interim settling', () => {
   it('fails a dry run as transient at its deadline, though its method rejects on the signal', async () => {
     const { s } = setup();
     const doc = live(s, 'session', 'dry-late');
-    const via = (d, n, p, { signal }) => new Promise((_, reject) => { signal.addEventListener('abort', () => reject(signal.reason)); });
+    let sent;
+    const via = (d, n, p, { signal }) => new Promise((_, reject) => {
+      sent = signal;
+      signal.addEventListener('abort', () => reject(signal.reason));
+    });
     await assert.rejects(doc.action('check', { dry_run: true }, { deadline: 5, via }),
       (e) => e.class === 'transient' && /no answer in/.test(e.why));
+    assert.equal(sent.aborted, true, 'the method\'s request is aborted');
   });
 });
 
@@ -533,7 +629,8 @@ describe('an action failure that names no class or no why', () => {
     const doc = live(s, 'session', 'odd-throws');
     const classed = Object.assign(new Error('stale write'), { class: 'denied' });
     for (const [thrown, error_class, why] of [[null, 'internal', 'null'], ['x', 'internal', 'x'],
-      [classed, 'denied', 'stale write'], [{ class: 'denied' }, 'denied', 'denied']]) {
+      [classed, 'denied', 'stale write'], [{ class: 'denied' }, 'denied', 'denied'],
+      [{ class: 'denied', why: 42, message: 'no' }, 'denied', 'no'], [{ class: 'denied', why: {}, message: 7 }, 'denied', 'denied']]) {
       await assert.rejects(doc.action('set', {}, { via: () => Promise.reject(thrown) }),
         (e) => e.class === error_class && e.why === why && e.from === 'action');
       assert.equal(jobs(doc).length, 0);

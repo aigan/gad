@@ -17,6 +17,30 @@ const { transaction } = world;
 // The number of each store's last job: job ids count per store.
 /** @type {WeakMap<Store, number>} */
 const job_ids = new WeakMap();
+// How many jobs have been sent. A queued job waits, so job ids do not say the order of sending.
+let sends = 0;
+// For an action error on a doc: the latest send number among the jobs that failed while it was kept,
+// or, for one written outside `send`, the last send number when it was written.
+/** @type {WeakMap<DocError, number>} */
+const failed_sends = new WeakMap();
+
+/**
+ * Number the action error `doc` holds, written outside `send`: only a job sent
+ * from now on clears it.
+ * @param {Doc} doc
+ */
+export function number_action_error(doc) {
+  failed_sends.set(world.withoutRecording(() => doc.error), sends);
+}
+
+/**
+ * Whether an action's error may be written where a doc holds `error`: a read
+ * error is never replaced, since the source alone clears that.
+ * @param {DocError|null} error
+ */
+export function takes_action_error(error) {
+  return error === null || error.from === 'action';
+}
 
 /**
  * Run action `name` on `doc` through the source's `method(doc, name, params,
@@ -83,6 +107,7 @@ export function run_action(store, doc, name, { params, kind, label = name, deadl
  */
 function send(store, doc, name, params, { id, job, deadline, staged, via, finish }) {
   const book = book_of(doc);
+  const sent = ++sends;
   const seconds = Math.round(deadline / 1000);
   const delay = Math.min(MAX_TIMER_MS, deadline);
   let answered = false;
@@ -97,10 +122,16 @@ function send(store, doc, name, params, { id, job, deadline, staged, via, finish
     book.answered.delete(id);
     transaction(() => {
       write_job(doc, id, undefined);
-      // An action's error never replaces a read error: the source alone clears that.
-      if (error) { if (doc.error === null || doc.error.from === 'action') doc.error = error; }
-      else {
-        if (doc.error?.from === 'action') doc.error = null;
+      if (error) {
+        if (takes_action_error(doc.error)) {
+          const latest = Math.max(sent, failed_sends.get(doc.error) ?? 0);
+          doc.error = error;
+          // A write with equal content keeps the old object, so the number goes on the one the doc holds.
+          failed_sends.set(world.withoutRecording(() => doc.error), latest);
+        }
+      } else {
+        // Only a job sent after the failed one clears its error.
+        if (doc.error?.from === 'action' && sent > (failed_sends.get(doc.error) ?? 0)) doc.error = null;
         if (staged !== undefined && doc.doc_new === staged) doc.doc_new = undefined;
       }
     });
@@ -198,11 +229,19 @@ function call(fn) {
  * @returns {DocError}
  */
 function action_error(thrown) {
-  const named = /** @type {{class?: ErrorClass, why?: string, message?: string}} */ (thrown);
-  if (thrown !== null && typeof thrown === 'object' && ERROR_CLASSES.includes(/** @type {ErrorClass} */ (named.class))) {
-    return gad_error(named.class, named.why || named.message || named.class, 'action');
+  try {
+    const named = /** @type {{class?: unknown, why?: unknown, message?: unknown}} */ (thrown);
+    if (thrown !== null && typeof thrown === 'object' && /** @type {readonly unknown[]} */ (ERROR_CLASSES).includes(named.class)) {
+      const error_class = /** @type {ErrorClass} */ (named.class);
+      const why = typeof named.why === 'string' ? named.why : '';
+      const message = typeof named.message === 'string' ? named.message : '';
+      return gad_error(error_class, why || message || error_class, 'action');
+    }
+    return gad_error('internal', thrown instanceof Error ? thrown.message : String(thrown), 'action');
+  } catch {
+    // Reading a thrown value can throw too (no string conversion); `send` must still settle its job.
+    return gad_error('internal', 'the method failed with a value that cannot be read', 'action');
   }
-  return gad_error('internal', thrown instanceof Error ? thrown.message : String(thrown), 'action');
 }
 
 // Add, replace or (with `undefined`) remove job `id` in `doc.jobs`.
