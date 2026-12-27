@@ -46,7 +46,11 @@ export function run_action(store, doc, name, { params, kind, label = name, deadl
   if (typeof (via ?? source?.method) !== 'function') {
     return Promise.reject(new Error(`${doc.id}: the source has no method path for action ${name}`));
   }
-  params = deep_freeze({ ...params });
+  try {
+    params = deep_freeze({ ...params });
+  } catch (cause) {
+    return Promise.reject(new TypeError(`${doc.id}: action ${name}: params: ${cause.message}`, { cause }));
+  }
   if (params.dry_run === true) return dry_run(store, doc, name, params, { deadline, via });
   const book = book_of(doc);
   const number = (job_ids.get(store) ?? 0) + 1;

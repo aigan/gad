@@ -1535,8 +1535,8 @@ for (const [via, reader, settle] of [
         // The value arrives on a later run of the latch, not on the read that started it.
         s.apply(job, { data: { tab: 'b' } });
         await flush();
-        assert.ok(r.value instanceof RangeError);
-        assert.throws(read, RangeError, 'and the next read fails the same way');
+        assert.ok(r.value instanceof TypeError);
+        assert.throws(read, TypeError, 'and the next read fails the same way');
         r.dispose();
         await settle();
       });
@@ -2186,7 +2186,7 @@ describe('what a kind inherits, and facts that give no why', () => {
     const r = minimal_reader(() => job.tab);
     const loop = {};
     loop.self = loop;
-    assert.throws(() => job.latch_set('tab', loop), RangeError);
+    assert.throws(() => job.latch_set('tab', loop), TypeError);
     s.apply(job, { data: { tab: 'live' } });
     await flush();
     assert.equal(r.value, 'live');

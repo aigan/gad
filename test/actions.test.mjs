@@ -76,6 +76,20 @@ const read = (fn) => world.withoutRecording(fn);
 const jobs = (doc) => read(() => Object.values(doc.jobs));
 
 describe('doc.action records a job at once', () => {
+  it('refuses cyclic params, writing no job, and sends the next action', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'cycle');
+    const params = {};
+    params.self = params;
+    await assert.rejects(doc.action('rename', params), { name: 'TypeError', message: /action rename: params: .*cyclic/ });
+    assert.equal(jobs(doc).length, 0);
+
+    const shared = { name: 'x' };
+    doc.action('rename', { a: shared, b: [shared] });
+    await drain();
+    assert.equal(src.calls.length, 1);
+  });
+
   it('writes an update job, shows updating, and sends the params with the version', async () => {
     const { s, src } = setup();
     const doc = live(s, 'session', 'a', { n: 1 }, 7);

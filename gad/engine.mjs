@@ -138,11 +138,15 @@ export function invalidation_of(recorder) {
 /**
  * Internal to Gad's modules. Freeze plain objects and arrays all the way
  * down and return the value. The engine compares deep-frozen content, so writing
- * equal content again notifies no reader: that is Gad's `equals`.
+ * equal content again notifies no reader: that is Gad's `equals`. Content that
+ * reaches itself throws a `TypeError`.
  */
-export function deep_freeze(value) {
+export function deep_freeze(value, above = new Set()) {
   if (!is_plain_data(value)) return value;
-  for (const key of Object.keys(value)) deep_freeze(value[key]);
+  if (above.has(value)) throw new TypeError('a cyclic value cannot be frozen');
+  above.add(value);
+  for (const key of Object.keys(value)) deep_freeze(value[key], above);
+  above.delete(value);
   return Object.freeze(value);
 }
 
