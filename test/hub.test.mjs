@@ -13,6 +13,8 @@ import { Hub, KEEP_REQS, Refusal, Source, WORKING_MS } from '../gad/hub.mjs';
 import { RemoteSource } from '../gad/hub-source.mjs';
 import { demand_of, subscribed_of } from './support/link.mjs';
 
+// @tt-exercises gad/hub.mjs, gad/hub-flux.mjs
+
 const fixtures = load_fixtures();
 
 // A kind's handler that lets every actor run every action: each source names its kinds' handlers itself.
