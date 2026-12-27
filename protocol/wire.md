@@ -135,7 +135,7 @@ connection's unanswered ids are its **jobs**; the tab and the hub count them the
 | `{type: "ack", id}` | The hub has received `method` `id`. The request stays open until its `result` arrives |
 | `{type: "working", id}` | The hub is still serving request `id`, sent every 20 s while it is open (rule 18). The request stays open until its answer arrives |
 | `{type: "result", id, result?, error?, versions?}` | Answers `method` (`versions` required unless `error`), `flux` and `unflux` (no `versions`) |
-| `{type: "offline"}` | The hub is stopping; see *Offline and drain* |
+| `{type: "offline"}` | The hub is ending this connection: it is stopping, or has the tab connect anew; see *Offline and drain* |
 | `{type: "upstream", owner, down}` | The hub cannot reach `owner`, `down` being `{why}`, or reaches it again, `down` being `null` (rule 21). It answers nothing and carries no version |
 
 ### A change
@@ -476,17 +476,21 @@ replaces its previous value in full:
 
 12. Nothing is sent on a connection before its `welcome` (`before_welcome`), and `welcome` is
     sent once (`welcome_not_first`).
-13. `offline` means the hub is stopping. The tab opens a new connection, waits for its
-    `welcome`, resumes every held doc there with its `version`, and sends every new message
-    there; sending on the old connection after `offline` is an error (`send_on_offline`). The
-    old hub still answers every open id on the old connection, and closes it when the
-    connection has no jobs left, or at its timeout. The hub does not run a request still in transit when it
-    closes an idle connection. The tab sends that request again under rule 14. A request that reaches the hub after its
-    `offline` is not run: it is answered `{class: "transient", why: "offline"}` (`nosub` for a
-    `sub`); an `unsub` still runs. The tab sends a request refused so again on the new
-    connection, except a `sub` rule 14 ends.
+13. `offline` means the hub is ending this connection. A stopping hub says it on every
+    connection. A hub that runs on may say it on one alone, to have that tab connect again, as
+    when the connection's actor is to be named anew; it sends the other connections nothing, and
+    welcomes the tab's next one. The tab does the same in both cases: it opens a new connection,
+    waits for its `welcome`, resumes every held doc there with its `version`, and sends every new
+    message there; sending on the old connection after `offline` is an error
+    (`send_on_offline`). The hub still answers every open id on the old connection, and closes it
+    when the connection has no jobs left, or, when stopping, at its timeout. The hub does not run
+    a request still in transit when it closes an idle connection. The tab sends that request
+    again under rule 14. A request that reaches the hub after its `offline` is not run: it is
+    answered `{class: "transient", why: "offline"}` (`nosub` for a `sub`); an `unsub` still
+    runs. The tab sends a request refused so again on the new connection, except a `sub` rule 14
+    ends.
 
-    A hub that has said `offline` welcomes no new connection: it refuses the upgrade (503), or
+    A stopping hub welcomes no new connection: it refuses the upgrade (503), or
     closes the connection without a `welcome`. It never answers `welcome` and then `offline`
     to a connection opened after it began to stop: a tab takes that for the next hub, and has
     nothing to tell the two apart by.

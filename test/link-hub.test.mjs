@@ -351,6 +351,61 @@ describe('links on the in-memory hub', () => {
   });
 });
 
+// Two tabs on one hub, of which the host moves the first to a new connection, as `as` from then on.
+// `seen` is what the first tab draws of board b at every change of it.
+async function two_tabs(options) {
+  const w = world_of(options);
+  let actor = 'user:ann';
+  const moving = tab((handlers) => in_memory(w.hub, { actor }).transport(handlers));
+  await until(() => live(moving.b), 'the first tab subscribed');
+  const [first] = w.hub().conns;
+  const other = in_memory(w.hub, { actor: 'user:bo' });
+  const beside = tab(other.transport);
+  await until(() => live(beside.b), 'the second tab subscribed');
+  const sent = [];
+  const deliver = other.conns[0].deliver.bind(other.conns[0]);
+  other.conns[0].deliver = (msg) => { sent.push(msg); deliver(msg); };
+  const seen = [];
+  const watching = world.repeat(() => { seen.push({ state: moving.b.shown_state, stale: moving.b.shown_stale, flux: Object.keys(moving.b.flux), link: moving.store.net.link }); });
+  const move = (as = actor) => { actor = as; w.hub().offline(first); };
+  const moved = () => until(() => first.closed && moving.link.conns.length === 1 && moving.link.current?.welcomed && live(moving.b) && !moving.b.handover
+    && w.hub().conns.size === 2, 'the doc confirmed on the new connection');
+  return { ...w, moving, beside, first, sent, seen, watching, move, moved };
+}
+
+describe('a hub that runs on tells one tab `offline`', () => {
+  it('moves it to a new connection and actor, its doc never drawn as not live, and sends the other tab nothing', async () => {
+    const t = await two_tabs();
+    t.move('user:cleo');
+    await until(() => t.moving.link.actor === 'user:cleo', 'the new welcome');
+    await t.moved();
+    assert.deepEqual(t.seen.filter((s) => s.stale || s.state !== 'normal' || s.link !== 'up'), []);
+    assert.deepEqual([t.moving.link.actor, t.moving.store.agent, t.moving.link.conns.length], ['user:cleo', 'user:cleo', 1]);
+    assert.deepEqual(t.sent, []);
+    t.source.commit([{ kind: 'board', key: 'b', patch: { n: 1 } }]);
+    await until(() => n_is(t.moving.b, 1)(), 'a later change on the new connection');
+    t.watching.dispose();
+  });
+
+  it('answers its action in flight, and never shows it its own mark while both connections are open', async () => {
+    const gate = Promise.withResolvers();
+    const t = await two_tabs({ actions: { board: { async hold(_, tx) { await gate.promise; tx.set(this, { held: true }); return 'done'; } } } });
+    await t.moving.link.flux(t.moving.b, { field: 'name', value: 'x' });
+    await until(() => t.beside.b.flux.name, 'the mark in the second tab');
+    const held = t.moving.b.action('hold', {});
+    await until(() => t.first.jobs.size, 'the action at the hub');
+    t.move();
+    await until(() => t.moving.link.conns.length === 2 && t.moving.link.current.welcomed && live(t.moving.b), 'resumed beside the old connection');
+    assert.equal(t.first.closed, false);
+    gate.resolve();
+    assert.equal(await held, 'done');
+    await t.moved();
+    assert.equal(t.moving.b.data.held, true);
+    assert.deepEqual(t.seen.filter((s) => s.stale || s.flux.length || s.link !== 'up'), []);
+    t.watching.dispose();
+  });
+});
+
 const card = (key, n = 1) => ({ kind: 'card', key, data: { n } });
 const job = (key, n = 1) => ({ kind: 'job', key, data: { n } });
 const ref = ({ kind, key }) => ({ kind, key });

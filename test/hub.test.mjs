@@ -2369,6 +2369,26 @@ describe('request accounting, faults and the drain', () => {
     assert.ok(conn.closed);
   });
 
+  it('tell one connection offline while running on: answer its ids, refuse later ones, close it 1001', async () => {
+    const { hub } = setup({ docs: [board('b', {})] });
+    let code;
+    const conn = hub.connect({ actor: 'bo', on_close: (c) => { code = c; } });
+    const other = hub.connect({ actor: 'cy' });
+    conn.take();
+    other.take();
+    conn.receive({ type: 'method', id: 1, name: 'set', kind: 'board', key: 'b', params: { n: 1 }, version: null });
+    hub.offline(conn);
+    hub.offline(conn);
+    conn.receive({ type: 'sub', id: 2, kind: 'board', key: 'b' });
+    await hub.flush();
+    const heard = conn.take();
+    assert.deepEqual(heard.map((m) => m.type), ['ack', 'offline', 'nosub', 'result']);
+    assert.deepEqual(heard[2].error, { class: 'transient', why: 'offline' });
+    assert.deepEqual([conn.closed, code, other.closed, other.take()], [true, 1001, false, []]);
+    assert.equal(hub.stopping, false);
+    hub.connect({ actor: 'bo' });
+  });
+
   // `second` is given 10 ms after `first`, and the hub closes `at` ms after `first`.
   for (const { title, first, second, at } of [
     { title: 'keep the deadline of a first stop that ends before a later one', first: 20, second: 15, at: 20 },

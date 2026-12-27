@@ -89,6 +89,26 @@ one of these:
   those, and after a connection lost with no `offline`, the link waits for `wake()`. It is a few timed tries for a hub that said it was stopping, not a
   loop that looks again for ever; whether your host's rules allow it is yours to decide.
 
+## Moving one tab to a new connection
+
+A hub that runs on can have one tab connect again, when something fixed at the upgrade has to be
+named anew, such as the actor `actor_of` gave it:
+
+```js
+hub.offline(conn); // conn: what `hub.connect` returned, or one of `hub.conns`
+```
+
+The tab hears `offline` (`protocol/wire.md` rule 13), its requests already at the hub are answered
+on the old connection, which then closes 1001, and the link's next connection is welcomed by the
+same hub. The other tabs are sent nothing for it; a new actor shows in the `viewers` and `flux`
+they are sent, and the old one's standing edit ends one second after the old connection closes.
+
+The docs the tab holds are kept as through a restart: they act on nothing until confirmed, and
+show no change for one second. So call it when the next upgrade can be welcomed at once, with
+what `actor_of` needs already known. There is no deadline; `hub.close(conn)` ends a connection that
+has to go now, and an action still running on it is sent again, under the new actor, which its
+source may then run a second time.
+
 ## A tab that reads slower than its docs change
 
 The hub sends a change to every tab that subscribes the doc at once, and waits for no tab. What a

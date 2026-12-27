@@ -735,10 +735,11 @@ export class Link {
     conn.hello = null;
     // A welcome ends a run of failures, except during a handover: a stopping hub welcomes too.
     if (!conn.handover) this.failures = 0;
+    // `store.agent` follows the actor, which a later connection can name anew, unless the host set it.
+    if (this.store.agent === null || this.store.agent === this.actor) this.store.agent = msg.actor;
     this.actor = msg.actor;
     this.session_key = msg.session ?? null;
     this.tab_key = msg.tab ?? null;
-    if (this.store.agent === null) this.store.agent = this.actor;
     if (this.build !== null && msg.build !== this.build && !this.reload) {
       this.reload = true;
       this.on_reload(msg.build);

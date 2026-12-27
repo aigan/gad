@@ -266,6 +266,7 @@ class Connection {
     this.faults = [];
     this.later = []; // the txs held back by reorder faults
     this.closed = false;
+    this.offline = false; // told `offline`: it answers what is open, then closes
     this.abandoned = []; // the ids still open when the connection closed
     this.reader = null; // the source whose own reads this connection carries (source.md, A source that reads), else null
     this.quiet = false; // a reader whose source said `offline`: its open ids are answered, and nothing else is sent
@@ -659,7 +660,7 @@ export class Hub {
       takes.received?.(conn, msg);
       if (conn.closed) return;
     }
-    this.queue.push([conn, msg, this.stopping && !conn.reader]);
+    this.queue.push([conn, msg, conn.offline]);
     if (this.auto && !this.timer) this.timer = setTimeout(() => { this.timer = null; this.flush(); }, 0);
   }
 
@@ -799,11 +800,33 @@ export class Hub {
     /** @type {Promise<StopResult>} */
     const promise = new Promise((r) => { resolve = r; });
     this.stopped = { promise, resolve, forced: [], at: Infinity };
-    for (const c of this.#tabs()) c.deliver({ type: 'offline' });
+    for (const c of this.#tabs()) this.#say_offline(c);
     this.#drain();
     this.#deadline(timeout);
     this.#settled();
     return promise;
+  }
+
+  /**
+   * Moves one tab to a new connection while the hub runs on, as when its actor
+   * is to be named again: says `offline` on this one, answers every request
+   * already received, then closes it 1001 (wire rule 13). The tab's link opens
+   * its next connection at once, keeping what it holds as through a restart.
+   * There is no deadline: `close` ends a connection that must go now. Does
+   * nothing on a closed connection, one already told, or a reader's.
+   * @param {Connection} conn
+   */
+  offline(conn) {
+    if (conn.closed || conn.offline || conn.reader) return;
+    this.#say_offline(conn);
+    this.#drain();
+  }
+
+  /** @param {Connection} conn */
+  #say_offline(conn) {
+    if (conn.offline) return;
+    conn.offline = true; // before the send: what it brings on is already late
+    conn.deliver({ type: 'offline' });
   }
 
   // Closes what is still open `timeout` ms from now, unless an earlier call's deadline comes first.
@@ -856,7 +879,7 @@ export class Hub {
     const release = () => { for (const s of this.sources) s.release(conn); };
     if (this.relaying) queueMicrotask(release); else release();
     this.conns.delete(conn);
-    conn.on_close?.(how.code ?? (this.stopping ? 1001 : 1000), how.why ?? '');
+    conn.on_close?.(how.code ?? (this.stopping || conn.offline ? 1001 : 1000), how.why ?? '');
     this.#settled();
   }
 
@@ -892,8 +915,7 @@ export class Hub {
   detach() { for (const s of this.sources) s.hubs.delete(this); }
 
   #drain() {
-    if (!this.stopping) return;
-    for (const c of this.#tabs()) if (!c.jobs.size && !this.queue.some(([q]) => q === c)) this.close(c);
+    for (const c of this.conns) if (c.offline && !c.jobs.size && !this.queue.some(([q]) => q === c)) this.close(c);
   }
 
   // The source of a doc: the one that holds it, else the one that reserved it as tentative, else

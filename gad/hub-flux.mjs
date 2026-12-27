@@ -120,7 +120,8 @@ export class FluxLedger {
     const previous = newest_first({ own: before, others })[0];
     const edits = before.filter((e) => e.conn !== conn);
     const own = before.find((e) => e.conn === conn);
-    const left_by_closed = (/** @type {Edit['mark']} */ mark) => (/** @type {Edit} */ e) => e.conn.closed && !e.moved && same(e.mark, mark);
+    // A tab told `offline` resends its edit while its old connection is still answering.
+    const left_by_closed = (/** @type {Edit['mark']} */ mark) => (/** @type {Edit} */ e) => (e.conn.closed || e.conn.offline) && !e.moved && same(e.mark, mark);
     // A tab can resend its edit here before its connection to another hub closes. The edit it left
     // there, one for each resent, is over once that has closed.
     const left_there = own && !own.settled && !conn.closed ? others.find(left_by_closed(own.mark)) : undefined;
