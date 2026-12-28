@@ -10,8 +10,10 @@ import { encode } from '../gad/hub-source.mjs';
 import { attach } from '../gad/hub-ws.mjs';
 import { SessionSource } from '../gad/hub-session.mjs';
 
-const dir = process.env.TT_WORK_DIR;
-if (!dir) throw new Error('walk-hub needs a workdir');
+if (!process.env.TT_WORK_DIR) throw new Error('walk-hub needs a workdir');
+// The absolute workdir can exceed the Unix socket path limit.
+process.chdir(process.env.TT_WORK_DIR);
+const dir = '.';
 const deadline = AbortSignal.timeout(5000);
 const ready = Promise.withResolvers();
 const { hub, command, close } = await serve({ dir, sources: [{ name: 'r', kinds: ['board'] }] }, (event) => {
