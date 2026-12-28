@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { compare, load_fixtures, replay } from '../protocol/replay.mjs';
-import { Hub, KEEP_REQS, Refusal, Source, WORKING_MS } from '../gad/hub.mjs';
+import { Hub, Refusal, Source, WORKING_MS } from '../gad/hub.mjs';
 import { RemoteSource } from '../gad/hub-source.mjs';
 import { demand_of, subscribed_of } from './support/link.mjs';
 
@@ -182,21 +182,20 @@ describe('actions run in the source', () => {
     assert.equal(runs, 2, 'another actor\'s req is its own');
   });
 
-  it('let a resend wait for a run still in progress however many later runs were answered', async () => {
-    let runs = 0;
-    let release;
-    const gate = new Promise((r) => { release = r; });
-    let quicks = 0;
-    const actions = { board: { async slow() { runs++; await gate; return 'slow'; }, quick() { quicks++; return 'quick'; } } };
-    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, authorize: { board: open }, docs: [board('b', {})], actions });
-    const first = source.run('slow', 'board', 'b', {}, { actor: 'ann', req: 't.1' });
-    for (let i = 0; i <= KEEP_REQS; i++) await source.run('quick', 'board', 'b', {}, { actor: 'bo', req: `q.${i}` });
-    await source.run('quick', 'board', 'b', {}, { actor: 'bo', req: 'q.0' });
-    assert.equal(quicks, KEEP_REQS + 2, 'the oldest answer was dropped, so its resend runs again');
-    const again = source.run('slow', 'board', 'b', {}, { actor: 'ann', req: 't.1' });
-    release();
-    assert.deepEqual([(await first).result, (await again).result, runs], ['slow', 'slow', 1]);
-  });
+  // A tab sends an unanswered action again however long it was away, so no number of later answers drops one.
+  for (const version of [null, { ver_base: 'A', ver_g: 1 }]) {
+    it(`answer an action sent again with its first answer after 10 000 others, ${version ? 'at the version it was decided on' : 'naming no version'}`, async () => {
+      let runs = 0;
+      const actions = { board: { inc(_, tx) { runs++; tx.set(this, { n: this.data.n + 1 }); return this.data.n + 1; }, note() {} } };
+      const docs = [board('b', { n: 4 }), board('other', {})];
+      const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, authorize: { board: open }, docs, actions });
+      const first = await source.run('inc', 'board', 'b', {}, { actor: 'ann', req: 't.1', version });
+      for (let i = 0; i < 10_000; i++) await source.run('note', 'board', 'other', {}, { actor: 'bo', req: `q.${i}` });
+      const again = await source.run('inc', 'board', 'b', {}, { actor: 'ann', req: 't.1', version });
+      assert.deepEqual([again, runs, source.view('board', 'b').data.n], [first, 1, 5]);
+      assert.equal(first.result, 5);
+    });
+  }
 
   it('answer a Refusal with an unknown class as internal', async (ctx) => {
     ctx.mock.method(console, 'error', () => {});

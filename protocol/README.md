@@ -188,10 +188,13 @@ What the library does for you:
   When the doc has changed since that version, or the version is from an earlier start of your
   source, the library refuses the action as `denied`, `stale version`, and does not call you
   (`wire.md`, rule 11). An action that names no version is not checked, and for a doc the library
-  does not hold it checks only that the version is from this start. The record is a dict of the last 10 000 answers unless you
+  does not hold it checks only that the version is from this start. The record is a dict that ends with your process unless you
   pass `record=`, a mapping from `(actor, req)` to the answer. Back it with the store that holds
   the action's effect, written in the same commit, so a repeat after your restart finds it
-  (`wire.md`, rule 16). When your record cannot be written, `done` raises and your application
+  (`wire.md`, rule 16). Keep each answer as long as you keep that effect, and drop none by count
+  or by age: a tab sends an unanswered action again however long it was away, and without the
+  answer the action runs a second time or is refused as stale though it ran. The library's own
+  dict drops none either, so it grows by one answer for each recorded action. When your record cannot be written, `done` raises and your application
   still needs to answer the action: call `done` again when it can. An `on_method` that raises after it
   committed is answered with what it changed, never with an error.
 - **Reading another owner's doc.** `read = src.read(kind, key, on_change)` holds a doc of

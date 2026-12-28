@@ -1762,19 +1762,32 @@ class Actions(unittest.TestCase):
         kept[0].done({'at': 1})
         self.assertEqual((hub.take()[-1]['result'], list(record)), ({'at': 1}, [('user:ann', 't1.1')]))
 
-    def test_the_librarys_own_record_keeps_the_last_answers_only_and_a_hosts_is_left_alone(self):
-        keep = source.KEEP_REQS
-        source.KEEP_REQS = 3
-        try:
-            for record in (None, {}):
-                src, _, _ = make(record=record, on_method=lambda action: action.done())
+    def test_an_action_sent_again_after_ten_thousand_other_answers_gets_its_first_answer(self):
+        """A tab sends an unanswered action again however long it was away, so no number of later answers drops one."""
+        for version in (None, r1(4)):
+            with self.subTest(version=version):
+                ran = []
+
+                def run(action):
+                    ran.append(action.name)
+                    if action.name != 'inc':
+                        return action.done()
+                    n = src.docs[source.doc_id('board', 'b1')]['data']['n'] + 1
+                    action.commit([{**B1, 'patch': {'n': n}}])
+                    action.done(n)
+
+                src, _, _ = make(docs=[{**B1, 'data': {'n': 4}}], on_method=run)
                 hub = Hub(src)
-                for n in range(1, 8):
-                    hub.say(method(n, req=f't1.{n}'))
-                self.assertEqual(len(src.record), 3 if record is None else 7)
-            self.assertEqual(list(make(on_method=lambda a: a.done())[0].record), [])
-        finally:
-            source.KEEP_REQS = keep
+                hub.say(method(1, name='inc', version=version))
+                first = hub.take()[-1]
+                self.assertEqual(first, {'type': 'result', 'id': 1, 'result': 5, 'versions': [{'owner': 'source:r1', **r1(5)}]})
+                for n in range(10_000):  # past `Hub.say`, which reads every earlier step
+                    hub.conn.receive(replay.to_line(method(2 + n, req=f't2.{n}', actor='user:bob', name='note')))
+                hub.take()
+                hub.say(method(20_000, name='inc', version=version))
+                n = src.docs[source.doc_id('board', 'b1')]['data']['n']
+                self.assertEqual((hub.take()[-1], ran.count('inc'), n), ({**first, 'id': 20_000}, 1, 5))
+        self.assertEqual(list(make(on_method=lambda a: a.done())[0].record), [])
 
 
 class Stopping(unittest.TestCase):
@@ -2461,22 +2474,15 @@ class MoreOwning(unittest.TestCase):
         versions = [{'owner': 'source:r1', **r1(6)}]
         self.assertEqual((hub.take()[-1], record), ({'type': 'result', 'id': 1, 'versions': versions}, {('user:ann', 't1.1'): {'versions': versions}}))
 
-    def test_a_method_answered_from_the_record_is_closed_and_the_newest_answers_are_the_ones_kept(self):
-        keep = source.KEEP_REQS
-        source.KEEP_REQS = 3
-        try:
-            ran = []
-            src, _, _ = make(on_method=lambda action: (ran.append(action.req), action.done()))
-            hub = Hub(src)
-            for n in range(1, 6):
-                hub.say(method(n, req=f't1.{n}'))
-            self.assertEqual(list(src.record), [('user:ann', 't1.3'), ('user:ann', 't1.4'), ('user:ann', 't1.5')])
-            hub.say(method(6, req='t1.5'))
-            self.assertEqual((len(ran), hub.conn.open, hub.take()[-1]), (5, {}, {'type': 'result', 'id': 6, 'versions': []}))
-            src.stop()
-            self.assertTrue(hub.ended, 'nothing was left open')
-        finally:
-            source.KEEP_REQS = keep
+    def test_a_method_answered_from_the_record_is_closed(self):
+        ran = []
+        src, _, _ = make(on_method=lambda action: (ran.append(action.req), action.done()))
+        hub = Hub(src)
+        hub.say(method(1))
+        hub.say(method(2))
+        self.assertEqual((ran, hub.conn.open, hub.take()[-1]), (['t1.1'], {}, {'type': 'result', 'id': 2, 'versions': []}))
+        src.stop()
+        self.assertTrue(hub.ended, 'nothing was left open')
 
     def test_a_record_that_cannot_be_read_refuses_the_method_for_now(self):
         class Store(dict):

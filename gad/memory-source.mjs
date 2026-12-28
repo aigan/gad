@@ -299,9 +299,6 @@ const BUILTIN = Object.freeze({
   set(params, tx) { tx.set(this, params); },
 });
 
-/** How many answered request keys a source keeps (wire rule 16): far more than reconnects take. */
-export const KEEP_REQS = 10_000;
-
 /**
  * An in-memory owner. `ver_g` is the number of its last transaction: 0 by default, and at least 1
  * when it starts with docs. `docs` are `{kind, key, data, members?, stream?, ver_g?, …fields}`,
@@ -366,7 +363,7 @@ export class Source {
     this.pending = new Set(); // doc ids whose presence or flux changed since the last commit
     this.reserved = new Map(); // doc id → {kind, key, data, actor, client}: tentative docs, never in `docs`
     this.running = new Map(); // actor + req → the run in progress (wire rule 16)
-    this.done = new Map(); // actor + req → the answer of a run that ended, the last KEEP_REQS
+    this.done = new Map(); // actor + req → the answer of a run that ended, kept as long as the source (wire rule 16)
     for (const d of docs) {
       const fields = Object.fromEntries(DOC_FIELDS.filter((f) => f in d).map((f) => [f, freeze(d[f])]));
       this.docs.set(id_of(d.kind, d.key), new_record({ kind: d.kind, key: d.key, data: freeze(d.data), members: freeze(d.members ?? null),
@@ -702,16 +699,9 @@ export class Source {
     run.then((answer) => {
       this.running.delete(k);
       // A run that only reserved keeps no record: sent again, it reserves anew.
-      if (answer.versions.length || !answer.tentative) this.#record(k, run);
+      if (answer.versions.length || !answer.tentative) this.done.set(k, run);
     }, () => this.running.delete(k));
     return run;
-  }
-
-  // Keeps an ended run's answer, and drops the oldest past `KEEP_REQS`: a run in progress is never dropped.
-  /** @param {string} k @param {Promise<RunAnswer>} run */
-  #record(k, run) {
-    this.done.set(k, run);
-    if (this.done.size > KEEP_REQS) this.done.delete(this.done.keys().next().value);
   }
 
   /**

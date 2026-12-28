@@ -537,8 +537,11 @@ replaces its previous value in full:
 ### Request keys
 
 16. The source that runs a method records its `req`, scoped to the actor, together with the
-    action's answer, in the same commit as the action's effect, and keeps it longer than any
-    tab takes to reconnect. A `method` whose `req` the source has recorded is not run again: it
+    action's answer, in the same commit as the action's effect, and keeps it as long as it
+    keeps that effect. Neither a count nor an age drops a recorded answer: a tab sends an
+    unanswered action again however long it was disconnected (rule 14), and a source that
+    dropped the answer runs the action a second time, or refuses as stale an action that ran
+    (rule 11). A `method` whose `req` the source has recorded is not run again: it
     is answered with the recorded `result` and `versions`. One still running is answered when
     that run ends. A refused method and a dry run record nothing, since they changed nothing.
     The record lives with the source's committed state, not in a hub, so a resend reaching

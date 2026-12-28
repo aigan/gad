@@ -86,7 +86,8 @@ Use the messages defined in `wire.md`, with the changes below.
    `welcome` named. The source runs the action, sets the flux or counts the presence for that
    actor: `by` on the changes an action makes is that actor.
 5. The request record of rule 16 is kept per `actor` and `req`. Requests with the same `req` from two different actors represent
-   two separate actions.
+   two separate actions. The source keeps each answer as long as it keeps the action's effect, whether
+   the record is the library's own or a store of the host's: no count and no age drops one.
 
 ### Subscriptions
 

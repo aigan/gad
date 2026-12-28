@@ -10,7 +10,7 @@ import { DOC_FIELDS, field_of, id_of, Refusal, same, split, stream_end } from '.
 import { FluxLedger, flux_key_parts } from './hub-flux.mjs';
 
 export { DOC_FIELDS, Refusal };
-export { KEEP_REQS, Source } from './memory-source.mjs';
+export { Source } from './memory-source.mjs';
 
 /**
  * @import {Actor, DocId, DocRecord, HubSource, Key, Kind, OwnerVersion, Ref, RequestId, Reservation, Stream, StreamPart,

@@ -733,17 +733,6 @@
   ]
  },
  {
-  "id": "owner-T26",
-  "batch": "owner",
-  "what": "own record never pruned",
-  "edits": [
-   {
-    "old": "                if self.own_record and len(self.record) > KEEP_REQS:",
-    "new": "                if False:"
-   }
-  ]
- },
- {
   "id": "owner-T27",
   "batch": "owner",
   "what": "members dropped from the whole doc",
@@ -1736,50 +1725,6 @@
    {
     "old": "MAX_LINE = 16 * 1024 * 1024",
     "new": "MAX_LINE = 32 * 1024 * 1024"
-   }
-  ]
- },
- {
-  "id": "r2-c06",
-  "batch": "general-r2",
-  "what": "KEEP_REQS cap off by one (>=)",
-  "edits": [
-   {
-    "old": "len(self.record) > KEEP_REQS",
-    "new": "len(self.record) >= KEEP_REQS"
-   }
-  ]
- },
- {
-  "id": "r2-c07",
-  "batch": "general-r2",
-  "what": "KEEP_REQS cap prunes a host's record too",
-  "edits": [
-   {
-    "old": "if self.own_record and len(self.record) > KEEP_REQS",
-    "new": "if len(self.record) > KEEP_REQS"
-   }
-  ]
- },
- {
-  "id": "r2-c08",
-  "batch": "general-r2",
-  "what": "KEEP_REQS cap never prunes",
-  "edits": [
-   {
-    "old": "if self.own_record and len(self.record) > KEEP_REQS",
-    "new": "if False"
-   }
-  ]
- },
- {
-  "id": "r2-c09",
-  "batch": "general-r2",
-  "what": "KEEP_REQS cap drops the newest, not the oldest",
-  "edits": [
-   {
-    "old": "del self.record[next(iter(self.record))]",
-    "new": "del self.record[next(reversed(self.record))]"
    }
   ]
  },
@@ -9005,10 +8950,17 @@
   "what": "_answer_action: the record is written after the answer went out",
   "edits": [
    {
+    "old": "                self.record[a.record_key] = answer\n            a.answered = True\n            if a.record_key is not None:\n                self.running.pop(a.record_key, None)\n            for c, i in a.waiters:\n                if not c.ended and i in c.open:\n                    self._reply(c, {'type': 'result', 'id': i, **answer})",
+    "new": "                pass\n            a.answered = True\n            if a.record_key is not None:\n                self.running.pop(a.record_key, None)\n            for c, i in a.waiters:\n                if not c.ended and i in c.open:\n                    self._reply(c, {'type': 'result', 'id': i, **answer})\n            if keep and a.record_key is not None:\n                self.record[a.record_key] = answer"
+   }
+  ],
+  "original": [
+   {
     "old": "            if keep and a.record_key is not None:\n                # Before anything else: a record that cannot be written leaves the action unanswered, for the\n                # host to answer again, and never answered without its record (wire rule 16).\n                self.record[a.record_key] = answer\n                if self.own_record and len(self.record) > KEEP_REQS:\n                    del self.record[next(iter(self.record))]\n            a.answered = True\n            if a.record_key is not None:\n                self.running.pop(a.record_key, None)\n            for c, i in a.waiters:\n                if not c.ended and i in c.open:\n                    self._reply(c, {'type': 'result', 'id': i, **answer})",
     "new": "            a.answered = True\n            if a.record_key is not None:\n                self.running.pop(a.record_key, None)\n            for c, i in a.waiters:\n                if not c.ended and i in c.open:\n                    self._reply(c, {'type': 'result', 'id': i, **answer})\n            if keep and a.record_key is not None:\n                self.record[a.record_key] = answer\n                if self.own_record and len(self.record) > KEEP_REQS:\n                    del self.record[next(iter(self.record))]"
    }
-  ]
+  ],
+  "adapted": "the library's own record drops no answer, so the lines that dropped the oldest left the text this entry replaced; the same mistake in the present text"
  },
  {
   "id": "r3-F10",

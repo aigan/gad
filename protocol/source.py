@@ -43,7 +43,6 @@ VIEWERS_LIMIT = 65536  # the viewers a doc lists, as JSON
 # What one doc, and the changes of one transaction, may come to as JSON, names, data and fields: the rest of a line
 # of 16 MiB is the tx around them and a doc's flux and viewers. A large tx envelope lowers this limit.
 DOC_LIMIT = MAX_LINE - FLUX_LIMIT - VIEWERS_LIMIT - 65536
-KEEP_REQS = 10_000  # how many answers the library's own request record keeps; a host's record is the host's to prune
 DOC_FIELDS = ('lock', 'not_live', 'members')  # what a host sets on a doc beside its data
 OWN_FIELDS = ('base', 'pushed', 'by', 'flux', 'viewers')  # what the library writes on a change itself
 ANSWERED_BY = {'sub': ('ready', 'nosub'), 'unsub': ('ready',), 'method': ('result',)}
@@ -295,8 +294,10 @@ class Source:
     `owner` names it and `build` its code. `ver_base` is new at each start when not given. `docs` are the
     docs it starts with, `{kind, key, data, ver_g?, lock?, not_live?, members?}`. `proto` is the highest
     version of source.md it speaks. `record` maps `(actor, req)` to an action's answer and outlives a
-    restart when the host backs it with its own store (wire rule 16); the library's own keeps the last
-    10 000. `start` names this start in the `req` of the source's own actions. `clock` gives seconds.
+    restart when the host backs it with its own store (wire rule 16); the library's own is a dict that
+    ends with the process. Neither drops an answer while the source keeps the action's effect: a tab sends
+    an unanswered action again however long it was away. `start` names this start in the `req` of the
+    source's own actions. `clock` gives seconds.
 
     The hooks are called inside the library's lock and must return at once:
     `on_wanted(kind, key)` and `on_unwanted(kind, key)` when a doc starts and stops being wanted,
@@ -1044,8 +1045,6 @@ class Source:
                 # Before anything else: a record that cannot be written leaves the action unanswered, for the
                 # host to answer again, and never answered without its record (wire rule 16).
                 self.record[a.record_key] = answer
-                if self.own_record and len(self.record) > KEEP_REQS:
-                    del self.record[next(iter(self.record))]
             a.answered = True
             if a.record_key is not None:
                 self.running.pop(a.record_key, None)
