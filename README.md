@@ -117,7 +117,8 @@ The browser and server meet only at the protocol — any hub or source that repl
 ## Work on it
 
 Requires Node 22+ (Node 22.3+ for `check:export` and the Python test hub), Python 3.11+ for
-`test:py`, and Chrome (`$CHROME`) for browser smokes.
+`npm test` and `test:py`, and Chrome (`$CHROME`) for browser smokes. Without Python 3.11+,
+`npm test` fails and says so.
 
 | Command | Purpose |
 | --- | --- |

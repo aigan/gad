@@ -14,10 +14,11 @@ import { RemoteSource, decode } from '../gad/hub-source.mjs';
 import { until, within } from './support/link.mjs';
 import { ROOT } from './support/node-run.mjs';
 
-// The library needs Python 3.11 (protocol/README.md, A source in Python).
+// The library needs Python 3.11 (protocol/README.md, A source in Python). Fail
+// rather than skip: Node's summary does not count a skipped suite.
 const probe = spawnSync('python3', ['-I', '-c', 'import sys; print(sys.version_info >= (3, 11))'], { encoding: 'utf8', timeout: 2000 });
 if (probe.error && probe.error.code !== 'ENOENT') throw probe.error;
-const skip = probe.status === 0 && probe.stdout.trim() === 'True' ? false : 'needs python3 3.11 or later on the path';
+assert.ok(probe.status === 0 && probe.stdout.trim() === 'True', 'npm test needs python3 3.11 or later on the path');
 
 const job = { kind: 'job', key: 'j1' };
 const tx_with = (pick) => (m) => m.type === 'tx' && m.changes.some(pick);
@@ -93,7 +94,7 @@ async function fixture(t) {
   return { remote, sent, subscribe, wait_for, hooks, get ended() { return ended; } };
 }
 
-describe('the Python source library and the relaying hub, joined', { skip }, () => {
+describe('the Python source library and the relaying hub, joined', () => {
   it('the hub answers the welcome of the library with a hello of the same proto', async (t) => {
     const { sent, remote } = await fixture(t);
     assert.deepEqual(sent('hello'), [{ type: 'hello', proto: 2, build: 'hub-1', actor: 'hub:live' }]);
