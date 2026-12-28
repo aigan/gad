@@ -1280,8 +1280,8 @@
   "what": "act req takes a number",
   "edits": [
    {
-    "old": "            if req is None:\n                msg['req'] = f'{self.start}.{self.next_req}'\n                self.next_req += 1",
-    "new": "            if req is None:\n                msg['req'] = f'{self.start}.{self.next_req}'\n            self.next_req += 1"
+    "old": "            if req is None:\n                self.next_req += 1\n",
+    "new": "            self.next_req += 1\n"
    }
   ]
  },
@@ -8078,8 +8078,8 @@
   "what": "act: a given req still takes one of this start",
   "edits": [
    {
-    "old": "                msg['req'] = f'{self.start}.{self.next_req}'\n                self.next_req += 1",
-    "new": "                msg['req'] = f'{self.start}.{self.next_req}'\n            if True:\n                self.next_req += 1"
+    "old": "            if req is None:\n                self.next_req += 1\n",
+    "new": "            if True:\n                self.next_req += 1\n"
    }
   ]
  },
