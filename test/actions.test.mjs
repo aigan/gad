@@ -349,23 +349,46 @@ describe('queued actions on one doc wait in order', () => {
     assert.equal(read(() => doc.doc_new), undefined);
   });
 
-  it('fails a waiting save unsent when the source refuses the read, keeping what is staged', async () => {
+  // A source writes a `transient` error only once it has given the read up.
+  for (const [error_class, why] of [['transient', 'busy'], ['denied', 'no longer yours']]) {
+    it(`fails a waiting save unsent when the source refuses the read as ${error_class}, keeping what is staged`, async () => {
+      const { s, src } = setup();
+      const doc = live(s, 'session', 'refused', { title: 'a' }, 4);
+      doc.stage({ title: 'b' });
+      const first = doc.action('a', {}, { queue: true });
+      const second = doc.save();
+      await drain();
+      s.set_facts(doc, { cached: true, live: false });
+      src.calls[0].resolve({ versions: [] });
+      await first;
+      assert.equal(jobs(doc).length, 1);
+      s.set_facts(doc, { error: { class: error_class, why } });
+      await assert.rejects(second, { class: error_class, why });
+      assert.equal(src.calls.length, 1);
+      assert.equal(jobs(doc).length, 0);
+      assert.deepEqual(read(() => doc.doc_new), { title: 'b' });
+    });
+  }
+
+  it('keeps a queued action waiting on a cached doc through another action\'s failure', async () => {
     const { s, src } = setup();
-    const doc = live(s, 'session', 'refused', { title: 'a' }, 4);
-    doc.stage({ title: 'b' });
+    const doc = live(s, 'session', 'other-fails');
     const first = doc.action('a', {}, { queue: true });
-    const second = doc.save();
+    const second = doc.action('b', {}, { queue: true });
     await drain();
+    const other = doc.action('c');
     s.set_facts(doc, { cached: true, live: false });
     src.calls[0].resolve({ versions: [] });
     await first;
-    assert.equal(jobs(doc).length, 1);
-    // A source writes a `transient` error only once it has given the read up.
-    s.set_facts(doc, { error: { class: 'transient', why: 'busy' } });
-    await assert.rejects(second, { class: 'transient', why: 'busy' });
-    assert.equal(src.calls.length, 1);
-    assert.equal(jobs(doc).length, 0);
-    assert.deepEqual(read(() => doc.doc_new), { title: 'b' });
+    src.calls[1].reject({ class: 'denied', why: 'not yours' });
+    await assert.rejects(other, { class: 'denied' });
+    await drain();
+    assert.equal(jobs(doc).length, 1, 'the queued action still waits');
+    s.set_facts(doc, { cached: false, live: true });
+    await drain();
+    assert.deepEqual(src.calls.map((c) => c.name), ['a', 'c', 'b']);
+    src.calls[2].resolve({ versions: [] });
+    await second;
   });
 
   it('fails a waiting action unsent as internal when the source throws on subscribing the doc again', async (t) => {

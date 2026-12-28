@@ -190,7 +190,7 @@ const live_uncached = (doc) => doc.live && !doc.cached;
  * The doc's own error: an action's failure does not count.
  * @type {(doc: Doc) => DocError|null}
  */
-export const source_error =(doc) => (doc.error?.from === 'action' ? null : doc.error);
+export const source_error = (doc) => (doc.error?.from === 'action' ? null : doc.error);
 // What an error is reported with: its class when its `why` is empty.
 /** @type {(error: DocError) => string} */
 const error_reason = (error) => error.why || error.class;

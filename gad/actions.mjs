@@ -36,15 +36,6 @@ export function number_action_error(doc) {
 }
 
 /**
- * Whether an action's error may be written where a doc holds `error`: a read
- * error is never replaced, since the source alone clears that.
- * @param {DocError|null} error
- */
-export function takes_action_error(error) {
-  return error === null || error.from === 'action';
-}
-
-/**
  * Run action `name` on `doc` through the source's `method(doc, name, params,
  * {version})`, which resolves `{result, versions}` or throws (a dry run also
  * gets a `signal`, aborted at its deadline). `via` is another path of the
@@ -186,8 +177,10 @@ function settle_job_on_doc(doc, { job_id, error, send_number, staged }) {
   transaction(() => {
     write_job(doc, job_id, undefined);
     const error_send_number = error_send_numbers.get(doc.error) ?? 0;
+    // A read error is never replaced: the source alone clears that.
+    const takes_action_error = source_error(doc) === null;
     if (error) {
-      if (takes_action_error(doc.error)) {
+      if (takes_action_error) {
         const latest = Math.max(send_number, error_send_number);
         doc.error = error;
         // A write with equal content keeps the old object, so the number goes on the one the doc holds.
@@ -195,7 +188,7 @@ function settle_job_on_doc(doc, { job_id, error, send_number, staged }) {
       }
     } else {
       // Only a job sent after the failed one clears its error.
-      if (doc.error?.from === 'action' && send_number > error_send_number) doc.error = null;
+      if (takes_action_error && send_number > error_send_number) doc.error = null;
       if (staged !== undefined && doc.doc_new === staged) doc.doc_new = undefined;
     }
   });

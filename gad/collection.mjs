@@ -12,8 +12,8 @@
 //
 // @tt-about collection
 import { world } from './engine.mjs';
-import { number_action_error, takes_action_error } from './actions.mjs';
-import { ACTION_DEADLINE_MS, Doc, data_changed, doc_id, gad_error, gad_of as book_record, report_change, reserve_names } from './doc.mjs';
+import { number_action_error } from './actions.mjs';
+import { ACTION_DEADLINE_MS, Doc, data_changed, doc_id, gad_error, gad_of as book_record, report_change, reserve_names, source_error } from './doc.mjs';
 import { MAX_TIMER_MS } from './wire.mjs';
 
 const { observable, transaction, withoutRecording } = world;
@@ -113,8 +113,8 @@ export class Collection extends Doc {
         refresh_range_holds(this);
         report_change(this);
         this.update_range_metadata();
-        const was = withoutRecording(() => this.error);
-        if (error && takes_action_error(was)) {
+        // A read error is never replaced: the source alone clears that.
+        if (error && withoutRecording(() => source_error(this)) === null) {
           this.store.set_facts(this, { error });
           number_action_error(this);
         }

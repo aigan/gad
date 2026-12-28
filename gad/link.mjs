@@ -14,7 +14,7 @@
 // guide/14-reconnect-and-upgrade.html shows a reconnect and a hub upgrade.
 //
 // @tt-about link
-import { EMPTY, NO_VIEWERS, relations_of, retryable } from './doc.mjs';
+import { EMPTY, NO_VIEWERS, relations_of, retryable, source_error } from './doc.mjs';
 import { DOC_FIELDS, ERROR_CLASSES, pushed_referent_ids, wire_id, parse_wire_id } from './wire.mjs';
 import { world } from './engine.mjs';
 
@@ -1413,7 +1413,7 @@ export class Link {
       if (confirmed) facts.cached = false;
       // `unchanged` brings no field, so it says the doc has no `not_live`, unless one arrived while this sub was open (rule 7).
       if (ready.unchanged && !entry.unread) facts.not_live = null;
-      if (doc.error && doc.error.from !== 'action') facts.error = null;
+      if (source_error(doc)) facts.error = null;
       this.store.set_facts(doc, facts);
     });
     this.store.recheck(doc);
