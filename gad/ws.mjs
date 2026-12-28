@@ -254,7 +254,7 @@ export class FrameReader {
    * @returns {{ next: number, event?: WsEvent }}
    */
   #add_fragment(op, fin, data, next) {
-    if (op === TEXT) { this.message_fragments = []; this.fragment_bytes = 0; }
+    if (op === TEXT) this.message_fragments = [];
     const fragments = /** @type {Uint8Array[]} */ (this.message_fragments);
     fragments.push(data);
     this.fragment_bytes += data.length;
@@ -449,7 +449,7 @@ export class WsSocket {
   /** Sends close and ends the socket on the peer's close, or after `close_ms`. */
   close(code = 1000, reason = '') {
     // No close frame follows an end or a destroy, so the recorded code and reason stay.
-    if (this.closing || this.closed || this.#unwritable) return;
+    if (!this.writable) return;
     this.#begin_close(code, reason);
     this.#send_frame(CLOSE, close_payload(code, reason));
     this.#destroy_later();

@@ -114,6 +114,18 @@ describe('frames', () => {
     assert.throws(() => new WsSocket(null, null, { write: () => true }), /write hook needs an end hook/);
   });
 
+  it('requires both the buffered and the drained hook, or neither', () => {
+    for (const hooks of [{ buffered: () => 0 }, { drained: async () => {} }, { buffered: () => 0, drained: true }]) {
+      assert.throws(() => new WsSocket(null, null, hooks), /needs both buffered and drained hooks/);
+    }
+  });
+
+  it('accept the shortest payload of the 16-bit and the 64-bit length', () => {
+    for (const text of ['a'.repeat(126), 'a'.repeat(65_536)]) {
+      assert.deepEqual(read([client_frame(0x1, text)]), [{ type: 'text', text }], `${text.length} bytes`);
+    }
+  });
+
   it('accept UTF-8 split across fragments', () => {
     const e = read([client_frame(0x1, Buffer.from([0xc3]), { fin: false }), client_frame(0x0, Buffer.from([0xa9]))]);
     assert.deepEqual(e, [{ type: 'text', text: 'é' }]);
@@ -310,6 +322,39 @@ describe('the bridge with a real client', () => {
       r.sock.write(close_frame(code));
       await r.closed;
     }
+  });
+
+  it('drop a connection, logging the failed write, when the hub sends on a socket destroyed but not yet closed', async (t) => {
+    const logged = t.mock.method(console, 'error', () => {});
+    const s = await serve_hub(t);
+    const r = await raw(t, s.port);
+    r.sock.write(client_frame(0x1, JSON.stringify({ type: 'sub', id: 1, kind: 'board', key: 'b' })));
+    await until(() => r.rest().includes('"type":"ready"'), 'subscription ready');
+    const [ws] = s.link.sockets;
+    ws.socket.destroy();
+    s.source.commit([{ kind: 'board', key: 'b', patch: { n: 1 } }]);
+    s.hub.flush();
+    await until(() => logged.mock.callCount(), 'the failed write to be logged');
+    assert.equal(logged.mock.calls[0].arguments[1].message, 'WebSocket no longer accepts messages');
+    assert.equal(s.hub.conns.size, 0);
+  });
+
+  it('destroy the socket and log the error when writing the close frame throws', async (t) => {
+    const logged = t.mock.method(console, 'error', () => {});
+    const failure = new Error('close write failed');
+    const s = await serve_hub(t, { ws: {
+      write(socket, bytes) {
+        if (bytes[0] === 0x88) throw failure;
+        return socket.write(bytes);
+      },
+      end: (socket) => socket.end(),
+    } });
+    const r = await raw(t, s.port);
+    const [ws] = s.link.sockets;
+    r.sock.write(client_frame(0x1, 'nope'));
+    await r.closed;
+    assert.equal(ws.socket.destroyed, true);
+    assert.equal(logged.mock.calls.at(-1).arguments[1], failure);
   });
 
   it('close a connection that sends an id it already has open, answering neither twice', async (t) => {
@@ -520,6 +565,7 @@ describe('backpressure', () => {
     ws.start();
     ws.close(1013, 'busy');
     sock.emit('data', client_frame(0x1, 'late'));
+    sock.emit('data', client_frame(0x9, 'p')); // no pong follows a close frame
     assert.deepEqual(texts, []);
     assert.equal(sock.writableEnded, false, "the socket waits for the peer's close");
     sock.emit('data', close_frame(1000, 'bye'));
@@ -527,6 +573,62 @@ describe('backpressure', () => {
     assert.deepEqual(written, [encode_frame(0x8, close_payload(1013, 'busy'))]);
     sock.emit('close');
     assert.deepEqual(got, [[1013, 'busy']]);
+  });
+
+  it('start closing on a socket error, and report 1006 once the socket closes', () => {
+    const { sock, written } = recording();
+    const ws = new WsSocket(sock, null, { ping_ms: 1e6 });
+    const got = closes(ws);
+    let closing = 0;
+    ws.on_closing = () => { closing++; };
+    ws.start();
+    sock.emit('error', new Error('reset'));
+    assert.equal(closing, 1);
+    assert.equal(ws.send('x'), false);
+    assert.deepEqual(written, []);
+    sock.emit('close');
+    assert.deepEqual(got, [[1006, '']]);
+  });
+
+  it('start closing once when the peer ends TCP with no close frame, before the socket closes', () => {
+    const sock = lingering();
+    const ws = new WsSocket(sock, null, { ping_ms: 1e6 });
+    let closing = 0;
+    ws.on_closing = () => { closing++; };
+    ws.start();
+    sock.emit('end');
+    assert.equal(closing, 1);
+    sock.emit('close');
+    assert.equal(closing, 1);
+  });
+
+  it('send no ping once close() has sent its close frame', async () => {
+    const { sock, written } = recording();
+    const ws = new WsSocket(sock, null, { ping_ms: 5 }).start();
+    ws.close(1000);
+    await new Promise((ok) => setTimeout(ok, 30));
+    assert.deepEqual(written, [encode_frame(0x8, close_payload(1000))]);
+    sock.emit('close');
+  });
+
+  it("end the socket once when its end follows the peer's close frame", () => {
+    const sock = lingering();
+    let ends = 0;
+    new WsSocket(sock, null, { ping_ms: 1e6, end: () => { ends++; } }).start();
+    sock.emit('data', close_frame(1000));
+    sock.emit('end');
+    assert.equal(ends, 1);
+    sock.emit('close');
+  });
+
+  it('reject drained() and drop its listeners when the drained hook rejects or throws', async () => {
+    const hooks = [async () => { throw new Error('gone'); }, () => { throw new Error('gone'); }];
+    for (const drained of hooks) {
+      const sock = Object.assign(new EventEmitter(), { writableLength: 0, destroyed: false });
+      const ws = new WsSocket(sock, null, { buffered: () => 1, drained });
+      await within(assert.rejects(ws.drained(), /gone/), 'the hook failure');
+      assert.deepEqual([sock.listenerCount('close'), sock.listenerCount('drain')], [0, 0]);
+    }
   });
 
   it('answer a ping with its payload, and a close with no code with an empty close frame', () => {
@@ -554,6 +656,25 @@ describe('backpressure', () => {
       await within(d, 'the socket close');
       assert.deepEqual(written, []);
     }
+  });
+
+  it('report a silent peer as 1006 with the reason, ending text I/O before the socket closes', async () => {
+    const sock = lingering();
+    const ws = new WsSocket(sock, null, { ping_ms: 5, silence_ms: 10 });
+    const got = closes(ws);
+    let closing = 0;
+    ws.on_closing = () => { closing++; };
+    ws.start();
+    await until(() => sock.destroyed, 'the silent socket to be destroyed');
+    assert.equal(closing, 1);
+    assert.deepEqual(got, [[1006, 'silent']]);
+  });
+
+  it('resolve drained() at once on a destroyed socket with bytes unsent', async () => {
+    // Its `close` event may already have been emitted, so none follows.
+    const sock = Object.assign(new EventEmitter(), { writableLength: 10, destroyed: true });
+    await within(new WsSocket(sock, null).drained(), 'the destroyed socket');
+    assert.deepEqual([sock.listenerCount('close'), sock.listenerCount('drain')], [0, 0]);
   });
 
   it("report the peer's close code when the peer keeps TCP open and silent", async () => {
