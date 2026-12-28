@@ -181,6 +181,8 @@ class TestHub(unittest.TestCase):
             link(old)
             second = src.read('board', 'b2')
             self.assertEqual(until(lambda: data(second), 'the second doc'), {'at': 'new'})
+            # The doc can arrive on the socket before the hub's report of this `sub` is read from its stdout.
+            new.wait(lambda e: e.get('source') == 'src' and e.get('got', {}).get('type') == 'sub' and e['got'].get('key') == 'b2')
 
             asked = [m['type'] for m in old.got(source='src') if m['type'] in ('sub', 'unsub', 'method')]
             self.assertEqual(asked, [])

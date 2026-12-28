@@ -88,7 +88,8 @@ print(json.dumps([json.loads(line) for line in conn.take()]))
 
 /** Problems running test/test_testhub.py against the export: the test hub as a Python test uses it. */
 function checkTestHub(dir) {
-  const res = spawnSync('python3', ['-I', '-B', '-m', 'unittest', 'discover', '-s', path.join(ROOT, 'test'), '-p', 'test_testhub.py'],
+  // -f: one failure is the problem to report, and the tests after it only add time.
+  const res = spawnSync('python3', ['-I', '-B', '-m', 'unittest', 'discover', '-f', '-s', path.join(ROOT, 'test'), '-p', 'test_testhub.py'],
     { encoding: 'utf8', timeout: 120_000, cwd: dir, env: { ...process.env, GAD_EXPORT: dir } });
   if (res.error) return [`protocol/testhub.py: python3 did not run: ${res.error.message}`];
   const last = stripVTControlCharacters(res.stderr).trim().split('\n').at(-1);
