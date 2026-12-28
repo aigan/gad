@@ -53,8 +53,7 @@ export class SessionSource extends Source {
       session: {
         logout(params, tx) {
           if (params?.dry_run !== true) {
-            // `joined` enters the device of every session doc before it commits the doc.
-            const [device] = /** @type {[unknown, Key]} */ ([...self.session_key_by_device].find(([, key]) => key === this.key));
+            const device = [...self.session_key_by_device].find(([, key]) => key === this.key)?.[0];
             self.on_logout({ device, actor: this.data.actor });
           }
           tx.set(this, { logged_out: true });
