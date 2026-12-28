@@ -160,7 +160,7 @@ test('dropping a source ends its connections and answers how many there were', a
   await ended;
 });
 
-test('a command that names no source to drop, or nothing to do, is answered with an error',async (t) => {
+test('a command that names no source to drop, or nothing to do, is answered with an error', async (t) => {
   const { command, close } = await serve({ dir: temp_dir(t) }, () => {});
   t.after(close);
   assert.deepEqual(command({ id: 1, drop: 'nope' }), { id: 1, error: 'no source nope' });

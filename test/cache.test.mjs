@@ -479,13 +479,16 @@ for (const refusal of ['not_found', 'denied']) {
   });
 }
 
-test('a denied action, a transient refusal and a lost connection keep the stored copy', async () => {
+test('a denied or not_found action, a transient refusal and a lost connection keep the stored copy', async () => {
   class Board extends Doc { static kind = 'board'; }
   const db = memory_db();
   const card = doc_of('card', 'c');
-  await flush_docs(cache_over(db), [card]);
-  await flush_docs(cache_over(db), [{ ...card, error: { class: 'denied', why: 'not yours', from: 'action' } }]);
-  assert.deepEqual([...db.tables.docs.keys()], ['card/c']);
+  const action_cache = cache_over(db);
+  await flush_docs(action_cache, [card]);
+  for (const error_class of ['denied', 'not_found']) {
+    await flush_docs(action_cache, [{ ...card, error: { class: error_class, why: 'action refused', from: 'action' } }]);
+    assert.deepEqual([...db.tables.docs.keys()], ['card/c'], error_class);
+  }
 
   seed(db, [entry('board', 'b', { scope: scope_of({ build: 'b1', user: 'u1' }), owner: 'r1' })]);
   const { store, link, conns, cache } = tab_over(db, Board);
@@ -506,15 +509,6 @@ test('a denied action, a transient refusal and a lost connection keep the stored
   await cache.flush();
   link.stop();
   assert.ok(db.tables.docs.has('board/b'));
-});
-
-test('an action\'s not_found removes nothing', async () => {
-  const db = memory_db();
-  const cache = cache_over(db);
-  const card = doc_of('card', 'c');
-  await flush_docs(cache, [card]);
-  await flush_docs(cache, [{ ...card, error: { class: 'not_found', why: 'no such row', from: 'action' } }]);
-  assert.deepEqual([...db.tables.docs.keys()], ['card/c']);
 });
 
 test('a tentative doc is never written', async () => {

@@ -184,6 +184,19 @@ describe('the link rejects an unknown error class', () => {
     assert.deepEqual(b.error, { class: 'internal', why: 'x' });
     assert.deepEqual([b.lock_reason, b.state, can_act(b)], ['', 'unavailable', 'it is not read yet']);
   });
+
+  it('marks held docs unreachable when upstream down omits why', () => {
+    const { link, conn, tx, board } = setup();
+    const b = board('b');
+    link.sub(b);
+    tx(1, [whole({ n: 1 })]);
+    conn().deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } });
+    conn().deliver({ type: 'upstream', owner: 'r1', down: {} });
+    assert.deepEqual(b.unreachable, { why: '' });
+    assert.equal(b.stale_reason, 'source unreachable');
+    conn().deliver({ type: 'upstream', owner: 'r1', down: null });
+    assert.equal(b.unreachable, null);
+  });
 });
 
 describe('the link takes not_live from a doc sent whole at the version held', () => {
@@ -685,6 +698,20 @@ describe('connections come and go', () => {
     conns[0].close();
     await until(() => conns.length === 2, 'the reconnect');
     welcome(conns[1]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.field, m.value]), [['flux', 'name', 'a']]);
+  });
+
+  it('resends the restored flux on the new connection when an offline connection refuses unflux', async () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    link.flux(b, { field: 'name', value: 'a' }).catch(() => {});
+    conns[0].deliver({ type: 'result', id: 1 });
+    const refused = link.unflux(b, 'name');
+    conns[0].deliver({ type: 'offline' });
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent, []);
+    conns[0].deliver({ type: 'result', id: 2, error: { class: 'denied', why: 'no' } });
+    await assert.rejects(refused, { class: 'denied' });
     assert.deepEqual(conns[1].sent.map((m) => [m.type, m.field, m.value]), [['flux', 'name', 'a']]);
   });
 

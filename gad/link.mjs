@@ -48,7 +48,7 @@ const { transaction } = world;
  *   tentative?: true, by?: string}} Change
  */
 /** @typedef {{type: 'tx', owner: string, ver_base: string, ver_g: number, changes: Change[]}} TxMessage */
-/** @typedef {{type: 'upstream', owner: string, down: {why: string}|null}} UpstreamMessage */
+/** @typedef {{type: 'upstream', owner: string, down: {why?: string}|null}} UpstreamMessage */
 /** @typedef {{type: 'ready', id: number, version?: Version, unchanged?: true}} ReadyAnswer */
 /** @typedef {{type: 'nosub', id: number, error: ErrorInfo}} NosubAnswer */
 /** @typedef {{type: 'result', id: number, result?: unknown, error?: ErrorInfo, versions?: OwnerVersion[]}} ResultAnswer */
@@ -240,12 +240,12 @@ export class Link {
       return true;
     },
     sent: (link, conn, id, entry) => { if (entry.standing) entry.standing.conn = conn; },
-    answer: (link, conn, entry, msg) => {
+    answer: (link, _conn, entry, msg) => {
       if (!link.#failed(entry, msg)) {
         if (entry.standing) link.#flux_accepted(entry.standing);
         entry.resolve();
       } else if (entry.standing && !link.#refused_offline(/** @type {ResultAnswer} */ (msg).error)) {
-        link.#flux_refused(conn, entry.standing);
+        link.#flux_refused(entry.standing);
       }
     },
   };
@@ -819,13 +819,9 @@ export class Link {
   }
 
   // The hub refused a flux or an unflux for good. When it is still the standing one, what stood before
-  // it stands again, past those the hub never took. The hub restores its own connection's mark; one written
-  // on another connection, or on none, is sent on this one.
-  /**
-   * @param {Conn} conn the one that refused it
-   * @param {Standing} standing
-   */
-  #flux_refused(conn, standing) {
+  // it stands again, past those the hub never took.
+  /** @param {Standing} standing */
+  #flux_refused(standing) {
     standing.dropped = true;
     const f = flux_key(standing.doc, standing.field);
     if (this.fluxing.get(f) !== standing) return;
@@ -834,7 +830,10 @@ export class Link {
     // A withdrawal not refused leaves nothing standing: it was accepted, or ended unsent.
     if (!prior || prior.unflux) { this.fluxing.delete(f); return; }
     this.fluxing.set(f, prior);
-    if (prior.conn !== conn) this.#request_flux(prior);
+    // The hub restores a mark written on this live connection; one from another connection,
+    // or restored after an offline connection refused it, goes out on the current one.
+    const current = this.#ready();
+    if (current && prior.conn !== current) this.#request_flux(prior);
   }
 
   // The order of subs, in one place. Sends a resume of each doc in `resumes` and each sub among
@@ -893,7 +892,7 @@ export class Link {
     if (!msg.down) { this.#up(conn, msg.owner); return; }
     /** @type {Map<Conn, string>} */
     const said = this.down.get(msg.owner) ?? new Map();
-    this.down.set(msg.owner, said.set(conn, msg.down.why));
+    this.down.set(msg.owner, said.set(conn, msg.down.why ?? ''));
     this.#reach(msg.owner);
   }
 

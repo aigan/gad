@@ -944,10 +944,12 @@ export class RemoteSource {
     c.hello_sent = true;
     if (this.conn !== c) return;
     this.#flush();
+    if (c.closed) return;
 
     for (const v of this.viewing.values()) {
       for (let i = 0; i < v.n && this.#sendable_conn() === c; i++) {
         this.#write(c, { type: 'viewed', kind: v.kind, key: v.key, actor: v.actor });
+        if (c.closed) return;
       }
     }
     if (this.#sendable_conn() === c) this.on_state('up');

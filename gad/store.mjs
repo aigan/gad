@@ -827,7 +827,7 @@ export class Store {
 
 // The data being replaced goes to `doc_old`: called before `doc.version` is written.
 /** @type {(doc: Doc, before: unknown) => void} */
-const set_doc_old =(doc, before) => { doc.doc_old = before; doc.old_version = doc.version; };
+const set_doc_old = (doc, before) => { doc.doc_old = before; doc.old_version = doc.version; };
 
 /** @type {(doc: Doc) => DocState|'failed'} */
 const state_or_failed = (doc) => { try { return doc.state; } catch { return 'failed'; } };
