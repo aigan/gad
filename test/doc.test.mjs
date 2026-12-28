@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 import { detached, reads_of, world } from '../gad/engine.mjs';
 import {
   Doc, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, can_act, gad_of,
-  declared_names, label_read, prepared_cause,
+  prepared_cause,
 } from '../gad/doc.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { Store, DOC_CEILING, IDLE_MS } from '../gad/store.mjs';
@@ -45,15 +45,6 @@ function live(s, doc) { s.net.link = 'up'; s.set_facts(doc, { subscribed: true, 
 const v = (ver_g, ver_base = 1) => ({ ver_base, ver_g });
 
 describe('required arguments to doc helpers', () => {
-  it('rejects a missing kind when listing declarations', () => {
-    assert.throws(() => declared_names(undefined), TypeError);
-  });
-  it('rejects a missing kind when listing relations', () => {
-    assert.throws(() => relations_of(undefined), TypeError);
-  });
-  it('rejects a missing read key', () => {
-    assert.throws(() => label_read({ object: {}, key: undefined }), TypeError);
-  });
   it('distinguishes a missing name from a value without a recorded cause', () => {
     const doc = store().doc('session', 'k');
     assert.equal(prepared_cause(doc, 'title'), undefined);

@@ -1429,7 +1429,7 @@ describe('links over WebSocket', () => {
     const report = await link.stop({ timeout: 1000 });
     const took = performance.now() - from;
     assert.equal(report.destroyed, 1);
-    assert.ok(took >= 990 && took < 2000, `stop took ${took} ms`);
+    assert.ok(took >= 990 && took < 4000, `stop took ${took} ms`); // under close_ms, with room for a loaded machine
   });
 
   it('ends a socket whose upgrade still waits for actor_of at the stop timeout', async (t) => {

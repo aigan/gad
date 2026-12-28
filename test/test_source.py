@@ -1,6 +1,7 @@
 """The Python source library (protocol/source.py): every fixture of the source hop that has a `source`
 section is driven through it from that section (protocol/source.md, Fixtures), and its hand-over of
 lines, its clock, its wanted hooks, its request record and what it reads are tested directly."""
+import bisect
 import json
 import socket
 import sqlite3
@@ -937,16 +938,21 @@ class Wanted(unittest.TestCase):
 
 def nearly_too_deep():
     """Leave room for the caller's frames and a bare value near this runner's JSON limit."""
-    data = []
-    while True:
+    def nested(depth):
+        data = []
+        for _ in range(depth):
+            data = [data]
+        return data
+
+    def refused(depth):
         try:
-            json.dumps(data)
+            json.dumps(nested(depth))
         except RecursionError:
-            break
-        data = [data]
-    for _ in range(12):
-        data = data[0]
-    return data
+            return True
+        return False
+
+    # Bisected: trying each depth in turn takes seconds.
+    return nested(bisect.bisect_left(range(100_000), True, key=refused) - 12)
 
 
 class Commit(unittest.TestCase):

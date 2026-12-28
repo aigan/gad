@@ -217,9 +217,9 @@ What the library does for you:
   `record.get((actor, req))` returns the row `save` wrote, parsed, or None; the library writes
   nothing to the record itself here. The library checks the changes, calls `save`, and sends the
   change and the answer only after it returns, so `save` must not call into the library. When
-  `save` raises, nothing is published or recorded and `ver_g` does not move. Raised on out of
-  `on_method`, it refuses the action as `internal`, and a `source.Refusal('transient', why)` from
-  `save` refuses it as that. A source that stops after the transaction answers the resend from the
+  `save` raises, nothing is published or recorded and `ver_g` does not move. An exception
+  that `on_method` lets through refuses the action as `internal`, and a
+  `source.Refusal('transient', why)` from `save` refuses it as `transient`. A source that stops after the transaction answers the resend from the
   record without calling you, and starts with the saved doc.
 - **Reading another owner's doc.** `read = src.read(kind, key, on_change)` holds a doc of
   another owner over the same connection. `read.doc` is `None` until something of
