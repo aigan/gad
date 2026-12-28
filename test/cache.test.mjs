@@ -12,14 +12,17 @@ import { Link, RETRIES } from '../gad/link.mjs';
 import { scripted, until } from './support/link.mjs';
 
 // The IndexedDB calls a flush and a restore make, over Maps. The first
-// `failing_puts` put requests fail over quota as IndexedDB fails them: the
-// error event reaches the transaction while its `error` is still null, its
-// other requests end in AbortError, and only the abort sets `error`.
-function memory_db({ failing_puts = 0, on_meta_get = () => {} } = {}) {
+// `failing_puts` put requests fail as IndexedDB fails them, with a
+// `failure_name` error (over quota unless a test names another): the error event
+// reaches the transaction while its `error` is still null, its other requests
+// end in AbortError, and only the abort sets `error`. A test may set
+// `failing_puts` again once it has stored what it starts from.
+function memory_db({ failing_puts = 0, failure_name = 'QuotaExceededError', on_meta_get = () => {} } = {}) {
   const tables = { docs: new Map(), meta: new Map(), stream: new Map() };
   let closed = false;
-  return {
+  const db = {
     tables,
+    failing_puts,
     close() { closed = true; },
     transaction() {
       if (closed) throw new DOMException('closed', 'InvalidStateError');
@@ -42,10 +45,10 @@ function memory_db({ failing_puts = 0, on_meta_get = () => {} } = {}) {
         getAll: () => request([...map.values()]),
         getAllKeys: () => request([...map.keys()]),
         put: (value) => {
-          if (failing_puts > 0) {
-            failing_puts--;
+          if (db.failing_puts > 0) {
+            db.failing_puts--;
             queueMicrotask(() => {
-              failure = new DOMException('full', 'QuotaExceededError');
+              failure = new DOMException('put failed', failure_name);
               tx.onerror?.();
             });
             return;
@@ -69,6 +72,7 @@ function memory_db({ failing_puts = 0, on_meta_get = () => {} } = {}) {
       return tx;
     },
   };
+  return db;
 }
 
 const v = { ver_base: 'A', ver_g: 1 };
@@ -237,6 +241,14 @@ test('a put that fails over quota halves the budget and writes once more', async
   assert.deepEqual([...db.tables.docs.keys()], ['card/c']);
 });
 
+test('a write that fails for another reason than quota rejects the flush and keeps the budget', async () => {
+  const db = memory_db({ failing_puts: 1, failure_name: 'DataError' });
+  const cache = cache_over(db);
+  await assert.rejects(flush_docs(cache, [doc_of('card', 'c')]), { name: 'DataError' });
+  assert.equal(cache.max_bytes, 10_000);
+  assert.equal(db.tables.docs.size, 0);
+});
+
 test('a failed write rejects the flush and is written by a later one', async () => {
   const db = memory_db({ failing_puts: 4 }); // both puts, of the write and of its retry
   const cache = cache_over(db);
@@ -254,6 +266,32 @@ test('a flush called while a failing one is writing stores its docs before it re
   await assert.rejects(first, { name: 'QuotaExceededError' });
   await second;
   assert.deepEqual([...db.tables.docs.keys()], ['card/c']);
+});
+
+test('a removal whose write fails is not replaced by another actor\'s mark made during it', async () => {
+  let during;
+  const db = memory_db({ on_meta_get: () => { const run = during; during = undefined; run?.(); } });
+  const cache = cache_over(db, { flush_ms: 60_000 });
+  const card = doc_of('card', 'gone');
+  await flush_docs(cache, [card]);
+  db.failing_puts = 4; // both puts, of the write and of its retry
+  during = () => cache.mark({ ...card, data: { key: 'theirs' } }, 'u2');
+  await assert.rejects(flush_docs(cache, [{ ...card, gone: true }, doc_of('card', 'new')]), { name: 'QuotaExceededError' });
+  await cache.flush();
+  assert.deepEqual([...db.tables.docs.keys()], ['card/new']);
+  assert.deepEqual([...db.tables.meta.keys()], ['card/new']);
+});
+
+test('a newer mark made during a failing write is what the next flush stores', async () => {
+  let during;
+  const db = memory_db({ on_meta_get: () => { const run = during; during = undefined; run?.(); } });
+  const cache = cache_over(db, { flush_ms: 60_000 });
+  const card = doc_of('card', 'c');
+  db.failing_puts = 4; // both puts, of the write and of its retry
+  during = () => cache.mark({ ...card, data: { key: 'newer' } }, 'u1');
+  await assert.rejects(flush_docs(cache, [card]), { name: 'QuotaExceededError' });
+  await cache.flush();
+  assert.deepEqual(db.tables.docs.get('card/c').data, { key: 'newer' });
 });
 
 class Log extends Doc { static kind = 'log'; }
@@ -324,6 +362,27 @@ test('a write over another user\'s entry replaces its stream parts', async () =>
   const scope = scope_of({ build: 'b1', user: 'u2' });
   assert.equal(db.tables.meta.get('log/l').scope, scope);
   assert.equal(db.tables.docs.get('log/l').scope, scope);
+});
+
+test('a gone doc leaves another user\'s entry and its stream parts stored', async () => {
+  const db = memory_db();
+  await flush_docs(cache_over(db, { user: 'u2' }), [log_doc(stream_of(['a']))]);
+  const stored = structuredClone(db.tables);
+  await flush_docs(cache_over(db), [log_doc(null, { gone: true })]);
+  assert.deepEqual(db.tables, stored);
+});
+
+test('open keeps the stream parts of its own build and user, also under a key that holds a newline', async () => {
+  const db = memory_db();
+  const cache = cache_over(db);
+  for (const key of ['l', 'a\nb']) {
+    await flush_docs(cache, [log_doc(stream_of(['a']), { key })]);
+    await flush_docs(cache, [log_doc(stream_of(['a', 'b']), { key })]);
+  }
+  const stored = structuredClone(db.tables.stream);
+  assert.equal(stored.size, 4);
+  await Cache.open({ store: { docs: new Map() }, build: 'b1', user: 'u1', idb: idb_of(db) });
+  assert.deepEqual(db.tables.stream, stored);
 });
 
 test('stored stream items count toward the budget and leave with their doc', async () => {
@@ -613,6 +672,23 @@ test('a dropped member a reader in this tab holds is written, not removed', asyn
   assert.deepEqual([...db.tables.docs.keys()].sort(), ['card/c', 'list/l']);
 });
 
+test('a held dropped member is not rewritten under another actor during a removal', async () => {
+  const db = memory_db();
+  const cache = cache_over(db);
+  cache.link = link_as('u1', 1);
+  const card = doc_of('card', 'c');
+  const list = doc_of('list', 'l', [{ kind: 'card', key: 'c' }]);
+  await flush_docs(cache, [card, list]);
+  cache.mark({ ...list, gone: true }, 'u1');
+  cache.link.actor = 'u2';
+  const theirs = { ...card, data: { key: 'theirs' } };
+  cache.store.docs.set(doc_id({ kind: 'card', key: 'c' }), theirs);
+  cache.mark(theirs, 'u2');
+  await cache.flush();
+  assert.deepEqual([...db.tables.docs.keys()], ['card/c']);
+  assert.deepEqual(db.tables.docs.get('card/c').data, card.data);
+});
+
 test('a dropped member is removed when no reader holds it, or it is held only as cached or not yet live', async () => {
   const card = doc_of('card', 'c');
   const cases = [
@@ -663,6 +739,35 @@ test('attach flushes at once when the page is hidden or left', async (t) => {
       cache.close();
     }
   }
+});
+
+test('a closed cache drops its timer and listeners, takes no more docs and closes its database', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = new EventTarget();
+  globalThis.addEventListener = page.addEventListener.bind(page);
+  globalThis.removeEventListener = page.removeEventListener.bind(page);
+  globalThis.document = { visibilityState: 'hidden' };
+  t.after(() => {
+    delete globalThis.addEventListener;
+    delete globalThis.removeEventListener;
+    delete globalThis.document;
+  });
+  const db = memory_db();
+  const transaction = t.mock.method(db, 'transaction');
+  const link = link_as('u1');
+  const cache = cache_over(db, { flush_ms: 250 }).attach(link);
+  link.on_doc(doc_of('card', 'pending'), link.actor);
+  cache.close();
+  t.mock.timers.tick(250);
+  for (const type of ['visibilitychange', 'pagehide']) page.dispatchEvent(new Event(type));
+  await cache.flushing;
+  assert.equal(transaction.mock.callCount(), 0);
+  await assert.rejects(cache.flush(), { name: 'InvalidStateError' });
+  link.on_doc(doc_of('card', 'late'), link.actor);
+  t.mock.timers.tick(250);
+  await cache.flushing;
+  assert.equal(transaction.mock.callCount(), 1, 'only the flush asked for');
+  assert.equal(db.tables.docs.size, 0);
 });
 
 test('an older page whose database a newer one upgrades closes it and writes nothing more', async () => {

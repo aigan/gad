@@ -10,7 +10,7 @@
 // guide/16-cache.html shows a returning page drawn from the cache.
 //
 // @tt-about cache
-import { fresh, doc_id } from './doc.mjs';
+import { fresh, doc_id, source_error } from './doc.mjs';
 import { wire_id, parse_wire_id } from './wire.mjs';
 
 /** @typedef {import('./doc.mjs').Ref} Ref */
@@ -323,7 +323,8 @@ export class Cache {
    */
   mark(doc, actor) {
     // An action's refusal leaves the cached copy eligible for storage.
-    const refused = (doc.error?.class === 'not_found' || doc.error?.class === 'denied') && doc.error.from !== 'action';
+    const error_class = source_error(doc)?.class;
+    const refused = error_class === 'not_found' || error_class === 'denied';
     const removal = actor === this.user && Boolean(doc.gone || doc.data === undefined || refused);
     const marked = { doc, actor, removal };
     const id = id_of(doc);
