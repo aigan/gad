@@ -9,7 +9,8 @@
 // The config is `{dir, docs, sources, ver_base?, owner?, build?}`. `docs` are
 // the in-memory source's, `{kind, key, data}`; every actor may run the built-in
 // `set` on them, since this is a test hub. Each of `sources`, `{name, actor,
-// kinds}`, listens on `<dir>/<name>.sock`: `actor` is who the hub serves the
+// kinds}`, listens on `<dir>/<name>.sock`, a path of at most 107 bytes on Linux
+// and 103 elsewhere, over which `serve` rejects: `actor` is who the hub serves the
 // source as when it reads, a string for proto 2 and null for proto 1, and
 // `kinds` are the kinds it owns, none for a reader.
 //
@@ -99,6 +100,11 @@ export async function serve({ dir, docs = [], sources = [], ver_base = 'test-hub
     });
     const path = `${dir}/${name}.sock`;
     try {
+      // Node cuts a longer path short without an error, and listens under another name than the one reported.
+      const max = process.platform === 'linux' ? 107 : 103;
+      if (new TextEncoder().encode(path).length > max) {
+        throw Object.assign(new Error(`the socket path ${path} is over the limit of ${max} bytes`), { code: 'ENAMETOOLONG' });
+      }
       await new Promise((resolve, reject) => { server.once('error', reject); server.listen(path, resolve); });
     } catch (e) {
       await close(); // the caller gets no close() to call, and the servers already listening would stay open

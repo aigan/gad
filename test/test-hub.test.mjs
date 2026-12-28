@@ -12,8 +12,14 @@ import { serve } from '../gad/test-hub.mjs';
 
 const PROGRAM = fileURLToPath(new URL('../gad/test-hub.mjs', import.meta.url));
 
+// The longest Unix socket path `serve` takes, in bytes.
+const PATH_MAX = process.platform === 'linux' ? 107 : 103;
+/** A new directory in which every socket path of these tests fits: under `os.tmpdir()`, else under `/tmp`. */
 const temp_dir = (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gad-th-'));
+  // The longest of these paths, with the six characters mkdtemp adds.
+  const longest = path.join(os.tmpdir(), 'gad-th-XXXXXX', '__proto__.sock');
+  const parent = Buffer.byteLength(longest) <= PATH_MAX ? os.tmpdir() : '/tmp';
+  const dir = fs.mkdtempSync(path.join(parent, 'gad-th-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 };
@@ -126,6 +132,19 @@ test('a source whose socket cannot listen leaves no other socket listening', asy
   fs.writeFileSync(path.join(dir, 'b.sock'), '');
   await assert.rejects(serve({ dir, sources: [{ name: 'a' }, { name: 'b' }] }, () => {}), { code: 'EADDRINUSE' });
   assert.equal(fs.existsSync(path.join(dir, 'a.sock')), false);
+});
+
+test('a socket path over the limit is rejected, and leaves no other socket listening', async (t) => {
+  const dir = temp_dir(t);
+  /** A source name whose socket path is `bytes` long. */
+  const name_of = (bytes) => 'n'.repeat(bytes - Buffer.byteLength(`${dir}/.sock`));
+  const longest = await serve({ dir, sources: [{ name: name_of(PATH_MAX) }] }, () => {});
+  await longest.close();
+  const events = [];
+  await assert.rejects(serve({ dir, sources: [{ name: 'a' }, { name: name_of(PATH_MAX + 1) }] }, (e) => events.push(e)),
+    { code: 'ENAMETOOLONG' });
+  assert.deepEqual(events.filter((e) => e.ready), []);
+  assert.deepEqual(fs.readdirSync(dir), []);
 });
 
 test('a command line that is not UTF-8 is reported and ends the program', async (t) => {
