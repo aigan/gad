@@ -100,17 +100,33 @@ export { DOC_FIELDS };
 /** A doc's field as it stands, `null` when unset. @param {Pick<DocRecord, 'fields'> | undefined} d @param {keyof DocFields} f */
 export const field_of = (d, f) => d?.fields[f] ?? null;
 
+/** A doc's fields as they stand, `null` for each one unset. @param {Pick<DocRecord, 'fields'>} d */
+export const fields_of = (d, names = DOC_FIELDS) =>
+  /** @type {DocFields} */ (Object.fromEntries(names.map((f) => [f, field_of(d, f)])));
+
 export const id_of = (/** @type {Kind} */ kind, /** @type {Key} */ key) => /** @type {DocId} */ (wire_id({ kind, key }));
 export const split = /** @type {(id: DocId) => [Kind, Key]} */ (parse_wire_id);
 export const same = (/** @type {unknown} */ a, /** @type {unknown} */ b) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
- * The change that brings a doc held whole.
+ * Completes a change that brings a doc whole, for a reader that may hold nothing of it: adds the doc's members, `[]`
+ * once cleared, `fields`, and whether it is deriving. The hub and its sources build every such change here.
+ * @template {object} C
+ * @param {C} c
+ * @param {Pick<DocRecord, 'members' | 'deriving'>} d
+ * @param {DocFields} fields the doc's fields to add
+ * @returns {C & Pick<TxChange, 'members' | 'deriving' | keyof DocFields>}
+ */
+export const complete_change = (c, d, fields) => Object.assign(c, Array.isArray(d.members) ? { members: d.members } : {}, fields,
+  d.deriving === true ? { deriving: true } : {});
+
+/**
+ * The change that brings a doc held whole, with the fields it has.
  * @template D the data as its holder declares it
  * @param {Pick<DocRecord, 'kind' | 'key' | 'members' | 'fields' | 'deriving'> & {data: D}} d
  */
-export const whole_change = (d) => ({ kind: d.kind, key: d.key, ...(d.data === undefined ? {} : { data: d.data }),
-  ...(Array.isArray(d.members) ? { members: d.members } : {}), ...d.fields, ...(d.deriving === true ? { deriving: true } : {}) });
+export const whole_change = (d) =>
+  complete_change({ kind: d.kind, key: d.key, ...(d.data === undefined ? {} : { data: d.data }) }, d, d.fields);
 
 /**
  * A `tx` in the owner's name, at the version `source` has unless another is given.

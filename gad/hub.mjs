@@ -5,7 +5,7 @@
 //
 // @tt-about memory-hub
 import { ERROR_CLASSES, pushed_referent_ids, UPDATING_AFTER_MS } from './wire.mjs';
-import { DOC_FIELDS, field_of, id_of, Refusal, same, split, stream_end, tx_of } from './hub-common.mjs';
+import { complete_change, DOC_FIELDS, fields_of, id_of, Refusal, same, split, stream_end, tx_of } from './hub-common.mjs';
 import { FluxLedger, flux_key_parts } from './hub-flux.mjs';
 
 export { DOC_FIELDS, Refusal };
@@ -1336,12 +1336,7 @@ export class Hub {
   // A doc sent whole carries all four fields, `null` for each one unset, and a list its members even when empty:
   // a tab keeps what no change carries. A field the change already carries stays.
   /** @param {TxChange} c @param {Pick<DocRecord, 'fields' | 'deriving' | 'members'>} d @returns {TxChange} */
-  #with_fields(c, d) {
-    if (d.members) c.members = d.members;
-    for (const f of DOC_FIELDS) if (!(f in c)) c[f] = field_of(d, f);
-    if (d.deriving) c.deriving = true;
-    return c;
-  }
+  #with_fields(c, d) { return complete_change(c, d, fields_of(d, DOC_FIELDS.filter((f) => !(f in c)))); }
 
   // A doc sent whole carries one part of its stream (rule 19). An empty append keeps what the tab holds while the
   // rest waits for the socket.

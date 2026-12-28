@@ -1387,6 +1387,17 @@ describe('a doc sent whole carries its source\'s fields', () => {
     assert.deepEqual([seen.violation, seen.docs['boards/all'].members], [null, [ref('job', 'a')]]);
   });
 
+  it('publish the first data of a list made without any with what its source holds beside it', () => {
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['boards'] });
+    const hub = new Hub({ ver_base: 'H', sources: [source] });
+    const published = [];
+    hub.relay = (_, tx) => { published.push(tx.changes); };
+    const [list, kept] = [{ kind: 'boards', key: 'all' }, { not_live: { why: 'down' }, members: [ref('job', 'a')] }];
+    source.commit([{ ...list, ...kept }]);
+    source.commit([{ ...list, data: {}, deriving: true }]);
+    assert.deepEqual(published, [[{ ...list, ...kept }], [whole({ ...list, data: {}, ...kept, deriving: true })]]);
+  });
+
   it('push a member that a change of a list without data comes to name', async () => {
     const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['boards'], docs: [job('a', { n: 1 })] });
     const t = talk([source]);

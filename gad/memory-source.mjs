@@ -5,7 +5,7 @@
 // @tt-about memory-hub
 import { merge_patch } from './wire.mjs';
 import { deep_freeze } from './engine.mjs';
-import { DOC_FIELDS, field_of, id_of, Refusal, same, stream_end, tx_of, whole_change } from './hub-common.mjs';
+import { complete_change, DOC_FIELDS, field_of, fields_of, id_of, Refusal, same, stream_end, tx_of, whole_change } from './hub-common.mjs';
 
 /** @typedef {import('./hub-common.mjs').Kind} Kind */
 /** @typedef {import('./hub-common.mjs').Key} Key */
@@ -531,14 +531,11 @@ export class Source {
       // A list cleared with `null` is `[]` (wire.md, `members`); a doc with no list takes none.
       if ('members' in ch && (ch.members || d.members)) c.members = d.members = freeze(ch.members ?? []);
       for (const f of DOC_FIELDS) if (f in ch) c[f] = d.fields[f] = freeze(ch[f]);
-      // The first data of a doc made without any goes whole: a reader told only its `not_live` holds no field and no list.
-      if (unread && 'data' in ch) {
-        for (const f of DOC_FIELDS) c[f] = field_of(d, f);
-        if (d.members) c.members = d.members;
-      }
       // Deriving is no kept field: the doc is deriving while its last change said so.
       d.deriving = ch.deriving === true;
-      if (d.deriving) c.deriving = true;
+      // The first data of a doc made without any goes whole: a reader told only its `not_live` holds no field and no list.
+      if (unread && 'data' in ch) complete_change(c, d, fields_of(d));
+      else if (d.deriving) c.deriving = true;
       d.ver_g = g;
       // Presence and flux say what other tabs do, not what the doc is: they leave an action's version current.
       if (!Object.keys(ch).every((f) => PRESENCE_ONLY.has(f))) d.data_g = g;
