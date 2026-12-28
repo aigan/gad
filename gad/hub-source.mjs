@@ -473,7 +473,8 @@ export class RemoteSource {
    * transport when this end ends the connection: a violation by its code,
    * `dead` after `dead_ms` of silence. Returns `{receive, receive_bytes,
    * closed, open}`: hand `receive` each line read, or `receive_bytes` each
-   * chunk, and call `closed()` when the transport closed.
+   * chunk, and call `closed()` when the transport closed, also from inside
+   * `send()`.
    *
    * The source speaks first, with `welcome`. The `hello` that answers it waits
    * until no older connection of this source is open (source rule 18).

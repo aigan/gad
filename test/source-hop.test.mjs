@@ -644,6 +644,37 @@ describe('the connection to a source', () => {
     assert.deepEqual(states, ['down', 'down', 'up']);
   });
 
+  it('sends each waiting action on the next connection when send() closes the one they go out on', async () => {
+    const w = world();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    for (const id of [1, 2, 3]) a.receive({ type: 'method', id, req: `t.${id}`, name: 'set', kind: 'board', key: 'b1', params: {} });
+    w.hub.flush();
+    a.take();
+    const failing = w.remote.connect({ send: (line) => { if (decode(line).type === 'method') failing.closed(); } });
+    failing.receive(encode({ type: 'welcome', ver_base: 'r1-a', build: 's', actor: 'hub', proto: 2, owner: 'source:r1' }));
+    w.open();
+    const sent = w.take('method');
+    assert.deepEqual(sent.map((m) => m.req), ['t.1', 't.2', 't.3']);
+    for (const m of sent) w.feed({ type: 'result', id: m.id });
+    await tick();
+    assert.deepEqual(a.take().filter((m) => m.type === 'result').map((m) => m.id), [1, 2, 3]);
+  });
+
+  for (const on of ['hello', 'viewed']) {
+    it(`keeps no reader and does not tell up when send() closes the connection on ${on}`, () => {
+      const w = world({ actor: 'source:r1' });
+      w.hub.connect({ actor: 'user:ann' }).receive({ type: 'viewed', kind: 'board', key: 'b1' });
+      w.hub.flush();
+      const conns = w.hub.conns.size;
+      const states = [];
+      w.remote.on_state = (s) => states.push(s);
+      const failing = w.remote.connect({ send: (line) => { if (decode(line).type === on) failing.closed(); } });
+      failing.receive(encode({ type: 'welcome', ver_base: 'r1-a', build: 's', actor: 'hub', proto: 2, owner: 'source:r1' }));
+      assert.equal(w.hub.conns.size, conns);
+      assert.deepEqual(states, ['down']);
+    });
+  }
+
   it('greets no waiting successor while the hub closes every connection', async () => {
     const w = world();
     const states = [];
