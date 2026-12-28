@@ -12,7 +12,7 @@ class Note extends Doc { static kind = 'note'; }
 
 // Every module of gad/, by name.
 export const MODULES = ['actions', 'cache', 'collection', 'devtools', 'doc', 'engine', 'hub', 'hub-common', 'hub-flux', 'hub-session',
-  'hub-source', 'hub-ws', 'link', 'memory-source', 'session', 'store', 'test-hub', 'trace', 'trace-print', 'track', 'wire', 'ws'];
+  'hub-source', 'hub-ws', 'kinds', 'link', 'memory-source', 'session', 'store', 'test-hub', 'trace', 'trace-print', 'track', 'wire', 'ws'];
 
 export default function demo(stage) {
   stage.innerHTML = `
