@@ -10,20 +10,60 @@
 // @tt-about gad-engine
 import { getWorld } from '../reactive/src/cascade.js';
 
+/** @typedef {(handler: {proxy: object}, key: string | symbol) => boolean} WriteGuard */
+/** @typedef {{onRefresh?: (repeater: object) => void, [option: string]: unknown}} RepeatOptions */
+/** @typedef {'property' | 'keys' | 'elements' | 'prototype'} ReadKind what the engine's `sourcesOf` says was read */
+
 // The guard track installs in development; null lets every write through.
+/** @type {WriteGuard | null} */
 let write_guard = null;
+
+/** @typedef {(key: string | symbol | undefined, value: unknown, operation: string) => void} WriteCheck the engine's `checkWrite` */
+
+/** The array methods that change the array. */
+const ARRAY_WRITES = new Set(['push', 'unshift', 'pop', 'shift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin']);
+
+/** The checks `guard_array_methods` made. @type {WeakSet<WriteCheck>} */
+const guarding_checks = new WeakSet();
 
 /** The one reactive world: observable, repeat, invalidateOnChange, transaction, … */
 export const world = getWorld({
   name: 'gad',
-  // The engine asks before each write to an observable; a guard may throw to refuse it.
+  // The engine asks before each write to an observable, but for an array method's; a guard
+  // may throw to refuse it.
   onWriteGlobal: (handler, target, key) => write_guard === null || write_guard(handler, key),
+  // Asked before each read, so also when an array method is looked up to be called.
+  onReadGlobal: (handler, target, key) => {
+    if (Array.isArray(target) && ARRAY_WRITES.has(key)) guard_array_methods(handler);
+    return true;
+  },
 });
+
+// The engine asks an array method's write only of the array's own `checkWrite`, so the guard
+// is asked from there, before the check the array may already have.
+// test/engine-facts.test.mjs pins which hooks are asked.
+/** @param {{proxy: object}} handler an observable array's */
+function guard_array_methods(handler) {
+  const meta = /** @type {{checkWrite?: WriteCheck}} */ (world.innerMeta(handler.proxy));
+  const own_check = meta.checkWrite;
+  if (own_check !== undefined && guarding_checks.has(own_check)) return;
+  /** @type {WriteCheck} */
+  const check = (key, value, operation) => {
+    // The other operations are a write `onWriteGlobal` was asked, and each element a method adds.
+    if (ARRAY_WRITES.has(operation)) write_guard?.(handler, operation);
+    own_check?.(key, value, operation);
+  };
+  guarding_checks.add(check);
+  meta.checkWrite = check;
+}
 
 /**
  * Internal to Gad's modules. Install `fn(handler, key)` to be asked before
  * every write to an observable, or `null` to remove it. It returns true to let
- * the write through and throws to refuse it.
+ * the write through and throws to refuse it. An array method that changes an
+ * observable array asks once, with the method's name as `key`. The engine's
+ * `assignArray`, which Gad does not use, is not asked about.
+ * @param {WriteGuard | null} fn
  */
 export function guard_writes(fn) {
   write_guard = fn;
@@ -46,14 +86,20 @@ export const recording = () => world.state.inActiveRecording;
  * `observable()` stays, since those are timeless; whoever ends it deletes that.
  * A first run that throws leaves nothing running, and the error reaches the
  * caller.
+ *
+ * @param {[fn: (repeater: object) => void, options?: RepeatOptions | null]
+ *   | [name: string, fn: (repeater: object) => void, options?: RepeatOptions | null]} args
+ * @returns {{repeater: object, dispose: () => void}}
  */
 export function detached(...args) {
   const last = args[args.length - 1];
   // `repeat` accepts null or undefined options.
-  const options = typeof last === 'function' ? {} : (args.pop() ?? {});
+  /** @type {RepeatOptions} */
+  const options = typeof last === 'function' ? {} : (/** @type {RepeatOptions | null | undefined} */ (args.pop()) ?? {});
   // A first run that throws returns no repeater; `onRefresh` is handed it before the run.
+  /** @type {object | null} */
   let started = null;
-  const onRefresh = (repeater) => {
+  const onRefresh = (/** @type {object} */ repeater) => {
     started = repeater;
     options.onRefresh?.(repeater);
   };
@@ -70,6 +116,9 @@ export function detached(...args) {
 /**
  * Internal to Gad's modules. Lift the caller's `withoutRecording` pause while
  * `fn` starts a recorder. The engine documents no way to resume.
+ * @template T
+ * @param {() => T} fn
+ * @returns {T}
  */
 export function with_recording(fn) {
   const paused = world.state.recordingPaused;
@@ -88,13 +137,18 @@ export function with_recording(fn) {
  * Resolve with the first truthy value `pred()` returns, re-checking when what
  * it read changes; reject when it throws. Nothing observes once it settles,
  * and a caller inside a repeater does not record what `pred` reads.
+ * @template T
+ * @param {() => T} pred
+ * @returns {Promise<NonNullable<T>>}
  */
 export function until(pred) {
   return new Promise((resolve, reject) => {
     // The engine runs `check` once when what `pred` read changes, and that
     // invalidator then observes nothing: each check makes its own.
     const check = () => {
-      let value, error;
+      /** @type {T | undefined} */
+      let value;
+      let error;
       let threw = false;
       // The writer that runs `check` may have paused recording.
       const invalidator = with_recording(() => world.invalidateOnChange(() => {
@@ -103,7 +157,7 @@ export function until(pred) {
       if (!threw && !value) return;
       invalidator.dispose();
       if (threw) reject(error);
-      else resolve(value);
+      else resolve(/** @type {NonNullable<T>} */ (value));
     };
     check();
   });
@@ -122,16 +176,35 @@ export function until(pred) {
  * with a null key. `stored` is true for a property the object holds itself,
  * so what a getter read is stored and the getter is not. Leaves nothing
  * observing and records nothing in the caller.
+ * @template T
+ * @param {() => T} fn
+ * @returns {{value: T | undefined, error: unknown,
+ *   reads: {object: object, key: string | symbol | null, kind: ReadKind, stored: boolean}[]}}
  */
 export function reads_of(fn) {
-  let value, error;
+  /** @type {T | undefined} */
+  let value;
+  let error;
   const invalidator = with_recording(() => world.invalidateOnChange(() => {
     try { value = fn(); } catch (e) { error = e; }
   }, () => {}));
   const reads = world.sourcesOf(invalidator).map(({ object, key, kind }) => (
-    { object, key, kind, stored: kind === 'property' && Object.hasOwn(world.innerMeta(object).target, key) }));
+    { object, key, kind: /** @type {ReadKind} */ (kind), stored: kind === 'property' && holds(object, /** @type {string | symbol} */ (key)) }));
   invalidator.dispose();
   return { value, error, reads };
+}
+
+// Whether an observable holds `key` itself now. Its target cannot say: once a key has been
+// read, its value is kept apart from the target. The engine's handler is asked directly,
+// since `Object.hasOwn` on the observable of a sealed object throws. Records nothing.
+/**
+ * @param {object} object an observable
+ * @param {string | symbol} key
+ * @returns {boolean}
+ */
+function holds(object, key) {
+  const { handler, target } = world.innerMeta(object);
+  return world.withoutRecording(() => handler.getOwnPropertyDescriptor(target, key) !== undefined);
 }
 
 /**
@@ -147,9 +220,14 @@ export function observed_by(recorder) {
  * observable written and the key the engine names for it. Read it in the
  * invalidator's callback. The engine documents neither field;
  * test/engine-facts.test.mjs pins both.
+ * @param {{invalidatedByObject?: object, invalidatedByKey?: string | symbol}} recorder both set once invalidated
+ * @returns {{object: object, key: string | symbol}}
  */
 export function invalidation_of(recorder) {
-  return { object: recorder.invalidatedByObject, key: recorder.invalidatedByKey };
+  return {
+    object: /** @type {object} */ (recorder.invalidatedByObject),
+    key: /** @type {string | symbol} */ (recorder.invalidatedByKey),
+  };
 }
 
 /**
@@ -157,6 +235,11 @@ export function invalidation_of(recorder) {
  * down and return the value. The engine compares deep-frozen content, so writing
  * equal content again notifies no reader: that is Gad's `equals`. Content that
  * reaches itself throws a `TypeError`.
+ * @template T
+ * @param {T} value
+ * @param {Set<object>} [above] the objects the walk is inside
+ * @param {boolean} [data_only] refuse what a doc cannot store
+ * @returns {T}
  */
 export function deep_freeze(value, above = new Set(), data_only = false) {
   if (!is_plain_data(value)) {
@@ -165,15 +248,16 @@ export function deep_freeze(value, above = new Set(), data_only = false) {
     }
     return value;
   }
-  if (above.has(value)) throw new TypeError('a cyclic value cannot be frozen');
+  const node = /** @type {Record<string, unknown>} */ (value);
+  if (above.has(node)) throw new TypeError('a cyclic value cannot be frozen');
   // The walk below sees only enumerable string keys: what a doc stores has no other own
   // property (an array's `length` aside) and no accessor, either of which could stay mutable.
-  if (data_only && Reflect.ownKeys(value).some((key) => !(Array.isArray(value) && key === 'length') && !is_data_property(value, key))) {
+  if (data_only && Reflect.ownKeys(node).some((key) => !(Array.isArray(node) && key === 'length') && !is_data_property(node, key))) {
     throw new TypeError('doc data holds only enumerable, string-keyed values');
   }
-  above.add(value);
-  for (const key of Object.keys(value)) deep_freeze(value[key], above, data_only);
-  above.delete(value);
+  above.add(node);
+  for (const key of Object.keys(node)) deep_freeze(node[key], above, data_only);
+  above.delete(node);
   return Object.freeze(value);
 }
 

@@ -667,6 +667,34 @@ describe('the development write guard', () => {
     t.disconnect(); bad.disconnect();
   });
 
+  it('refuses every array method that changes an observable array, and names the method', () => {
+    configure({ development: true });
+    const calls = { push: [4], unshift: [0], pop: [], shift: [], splice: [0, 1], sort: [], reverse: [], fill: [0], copyWithin: [0, 1] };
+    const { list } = world.deeplyObservable({ list: [3, 1, 2] });
+    for (const [method, args] of Object.entries(calls)) {
+      const bad = track(stand_in('bad'), () => { list[method](...args); });
+      assert.match(bad.error?.message ?? 'not refused', new RegExp(`a draw wrote \\(observable\\)\\.${method}:`));
+      bad.disconnect();
+    }
+    assert.deepEqual([...list], [3, 1, 2], 'a refused method changes nothing');
+    list.push(4);
+    assert.deepEqual([...list], [3, 1, 2, 4], 'outside a draw it goes through');
+  });
+
+  it('keeps the check an observable array has of its own', () => {
+    configure({ development: true });
+    const list = world.observable([]);
+    const asked = [];
+    world.innerMeta(list).checkWrite = (key, value, operation) => { asked.push([key, value, operation]); };
+    list.push(1);
+    list[0] = 2;
+    assert.deepEqual(asked, [[undefined, undefined, 'push'], [undefined, 1, 'add'], ['0', 2, 'set']]);
+    const bad = track(stand_in('bad'), () => { list.push(3); });
+    assert.match(bad.error?.message ?? 'not refused', /a draw wrote \(observable\)\.push:/);
+    assert.deepEqual([...list], [2]);
+    bad.disconnect();
+  });
+
   it('lets the write through when not in development', () => {
     const o = world.observable({ n: 0 });
     const t = track(stand_in(), () => { world.withoutRecording(() => { o.n = 1; }); });

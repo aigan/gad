@@ -426,6 +426,26 @@ describe('what the engine tells Gad about observers (hasObservers, sourcesOf)', 
     assert.deepEqual(failed.reads.map((r) => r.key), ['a']);
   });
 
+  it('reads_of marks as stored what the object holds now: a key written after its first read is, a deleted one is not', async () => {
+    const { world: W, reads_of } = await import('../gad/engine.mjs');
+    const value_and_stored = (fn) => {
+      const { value, reads } = reads_of(fn);
+      return [value, reads.map((r) => r.stored)];
+    };
+    const o = W.observable({ a: 1 });
+    assert.deepEqual(value_and_stored(() => o.later), [undefined, [false]]);
+    o.later = 1;
+    assert.deepEqual(value_and_stored(() => o.later), [1, [true]]);
+    assert.deepEqual(value_and_stored(() => o.a), [1, [true]]);
+    delete o.a;
+    assert.deepEqual(value_and_stored(() => o.a), [undefined, [false]]);
+    const sealed = W.observable(Object.seal({ a: 1 }));
+    assert.deepEqual(value_and_stored(() => sealed.a), [1, [true]], 'a sealed object answers too');
+    const caller = W.invalidateOnChange(() => { reads_of(() => o.later); }, () => {});
+    assert.deepEqual(W.sourcesOf(caller), [], 'asking records nothing in the caller');
+    caller.dispose();
+  });
+
   it('invalidation_of names the observable and key that invalidated a recorder (track\'s causes)', async () => {
     const { world: W, invalidation_of } = await import('../gad/engine.mjs');
     const o = W.observable({ a: 1 });
@@ -535,5 +555,21 @@ describe('the engine', () => {
     }, () => {});
     assert.deepEqual(contexts, [['a', null], ['b', 'nested'], ['a', 'draw']]);
     assert.equal(o.a, 1, 'a refused write is not made');
+  });
+
+  it('asks an array method\'s write of the array\'s checkWrite, not onWriteGlobal, and onReadGlobal of the method first (the draw-write guard)', () => {
+    const asked = [];
+    const W = getWorld({ name: 'facts-guard-array',
+      onWriteGlobal: (handler, target, key) => { asked.push(['write', key]); return true; },
+      onReadGlobal: (handler, target, key) => {
+        if (key !== 'push') return true;
+        asked.push(['read', key]);
+        W.innerMeta(handler.proxy).checkWrite = (at, value, operation) => { asked.push(['check', operation]); throw new Error('refused'); };
+        return true;
+      } });
+    const list = W.observable([]);
+    assert.throws(() => list.push(1), /refused/);
+    assert.deepEqual(asked, [['read', 'push'], ['check', 'push']]);
+    assert.equal(list.length, 0, 'a refused method changes nothing');
   });
 });

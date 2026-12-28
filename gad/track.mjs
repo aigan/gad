@@ -10,7 +10,7 @@ import { traced, run_as_reader } from './trace.mjs';
 
 /** @typedef {import('./trace.mjs').Cause} Cause */
 /** @typedef {{from: string, field: string}} Origin The doc written and the key that woke a host. */
-/** @typedef {{dispose: () => void, invalidatedByObject?: object, invalidatedByKey?: PropertyKey}} Recorder An engine recorder. */
+/** @typedef {{dispose: () => void, invalidatedByObject?: object, invalidatedByKey?: string | symbol}} Recorder An engine recorder. */
 /** @typedef {{frame: number, timeout?: undefined} | {timeout: ReturnType<typeof setTimeout>, frame?: undefined}} Timer */
 /**
  * What `track` uses of a host, all of it optional.
@@ -100,7 +100,7 @@ export function configure({ development, diagnostics, report } = {}) {
 
 /**
  * @param {{proxy: object}} handler
- * @param {PropertyKey} key
+ * @param {string | symbol} key
  */
 function refuse_draw_writes(handler, key) {
   if (!draw_recorders.has(world.state.context)) return true;
@@ -210,7 +210,8 @@ function note(handle, reason, { detail, followed = detail } = {}) {
   append_capped(handle.reasons, reason);
   const draw = handle.draws + 1;
   if (options.diagnostics) append_capped(handle.causes, { reason, draw, ...detail });
-  if (traced) handle.pending_cause ??= Object.freeze({ reason, draw, ...followed });
+  // A disconnected host queues no draw, so it keeps no cause for one: `connect` names the next.
+  if (traced && handle.connected) handle.pending_cause ??=Object.freeze({ reason, draw, ...followed });
 }
 
 /**
@@ -271,9 +272,8 @@ function cause_of(recorder) {
  * @returns {Origin}
  */
 function followed_cause(recorder, cause) {
-  if (!cause.field.startsWith('$')) return cause;
-  const { object } = invalidation_of(recorder);
-  const from = world.withoutRecording(() => prepared_cause(object, cause.field.slice(1))?.from);
+  const { object, key } = invalidation_of(recorder);
+  const from = world.withoutRecording(() => prepared_cause(object, key)?.from);
   return from === undefined ? cause : { ...cause, from };
 }
 

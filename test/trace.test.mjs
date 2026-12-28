@@ -191,6 +191,17 @@ describe('the subscription trace', () => {
     ]);
   });
 
+  it('puts the draw of a reconnect down to connect, not to a request made while disconnected', async () => {
+    const { store, view } = await page();
+    let reads = false;
+    const host = view('app-repo', () => { if (reads) store.doc('tree', 't').data; });
+    host.disconnect();
+    host.request_update('resize');
+    reads = true;
+    host.connect();
+    assert.equal(entry(store, 'tree#t').cause.reason, 'connect');
+  });
+
   it('names each reader and hold, and counts the dependent rounds', async () => {
     const { store, answer, view } = await page();
     const release = store.watch_collection(store.peek('list', 'other'));
