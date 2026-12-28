@@ -1398,6 +1398,33 @@ describe('a doc sent whole carries its source\'s fields', () => {
     assert.deepEqual(published, [[{ ...list, ...kept }], [whole({ ...list, data: {}, ...kept, deriving: true })]]);
   });
 
+  for (const [field, value] of Object.entries({ lock: { why: 'moving' }, flux: { name: { by: 'cy', value: 'x' } }, viewers: ['cy'], not_live: { why: 'down' } })) {
+    it(`clear ${field} in a tab when its source commits it as undefined, and keep it when a commit does not name it`, async () => {
+      const { source, hub, conn, ask } = setup({ docs: [{ ...board('b', { n: 1 }), [field]: value }] });
+      // As the wire carries them: JSON leaves out a property that is undefined.
+      const changes = (tab) => JSON.parse(JSON.stringify(tab.take())).flatMap((m) => m.changes ?? []);
+      const sub = { type: 'sub', kind: 'board', key: 'b' };
+      await ask(sub);
+      source.commit([board('b', { n: 2 })]);
+      assert.deepEqual(changes(conn), [board('b', { n: 2 })]);
+      assert.deepEqual(source.docs.get('board/b').fields[field], value);
+
+      const other = hub.connect({ actor: 'bo' });
+      other.receive({ ...sub, id: 1 });
+      await hub.flush();
+      other.take();
+      other.receive({ ...sub, id: 2 }); // still open at the commit, so the hub sends this tab the doc whole
+      source.commit([{ ...board('b', { n: 3 }), [field]: undefined }]);
+      assert.deepEqual(changes(conn), [{ ...board('b', { n: 3 }), [field]: null }]);
+      assert.deepEqual(changes(other), [whole(board('b', { n: 3 }))]);
+
+      source.commit([{ kind: 'board', key: 'b', [field]: value }]);
+      changes(conn);
+      source.commit([{ kind: 'board', key: 'b', [field]: undefined }]);
+      assert.deepEqual(changes(conn), [{ kind: 'board', key: 'b', [field]: null }]);
+    });
+  }
+
   it('push a member that a change of a list without data comes to name', async () => {
     const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['boards'], docs: [job('a', { n: 1 })] });
     const t = talk([source]);

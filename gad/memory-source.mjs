@@ -414,7 +414,8 @@ export class Source {
   /**
    * Commits one transaction of wire-form changes (`data`, `patch` or `gone`, and
    * the fields), with any pending presence and flux, and publishes it to every
-   * attached hub. A change's `append: [item, …]` adds items to the doc's
+   * attached hub. A field given as `null` or `undefined` is cleared, and one not named keeps
+   * its value. A change's `append: [item, …]` adds items to the doc's
    * stream, and `stream: {id, at?, items}` starts its stream over under a new
    * id, as a truncated or rotated log does; neither goes with a `patch`, nor with the other: what the
    * new stream starts with is in its `items`. Returns its `{owner, ver_base, ver_g}`, or null when there was
@@ -530,7 +531,8 @@ export class Source {
       for (const m of ch.members ?? []) id_of(m.kind, m.key);
       // A list cleared with `null` is `[]` (wire.md, `members`); a doc with no list takes none.
       if ('members' in ch && (ch.members || d.members)) c.members = d.members = freeze(ch.members ?? []);
-      for (const f of DOC_FIELDS) if (f in ch) c[f] = d.fields[f] = freeze(ch[f]);
+      // JSON leaves out an `undefined` field, and a tab keeps one that no change carries: `null` clears it there too.
+      for (const f of DOC_FIELDS) if (f in ch) c[f] = d.fields[f] = freeze(ch[f] ?? null);
       // Deriving is no kept field: the doc is deriving while its last change said so.
       d.deriving = ch.deriving === true;
       // The first data of a doc made without any goes whole: a reader told only its `not_live` holds no field and no list.
