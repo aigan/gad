@@ -642,7 +642,7 @@ export class Store {
     const restores_unaccepted = before === undefined && doc.gone && !doc.acknowledged && doc.doc_old !== undefined;
     // The first version arrives acknowledged, whoever made it.
     const is_first_version = !doc.has_data() && !restores_unaccepted;
-    const next = change.data !== undefined ? deep_freeze(change.data) : merge_patch({ target: before ?? EMPTY, patch: change.patch });
+    const next = freeze_data(change.data !== undefined ? change.data : merge_patch({ target: before ?? EMPTY, patch: change.patch }));
 
     if (before === undefined) {
       // An answer that names the deletion's version must not acknowledge the restored data.

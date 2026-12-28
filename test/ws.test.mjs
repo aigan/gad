@@ -583,7 +583,7 @@ describe('a slow reader on a real socket', () => {
     } });
     const peer = await raw(t, s.port);
     peer.sock.write(client_frame(0x9, 'p'.repeat(125)));
-    const close = encode(0x8, close_payload(1013, 'slow reader'));
+    const close = encode_frame(0x8, close_payload(1013, 'slow reader'));
     await until(() => peer.rest().includes(close), 'the slow reader close frame');
     assert.equal(s.hub.conns.size, 0);
   });

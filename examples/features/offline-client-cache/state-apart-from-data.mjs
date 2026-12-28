@@ -56,7 +56,7 @@ export default async function demo(stage) {
     };
     // Listed anew each time the link confirms a doc, and each time the filter changes.
     const mark = tab.link.on_doc;
-    tab.link.on_doc = (doc) => { mark(doc); show_stored(); };
+    tab.link.on_doc = (doc, actor) => { mark(doc, actor); show_stored(); };
     $('filter').oninput = (e) => { tab.store.apply(filter, { data: { text: e.target.value } }); show_stored(); };
     tab.link.start();
   }

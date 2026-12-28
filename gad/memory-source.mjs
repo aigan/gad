@@ -634,7 +634,7 @@ export class Source {
       ...(d.members ? { members: d.members } : {}), ...d.fields, ...(d.deriving ? { deriving: true } : {}),
       ...(this.pending.has(id_of(d.kind, d.key)) ? this.#present(id_of(d.kind, d.key)) : {}) }));
     const version = this.commit(all);
-    for (const r of this.reserved.values()) for (const hub of this.hubs) hub.send_tentative(this, r);
+    for (const r of this.reserved.values()) for (const hub of this.hubs) hub.tentative(this, r);
     return version;
   }
 

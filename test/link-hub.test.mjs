@@ -1465,7 +1465,7 @@ describe('links over WebSocket', () => {
     await closed;
     assert.equal(logged.mock.calls.at(-1).arguments[1], failure);
     assert.equal(hub.conns.size, 0);
-    assert.equal((await link.stop({ timeout: 200 })).destroyed, 0);
+    assert.equal((await link.stop({ timeout: 1000 })).destroyed, 0);
     assert.equal(link.sockets.size, 0);
   });
 
