@@ -66,6 +66,6 @@ export async function check(stage, { click, text, until }) {
   await until(() => text('#loads') !== 'loading', 'every module imported');
   const loads = { loads: text('#loads'), refused: text('#refused') };
   const ok = first.where === 'a browser tab' && first.hub === 'H1'
-    && loads.loads === '21 of 22' && loads.refused === 'gad/test-hub.mjs';
+    && loads.loads === `${MODULES.length - 1} of ${MODULES.length}` && loads.refused === 'gad/test-hub.mjs';
   return { ok, first, after: text('#note'), ...loads };
 }
