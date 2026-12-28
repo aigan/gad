@@ -1,8 +1,8 @@
 // Runs a doc's action for its store (store.mjs): the job, the call to the source and the answer.
 //
 // @tt-about gad-doc
-import { world, deep_freeze } from './engine.mjs';
-import { ACTION_DEADLINE_MS, ERROR_CLASSES, MAX_TIMER_MS, gad_error, book_of, report_change } from './doc.mjs';
+import { world, deep_freeze, until } from './engine.mjs';
+import { ACTION_DEADLINE_MS, ERROR_CLASSES, MAX_TIMER_MS, gad_error, retryable, book_of, report_change } from './doc.mjs';
 
 const { transaction } = world;
 
@@ -51,8 +51,8 @@ export function takes_action_error(error) {
  * connection, so `settled` is told `{outside: true}`. `doc.action`, through
  * `Store.act`, is the way in; it has checked `can_act`. How the job settles:
  * gad-doc § Actions.
- * With `queue` it is sent once the doc's earlier queued actions settled;
- * without, at once.
+ * With `queue` it is sent once the doc's earlier queued actions settled and the
+ * doc is not `cached`; without, at once.
  * @param {Store} store
  * @param {Doc} doc
  * @param {string} name
@@ -86,8 +86,33 @@ export function run_action(store, doc, name, { params, kind, label = name, deadl
       };
       send(store, doc, name, params, { id, job, deadline, staged, via, finish });
     });
-    if (queue) book.queue = book.queue.then(run);
+    // `can_act` allowed the action when it was called; by its turn the confirmation may be lost.
+    const run_confirmed = () => {
+      if (!world.withoutRecording(() => doc.cached)) return run();
+      return confirmation(doc).then(run, (error) => {
+        settle_job_on_doc(doc, { job_id: id, error, send_number: ++sends, staged });
+        reject(error);
+      });
+    };
+    if (queue) book.queue = book.queue.then(run_confirmed);
     else run();
+  });
+}
+
+// Resolves once `doc` is not `cached`; rejects with an action error when the source refuses
+// to read it, unless it is to be tried again. Waiting holds the doc, so that it is resumed.
+/**
+ * @param {Doc} doc
+ * @returns {Promise<unknown>}
+ */
+function confirmation(doc) {
+  return until(() => {
+    void doc.data;
+    const { cached, error } = doc;
+    if (cached && error !== null && error.from !== 'action' && !retryable(error)) {
+      throw gad_error(error.class, error.why, 'action');
+    }
+    return !cached;
   });
 }
 

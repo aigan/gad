@@ -328,6 +328,47 @@ describe('queued actions on one doc wait in order', () => {
     await second;
   });
 
+  it('holds a queued save while the doc is cached, then sends it with the confirmed version', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'resume', { title: 'a' }, 4);
+    const first = doc.action('a', {}, { queue: true });
+    doc.stage({ title: 'b' });
+    const second = doc.save();
+    await drain();
+    s.set_facts(doc, { cached: true, live: false });
+    src.calls[0].resolve({ versions: [] });
+    await first;
+    await drain();
+    assert.equal(src.calls.length, 1, 'nothing goes out from cached data');
+    assert.equal(jobs(doc)[0].deadline, null);
+    s.apply(doc, { data: { title: 'a' }, version: { ver_base: 1, ver_g: 5 } });
+    await drain();
+    assert.deepEqual(src.calls[1].version, { ver_base: 1, ver_g: 5 });
+    src.calls[1].resolve({ versions: [] });
+    await second;
+    assert.equal(read(() => doc.doc_new), undefined);
+  });
+
+  it('fails a waiting save unsent when the source refuses the read, keeping what is staged', async () => {
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'refused', { title: 'a' }, 4);
+    doc.stage({ title: 'b' });
+    const first = doc.action('a', {}, { queue: true });
+    const second = doc.save();
+    await drain();
+    s.set_facts(doc, { cached: true, live: false });
+    src.calls[0].resolve({ versions: [] });
+    await first;
+    s.set_facts(doc, { error: { class: 'transient', why: 'busy' } });
+    await drain();
+    assert.equal(jobs(doc).length, 1, 'a retryable read error keeps it waiting');
+    s.set_facts(doc, { error: { class: 'denied', why: 'no longer yours' } });
+    await assert.rejects(second, { class: 'denied', why: 'no longer yours' });
+    assert.equal(src.calls.length, 1);
+    assert.equal(jobs(doc).length, 0);
+    assert.deepEqual(read(() => doc.doc_new), { title: 'b' });
+  });
+
   it('sends the next queued action after a failure too', async () => {
     const { s, src } = setup();
     const doc = live(s, 'session', 'qf');
