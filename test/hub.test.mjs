@@ -2434,6 +2434,23 @@ describe('presence, flux and restarts', () => {
     assert.equal(source.docs.get('board/b').fields.flux, null);
   });
 
+  it('put a mark whose unflux was refused back on its own doc alone', async () => {
+    const { source, hub, conn, ask } = setup({ docs: [board('b', {}), board('c', {})] });
+    const mark = { type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' };
+    await ask(mark);
+    const refusals = [];
+    source.flux = () => new Promise((_, reject) => refusals.push(() => reject(new Refusal('denied', 'no'))));
+    conn.receive({ ...mark, type: 'unflux', id: 8 });
+    conn.receive({ ...mark, id: 9, key: 'c', value: 'Cy' });
+    const idle = hub.flush();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(refusals.length, 2, 'both requests are open');
+    for (const refuse of [...refusals]) { refuse(); await new Promise((r) => setTimeout(r, 0)); }
+    assert.equal(refusals.length, 2, 'neither refusal has the hub send the source another mark');
+    await idle;
+    assert.deepEqual(source.docs.get('board/b').fields.flux, { name: { by: 'ann', value: 'Ma' } });
+  });
+
   it('take back a mark withdrawn under two open fluxes, once both are refused', async () => {
     const { source, hub, conn, ask } = setup({ docs: [board('b', {})] });
     const mark = { type: 'flux', kind: 'board', key: 'b', field: 'name', value: 'Ma' };
