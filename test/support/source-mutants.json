@@ -144,8 +144,8 @@
   "what": "refused action recorded",
   "edits": [
    {
-    "old": "            if keep and a.record_key is not None:\n",
-    "new": "            if a.record_key is not None:\n"
+    "old": "            elif keep and a.record_key is not None:\n",
+    "new": "            elif a.record_key is not None:\n"
    }
   ]
  },
@@ -375,8 +375,8 @@
   "what": "commit applies before it checks all",
   "edits": [
    {
-    "old": "                plans.append(plan)\n",
-    "new": "                plans.append(plan)\n                if d is not None and data is not _KEEP:\n                    d['data'] = data\n"
+    "old": "            plans.append(plan)\n",
+    "new": "            plans.append(plan)\n            if d is not None and data is not _KEEP:\n                d['data'] = data\n"
    }
   ]
  },
@@ -1863,7 +1863,7 @@
   "what": "Action.done lists no versions",
   "edits": [
    {
-    "old": "answer = {'versions': [dict(a.committed)] if a.committed else []}",
+    "old": "answer = {'versions': [dict(committed)] if committed else []}",
     "new": "answer = {'versions': []}"
    }
   ]
@@ -1929,8 +1929,8 @@
   "what": "Action.done aliases versions entry",
   "edits": [
    {
-    "old": "[dict(a.committed)] if a.committed else []",
-    "new": "[a.committed] if a.committed else []"
+    "old": "[dict(committed)] if committed else []",
+    "new": "[committed] if committed else []"
    }
   ],
   "class": "equivalent",
@@ -2353,7 +2353,7 @@
   "what": "commit lets one doc change twice in a transaction",
   "edits": [
    {
-    "old": "                if i in seen:\n                    raise ValueError(f\"{c['kind']} {c['key']} changes twice in one transaction\")\n",
+    "old": "            if i in seen:\n                raise ValueError(f\"{c['kind']} {c['key']} changes twice in one transaction\")\n",
     "new": ""
    }
   ]
@@ -7898,8 +7898,8 @@
   "what": "commit: partial apply — a refused later change leaves earlier ones applied",
   "edits": [
    {
-    "old": "                plans.append(plan)\n",
-    "new": "                plans.append(plan)\n                if d is not None and data is not _KEEP:\n                    d['data'] = data\n"
+    "old": "            plans.append(plan)\n",
+    "new": "            plans.append(plan)\n            if d is not None and data is not _KEEP:\n                d['data'] = data\n"
    }
   ]
  },
@@ -8968,8 +8968,8 @@
   "what": "_answer_action: marked answered before the record is written",
   "edits": [
    {
-    "old": "            if keep and a.record_key is not None:\n                # Before anything else",
-    "new": "            a.answered = True\n            if keep and a.record_key is not None:\n                # Before anything else"
+    "old": "            if save is not None:\n",
+    "new": "            a.answered = True\n            if save is not None:\n"
    }
   ]
  },
@@ -8979,8 +8979,8 @@
   "what": "_answer_action: a dry run is recorded under None",
   "edits": [
    {
-    "old": "            if keep and a.record_key is not None:",
-    "new": "            if keep:"
+    "old": "            elif keep and a.record_key is not None:",
+    "new": "            elif keep:"
    }
   ]
  },
@@ -9001,8 +9001,8 @@
   "what": "_answer_action: not under the entry (no wake)",
   "edits": [
    {
-    "old": "    def _answer_action(self, a, *, result=None, refusal=None):\n        with self._entry:",
-    "new": "    def _answer_action(self, a, *, result=None, refusal=None):\n        if True:"
+    "old": "    def _answer_action(self, a, *, result=None, refusal=None, changes=None, save=None):\n        with self._entry:",
+    "new": "    def _answer_action(self, a, *, result=None, refusal=None, changes=None, save=None):\n        if True:"
    }
   ]
  },
@@ -10877,7 +10877,7 @@
   "what": "a patch may be paced",
   "edits": [
    {
-    "old": "                    if 'patch' in c:\n                        raise ValueError(f\"{c['kind']} {c['key']}: a paced change carries the doc whole, data or gone\")\n",
+    "old": "                if 'patch' in c:\n                    raise ValueError(f\"{c['kind']} {c['key']}: a paced change carries the doc whole, data or gone\")\n",
     "new": ""
    }
   ]
@@ -10943,16 +10943,16 @@
   "what": "answering an action reads its committed version before taking the lock",
   "edits": [
    {
-    "old": "    def _answer_action(self, a, *, result=None, refusal=None):\n        with self._entry:",
-    "new": "    def _answer_action(self, a, *, result=None, refusal=None):\n        committed = a.committed\n        with self._entry:"
+    "old": "    def _answer_action(self, a, *, result=None, refusal=None, changes=None, save=None):\n        with self._entry:",
+    "new": "    def _answer_action(self, a, *, result=None, refusal=None, changes=None, save=None):\n        early = a.committed\n        with self._entry:"
    },
    {
-    "old": "[dict(a.committed)] if a.committed else []",
-    "new": "[dict(committed)] if committed else []"
+    "old": "                committed = a.committed\n",
+    "new": "                committed = early\n"
    },
    {
     "old": "if a.committed:\n                    raise RuntimeError",
-    "new": "if committed:\n                    raise RuntimeError"
+    "new": "if early:\n                    raise RuntimeError"
    }
   ]
  },
