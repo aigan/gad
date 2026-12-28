@@ -624,25 +624,17 @@ describe('action failure', () => {
   it('logs an unclassed throw with its doc and action, and not a classed one', async (t) => {
     const log = t.mock.method(console, 'error', () => {});
     const { s } = setup();
-    const doc = live(s, 'session', 'f-log');
+    const doc = live(s, 'session', 'caf%c3%a9');
     const thrown = new TypeError('bad');
     await assert.rejects(doc.action('x', {}, { via: () => { throw thrown; } }));
     await assert.rejects(doc.action('x', { dry_run: true }, { via: () => { throw thrown; } }));
     await assert.rejects(doc.action('x', {}, { via: () => Promise.reject({ class: 'denied' }) }));
-    assert.deepEqual(log.mock.calls.map((call) => call.arguments), [
-      ['gad: %s failed:', 'session#f-log: action x', thrown],
-      ['gad: %s failed:', 'session#f-log: action x', thrown],
-    ]);
-  });
-
-  it('logs the doc and the thrown error when the key holds a format specifier', async (t) => {
-    const log = t.mock.method(console, 'error', () => {});
-    const { s } = setup();
-    const doc = live(s, 'session', 'caf%c3%a9');
-    await assert.rejects(doc.action('x', {}, { via: () => { throw new TypeError('bad'); } }));
-    const printed = format(...log.mock.calls[0].arguments);
-    assert.ok(printed.includes('session#caf%c3%a9'), printed);
-    assert.ok(printed.includes('TypeError: bad'), printed);
+    assert.equal(log.mock.calls.length, 2);
+    for (const call of log.mock.calls) {
+      const printed = format(...call.arguments);
+      assert.ok(printed.includes('session#caf%c3%a9: action x'), printed);
+      assert.ok(printed.includes('TypeError: bad'), printed);
+    }
   });
 
   it('fails the action, and keeps no job, when the method throws before it answers', async () => {

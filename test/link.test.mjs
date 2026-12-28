@@ -735,15 +735,22 @@ describe('connections come and go', () => {
     assert.deepEqual(conns[2].sent, []);
   });
 
-  it('sends no flux for an unflux still unanswered at the next welcome', () => {
+  it('restores the original mark when the new flux is refused before the old unflux', async () => {
     const { link, conns, board, welcome } = setup();
     const b = board('b');
     link.flux(b, { field: 'name', value: 'x' }).catch(() => {});
     conns[0].deliver({ type: 'result', id: 1 });
-    link.unflux(b, 'name').catch(() => {});
+    const withdrawal = link.unflux(b, 'name');
     conns[0].deliver({ type: 'offline' });
     welcome(conns[1]);
     assert.deepEqual(conns[1].sent, []);
+    const replacement = link.flux(b, { field: 'name', value: 'y' });
+    const error = { class: 'denied', why: 'no' };
+    conns[1].deliver({ type: 'result', id: 3, error });
+    await assert.rejects(replacement, error);
+    conns[0].deliver({ type: 'result', id: 2, error });
+    await assert.rejects(withdrawal, error);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.value]), [['flux', 'y'], ['flux', 'x']]);
   });
 
   it('keeps the later flux when the unflux it replaced is accepted', async () => {

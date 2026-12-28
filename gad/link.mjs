@@ -235,7 +235,8 @@ export class Link {
     unsent: (link, entry) => {
       if (!link.#superseded(entry)) return false;
       // An unsent withdrawal is not a refused one: the caller was told it was made.
-      if (entry.standing && !entry.standing.conn && !entry.standing.unflux) entry.standing.dropped = true;
+      if (entry.standing?.unflux) link.#flux_accepted(entry.standing);
+      else if (entry.standing && !entry.standing.conn) entry.standing.dropped = true;
       entry.resolve();
       return true;
     },
@@ -827,9 +828,10 @@ export class Link {
     if (this.fluxing.get(f) !== standing) return;
     let prior = standing.prior;
     while (prior?.dropped) prior = prior.prior;
-    // A withdrawal not refused leaves nothing standing: it was accepted, or ended unsent.
-    if (!prior || prior.unflux) { this.fluxing.delete(f); return; }
+    if (!prior || (prior.unflux && !prior.prior)) { this.fluxing.delete(f); return; }
     this.fluxing.set(f, prior);
+    // The old connection may still refuse this withdrawal after the new one refused its replacement.
+    if (prior.unflux) return;
     // The hub restores a mark written on this live connection; one from another connection,
     // or restored after an offline connection refused it, goes out on the current one.
     const current = this.#ready();
