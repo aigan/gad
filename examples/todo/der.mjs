@@ -90,7 +90,7 @@ class El extends HTMLElement {
       h('span', { class: 'name', done: todo.data.done }, todo.label),
       was(todo), editing(todo),
       h('button', { class: 'remove', disabled: can_act(this.store.doc('server', 'main').sandbox) !== '',
-        onclick: () => this.remove(todo) }, 'Remove')),
+        onclick: () => this.remove_todo(todo) }, 'Remove')),
     (error) => h('li', { 'data-key': todo.key, class: 'failed' }, `${todo.id}: ${error.message}`));
   }
 
@@ -107,7 +107,7 @@ class El extends HTMLElement {
     this.act(todo, 'set', { done: !data.done });
   }
 
-  remove(todo) {
+  remove_todo(todo) {
     const sandbox = this.store.doc('server', 'main').sandbox;
     if (has_todo(sandbox, todo) && can_act(sandbox) === '') this.act(sandbox, 'todo_remove', { todo: todo.key });
   }
