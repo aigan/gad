@@ -374,15 +374,15 @@ change of what it reads, and its readers are redrawn only when its result differ
 
 <section class="feature" id="cancel-signal">
 <h3>Cancel a pending wait <span class="status partly">built in part</span></h3>
-<p>A method sent through the link can be given an <code>AbortSignal</code> that ends the caller's wait.</p>
-<p>Built so far: ending the wait in the tab.</p>
-<p>Not yet: stopping the work. The wire has no message that takes a method back and a source's action is given no
-signal, so an action already sent still runs.</p>
+<p>An <code>AbortSignal</code> can cancel a method before the link sends it. Once sent, a write may already
+have committed, so the caller waits for its answer. A dry run changes nothing and the caller can still
+stop waiting for it. The signal never stops work at the source.</p>
 <p class="api">gad/link.mjs: Link.method(doc, name, params, {version, signal})</p>
 <gad-demo src="../../examples/features/transactions/cancel-signal-action.mjs">
-  <p><b>Try</b> Press <em>Send "add 1"</em> and at once <em>Abort the wait</em>.</p>
-  <p><b>Expect</b> The caller reads <code>rejected, transient: aborted</code> while the counter still shows 0.
-  Within a second the counter shows 1: the source ran the action.</p>
+  <p><b>Try</b> Press <em>Preview "add 1"</em> and immediately <em>Abort the wait</em>.
+  Repeat with <em>Send "add 1"</em>.</p>
+  <p><b>Expect</b> The preview shows <code>rejected, transient: aborted</code> and the counter stays at 0.
+  The write shows <code>answered</code> and the counter reaches 1.</p>
 </gad-demo>
 </section>
 
