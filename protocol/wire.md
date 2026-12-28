@@ -209,7 +209,9 @@ replaces its previous value in full:
   subscribes, or one being sent to it, names it: as a member of a collection (rule 6), or
   through a relation that is pushed. Membership is pushed by default (rule 6). For a relation pushing is the
   default: a declared relation with no `push` setting is pushed, as is one declaring
-  `push: true`; only `push: false` opts out, and such a relation is never pushed. A tentative
+  `push: true`; only `push: false` opts out, and such a relation is never pushed. A relation
+  field, or an entry of a `many` one, that holds anything but a key (a non-empty string) names no
+  doc. A tentative
   doc is pushed too, named by nothing: the hub sends it, marked `tentative` and `pushed`, before
   the `result` of the action that reserved it, whose `result` gives its `{kind, key}`. The hub has
   subscribed the connection to a pushed doc: it counts as subscribed until the tab sends `unsub`

@@ -69,18 +69,20 @@ export function parse_wire_id(id) {
 }
 
 /**
- * The keys a relation field holding `value` names, or `null` when it names nothing: it is absent
- * or `null`, or a `many` field holds no list or set.
+ * The keys a relation field holding `value` names, or `null` when it names nothing: it holds no
+ * key, or a `many` field holds no list or set. A key is a non-empty string, so any other entry
+ * names no doc, the `undefined` of an empty slot and the `null` JSON writes for it alike.
  * @param {{many?: boolean}} spec
  * @param {unknown} value
  * @returns {Iterable<string>|null}
  */
 export function relation_keys(spec, value) {
-  if (value === undefined || value === null) return null;
-  // The wire makes a key a non-empty string; nothing here checks it.
-  if (!spec.many) return [/** @type {string} */ (value)];
-  return Array.isArray(value) || value instanceof Set ? /** @type {Iterable<string>} */ (value) : null;
+  if (!spec.many) return is_key(value) ? [value] : null;
+  return Array.isArray(value) || value instanceof Set ? [...value].filter(is_key) : null;
 }
+
+/** @type {(key: unknown) => key is string} */
+const is_key = (key) => typeof key === 'string' && key !== '';
 
 /**
  * The ids named by the pushed relations of a doc holding `data`: what the tab and the hub must

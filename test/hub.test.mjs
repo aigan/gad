@@ -706,6 +706,17 @@ describe('collections and pushed relations', () => {
     });
   }
 
+  it('answers an action that left an empty slot in a pushed relation with the change and its referents', async () => {
+    const source = new Source({ owner: 'r', ver_base: 'A', ver_g: 1, authorize: { board: open },
+      docs: [board('b', {}), { ...ref('user', 'ann'), data: {} }],
+      actions: { board: { own(_, tx) { tx.set(this, { owners: [undefined, 'ann'] }); } } } });
+    const t = talk([source], { relations: { board: { owners: { kind: 'user', many: true } } } });
+    await t.ask({ type: 'sub', ...ref('board', 'b') });
+    const out = await t.ask({ type: 'method', req: 't.1', name: 'own', ...ref('board', 'b'), params: {}, version: null });
+    assert.deepEqual(out.map((m) => m.type), ['tx', 'result']);
+    assert.deepEqual(out[0].changes.map((c) => c.key), ['b', 'ann']);
+  });
+
   it('honors a collection-only sub while another collection pushes it during its load, including its pushed relation', async () => {
     const loading = Promise.withResolvers();
     const source = new Source({ owner: 'r', ver_base: 'A', ver_g: 1, load: ({ key }) => key === 'child' ? loading.promise : undefined,

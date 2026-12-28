@@ -1899,6 +1899,11 @@ describe('permitted input at the edges', () => {
     assert.deepEqual([...relation_keys({ many: true }, new Set(['a', 'b'])) ?? []], ['a', 'b']);
   });
 
+  it('names no doc for a relation entry that is no key', () => {
+    assert.deepEqual([...relation_keys({ many: true }, [undefined, 'a', null, '', 1]) ?? []], ['a']);
+    assert.equal(relation_keys({}, ''), null);
+  });
+
   it('refuses data as a relation or a prepared name', () => {
     class Related extends Doc { static kind = 'data_rel'; static relations = { data: { kind: 'data_rel' } }; }
     class Ready extends Doc { static kind = 'data_prep'; static prepared = { data() { return 1; } }; }
