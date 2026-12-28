@@ -2322,6 +2322,27 @@ describe('a doc let go of and asked for again during a handover', () => {
     reader.disconnect();
   });
 
+  it('ends the handover on a working from the successor, which answers nothing', async () => {
+    const { conns, a, release, read, welcome, tx, link, board } = await held();
+    const b = board('b');
+    link.sub(b);
+    tx(2, [{ kind: 'board', key: 'b', data: { n: 1 } }]);
+    ready(conns[0], 2);
+    conns[0].deliver({ type: 'offline' });
+    conns[0].close();
+    await release();
+    welcome(conns[1]);
+    const [sent] = conns[1].sent;
+    assert.equal(a.handover, true, 'a welcome alone ends nothing');
+    conns[1].deliver({ type: 'working', id: sent.id });
+    const reader = read();
+    assert.deepEqual([a.cached, a.handover, a.shown_stale], [true, false, true]);
+    assert.deepEqual([b.cached, b.handover], [true, true], 'the working is no answer: a held doc waits for its own');
+    conns[1].deliver({ type: 'ready', id: sent.id, version: { ver_base: 'A', ver_g: 2 }, unchanged: true });
+    assert.deepEqual([b.cached, b.handover], [false, false], 'the request it named was still open');
+    reader.disconnect();
+  });
+
   it('marks nothing released after a connection lost with no offline', async () => {
     const { conns, a, release, read } = await held();
     conns[0].close();
