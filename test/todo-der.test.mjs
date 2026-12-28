@@ -146,3 +146,63 @@ it('ignores a retained row whose todo went away', () => {
   assert.deepEqual(actions, []);
   assert.equal(input.checked, false);
 });
+
+// A view on a store holding only the server doc.
+function page(sandbox_kind = Sandbox) {
+  const view = new View();
+  const store = new Store().register(Server, sandbox_kind, Todo, TodoGroup, Filter);
+  view.store = store;
+  view.filter = store.local('filter', 'todo', { show: 'all' });
+  return { view, store, server: store.doc('server', 'main') };
+}
+const text = (view) => view.draw().map((el) => el.children.join(''));
+const absent = {
+  deleted: (store, doc) => store.apply(doc, { gone: true }),
+  missing: (store, doc) => store.set_facts(doc, { error: { class: 'not_found', why: 'no such doc' } }),
+};
+
+it('says when the server names no sandbox', () => {
+  const { view, store, server } = page();
+  store.apply(server, { data: { sandbox: null } });
+  assert.deepEqual(text(view), ['No sandbox']);
+});
+
+for (const [state, make_absent] of Object.entries(absent)) {
+  it(`says when the sandbox is ${state}`, () => {
+    const { view, store, server } = page();
+    store.apply(server, { data: { sandbox: 'first' } });
+    make_absent(store, store.doc('sandbox', 'first'));
+    assert.deepEqual(text(view), [`The sandbox is ${state}`]);
+  });
+
+  it(`says when the server is ${state}`, () => {
+    const { view, store, server } = page();
+    make_absent(store, server);
+    assert.deepEqual(text(view), [`The server is ${state}`]);
+  });
+}
+
+it('leaves an unresolved group out and keeps the others', () => {
+  // The demo's two groups share one sandbox, so a third one stands in for a group still loading.
+  class Extra extends Sandbox {
+    static kind = 'sandbox';
+    static computed = {
+      todo_groups() {
+        return [this.store.doc('todo_group', 'loading/long'), this.store.doc('todo_group', `${this.key}/short`)];
+      },
+    };
+  }
+  const { view, store, server } = page(Extra);
+  store.apply(server, { data: { sandbox: 'first' } });
+  store.apply(store.doc('sandbox', 'first'), { data: { todos: ['t1'] } });
+  store.apply(store.doc('todo', 't1'), { data: { name: 'Buy milk', done: false, long: false } });
+  assert.deepEqual(view.draw().map((section) => section.children[0].children.join('')), ['Short todos']);
+});
+
+it('tells group data of a sandbox without todos from data still loading', () => {
+  const { store } = page();
+  const group = store.doc('todo_group', 'first/long');
+  assert.equal(group.data, undefined);
+  store.apply(store.doc('sandbox', 'first'), { data: { todos: null } });
+  assert.equal(group.data, null);
+});
