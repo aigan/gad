@@ -1,0 +1,1415 @@
+{
+  "about": "Deliveries after a result that named version 7 of the owner of a doc held at version 4 (rule 10).",
+  "cases": [
+    {
+      "name": "a repeat of the version held is dropped",
+      "steps": [
+        {
+          "event": "connect"
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "welcome",
+            "ver_base": "hub-1",
+            "build": "b1",
+            "actor": "user:ann"
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "sub",
+            "id": 1,
+            "kind": "board",
+            "key": "b1"
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 3
+                }
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ready",
+            "id": 1,
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "method",
+            "id": 2,
+            "req": "t1.1",
+            "name": "set",
+            "kind": "board",
+            "key": "b1",
+            "params": {
+              "cols": 5
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ack",
+            "id": 2
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "result",
+            "id": 2,
+            "versions": [
+              {
+                "owner": "source:r1",
+                "ver_base": "r1-a",
+                "ver_g": 7
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 3
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "docs": {
+          "board/b1": {
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "a change below the version held is dropped",
+      "steps": [
+        {
+          "event": "connect"
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "welcome",
+            "ver_base": "hub-1",
+            "build": "b1",
+            "actor": "user:ann"
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "sub",
+            "id": 1,
+            "kind": "board",
+            "key": "b1"
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 3
+                }
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ready",
+            "id": 1,
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "method",
+            "id": 2,
+            "req": "t1.1",
+            "name": "set",
+            "kind": "board",
+            "key": "b1",
+            "params": {
+              "cols": 5
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ack",
+            "id": 2
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "result",
+            "id": 2,
+            "versions": [
+              {
+                "owner": "source:r1",
+                "ver_base": "r1-a",
+                "ver_g": 7
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 3,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 2
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "docs": {
+          "board/b1": {
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "a change above the listed version is applied",
+      "steps": [
+        {
+          "event": "connect"
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "welcome",
+            "ver_base": "hub-1",
+            "build": "b1",
+            "actor": "user:ann"
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "sub",
+            "id": 1,
+            "kind": "board",
+            "key": "b1"
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 3
+                }
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ready",
+            "id": 1,
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "method",
+            "id": 2,
+            "req": "t1.1",
+            "name": "set",
+            "kind": "board",
+            "key": "b1",
+            "params": {
+              "cols": 5
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ack",
+            "id": 2
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "result",
+            "id": 2,
+            "versions": [
+              {
+                "owner": "source:r1",
+                "ver_base": "r1-a",
+                "ver_g": 7
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 8,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "patch": {
+                  "cols": 6
+                },
+                "base": 4
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "docs": {
+          "board/b1": {
+            "data": {
+              "name": "Main",
+              "cols": 6
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 8
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "a doc whole with the content held is accepted",
+      "steps": [
+        {
+          "event": "connect"
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "welcome",
+            "ver_base": "hub-1",
+            "build": "b1",
+            "actor": "user:ann"
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "sub",
+            "id": 1,
+            "kind": "board",
+            "key": "b1"
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 3
+                }
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ready",
+            "id": 1,
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "method",
+            "id": 2,
+            "req": "t1.1",
+            "name": "set",
+            "kind": "board",
+            "key": "b1",
+            "params": {
+              "cols": 5
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ack",
+            "id": 2
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "result",
+            "id": 2,
+            "versions": [
+              {
+                "owner": "source:r1",
+                "ver_base": "r1-a",
+                "ver_g": 7
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 7,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 3
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "docs": {
+          "board/b1": {
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 7
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "a sub sent after the result brings the doc",
+      "steps": [
+        {
+          "event": "connect"
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "welcome",
+            "ver_base": "hub-1",
+            "build": "b1",
+            "actor": "user:ann"
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "sub",
+            "id": 1,
+            "kind": "board",
+            "key": "b1"
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 3
+                }
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ready",
+            "id": 1,
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "method",
+            "id": 2,
+            "req": "t1.1",
+            "name": "set",
+            "kind": "board",
+            "key": "b1",
+            "params": {
+              "cols": 5
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ack",
+            "id": 2
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "result",
+            "id": 2,
+            "versions": [
+              {
+                "owner": "source:r1",
+                "ver_base": "r1-a",
+                "ver_g": 7
+              }
+            ]
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "sub",
+            "id": 3,
+            "kind": "board",
+            "key": "b1",
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 7,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 5
+                }
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ready",
+            "id": 3,
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 7
+            }
+          }
+        }
+      ],
+      "expect": {
+        "docs": {
+          "board/b1": {
+            "data": {
+              "name": "Main",
+              "cols": 5
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 7
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "a sub open when the result arrives brings the doc",
+      "steps": [
+        {
+          "event": "connect"
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "welcome",
+            "ver_base": "hub-1",
+            "build": "b1",
+            "actor": "user:ann"
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "sub",
+            "id": 1,
+            "kind": "board",
+            "key": "b1"
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 3
+                }
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ready",
+            "id": 1,
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "method",
+            "id": 2,
+            "req": "t1.1",
+            "name": "set",
+            "kind": "board",
+            "key": "b1",
+            "params": {
+              "cols": 5
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ack",
+            "id": 2
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "sub",
+            "id": 3,
+            "kind": "board",
+            "key": "b1",
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "result",
+            "id": 2,
+            "versions": [
+              {
+                "owner": "source:r1",
+                "ver_base": "r1-a",
+                "ver_g": 7
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 7,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 5
+                }
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ready",
+            "id": 3,
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 7
+            }
+          }
+        }
+      ],
+      "expect": {
+        "docs": {
+          "board/b1": {
+            "data": {
+              "name": "Main",
+              "cols": 5
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 7
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "a doc subscribed after the result",
+      "steps": [
+        {
+          "event": "connect"
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "welcome",
+            "ver_base": "hub-1",
+            "build": "b1",
+            "actor": "user:ann"
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "method",
+            "id": 2,
+            "req": "t1.1",
+            "name": "set",
+            "kind": "board",
+            "key": "b1",
+            "params": {
+              "cols": 5
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ack",
+            "id": 2
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "result",
+            "id": 2,
+            "versions": [
+              {
+                "owner": "source:r1",
+                "ver_base": "r1-a",
+                "ver_g": 7
+              }
+            ]
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "sub",
+            "id": 1,
+            "kind": "board",
+            "key": "b1"
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 3
+                }
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ready",
+            "id": 1,
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        }
+      ],
+      "expect": {
+        "docs": {
+          "board/b1": {
+            "data": {
+              "name": "Main",
+              "cols": 3
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "the tx first, then the result",
+      "steps": [
+        {
+          "event": "connect"
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "welcome",
+            "ver_base": "hub-1",
+            "build": "b1",
+            "actor": "user:ann"
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "sub",
+            "id": 1,
+            "kind": "board",
+            "key": "b1"
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 3
+                }
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ready",
+            "id": 1,
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "method",
+            "id": 2,
+            "req": "t1.1",
+            "name": "set",
+            "kind": "board",
+            "key": "b1",
+            "params": {
+              "cols": 5
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ack",
+            "id": 2
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 7,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "patch": {
+                  "cols": 5
+                },
+                "base": 4
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "result",
+            "id": 2,
+            "versions": [
+              {
+                "owner": "source:r1",
+                "ver_base": "r1-a",
+                "ver_g": 7
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "docs": {
+          "board/b1": {
+            "data": {
+              "name": "Main",
+              "cols": 5
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 7
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "an earlier version above the one held",
+      "steps": [
+        {
+          "event": "connect"
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "welcome",
+            "ver_base": "hub-1",
+            "build": "b1",
+            "actor": "user:ann"
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "sub",
+            "id": 1,
+            "kind": "board",
+            "key": "b1"
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 3
+                }
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ready",
+            "id": 1,
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "method",
+            "id": 2,
+            "req": "t1.1",
+            "name": "set",
+            "kind": "board",
+            "key": "b1",
+            "params": {
+              "cols": 5
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ack",
+            "id": 2
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "result",
+            "id": 2,
+            "versions": [
+              {
+                "owner": "source:r1",
+                "ver_base": "r1-a",
+                "ver_g": 7
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 6,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "patch": {
+                  "cols": 5
+                },
+                "base": 4
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "violation": {
+          "code": "result_before_tx",
+          "step": 8
+        }
+      }
+    },
+    {
+      "name": "a changed doc whole",
+      "steps": [
+        {
+          "event": "connect"
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "welcome",
+            "ver_base": "hub-1",
+            "build": "b1",
+            "actor": "user:ann"
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "sub",
+            "id": 1,
+            "kind": "board",
+            "key": "b1"
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 3
+                }
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ready",
+            "id": 1,
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "method",
+            "id": 2,
+            "req": "t1.1",
+            "name": "set",
+            "kind": "board",
+            "key": "b1",
+            "params": {
+              "cols": 5
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ack",
+            "id": 2
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "result",
+            "id": 2,
+            "versions": [
+              {
+                "owner": "source:r1",
+                "ver_base": "r1-a",
+                "ver_g": 7
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 7,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 5
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "violation": {
+          "code": "result_before_tx",
+          "step": 8
+        }
+      }
+    },
+    {
+      "name": "a removal",
+      "steps": [
+        {
+          "event": "connect"
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "welcome",
+            "ver_base": "hub-1",
+            "build": "b1",
+            "actor": "user:ann"
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "sub",
+            "id": 1,
+            "kind": "board",
+            "key": "b1"
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 4,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "data": {
+                  "name": "Main",
+                  "cols": 3
+                }
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ready",
+            "id": 1,
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "client",
+          "msg": {
+            "type": "method",
+            "id": 2,
+            "req": "t1.1",
+            "name": "set",
+            "kind": "board",
+            "key": "b1",
+            "params": {
+              "cols": 5
+            },
+            "version": {
+              "ver_base": "r1-a",
+              "ver_g": 4
+            }
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "ack",
+            "id": 2
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "result",
+            "id": 2,
+            "versions": [
+              {
+                "owner": "source:r1",
+                "ver_base": "r1-a",
+                "ver_g": 7
+              }
+            ]
+          }
+        },
+        {
+          "from": "server",
+          "msg": {
+            "type": "tx",
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 7,
+            "changes": [
+              {
+                "kind": "board",
+                "key": "b1",
+                "gone": true
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "violation": {
+          "code": "result_before_tx",
+          "step": 8
+        }
+      }
+    }
+  ]
+}

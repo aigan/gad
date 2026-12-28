@@ -421,6 +421,15 @@ replaces its previous value in full:
     it belongs to one of those owners, its version is at or below that owner's listed `ver_g`,
     and it touches a doc this connection subscribes to. When the result arrives, the tab has
     therefore already received the action's changes to the docs it displays.
+
+    A replayer refuses a later change that is certain to break this (`result_before_tx`). The
+    connection subscribed the doc when the `result` arrived, no `sub` of it was open there, and
+    no `sub` or `unsub` of it has been sent since. The tab holds the doc current, at a version
+    under the listed `ver_base`. The change comes under that `ver_base`, above the held version and at or
+    below the listed `ver_g`, and removes the doc, patches it, or changes its data, `members` or
+    stream. A replayer accepts a change at or below the held version (rule 2), a change above the
+    listed one, a doc whole with the content held, and the answer to a `sub`. Accepting a
+    delivery does not release the hub from this rule.
 11. The answer to a refused method is `result {id, error}`. The method changes nothing.
 
     An owner refuses a method when the doc has changed since the version the method names. A
@@ -805,7 +814,8 @@ its own connection's `sub` answered with it again, and its resume on a new conne
 
 `cases/lost-tx-cases.json` holds conversations in which a `tx` is lost between the answer to a
 `sub` and its `ready`, and `cases/upstream-cases.json` ones about an owner that the hubs of two
-connections cannot reach (rule 21). The same tests replay them.
+connections cannot reach (rule 21). The same tests replay them, and
+`cases/result-order-cases.json`: what a replayer accepts and refuses after a `result` (rule 10).
 
 Fixtures `89` and `90` are conversations about an owner the hub cannot reach, which a replayer
 accepts (rule 21):
@@ -836,7 +846,7 @@ Fixture `101` applies a `not_live` alone at the version held and drops an older 
 two docs `unchanged` on a new connection: one reason is over and is cleared, and one stands and is
 sent again.
 
-Fixtures `40`–`65`, `69`, `71`–`72` and `83`–`86` are conversations a replayer must refuse, each for one violation. `45` is a
+Fixtures `40`–`65`, `69`, `71`–`72`, `83`–`86` and `104` are conversations a replayer must refuse, each for one violation. `45` is a
 member's data in its list's `tx` without the `pushed` mark (`unsubscribed_change`). `56` is
 fixture `18`'s conversation followed by a change of the gone member without the mark: `gone`
 ended the subscription the hub made (`unsubscribed_change`). `57` is a drain during which both
@@ -854,7 +864,9 @@ at the version a doc that is not gone holds, and data at the version of the `gon
 `method` the hub has not acked (`working_before_ack`). `83` is a `ready` while the last part of
 the doc's stream said `more` (`ready_before_end`), `84` an `unchanged` for a doc whose stream the
 tab holds only part of (`unchanged_mismatch`), `85` an `append` whose `end` is below its `at`
-(`shape`), and `86` a change marked `tentative` that carries no `data` (`shape`).
+(`shape`), and `86` a change marked `tentative` that carries no `data` (`shape`). `104` is a
+`result` naming a version of a subscribed doc ahead of the change at that version
+(`result_before_tx`).
 A listed member without data is no violation, and no fixture refuses one.
 
 A drain during which both connections subscribe one doc takes two hubs that answer at the same

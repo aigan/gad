@@ -223,9 +223,9 @@ class Tentative(unittest.TestCase):
                 self.assertEqual(replay.compare(case['expect'], replay.replay({'steps': case['steps']})), [])
 
 
-class LossAndUpstream(unittest.TestCase):
-    def test_what_a_tab_lost_or_a_hub_cannot_reach_is_kept(self):
-        for file in ('lost-tx-cases', 'upstream-cases'):
+class LossUpstreamAndOrder(unittest.TestCase):
+    def test_what_a_tab_lost_cannot_reach_or_is_sent_late(self):
+        for file in ('lost-tx-cases', 'upstream-cases', 'result-order-cases'):
             cases = json.loads((Path(__file__).parent.parent / 'protocol' / 'cases' / f'{file}.json').read_text())['cases']
             self.assertGreater(len(cases), 2)
             for case in cases:

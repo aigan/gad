@@ -182,9 +182,9 @@ describe('a tentative doc is marked, pushed to one connection and stored by a wh
   for (const c of cases) it(c.name, () => assert.deepEqual(compare(c.expect, replay({ steps: c.steps })), []));
 });
 
-// Wire rules 3, 19 and 21: a loss before the ready, and an owner two hubs cannot reach.
-describe('what a tab lost or a hub cannot reach is kept', () => {
-  for (const file of ['lost-tx-cases', 'upstream-cases']) {
+// Wire rules 3, 10, 19 and 21: a loss before the ready, an owner two hubs cannot reach, and a late change.
+describe('what a tab lost, cannot reach or is sent late', () => {
+  for (const file of ['lost-tx-cases', 'upstream-cases', 'result-order-cases']) {
     const { cases } = JSON.parse(readFileSync(new URL(`../protocol/cases/${file}.json`, import.meta.url), 'utf8'));
     for (const c of cases) it(c.name, () => assert.deepEqual(compare(c.expect, replay({ steps: c.steps })), []));
   }

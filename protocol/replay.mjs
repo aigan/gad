@@ -12,6 +12,7 @@
 // (protocol/source.md), as the hub sees it: the hub is the client and a source
 // the server. It is replayed by the same rules with that document's changes.
 import { readdirSync, readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 
 const ERROR_CLASSES = ['not_found', 'denied', 'transient', 'internal'];
 const REQUESTS = { sub: ['ready', 'nosub'], unsub: ['ready'], method: ['result'], flux: ['result'], unflux: ['result'] };
@@ -247,7 +248,8 @@ function clear_model(m) {
   m.open.clear(); m.used.clear(); m.resync.clear();
 }
 
-const new_part = () => ({ subs: new Set(), more: new Set(), standing: new Map() });
+// `due` is doc id → the version a method's `result` named for its owner while the connection subscribed it (rule 10).
+const new_part = () => ({ subs: new Set(), more: new Set(), standing: new Map(), due: new Map() });
 const subscribed = (m, id) => m.conns.some((c) => !c.closed && c[m.key].subs.has(id));
 
 const pending_sub = (m, id) => [...m.open.values()].some((o) => o.type === 'sub' && o.doc === id);
@@ -258,6 +260,8 @@ function request(m, c, msg) {
   if (m.used.has(msg.id)) fail('duplicate_id', `id ${msg.id} was used before`);
   m.used.add(msg.id);
   const id = doc_id(msg.kind, msg.key);
+  // The answer to a `sub` sends the doc as it is, and an `unsub` ends what was owed of it.
+  if (msg.type === 'sub' || msg.type === 'unsub') s.due.delete(id);
   if (m.source) {
     // source.md rule 6: one standing request per doc. A sub with a version is a resume, never a second request.
     if (msg.type === 'sub') {
@@ -286,6 +290,27 @@ function answer(m, c, msg) {
   m.open.delete(msg.id);
   return o;
 }
+
+// Rule 10: every change up to the listed versions, of the docs `c` subscribes, was sent before this `result`.
+function owe(m, c, versions) {
+  const { subs, due } = c[m.key];
+  for (const v of versions) {
+    for (const id of subs) {
+      const d = m.docs[id];
+      if (d?.owner !== v.owner || d.version?.ver_base !== v.ver_base) continue;
+      // The answer to an open `sub` may still bring the doc.
+      if ([...m.open.values()].some((o) => o.type === 'sub' && o.doc === id && o.conn === c)) continue;
+      const before = due.get(id);
+      if (before?.ver_base !== v.ver_base || before.ver_g < v.ver_g) due.set(id, v);
+    }
+  }
+}
+
+// Whether applying `ch` changes what the tab holds as the doc: that it exists, its data, members or stream.
+const alters = (d, ch, continues) => !!ch.gone || continues
+  || ('patch' in ch && d.version.ver_g === ch.base)
+  || ('data' in ch && !isDeepStrictEqual(ch.data, d.data))
+  || ('members' in ch && !isDeepStrictEqual(ch.members, d.members));
 
 // A tx, an ack, a working or an answer, to the side whose model `m` is.
 function answered(m, c, msg) {
@@ -326,6 +351,7 @@ function answered(m, c, msg) {
   if (msg.type === 'result') {
     if (o.type === 'method' && !('versions' in msg) && !('error' in msg)) fail('shape', 'a method result lists versions, empty when nothing changed');
     if (o.type !== 'method' && 'versions' in msg) fail('shape', `a ${o.type} result carries no versions`);
+    if (msg.versions) owe(m, c, msg.versions);
     return;
   }
   // ready
@@ -493,6 +519,10 @@ function apply_tx(m, c, tx) {
     }
     // An append that neither continues nor repeats, outside a whole doc: one was lost, or the stream started over.
     if (a && !('data' in ch) && !continues && !repeats) { miss(m, id, tx); continue; }
+    const due = part.due.get(id);
+    if (due?.ver_base === tx.ver_base && tx.ver_g <= due.ver_g && !d.cached && !resync.has(id) && alters(d, ch, continues)) {
+      fail('result_before_tx', `tx changes ${id} at ${tx.ver_g}, after a result that named ${due.ver_g} of its owner`);
+    }
     if ('patch' in ch) {
       if (!d.version || d.version.ver_base !== tx.ver_base || d.version.ver_g !== ch.base) { miss(m, id, tx); continue; }
       d.data = merge_patch(d.data, ch.patch);

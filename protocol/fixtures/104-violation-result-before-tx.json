@@ -1,0 +1,121 @@
+{
+  "name": "104-violation-result-before-tx",
+  "about": "A result names a version of a subscribed doc's owner, and the change at that version comes after it: refused (rule 10).",
+  "steps": [
+    {
+      "event": "connect"
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "welcome",
+        "ver_base": "hub-1",
+        "build": "b1",
+        "actor": "user:ann"
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "sub",
+        "id": 1,
+        "kind": "board",
+        "key": "b1"
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "source:r1",
+        "ver_base": "r1-a",
+        "ver_g": 4,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "data": {
+              "name": "Main",
+              "cols": 3
+            }
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ready",
+        "id": 1,
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "client",
+      "msg": {
+        "type": "method",
+        "id": 2,
+        "req": "t1.1",
+        "name": "set",
+        "kind": "board",
+        "key": "b1",
+        "params": {
+          "cols": 5
+        },
+        "version": {
+          "ver_base": "r1-a",
+          "ver_g": 4
+        }
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "ack",
+        "id": 2
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "result",
+        "id": 2,
+        "versions": [
+          {
+            "owner": "source:r1",
+            "ver_base": "r1-a",
+            "ver_g": 7
+          }
+        ]
+      }
+    },
+    {
+      "from": "server",
+      "msg": {
+        "type": "tx",
+        "owner": "source:r1",
+        "ver_base": "r1-a",
+        "ver_g": 7,
+        "changes": [
+          {
+            "kind": "board",
+            "key": "b1",
+            "patch": {
+              "cols": 5
+            },
+            "base": 4
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "violation": {
+      "code": "result_before_tx",
+      "step": 8
+    }
+  }
+}

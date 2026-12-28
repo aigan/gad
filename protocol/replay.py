@@ -392,6 +392,8 @@ class Part:
         self.subs = set()
         self.more = set()
         self.standing = {}
+        # doc id → the version a method's result named for its owner while the connection subscribed it (rule 10).
+        self.due = {}
 
 
 def new_model(key, conns, rules, strict):
@@ -422,6 +424,9 @@ def new_model(key, conns, rules, strict):
         if msg['id'] in used:
             fail('duplicate_id', f"id {msg['id']} was used before")
         used.add(msg['id'])
+        # The answer to a sub sends the doc as it is, and an unsub ends what was owed of it.
+        if msg['type'] in ('sub', 'unsub'):
+            part.due.pop(doc_id(msg['kind'], msg['key']), None)
         if rules:
             # source.md rule 6: one standing request per doc. A sub with a version is a resume, never a second request.
             i = doc_id(msg['kind'], msg['key'])
@@ -456,6 +461,28 @@ def new_model(key, conns, rules, strict):
                                      f"sent before it for {o['doc']}, is open")
         del open_[msg['id']]
         return o
+
+    def owe(c, versions):
+        """Rule 10: every change up to the listed versions, of the docs `c` subscribes, was sent before this result."""
+        part = c.parts[key]
+        for v in versions:
+            for i in part.subs:
+                d = docs.get(i)
+                if not d or d['owner'] != v['owner'] or (d['version'] or {}).get('ver_base') != v['ver_base']:
+                    continue
+                # The answer to an open sub may still bring the doc.
+                if any(o['type'] == 'sub' and o['doc'] == i and o['conn'] is c for o in open_.values()):
+                    continue
+                before = part.due.get(i)
+                if not before or before['ver_base'] != v['ver_base'] or before['ver_g'] < v['ver_g']:
+                    part.due[i] = v
+
+    def alters(d, ch, continues):
+        """Whether applying `ch` changes what the tab holds as the doc: that it exists, its data, members or stream."""
+        return bool(ch.get('gone')) or continues \
+            or ('patch' in ch and d['version']['ver_g'] == ch['base']) \
+            or ('data' in ch and ch['data'] != d['data']) \
+            or ('members' in ch and ch['members'] != d['members'])
 
     def answered(c, msg):
         """A tx, an ack, a working or an answer, to the side whose model this is."""
@@ -508,6 +535,8 @@ def new_model(key, conns, rules, strict):
                 fail('shape', 'a method result lists versions, empty when nothing changed')
             if o['type'] != 'method' and 'versions' in msg:
                 fail('shape', f"a {o['type']} result carries no versions")
+            if 'versions' in msg:
+                owe(c, msg['versions'])
             return
         if o['type'] == 'unsub':
             if 'version' in msg:
@@ -680,6 +709,10 @@ def new_model(key, conns, rules, strict):
             if a and 'data' not in ch and not continues and not repeats:
                 miss(i, tx)
                 continue
+            due = part.due.get(i)
+            if due and due['ver_base'] == vb and g <= due['ver_g'] and not d['cached'] and i not in resync \
+                    and alters(d, ch, continues):
+                fail('result_before_tx', f"tx changes {i} at {g}, after a result that named {due['ver_g']} of its owner")
             if 'patch' in ch:
                 if not ver or ver['ver_base'] != vb or ver['ver_g'] != ch['base']:
                     miss(i, tx)
