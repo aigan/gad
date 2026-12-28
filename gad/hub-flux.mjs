@@ -273,7 +273,7 @@ export class FluxLedger {
 
   // A change with its flux as `conn` is shown it (`mark_shown`).
   /** @param {Connection} conn @param {HubSource} source @param {TxChange} c @returns {TxChange} */
-  others_flux(conn, source, c) {
+  change_as_shown(conn, source, c) {
     if (!c.flux) return c;
     const id = id_of(c.kind, c.key);
     const flux = { ...c.flux };

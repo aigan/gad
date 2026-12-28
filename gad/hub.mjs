@@ -1566,7 +1566,7 @@ export class Hub {
         if (!changes.length) continue;
         const tx = tx_of(/** @type {OwnerVersion} */ (s), changes);
         conn.tell_upstream(s);
-        tx.changes = changes.map((c) => this.ledger.others_flux(conn, s, c));
+        tx.changes = changes.map((c) => this.ledger.change_as_shown(conn, s, c));
         this.#send(conn, tx);
         for (const c of changes) if (c.append?.more) this.#send_parts(conn, id_of(c.kind, c.key), 'data' in c ? s : undefined);
       }
@@ -1583,7 +1583,7 @@ export class Hub {
     for (const conn of connections) {
       const h = conn.held.get(id);
       if (conn.closed || conn.quiet || conn.own(source) || !conn.subs.has(id) || h?.ver_base !== source.ver_base) continue;
-      const change = this.ledger.others_flux(conn, source, { kind, key, flux: d.fields.flux ?? null });
+      const change = this.ledger.change_as_shown(conn, source, { kind, key, flux: d.fields.flux ?? null });
       conn.tell_upstream(source);
       conn.deliver(tx_of(/** @type {OwnerVersion} */ (source), [change], h));
     }
