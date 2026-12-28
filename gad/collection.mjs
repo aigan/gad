@@ -252,8 +252,9 @@ export class Collection extends Doc {
   }
 
   /**
-   * Which members there are, `{rows, held}`, or `undefined` before the
-   * membership arrives: the rows of `combined(viewer)` without their docs.
+   * Which members there are, `{rows, held}`: the rows of `combined(viewer)`
+   * without their docs. Before the membership arrives it is `undefined`, or,
+   * after `add()`, the `new` rows alone, which no hold adopts.
    * Each row is `{id, kind, key, tag, held}`, tag `added`, `removed`, `current`
    * or `new`; it is never `changed`, which takes the member's own versions. Its
    * reader holds the list alone and reads no member, so a member's change does
@@ -264,14 +265,16 @@ export class Collection extends Doc {
    */
   membership(viewer) {
     hold(this);
-    if (this.members === undefined) return undefined;
-    const rows = member_rows(this);
-    return held_rows(rows, viewer?.adopt?.(rows), (ref) => identity_row(ref, 'removed', true));
+    const loading = this.members === undefined;
+    if (loading && this.new_members.length === 0) return undefined;
+    const rows = loading ? with_new([], this.new_members, new Set()) : member_rows(this);
+    return held_rows(rows, loading ? null : viewer?.adopt?.(rows), (ref) => identity_row(ref, 'removed', true));
   }
 
   /**
    * The rows to draw, `{rows, held}`, or `undefined` before the membership
-   * arrives. There is a row for every member, `{id, doc, tag, held}`, tag
+   * arrives unless `add()` has a row to show; `members` and `state` tell the
+   * load. There is a row for every member, `{id, doc, tag, held}`, tag
    * `added`, `changed`, `removed` or `current`, and after them a row tagged
    * `new` for each of the reader's own additions the source's membership does
    * not list yet; a member without data is a row
@@ -284,13 +287,16 @@ export class Collection extends Doc {
    * the member that preceded it. While `viewer` holds, the rows it adopted keep
    * their order, rows that arrived are left out and rows that left stay with
    * `held` true; `held` counts both, and reordered rows, for the reserved slot.
+   * The kind of every row and pending addition must be registered: `combined`
+   * throws `kind <name> is not registered` otherwise, while `membership` still
+   * gives the rows.
    * @param {Viewer} [viewer]
    */
   combined(viewer) {
     const shown = this.membership(viewer);
     if (shown === undefined) return undefined;
     const store = this.store;
-    for (const m of /** @type {readonly Ref[]} */ (this.members)) hold(store.doc(m.kind, m.key));
+    for (const m of this.members ?? NONE) hold(store.doc(m.kind, m.key));
     for (const m of this.new_members) hold(store.doc(m.kind, m.key));
     return with_docs(store, shown, ({ id, held }, doc, tag) => ({ id, doc, tag, held }));
   }
@@ -356,7 +362,9 @@ export class Viewer {
 // drawn. The memo belongs to this hold and does not write an observable in a draw.
 /** @param {Members} collection */
 function adopt_when_shown(collection) {
-  const shown = withoutRecording(() => collection.membership());
+  // A list still loading has at most its `new` rows, which are no snapshot to keep.
+  const loading = withoutRecording(() => collection instanceof Collection && collection.members === undefined);
+  const shown = loading ? undefined : withoutRecording(() => collection.membership());
   let adopted = shown === undefined ? undefined : adopted_refs(shown.rows);
   return (/** @type {readonly Row[]|undefined} */ rows = undefined) => {
     if (rows !== undefined) adopted ??= adopted_refs(rows);
@@ -520,9 +528,9 @@ function range_rows(ranges) {
     for (const ref of members) current.set(id_of(ref), ref);
     for (const ref of range.acknowledged ? members : range.baseline ?? members) accepted.set(id_of(ref), ref);
   }
-  if (!loaded) return undefined;
+  if (!loaded && added.size === 0) return undefined;
   const rows = merged_rows({ accepted: [...accepted.values()], members: [...current.values()], current });
-  return with_new(rows, added.values(), current);
+  return { rows: with_new(rows, added.values(), current), loaded };
 }
 
 // `shown`, `{rows, held}`, with each row rebuilt by `shape(row, doc, tag)`: its
@@ -601,16 +609,17 @@ export function collection_view(store, kind, rangeKeys, { push_members = true } 
   withoutRecording(() => transaction(() => { for (const range of ranges) reconcile_held(range); }));
   const facts = withoutRecording(() => ranges.map(project_range));
   const viewer = observable(new Viewer({ membership() {
-    const rows = range_rows(facts);
-    return rows === undefined ? undefined : { rows };
+    const shown = range_rows(facts);
+    return shown?.loaded ? { rows: shown.rows } : undefined;
   } }));
   let disposed = false;
   return {
     get has_more() { return facts.at(-1)?.has_more; },
     combined() {
-      const rows = range_rows(facts);
-      if (rows === undefined) return undefined;
-      const shown = held_rows(rows, viewer.adopt?.(rows), (ref) => identity_row(ref, 'removed', true));
+      const ranged = range_rows(facts);
+      if (ranged === undefined) return undefined;
+      const { rows, loaded } = ranged;
+      const shown = held_rows(rows, loaded ? viewer.adopt?.(rows) : null, (ref) => identity_row(ref, 'removed', true));
       if (!push_members) return shown;
       return with_docs(store, shown, (r, doc, tag) => {
         hold(doc);

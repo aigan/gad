@@ -340,6 +340,18 @@ describe('the held fact', () => {
     assert.deepEqual(list.membership().rows, []);
   });
 
+  it('gives no rows with docs while a row is of a kind the store has not registered', () => {
+    const s = store();
+    const list = s.doc('cards', 'all');
+    s.apply(list, { data: {}, members: [ref('a'), { kind: 'ghost', key: 'g' }], version: v(1) });
+    assert.throws(() => list.combined(), /kind ghost is not registered/);
+    assert.deepEqual(list.membership().rows.map((r) => r.id), ['card#a', 'ghost#g']);
+    s.apply(list, { members: [ref('a')], version: v(2), by: 'ann' });
+    assert.throws(() => list.combined(), /kind ghost is not registered/, 'the removed row still shows');
+    list.acknowledge();
+    assert.deepEqual(tags(list.combined()), ['a:current']);
+  });
+
   it('hands the fact to another list that still shows the removal when its writer is acknowledged', () => {
     const s = store();
     const first = s.doc('cards', 'first');
@@ -634,6 +646,28 @@ describe("the reader's own addition", () => {
     calls[0].reject({ class: 'denied', why: 'test' });
     await done;
     assert.equal(can_act(b), '');
+  });
+
+  it('shows an addition while the list loads, on a ready via doc, and as one row once the list arrives', async () => {
+    const { s, calls } = acting_store();
+    const via = s.doc('card', 'form');
+    s.apply(via, { data: {}, version: v(1) });
+    live(s, via);
+    const list = s.doc('cards', 'all');
+    const viewer = list.viewer();
+    viewer.hold();
+    const done = list.add(ref('a'), 'create', {}, { via });
+    assert.deepEqual(tags(list.combined(viewer)), ['a:new']);
+    assert.deepEqual(list.membership().rows.map((r) => r.tag), ['new']);
+    assert.equal(list.members, undefined);
+    assert.notEqual(list.state, 'normal', 'the list still reads as loading');
+    await turn();
+    assert.equal(calls[0].doc, via);
+    s.apply(list, { data: {}, members: [ref('b'), ref('a')], version: v(1) });
+    assert.deepEqual(tags(list.combined(viewer)), ['b:current', 'a:current'], 'the hold taken while loading dropped no member');
+    calls[0].resolve({ result: 'ok', versions: [{ owner: 'source:r1', ...v(1) }] });
+    await done;
+    viewer.dispose();
   });
 
   it('shows the row at once tagged new, and as the stored member once the membership lists it', async () => {
