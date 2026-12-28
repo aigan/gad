@@ -1827,6 +1827,30 @@ describe('action jobs settle on the answer\'s versions', () => {
     await second;
     assert.equal(jobs(b), 0);
   });
+
+  it('fails a waiting save unsent once the link gives up the resume of its doc', async () => {
+    const { link, b, conns, welcome } = acting({ wait: on_wake });
+    const first = b.action('a', {}, { queue: true });
+    b.stage({ n: 5 });
+    const saved = assert.rejects(b.save(), { class: 'transient', why: 'busy' });
+    await tick();
+    conns[0].close();
+    link.wake();
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    const { sent } = conns[1];
+    conns[1].deliver({ type: 'result', id: sent[1].id, versions: [] });
+    await first;
+    for (let attempt = 0; attempt <= RETRIES; attempt++) {
+      assert.equal(jobs(b), 1, `still waiting before refusal ${attempt + 1}`);
+      const resume = sent.filter((m) => m.type === 'sub').at(-1);
+      conns[1].deliver({ type: 'nosub', id: resume.id, error: { class: 'transient', why: 'busy' } });
+      link.wake();
+    }
+    await saved;
+    assert.deepEqual(sent.filter((m) => m.type === 'method').map((m) => m.name), ['a']);
+    assert.deepEqual([jobs(b), b.doc_new], [0, { n: 5 }]);
+  });
 });
 
 describe('a host decides when the link tries again', () => {

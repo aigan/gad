@@ -2,7 +2,7 @@
 //
 // @tt-about gad-doc
 import { world, deep_freeze, until } from './engine.mjs';
-import { ACTION_DEADLINE_MS, ERROR_CLASSES, gad_error, retryable, book_of, report_change, source_error } from './doc.mjs';
+import { ACTION_DEADLINE_MS, ERROR_CLASSES, gad_error, book_of, report_change, source_error } from './doc.mjs';
 import { MAX_TIMER_MS } from './wire.mjs';
 
 const { transaction } = world;
@@ -102,8 +102,9 @@ export function run_action(store, doc, name, { params, kind, label = name, deadl
   });
 }
 
-// Resolves once `doc` is not `cached`; rejects with an action error when the source refuses
-// to read it, unless it is to be tried again. Waiting holds the doc, so that it is resumed.
+// Resolves once `doc` is not `cached`; rejects with an action error when the doc has a source
+// error, `transient` too: a source writes it once it has given the read up, and may never ask
+// again. Waiting holds the doc, so that it is resumed.
 /**
  * @param {Doc} doc
  * @returns {Promise<boolean>}
@@ -113,7 +114,7 @@ function confirmation(doc) {
     void doc.data;
     const { cached } = doc;
     const error = source_error(doc);
-    if (cached && error !== null && !retryable(error)) {
+    if (cached && error !== null) {
       throw gad_error(error.class, error.why, 'action');
     }
     return !cached;

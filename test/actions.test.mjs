@@ -359,11 +359,10 @@ describe('queued actions on one doc wait in order', () => {
     s.set_facts(doc, { cached: true, live: false });
     src.calls[0].resolve({ versions: [] });
     await first;
+    assert.equal(jobs(doc).length, 1);
+    // A source writes a `transient` error only once it has given the read up.
     s.set_facts(doc, { error: { class: 'transient', why: 'busy' } });
-    await drain();
-    assert.equal(jobs(doc).length, 1, 'a retryable read error keeps it waiting');
-    s.set_facts(doc, { error: { class: 'denied', why: 'no longer yours' } });
-    await assert.rejects(second, { class: 'denied', why: 'no longer yours' });
+    await assert.rejects(second, { class: 'transient', why: 'busy' });
     assert.equal(src.calls.length, 1);
     assert.equal(jobs(doc).length, 0);
     assert.deepEqual(read(() => doc.doc_new), { title: 'b' });
