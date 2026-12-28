@@ -2,7 +2,8 @@
 //
 // @tt-about gad-doc
 import { world, deep_freeze, until } from './engine.mjs';
-import { ACTION_DEADLINE_MS, ERROR_CLASSES, MAX_TIMER_MS, gad_error, retryable, book_of, report_change } from './doc.mjs';
+import { ACTION_DEADLINE_MS, ERROR_CLASSES, gad_error, retryable, book_of, report_change, source_error } from './doc.mjs';
+import { MAX_TIMER_MS } from './wire.mjs';
 
 const { transaction } = world;
 
@@ -89,7 +90,9 @@ export function run_action(store, doc, name, { params, kind, label = name, deadl
     // `can_act` allowed the action when it was called; by its turn the confirmation may be lost.
     const run_confirmed = () => {
       if (!world.withoutRecording(() => doc.cached)) return run();
-      return confirmation(doc).then(run, (error) => {
+      return confirmation(doc).then(run, (thrown) => {
+        // Reading the doc subscribes it again, and the source's `sub` can throw anything.
+        const error = action_error(thrown, { context: `${doc.id}: action ${name}` });
         settle_job_on_doc(doc, { job_id: id, error, send_number: ++sends, staged });
         reject(error);
       });
@@ -103,13 +106,14 @@ export function run_action(store, doc, name, { params, kind, label = name, deadl
 // to read it, unless it is to be tried again. Waiting holds the doc, so that it is resumed.
 /**
  * @param {Doc} doc
- * @returns {Promise<unknown>}
+ * @returns {Promise<boolean>}
  */
 function confirmation(doc) {
   return until(() => {
     void doc.data;
-    const { cached, error } = doc;
-    if (cached && error !== null && error.from !== 'action' && !retryable(error)) {
+    const { cached } = doc;
+    const error = source_error(doc);
+    if (cached && error !== null && !retryable(error)) {
       throw gad_error(error.class, error.why, 'action');
     }
     return !cached;
@@ -205,8 +209,7 @@ function settle_job_on_doc(doc, { job_id, error, send_number, staged }) {
  */
 function settle_job_when_shown(store, doc, { job_id, versions, via, succeed }) {
   const book = book_of(doc);
-  const shows = () => typeof store.source?.settled === 'function'
-    ? store.source.settled(doc, versions, { outside: via !== undefined }) : undefined;
+  const shows = () => store.source?.settled?.(doc, versions, { outside: via !== undefined });
   const verdict = shows();
   if (verdict === true) return succeed();
   if (verdict === false) {
@@ -240,6 +243,7 @@ function call_method(store, doc, { name, params, options, via }) {
 function dry_run(store, doc, name, params, { deadline, via }) {
   const abort = new AbortController();
   let timer;
+  /** @type {Promise<never>} */
   const deadline_rejection = new Promise((_, reject) => {
     timer = setTimeout(() => {
       // Reject before aborting so the deadline wins if the method also rejects.

@@ -369,6 +369,26 @@ describe('queued actions on one doc wait in order', () => {
     assert.deepEqual(read(() => doc.doc_new), { title: 'b' });
   });
 
+  it('fails a waiting action unsent as internal when the source throws on subscribing the doc again', async (t) => {
+    const log = t.mock.method(console, 'error', () => {});
+    const { s, src } = setup();
+    const doc = live(s, 'session', 'sub-throws');
+    const first = doc.action('a', {}, { queue: true });
+    const second = doc.action('b', {}, { queue: true });
+    await drain();
+    holds.pop().dispose();
+    assert.equal(s.evict(doc), true);
+    src.sub = () => { throw new Error('sub failed'); };
+    src.calls[0].resolve({ versions: [] });
+    await first;
+    const failure = { class: 'internal', why: 'sub failed', from: 'action' };
+    await assert.rejects(second, failure);
+    assert.deepEqual({ ...read(() => doc.error) }, failure);
+    assert.equal(src.calls.length, 1);
+    assert.equal(jobs(doc).length, 0);
+    assert.match(format(...log.mock.calls[0].arguments), /session#sub-throws: action b failed: Error: sub failed/);
+  });
+
   it('sends the next queued action after a failure too', async () => {
     const { s, src } = setup();
     const doc = live(s, 'session', 'qf');
