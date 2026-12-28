@@ -557,6 +557,53 @@ describe('the connection to a source', () => {
     tab.close();
   });
 
+  it('ends a connection whose write of a request throws, and sends again only what may be', async (t) => {
+    t.mock.method(console, 'error', () => {});
+    for (const req of [undefined, 'q1']) {
+      const w = world();
+      let how = null;
+      const handle = w.remote.connect({
+        send: (line) => { if (decode(line).type === 'method') throw new Error('broken pipe'); },
+        close: (h) => { how = h; },
+      });
+      handle.receive({ type: 'welcome', owner: 'source:r1', ver_base: 'r1-a', proto: 1 });
+      let refused = null;
+      w.remote.run('set', 'board', 'b1', {}, { actor: 'user:ann', req }).catch((e) => { refused = e; });
+      await tick();
+      assert.deepEqual(how, { code: 'closed', why: 'write failed' });
+      w.open();
+      const again = w.take('method').map((m) => m.req);
+      assert.deepEqual([refused?.class, again], req === undefined ? ['transient', []] : [undefined, ['q1']]);
+      w.link.handle.closed();
+    }
+  });
+
+  it('ends a connection whose write of a hello or an unsub throws', async (t) => {
+    t.mock.method(console, 'error', () => {});
+    for (const type of ['hello', 'unsub']) {
+      const w = world();
+      const tab = w.hub.connect({ actor: 'user:ann' });
+      const sent = [];
+      let how = null;
+      const handle = w.remote.connect({
+        send: (line) => {
+          const msg = decode(line);
+          sent.push(msg.type);
+          if (msg.type === type) throw new Error('broken pipe');
+        },
+        close: (h) => { how = h; },
+      });
+      tab_sub(tab, 1, 'b1');
+      w.hub.flush();
+      handle.receive({ type: 'welcome', owner: 'source:r1', ver_base: 'r1-a', proto: 1 });
+      tab.close();
+      await tick();
+      assert.deepEqual(how, { code: 'closed', why: 'write failed' });
+      assert.equal(sent.at(-1), type);
+      assert.equal(handle.open, false);
+    }
+  });
+
   it('keeps unsent requests and views for the successor when a write brings offline', () => {
     const w = world();
     const tab = w.hub.connect({ actor: 'user:ann' });
@@ -580,10 +627,37 @@ describe('the connection to a source', () => {
     tab.close();
   });
 
+  it('sends once what a write of the replay makes a tab say of its presence', () => {
+    for (const { during, on, sent } of [
+      { during: 'sub', on: true, sent: ['viewed', 'viewed'] },
+      { during: 'viewed', on: true, sent: ['viewed', 'viewed'] },
+      { during: 'sub', on: false, sent: [] }, // the leaving cancels the viewed not yet replayed
+      { during: 'viewed', on: false, sent: ['viewed', 'leaving'] },
+    ]) {
+      const w = world();
+      tab_sub(w.hub.connect({ actor: 'user:ann' }), 1, 'b1');
+      w.remote.presence('board', 'b1', 'user:ann', true);
+      const got = [];
+      let said = false;
+      const handle = w.remote.connect({ send(line) {
+        const { type } = decode(line);
+        got.push(type);
+        if (type !== during || said) return;
+        said = true;
+        w.remote.presence('board', 'b1', 'user:ann', on);
+      } });
+      handle.receive({ type: 'welcome', owner: 'source:r1', ver_base: 'r1-a', proto: 1 });
+      assert.deepEqual(got.filter((t) => t === 'viewed' || t === 'leaving'), sent, `${on} during ${during}`);
+      handle.closed();
+    }
+  });
+
   it('marks an owner unreachable only if its closed connection got a hello', () => {
     const w = world();
-    const waiting = w.remote.connect({ send: () => assert.fail('sent before welcome') });
+    const early = [];
+    const waiting = w.remote.connect({ send: (line) => early.push(line) });
     waiting.closed();
+    assert.deepEqual(early, [], 'sent before welcome');
     assert.equal(w.remote.unreachable, null);
     w.open();
     w.link.handle.closed();
@@ -1169,6 +1243,24 @@ describe('a connection counted at one source for a doc that another comes to ser
     assert.deepEqual(second.take().map((m) => [m.type, m.key]), [['unsub', 'x']]);
   });
 
+  it('is still pushed a listed member once its owner makes it, after a resume of it was refused transient', async () => {
+    const lists = new Source({ owner: 'lists', ver_base: 'N', ver_g: 1,
+      docs: [{ kind: 'list', key: 'all', data: {}, members: [{ kind: 'board', key: 'm' }] }] });
+    const w = world({ first: [lists] });
+    w.open();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    a.receive({ type: 'sub', id: 1, kind: 'list', key: 'all' });
+    w.hub.flush();
+    w.feed({ type: 'nosub', id: w.take('sub')[0].id, error: not_found });
+    await tick();
+    a.take();
+    tab_sub(a, 2, 'm', { version: { ver_base: 'r1-a', ver_g: 3 } });
+    assert.deepEqual(a.take().map((m) => [m.type, m.error?.class]), [['nosub', 'transient']]);
+    assert.deepEqual(w.take(), [], 'the request for the member stands');
+    w.feed(w.doc('m', { n: 1 }, 1));
+    assert.deepEqual(a.take().flatMap((m) => m.changes.map((c) => [c.key, c.data, c.pushed])), [['m', { n: 1 }, true]]);
+  });
+
   it('is released at both once no list names a member that neither sent', async () => {
     const w = await listed();
     w.add(5);
@@ -1618,6 +1710,26 @@ describe('what the hub keeps and drops of a source', () => {
     assert.deepEqual(got.filter((m) => m.type === 'tx').flatMap((m) => m.changes.map((c) => c.key)).sort(), ['l', 'm']);
     assert.equal(got.at(-1).type, 'ready');
   });
+
+  for (const [how, reopened] of /** @type {const} */ ([['', false], [', and after the next closed before its resume was answered', true]])) {
+    it(`answers from a doc brought before the connection closed on its first sub${how}`, async () => {
+      const w = world();
+      w.open();
+      tab_sub(w.hub.connect({ actor: 'user:ann' }), 1, 'b1');
+      w.feed(w.doc('b1', { name: 'Main' }, 4));
+      w.link.handle.closed();
+      if (reopened) {
+        w.open();
+        w.link.handle.closed();
+      }
+      const b = w.hub.connect({ actor: 'user:bob' });
+      b.take();
+      tab_sub(b, 1, 'b1');
+      await tick();
+      assert.deepEqual(b.take().filter((m) => m.type !== 'upstream'),
+        [w.doc('b1', { name: 'Main' }, 4), { type: 'ready', id: 1, version: { ver_base: 'r1-a', ver_g: 4 } }]);
+    });
+  }
 
   it('counts the chunks of an unfinished line as the connection delivering', async () => {
     const w = world({ dead_ms: 200 });
