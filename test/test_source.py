@@ -3,6 +3,7 @@ section is driven through it from that section (protocol/source.md, Fixtures), a
 lines, its clock, its wanted hooks, its request record and what it reads are tested directly."""
 import json
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -395,6 +396,48 @@ def method(i, req='t1.1', actor='user:ann', **more):
 
 def r1(ver_g):
     return {'ver_base': 'r1-a', 'ver_g': ver_g}
+
+
+def store(n):
+    """A host's own database: the counter it serves and its request record."""
+    db = sqlite3.connect(':memory:')
+    db.executescript('CREATE TABLE counter (n INTEGER); CREATE TABLE answers (actor TEXT, req TEXT, answer TEXT, PRIMARY KEY (actor, req))')
+    db.execute('INSERT INTO counter VALUES (?)', (n,))
+    db.commit()
+    return db
+
+
+def counter(db):
+    return db.execute('SELECT n FROM counter').fetchone()[0]
+
+
+class Answers:
+    """The record as the library reads it, over the host's database."""
+
+    def __init__(self, db):
+        self.db = db
+
+    def get(self, key):
+        row = self.db.execute('SELECT answer FROM answers WHERE actor = ? AND req = ?', key).fetchone()
+        return row and json.loads(row[0])
+
+
+def stored_source(db, ran):
+    """A start of a source over `db` whose action adds one to the counter and saves that with its answer."""
+
+    def run(action):
+        ran.append(action.req)
+        n = counter(db) + 1
+
+        def save(key, answer):
+            with db:
+                db.execute('UPDATE counter SET n = ?', (n,))
+                db.execute('INSERT INTO answers VALUES (?, ?, ?)', (*key, json.dumps(answer)))
+
+        action.done(n, changes=[{**B1, 'data': {'n': n}}], save=save)
+
+    return source.Source('source:r1', build='s', ver_g=4, docs=[{**B1, 'data': {'n': counter(db)}}],
+                         record=Answers(db), on_method=run)
 
 
 def sub(i, doc=B1, **more):
@@ -2546,6 +2589,65 @@ class MoreOwning(unittest.TestCase):
         kept[0].done()
         versions = [{'owner': 'source:r1', **r1(5)}]
         self.assertEqual(hub.take(), [{'type': 'result', 'id': 1, 'versions': versions}, {'type': 'result', 'id': 2, 'versions': versions}])
+
+    def test_an_increment_saved_with_its_answer_is_not_run_again_after_a_restart(self):
+        db, ran = store(4), []
+        self.addCleanup(db.close)
+        first = Hub(stored_source(db, ran))
+        first.say(method(1))
+        answer = first.take()[-1]
+        later = stored_source(db, ran)
+        hub = Hub(later)
+        hub.say(method(1))
+        self.assertEqual((hub.take()[-1], ran, counter(db), later.docs[('board', 'b1')]['data']),
+                         (answer, ['t1.1'], 5, {'n': 5}))
+        self.assertEqual((answer['result'], [v['ver_g'] for v in answer['versions']]), (5, [5]))
+
+    def test_a_save_that_fails_publishes_and_records_nothing(self):
+        db, ran = store(4), []
+        self.addCleanup(db.close)
+        db.execute("CREATE TRIGGER full BEFORE INSERT ON answers BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        src = stored_source(db, ran)
+        hub = Hub(src)
+        hub.say(sub(1))
+        hub.take()
+        hub.say(method(2))
+        self.assertEqual((hub.types(), counter(db), src.ver_g, src.docs[('board', 'b1')]['data']),
+                         (['ack', 'result'], 4, 4, {'n': 4}))
+        db.execute('DROP TRIGGER full')
+        hub.say(method(3))  # a refusal records nothing, so the same req runs
+        self.assertEqual((hub.types(), ran, counter(db)), (['ack', 'tx', 'result'], ['t1.1', 't1.1'], 5))
+
+    def test_a_save_that_cannot_be_used_changes_nothing(self):
+        actions, saved = [], []
+
+        def save(key, answer):
+            saved.append(key)
+
+        change = [{**B1, 'patch': {'n': 9}}]
+        src, _, _ = make(record={}, on_method=actions.append)
+        hub = Hub(src)
+        hub.say(method(1))
+        hub.say(method(2, req='t1.2', params={'dry_run': True}))
+        hub.say(method(3, req='t1.3'))
+        real, dry, committed = actions
+        committed.commit(change)
+        before = src.ver_g
+        for action, args, error in ((real, {'changes': change}, ValueError),
+                                    (real, {'changes': [{'kind': 'board', 'key': 'none', 'patch': {}}], 'save': save}, ValueError),
+                                    (dry, {'save': save}, RuntimeError),
+                                    (committed, {'save': save}, RuntimeError)):
+            with self.assertRaises(error):
+                action.done(**args)
+        self.assertEqual((saved, src.ver_g, real.answered), ([], before, False))
+        real.done(changes=change, save=save)
+        with self.assertRaises(RuntimeError):
+            real.done(save=save)
+        self.assertEqual((saved, src.record), ([('user:ann', 't1.1')], {}))  # the library writes no record of its own
+        own, _, _ = make(on_method=actions.append)
+        Hub(own).say(method(1))
+        with self.assertRaises(ValueError):
+            actions[-1].done(save=save)
 
     def test_a_connection_ended_for_silence_or_for_a_violation_has_nothing_left_to_take(self):
         src, clock, _ = make()

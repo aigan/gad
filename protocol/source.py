@@ -117,10 +117,20 @@ class Action:
             self.committed = version
             return dict(version)
 
-    def done(self, result=None):
-        """Answers the action. The answer is recorded under its actor and req (wire rule 16)
-        raises ValueError for a result that is not JSON, RuntimeError for a second answer."""
-        self.source._answer_action(self, result=result)
+    def done(self, result=None, *, changes=None, save=None):
+        """Answers the action. The answer is recorded under its actor and req (wire rule 16).
+
+        With `save` the host stores the action's effect and answer in one transaction of its own. The
+        library checks `changes`, then calls `save(key, answer)`, and publishes and answers only after
+        it returns. `save` must store the effect and `record[key] = answer` together, raise only when
+        neither was stored, and not call into the library, since `answer` already names the version the
+        changes take. When it raises, nothing changes, the action stays unanswered and the exception
+        comes out of this call; raised on out of `on_method`, it refuses the action.
+
+        raises ValueError for a result that is not JSON, for changes `commit` would refuse, for
+        `changes` without `save` and for `save` on a source that was given no `record`, RuntimeError
+        for a second answer, and for `save` on a dry run or on an action that already committed."""
+        self.source._answer_action(self, result=result, changes=changes, save=save)
 
     def refuse(self, cls, why=''):
         """Answers the action with an error. A refused action records nothing
@@ -410,31 +420,38 @@ class Source:
                 raise ValueError('by is an actor id')
             if pace is not None and (isinstance(pace, bool) or not isinstance(pace, (int, float)) or not pace >= 0):
                 raise ValueError('pace is a number of seconds')
-            now = self.clock()
-            doc_limit = self._tx_doc_limit()
-            plans, held, seen, total, sent = [], {}, set(), 0, 0
-            for raw in list(changes):
-                c, i, data, size, length = self._plan(raw, doc_limit)
-                if i in seen:
-                    raise ValueError(f"{c['kind']} {c['key']} changes twice in one transaction")
-                seen.add(i)
-                d = self.docs.get(i)
-                plan = (c, i, data, size)
-                if pace is not None:
-                    if 'patch' in c:
-                        raise ValueError(f"{c['kind']} {c['key']}: a paced change carries the doc whole, data or gone")
-                    if d is not None and now < d['at'] + pace:
-                        if 'data' not in c and length > doc_limit:
-                            raise ValueError(f"{c['kind']} {c['key']} would not fit a line of 16 MiB")
-                        held[i] = {'plan': plan, 'length': length, 'due': d['at'] + pace}
-                        continue
-                body, whole = self._weigh(plan, length, by)
-                total, sent = total + body, sent + whole
-                plans.append(plan)
-            if plans and not _fits(total, sent, doc_limit):
-                raise ValueError('the changes of this transaction would not fit a line of 16 MiB')
+            plans, held = self._checked(changes, by, pace)
             self.paced.update(held)
             return self._transact(plans, by)
+
+    def _checked(self, changes, by, pace=None):
+        """Checks the changes of one transaction and changes nothing
+        returns `(plans, held)`: what `_transact` takes, and what a paced commit holds for later
+        raises ValueError as `commit` does."""
+        now = self.clock()
+        doc_limit = self._tx_doc_limit()
+        plans, held, seen, total, sent = [], {}, set(), 0, 0
+        for raw in list(changes):
+            c, i, data, size, length = self._plan(raw, doc_limit)
+            if i in seen:
+                raise ValueError(f"{c['kind']} {c['key']} changes twice in one transaction")
+            seen.add(i)
+            d = self.docs.get(i)
+            plan = (c, i, data, size)
+            if pace is not None:
+                if 'patch' in c:
+                    raise ValueError(f"{c['kind']} {c['key']}: a paced change carries the doc whole, data or gone")
+                if d is not None and now < d['at'] + pace:
+                    if 'data' not in c and length > doc_limit:
+                        raise ValueError(f"{c['kind']} {c['key']} would not fit a line of 16 MiB")
+                    held[i] = {'plan': plan, 'length': length, 'due': d['at'] + pace}
+                    continue
+            body, whole = self._weigh(plan, length, by)
+            total, sent = total + body, sent + whole
+            plans.append(plan)
+        if plans and not _fits(total, sent, doc_limit):
+            raise ValueError('the changes of this transaction would not fit a line of 16 MiB')
+        return plans, held
 
     def _plan(self, raw, doc_limit):
         """Checks one change the host handed over against the docs as they are
@@ -1027,11 +1044,24 @@ class Source:
                 pass  # the record again: the action stays open, and a method sent again waits for its answer
         return None
 
-    def _answer_action(self, a, *, result=None, refusal=None):
+    def _answer_action(self, a, *, result=None, refusal=None, changes=None, save=None):
         with self._entry:
             keep = refusal is None
+            plans = []
+            if save is None:
+                if changes is not None:
+                    raise ValueError('changes are answered with the save that stores them')
+            elif self.own_record:
+                raise ValueError('save stores into the record the source was given, and it was given none')
+            elif a.dry_run or a.committed or a.answered:
+                raise RuntimeError(f'action {a.req} is a dry run, has committed or was answered: there is nothing to save')
+            else:
+                plans, _ = self._checked(changes or (), a.actor)
             if keep:
-                answer = {'versions': [dict(a.committed)] if a.committed else []}
+                committed = a.committed
+                if plans:  # the version `_transact` gives them below
+                    committed = {'owner': self.owner, 'ver_base': self.ver_base, 'ver_g': self.ver_g + 1}
+                answer = {'versions': [dict(committed)] if committed else []}
                 if result is not None:
                     answer['result'] = _copy(result, 'a result')[0]
             else:
@@ -1041,7 +1071,10 @@ class Source:
                 answer = {'error': {'class': Refusal(cls, why).cls, 'why': why}}
             if a.answered:
                 raise RuntimeError(f'action {a.req} was answered before')
-            if keep and a.record_key is not None:
+            if save is not None:
+                save(a.record_key, copy.deepcopy(answer))  # first: when it raises, nothing has changed
+                a.committed = self._transact(plans, a.actor)
+            elif keep and a.record_key is not None:
                 # Before anything else: a record that cannot be written leaves the action unanswered, for the
                 # host to answer again, and never answered without its record (wire rule 16).
                 self.record[a.record_key] = answer

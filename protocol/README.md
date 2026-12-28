@@ -197,6 +197,30 @@ What the library does for you:
   dict drops none either, so it grows by one answer for each recorded action. When your record cannot be written, `done` raises and your application
   still needs to answer the action: call `done` again when it can. An `on_method` that raises after it
   committed is answered with what it changed, never with an error.
+- **Saving an effect with its answer.** `action.commit` publishes at once and `action.done` records
+  the answer after it, so a source that stops between the two has published a change that a resend
+  runs again. A source whose docs and record outlive it passes both to `done` instead, with the
+  `save` that stores them in one transaction:
+
+  ```python
+  def increment(action):
+      n = db.execute('SELECT n FROM counter').fetchone()[0] + 1
+
+      def save(key, answer):
+          with db:  # commits both, or rolls both back
+              db.execute('UPDATE counter SET n = ?', (n,))
+              db.execute('INSERT INTO answers VALUES (?, ?, ?)', (*key, json.dumps(answer)))
+
+      action.done(n, changes=[{'kind': 'counter', 'key': action.key, 'data': {'n': n}}], save=save)
+  ```
+
+  `record.get((actor, req))` returns the row `save` wrote, parsed, or None; the library writes
+  nothing to the record itself here. The library checks the changes, calls `save`, and sends the
+  change and the answer only after it returns, so `save` must not call into the library. When
+  `save` raises, nothing is published or recorded and `ver_g` does not move. Raised on out of
+  `on_method`, it refuses the action as `internal`, and a `source.Refusal('transient', why)` from
+  `save` refuses it as that. A source that stops after the transaction answers the resend from the
+  record without calling you, and starts with the saved doc.
 - **Reading another owner's doc.** `read = src.read(kind, key, on_change)` holds a doc of
   another owner over the same connection. `read.doc` is `None` until something of
   the doc arrived. Then it is a copy of what you hold: `data`, `version`, `owner`, the doc's

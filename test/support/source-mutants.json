@@ -11032,5 +11032,71 @@
     "new": ""
    }
   ]
+ },
+ {
+  "id": "save-1",
+  "batch": "save",
+  "what": "publish before the save",
+  "edits": [
+   {
+    "old": "                save(a.record_key, copy.deepcopy(answer))  # first: when it raises, nothing has changed\n                a.committed = self._transact(plans, a.actor)\n",
+    "new": "                a.committed = self._transact(plans, a.actor)\n                save(a.record_key, copy.deepcopy(answer))\n"
+   }
+  ]
+ },
+ {
+  "id": "save-2",
+  "batch": "save",
+  "what": "the answer names the version before the save",
+  "edits": [
+   {
+    "old": "'ver_g': self.ver_g + 1}",
+    "new": "'ver_g': self.ver_g}"
+   }
+  ]
+ },
+ {
+  "id": "save-3",
+  "batch": "save",
+  "what": "the record is written again after the save",
+  "edits": [
+   {
+    "old": "            elif keep and a.record_key is not None:",
+    "new": "            if keep and a.record_key is not None:"
+   }
+  ]
+ },
+ {
+  "id": "save-4",
+  "batch": "save",
+  "what": "save into the library's own record",
+  "edits": [
+   {
+    "old": "            elif self.own_record:\n",
+    "new": "            elif False:\n"
+   }
+  ]
+ },
+ {
+  "id": "save-5",
+  "batch": "save",
+  "what": "save on a dry run or after a commit",
+  "edits": [
+   {
+    "old": "            elif a.dry_run or a.committed or a.answered:\n",
+    "new": "            elif False:\n"
+   }
+  ]
+ },
+ {
+  "id": "save-6",
+  "batch": "save",
+  "what": "changes without save are dropped",
+  "edits": [
+   {
+    "old": "                if changes is not None:\n",
+    "new": "                if False:\n"
+   }
+  ]
  }
 ]
