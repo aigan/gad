@@ -467,8 +467,17 @@ export class Source {
     }
     reserve?.();
     const tx = { type: 'tx', owner: this.owner, ver_base: this.ver_base, ver_g: g, changes: out };
-    for (const hub of this.hubs) hub.relay(this, tx);
+    this.#relay(tx);
     return { owner: this.owner, ver_base: this.ver_base, ver_g: g };
+  }
+
+  // No hub writes before all have fitted the tx: a write can bring on a commit, whose tx would pass this one on the
+  // hubs left, and whose `ver_g` they would send this one at.
+  /** @param {TxMessage} tx */
+  #relay(tx) {
+    const hubs = [...this.hubs];
+    const relay_all = () => { for (const hub of hubs) hub.relay(this, tx); };
+    hubs.reduce((send, hub) => () => hub.hold_writes(send), relay_all)();
   }
 
   /**

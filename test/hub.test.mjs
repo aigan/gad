@@ -4096,6 +4096,23 @@ describe('a write that brings on another commit, or fails', () => {
     }
   });
 
+  it('send the txs in commit order to each hub of a source when a send on the first commits again', async () => {
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', { n: 0 })] });
+    const got = { ann: [], bo: [] };
+    const hubs = ['ann', 'bo'].map((actor) => {
+      const hub = new Hub({ ver_base: `H-${actor}`, sources: [source] });
+      hub.connect({ actor, send: (m) => {
+        got[actor].push(m);
+        if (actor === 'ann' && m.changes?.[0].data?.n === 1) source.commit([{ kind: 'board', key: 'b', data: { n: 2 } }]);
+      } }).receive(sub(1, 'board', 'b'));
+      return hub;
+    });
+    for (const hub of hubs) await hub.flush();
+    for (const out of Object.values(got)) out.length = 0;
+    source.commit([{ kind: 'board', key: 'b', data: { n: 1 } }]);
+    for (const out of Object.values(got)) assert.deepEqual(out.map((m) => [m.ver_g, m.changes[0].data.n]), [[2, 1], [3, 2]]);
+  });
+
   it('close a connection whose write of a tx fails, send the tx to the others, and answer the action done', async (ctx) => {
     ctx.mock.method(console, 'error', () => {});
     const { hub, source, conn, ask } = setup({ docs: [board('b', { n: 0 })] });

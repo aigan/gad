@@ -322,8 +322,8 @@ export class Hub {
   /** @type {((value?: void) => void) | null} resolves `running` */ idle = null;
   /** @type {boolean} */ pumping = false;
   /** @type {boolean} while `relay` sends a tx to its connections */ relaying = false;
-  /** @type {number} the `#hold_writes` under way: what is sent meanwhile is queued on its connection */ holding = 0;
-  /** @type {Set<Connection>} those with messages queued by `#hold_writes` */ unwritten = new Set();
+  /** @type {number} the `hold_writes` under way: what is sent meanwhile is queued on its connection */ holding = 0;
+  /** @type {Set<Connection>} those with messages queued by `hold_writes` */ unwritten = new Set();
   /** @type {ReturnType<typeof setTimeout> | null} */ timer = null;
   /**
    * @type {{promise: Promise<StopResult>, resolve: (value: StopResult) => void,
@@ -470,7 +470,7 @@ export class Hub {
   reach(source, down) {
     source.unreachable = down ?? null;
     // Every tab is noted and its notice queued before any is written: a write can change the reachability again.
-    this.#hold_writes(() => {
+    this.hold_writes(() => {
       for (const conn of this.#tabs()) {
         if (conn.closed) continue;
         if (down) {
@@ -1498,7 +1498,7 @@ export class Hub {
   // a commit: its `tx` is then fitted to those records, and goes out behind what they say was sent. A connection
   // whose write fails is closed, and the others are still written to.
   /** @param {() => void} send */
-  #hold_writes(send) {
+  hold_writes(send) {
     this.holding++;
     try { send(); }
     finally {
@@ -1522,7 +1522,7 @@ export class Hub {
     if (!conn.closed) for (const [s, changes] of groups) {
       for (const c of changes) if (!c.gone) s.want?.(c.kind, c.key, conn);
     }
-    this.#hold_writes(() => {
+    this.hold_writes(() => {
       for (const [s, changes] of [...groups].reverse()) {
         if (!changes.length) continue;
         const tx = tx_of(s, changes);
@@ -1721,7 +1721,7 @@ export class Hub {
     this.relaying = true;
     try {
       const version = version_key(tx);
-      this.#hold_writes(() => {
+      this.hold_writes(() => {
         for (const [conn, { groups, unread, continuations }] of out) {
           for (const [s, c] of unread) this.unread(s, c, conn);
           if (conn.closed) continue;
