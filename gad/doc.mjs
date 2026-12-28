@@ -1,15 +1,11 @@
-// The doc: one engine observable per (kind, key), `observable(new Kind(key))`,
-// holding Gad's three versions of its data and the facts its state is derived
-// from, with the kind's computed and prepared values and its relations on the
-// same object. The store (store.mjs) makes each doc once and keeps its subscription
-// while observed and until idle eviction. guide/stack.html shows where the
+// The Doc class and how a doc's state is derived. guide/stack.html shows where the
 // doc and the store sit among Gad's parts; guide/01-doc-and-draw.html and
 // guide/04-waiting-for-data.html show them running.
 //
 // @tt-about gad-doc
 import { world, deep_freeze, reads_of, detached, recording } from './engine.mjs';
-import { traced, frame, within } from './trace.mjs';
-import { UPDATING_AFTER_MS, relation_keys } from './wire.mjs';
+import { traced, frame, run_as_reader } from './trace.mjs';
+import { ERROR_CLASSES, UPDATING_AFTER_MS, relation_keys } from './wire.mjs';
 
 const { observable, transaction, untrackedMeta } = world;
 
@@ -25,8 +21,7 @@ export const STATES = Object.freeze(/** @type {const} */ (['missing', 'deleted',
  */
 export const ACTION_DEADLINE_MS = 30_000;
 
-/** The classes of a doc's `error`. */
-export const ERROR_CLASSES = Object.freeze(/** @type {const} */ (['not_found', 'denied', 'transient', 'internal']));
+export { ERROR_CLASSES };
 
 /** @typedef {(typeof ERROR_CLASSES)[number]} ErrorClass */
 /** @typedef {{readonly class: ErrorClass, readonly why: string, readonly from?: 'action'}} DocError */
@@ -91,10 +86,8 @@ export const NO_VIEWERS = Object.freeze([]);
 // The longest delay `setTimeout` takes: a longer one fires at once.
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 
-// What Gad keeps per observable that no reader may depend on lives in the engine's
-// untracked record, under the one name `gad`: a property on the observable,
-// Symbol-keyed or not, would rerun its readers, and the record sits beside it.
-// It throws for an object that is not observable.
+// Gad's per-observable bookkeeping, kept in the engine's untracked record so that writing
+// it reruns no reader (gad-doc, Trap). Throws for an object that is not observable.
 /** @type {(object: object) => Partial<Book>} */
 export const gad_of = (object) => (untrackedMeta(object).gad ??= {});
 // A doc's book, the store's part of that record: its store, whether it is local,
@@ -122,10 +115,10 @@ const read_held = (doc) => {
   return doc.doc_db;
 };
 
-/** @type {(entry?: {latched?: boolean, follow?: PreparedEntry['follow']}) => PreparedEntry} */
+/** @type {(entry?: {follow?: PreparedEntry['follow']}) => PreparedEntry} */
 // `rewired` counts when the value reads other inputs, equal result or not, or is torn down. It is
 // observed, and kept in the entry, which is beside the doc and not on it.
-const new_entry = ({ latched = false, follow } = {}) => ({ handle: null, checking: false, latched, follow,
+const new_prepared_entry = ({ follow } = {}) => ({ handle: null, checking: false, latched: false, follow,
   rewired: observable({ count: 0 }) });
 
 // The field of a doc that holds its prepared or latched value `name`, and the
@@ -172,7 +165,7 @@ function rethrow(error) {
 // `kind#key.name`, read without recording: forming a value's name inside its reader
 // must not make the doc's `key` an input of that reader.
 /** @type {(doc: Doc, name: string) => string} */
-const label_of = (doc, name) => world.withoutRecording(() => `${doc.id}.${name}`);
+const label_of = (doc, name) => label_read({ object: doc, key: name });
 
 // What `thrown` is rethrown as: a fresh object that inherits from it, its path with `label` added.
 // `thrown` itself is never written: a function may throw one shared Error time after time.
@@ -193,15 +186,19 @@ function with_provenance(thrown, { label }) {
   return Object.create(error, own);
 }
 
-// Live and not from a cache.
 /** @type {(doc: {live: boolean, cached: boolean}) => boolean} */
 const live_uncached = (doc) => doc.live && !doc.cached;
 
+/** @type {(doc: Doc) => DocError|null} */
+const source_error = (doc) => (doc.error?.from === 'action' ? null : doc.error);
+// What an error is reported with: its class when its `why` is empty.
+/** @type {(error: DocError) => string} */
+const error_reason = (error) => error.why || error.class;
+
 /**
- * Whether a doc holds data that is live and not from a cache: what a latch may take.
- * A derived doc does once it has data and the docs its data reads do, a collection
- * among them also with its membership alone. A reader of the answer holds
- * the doc while it waits. A plain object with a doc's facts is judged by them alone.
+ * Whether a doc holds data that is live and not from a cache. When a derived doc is
+ * fresh is described in gad-doc, Latched values. A reader of the answer holds the doc
+ * while it waits. A plain object with a doc's facts is judged by them alone.
  * @param {Doc | {live: boolean, cached: boolean, data: unknown}} doc
  */
 export const fresh = (doc) => {
@@ -313,8 +310,8 @@ export class Doc {
     if (this.lock) return this.lock.why || 'locked';
     const kind_lock = this.kind_lock;
     if (kind_lock) return kind_lock;
-    const error = this.error;
-    if (error && error.from !== 'action' && ERROR_POLICY[error.class]?.locks) return error.why || error.class;
+    const error = source_error(this);
+    if (error !== null && ERROR_POLICY[error.class].locks) return error_reason(error);
     return '';
   }
 
@@ -338,12 +335,9 @@ export class Doc {
   get state() { return derive_state(this, false); }
 
   /**
-   * The state to show: `state`, except that a load shows only once it has run
-   * `UPDATING_AFTER_MS`: a derived doc's once no doc its data waits for is still
-   * inside that delay, a local doc's counted from when it was made. Jobs, `cached` and a
-   * source's `deriving` show at once, but for a `cached` that an announced
-   * hub restart left (`handover`), which waits the same delay: a restart
-   * shorter than it shows nothing. Gating reads the facts, never this.
+   * The state to show: like `state`, but a load, or a `cached` left by an announced
+   * hub restart, shows only after `UPDATING_AFTER_MS` (gad-doc, The one delay).
+   * Gate on the facts, never on this.
    */
   get shown_state() { return derive_state(this, !this.waited); }
 
@@ -398,20 +392,14 @@ export class Doc {
   }
 
   /**
-   * Ask the source to run action `name` with `params`, as a job on this doc:
-   * `{kind, label, deadline}`, kind `delete` for the action `delete`, else
-   * `update`. The job shows at once, and the action carries the doc's version
-   * as it is when sent (`save()` carries the accepted one). It resolves with the
-   * answer's `result` once settled, and rejects with the action's error. A
-   * `params.dry_run` is no job: sent at once, its body is its caller's alone.
-   * `options.via(doc, name, params, {version, signal})` sends this one action
-   * by another path than the source's `method`, an HTTP POST for one; it
-   * resolves `{result, versions}` or throws `{class, why}` as `method` does,
-   * and the job then waits until the doc holds the version the answer names.
-   * `options.queue` sends it only once the doc's earlier queued actions have
-   * settled, so it carries the version they produced; without it the action is
-   * sent at once, beside any still pending. `save()` always queues.
-   * Refused while `can_act(this)` gives a reason, and on a derived or local doc.
+   * Ask the source to run action `name` with `params`, as a job on this doc. It
+   * resolves with the answer's `result` and rejects with the action's error.
+   * With `params.dry_run` there is no job, and each caller gets its own answer.
+   * Options: `kind`, `label` and `deadline` describe the job; `via` sends this
+   * action by another path than the source's `method`; `queue` sends it after
+   * the doc's earlier queued actions. How jobs, queueing and `via` work:
+   * gad-doc, Actions. Refused while `can_act(this)` gives a reason, and on a
+   * derived or local doc.
    * @param {string} name
    * @param {Record<string, unknown>} [params]
    * @param {ActionOptions} [options]
@@ -442,12 +430,9 @@ export class Doc {
   }
 
   /**
-   * A prepared value: started on first read as a detached repeater named
-   * `kind#key.name` that writes `this['$' + name]`, its result deep-frozen so
-   * an equal one notifies no reader. Torn down after the draw flush once
-   * nothing reads it. A throw is stored and rethrown on each read with
-   * `kind#key.name` on its provenance; the doc's other values keep working.
-   * Put an argument in the name (`label:arg`): each is a value of its own.
+   * A prepared value: `fn`'s result, cached and deep-frozen. A throw is rethrown
+   * on each read. Put an argument in the name (`label:arg`): each is a value of
+   * its own. How it runs and is torn down: gad-doc, Prepared values.
    * @template T
    * @param {string} name
    * @param {(this: Doc) => T} fn
@@ -480,11 +465,10 @@ export class Doc {
   }
 
   /**
-   * A latched value: `fn`'s first result other than `undefined` while this doc
-   * is live and uncached (a derived doc: while it is `fresh`), held until `latch_set` replaces it, whether or not
-   * anything still reads it. An `fn` that reads other docs returns `undefined`
-   * until they are `fresh`. Written from its own detached repeater, never from
-   * the reader's recording; it stops once it has latched.
+   * Keep `fn`'s first result other than `undefined` until `latch_set` replaces it
+   * (gad-doc, Latched values). `fn` runs while the doc is live and uncached, even
+   * before its data has come; on a derived doc it runs while the doc is `fresh`.
+   * An `fn` that reads other docs returns `undefined` until they are `fresh`.
    * @template T
    * @param {string} name
    * @param {(this: Doc) => T|undefined} fn
@@ -537,7 +521,7 @@ export class Doc {
     if (book === undefined) return;
     const frozen = deep_freeze(value); // before the entry is marked: a throw leaves the latch as it was
     let entry = book.prepared.get(name);
-    if (entry === undefined) book.prepared.set(name, entry = new_entry({ latched: true }));
+    if (entry === undefined) book.prepared.set(name, entry = new_prepared_entry());
     entry.latched = true;
     stop(book.store, entry);
     // The cause of the run that latched is not why this value changed.
@@ -591,7 +575,7 @@ function started_value(doc, name, start) {
   if (!book.prepared.has(name)) {
     if (inspecting) return undefined;
     const label = label_of(doc, name);
-    const entry = new_entry({ follow: book.store.trace?.follow(label) });
+    const entry = new_prepared_entry({ follow: book.store.trace?.follow(label) });
     book.prepared.set(name, entry);
     try {
       entry.handle = detached_reader(doc, name, { label, entry, run: start({ entry, label }) });
@@ -666,10 +650,11 @@ function detached_reader(doc, name, { label, entry, run }) {
     else follow.run(run);
     // The first run has no handle yet: what it read is taken below.
     if (entry.handle === null) return;
-    follow?.saw(entry.handle.repeater);
+    follow?.keep_reads(entry.handle.repeater);
     note_inputs(entry, entry.handle.repeater);
   });
-  follow?.saw(handle.repeater);
+
+  follow?.keep_reads(handle.repeater);
   entry.inputs = inputs_of(handle.repeater);
   return handle;
 }
@@ -682,8 +667,9 @@ const is_input_read = (read) => read.object instanceof Doc && (read.key === 'doc
 /** @type {(repeater: object) => {object: Doc, key: string}[]} */
 const inputs_of = (repeater) => /** @type {{object: Doc, key: string}[]} */ (world.sourcesOf(repeater).filter(is_input_read));
 
-// After a rerun. An equal result wakes no reader, so a change of inputs is written beside it,
-// as is the end of a wait that a caller saw: a caller that walked through this value walks again.
+// Call this after the value reruns. If the result is equal, readers are not woken, yet a caller
+// of `some_input` must search again when the value reads other inputs or finishes a pending
+// rerun. Both cases bump the entry's observed counter.
 /**
  * @param {PreparedEntry} entry
  * @param {object} repeater
@@ -778,7 +764,6 @@ function computed_owner(doc, name) {
   throw new Error(`${doc.id}: no computed value ${name}`);
 }
 
-// Count the teardown of prepared value `name` of `doc`.
 /**
  * @param {Doc} doc
  * @param {string} name
@@ -886,19 +871,17 @@ function derive_state(doc, delay) {
   const mode = mode_of(doc);
   // Before anything returns: a reader of the state alone is to learn that a missing or deleted doc came back.
   mode.hold(doc);
-  const error = doc.error;
-  const error_state = error && error.from !== 'action' ? ERROR_POLICY[error.class]?.state : undefined;
+  const error_state = ERROR_POLICY[source_error(doc)?.class]?.state;
   if (error_state !== undefined) return error_state;
   if (doc.gone) return 'deleted';
   if (has_delete_job(doc)) return 'deleting';
   const update_job = Object.keys(doc.jobs).length > 0;
-  if (doc.data === undefined && !(doc.takes_members && doc.has_data())) return mode.no_data(doc, delay);
+  if (doc.data === undefined && !(doc.takes_members && doc.has_data())) return mode.no_data_state(doc, delay);
   if (doc.lock_reason) return 'locked';
   if (Object.keys(doc.flux).length) return 'flux';
   // A `cached` doc its source cannot keep live has nothing on its way.
   if (update_job || (doc.cached && !doc.not_live && !(doc.handover && delay)) || doc.deriving) return 'updating';
-  if (data_changed(doc)) return 'changed';
-  if (!doc.acknowledged && doc.membership_changed()) return 'changed';
+  if (data_changed(doc) || (!doc.acknowledged && doc.membership_changed())) return 'changed';
   return 'normal';
 }
 
@@ -911,16 +894,17 @@ export function data_changed(doc) {
   return !doc.acknowledged && doc.doc_old !== undefined && !world.sameAsPreviousDeep(doc.doc_old, doc.doc_db, Infinity);
 }
 
-// What differs by where a doc's data comes from. `sourced`: a source sends it, so the doc takes
-// actions. `hold`: what a read of the doc's facts does to hold it. `current`: its data may be
-// latched. `stale_reason`: why held data is stale. `no_data`: the state with none. `waits`: the doc times
-// a delay of its own. `is_input`: a derived doc that reads it waits for that delay. A local doc's
-// load runs from when it is made; a derived doc's is that of the docs it reads. An action's error
-// ends no load.
+// What differs by where a doc's data comes from. The delay is described in gad-doc, The one delay.
 /**
- * @typedef {{name: string, sourced: boolean, hold: (doc: Doc) => void, current: (doc: Doc) => boolean,
- *   stale_reason: (doc: Doc) => string, no_data: (doc: Doc, delay: boolean) => DocState,
- *   waits: (doc: Doc) => boolean, is_input: boolean}} SourceMode
+ * @typedef {object} SourceMode
+ * @property {string} name
+ * @property {boolean} sourced A source sends the data, so the doc takes actions.
+ * @property {(doc: Doc) => void} hold What a read of the doc's facts does to hold the doc.
+ * @property {(doc: Doc) => boolean} current Whether a latch may take the doc's data.
+ * @property {(doc: Doc) => string} stale_reason Why held data is stale, or `''`.
+ * @property {(doc: Doc, delay: boolean) => DocState} no_data_state The state of a doc that has no data yet.
+ * @property {(doc: Doc) => boolean} waits Whether the doc times a delay of its own.
+ * @property {boolean} delay_is_awaited Whether a derived doc that reads this one waits for its delay.
  */
 /** @type {Record<'derived'|'local'|'sourced', SourceMode>} */
 const SOURCE_MODES = {
@@ -931,7 +915,8 @@ const SOURCE_MODES = {
     // Every input is read as held, so a latch that waits keeps each one subscribed. The data is
     // read in the caller's recording too, so that it reruns when the data reads other inputs.
     current: (doc) => {
-      // A throw waits until the inputs are current: the walk below looks at what was read up to it.
+      // Swallow a throw for now: it may come from inputs that are not current yet, and the walk
+      // below still follows what data read before throwing.
       try { void doc.data; } catch {}
       let current = true;
       some_input(doc, (input) => {
@@ -945,9 +930,9 @@ const SOURCE_MODES = {
       return current && doc.data !== undefined;
     },
     stale_reason: () => '',
-    no_data: (doc, delay) => (delay && input_in_delay(doc) ? 'initiating' : 'loading'),
+    no_data_state: (doc, delay) => (delay && input_in_delay(doc) ? 'initiating' : 'loading'),
     waits: () => false,
-    is_input: false,
+    delay_is_awaited: false,
   },
   local: {
     name: 'local',
@@ -955,9 +940,9 @@ const SOURCE_MODES = {
     hold: () => {},
     current: live_uncached,
     stale_reason: () => '',
-    no_data: (doc, delay) => (delay ? 'initiating' : 'loading'),
+    no_data_state: (doc, delay) => (delay ? 'initiating' : 'loading'),
     waits: () => true,
-    is_input: true,
+    delay_is_awaited: true,
   },
   sourced: {
     name: 'sourced',
@@ -968,20 +953,19 @@ const SOURCE_MODES = {
       if (doc.doc_db === undefined) return '';
       if (doc.unreachable) return doc.unreachable.why || 'source unreachable';
       if (doc.not_live) return doc.not_live.why || 'not live';
-      const error = doc.error;
-      if (error !== null && error.from !== 'action') return error.why || error.class;
+      const error = source_error(doc);
+      if (error !== null) return error_reason(error);
       if (!doc.live) return 'not live';
       return '';
     },
-    no_data: (doc, delay) => {
-      const error = doc.error;
+    no_data_state: (doc, delay) => {
       const link = doc.store?.net.link;
-      if ((error && error.from !== 'action') || link === 'down' || doc.not_live) return 'unavailable';
+      if (source_error(doc) !== null || link === 'down' || doc.not_live) return 'unavailable';
       if (!doc.subscribed || link !== 'up') return 'initiating';
       return delay ? 'initiating' : 'loading';
     },
-    waits: (doc) => doc.subscribed && (!doc.error || doc.error.from === 'action'),
-    is_input: true,
+    waits: (doc) => doc.subscribed && source_error(doc) === null,
+    delay_is_awaited: true,
   },
 };
 
@@ -991,8 +975,8 @@ function mode_of(doc) {
   return is_local(doc) ? SOURCE_MODES.local : SOURCE_MODES.sourced;
 }
 
-// Whether a doc is waiting on a load or the hub that comes after an announced stop, which is
-// what the delay times.
+// Whether the doc is waiting for something the delay times: a load, or the next hub after the
+// previous one announced that it was stopping.
 /** @param {Doc} doc */
 export function waits(doc) {
   if (doc.cached && doc.handover) return true;
@@ -1000,8 +984,8 @@ export function waits(doc) {
   return mode_of(doc).waits(doc);
 }
 
-// Whether `test` holds for a doc that derived `doc`'s data reads, itself or through a prepared
-// value. What the walk and `test` read is recorded by the caller. `pending` is called for each
+// Whether `test` holds for any doc read by the data of `doc`, a derived doc, either directly or
+// through a prepared value. What the walk and `test` read is recorded by the caller. `pending` is called for each
 // prepared or latched value on the way that awaits its rerun; the caller is told when it has rerun.
 /** @type {(doc: Doc, test: (input: Doc) => boolean, pending?: () => void) => boolean} */
 function some_input(doc, test, pending) {
@@ -1028,11 +1012,11 @@ function some_input(doc, test, pending) {
   return found(reads_of(() => doc.data).reads);
 }
 
-// Whether a doc that derived `doc`'s data waits for is still inside its own delay. A reader of
-// this is told when that doc's shown state changes.
+// Whether any doc that the data of `doc`, a derived doc, waits for is still inside its own
+// delay. The caller is told when that doc's shown state changes.
 /** @param {Doc} doc */
 function input_in_delay(doc) {
-  return some_input(doc, (input) => mode_of(input).is_input && input.doc_db === undefined && input.shown_state === 'initiating');
+  return some_input(doc, (input) => mode_of(input).delay_is_awaited && input.doc_db === undefined && input.shown_state === 'initiating');
 }
 
 /**
@@ -1062,12 +1046,8 @@ function write_latched(doc, key, value) {
 const has_delete_job = (doc) => Object.values(doc.jobs).some((job) => job.kind === 'delete');
 
 /**
- * Whether an action may run on `docs` now: `''`, or the first reason it may
- * not. It reads the facts, never the shown state: the page's travel lock, no
- * data, `cached`, not `live`, an owner the hub cannot reach, the source's `not_live`, a source error, the doc's lock (its own, its
- * kind's, `denied`), a delete job on it or on an ancestor reached through a
- * relation declared `ancestor`, and a `held` row. A reconnect alone, a source
- * re-deriving, an update job and an action's own error stop nothing.
+ * Whether an action may run on `docs` now: `''`, or the first reason it may not.
+ * It reads the docs' facts, never the shown state (gad-doc, The gate).
  * @param {...Doc} docs
  * @returns {string}
  */
@@ -1096,8 +1076,8 @@ function act_reason(doc) {
   if (!doc.live) return 'it is not live';
   if (doc.unreachable) return `its source is unreachable: ${doc.unreachable.why || 'source unreachable'}`;
   if (doc.not_live) return `its source cannot keep it live: ${doc.not_live.why || 'not live'}`;
-  const error = doc.error;
-  if (error && error.from !== 'action' && !ERROR_POLICY[error.class]?.locks) return `it could not be read: ${error.why}`;
+  const error = source_error(doc);
+  if (error !== null && !ERROR_POLICY[error.class].locks) return `it could not be read: ${error_reason(error)}`;
   const lock = doc.lock_reason;
   if (lock) return lock;
   if (has_delete_job(doc)) return 'it is being deleted';
@@ -1275,7 +1255,7 @@ function install_relations(Kind, registered) {
             return doc.data === undefined ? undefined : doc;
           };
           const reader = traced && this.store.trace ? frame() : null;
-          return reader ? within({ ...reader, path: [...reader.path, label_of(this, field)] }, read) : read();
+          return reader ? run_as_reader({ ...reader, path: [...reader.path, label_of(this, field)] }, read) : read();
         } catch (thrown) {
           throw with_provenance(thrown, { label: label_of(this, field) });
         }
@@ -1284,10 +1264,8 @@ function install_relations(Kind, registered) {
   }
 }
 
-// A computed value is a getter that records what it reads and caches nothing:
-// lazy, run on each read, its readers told on any change of an input (no
-// cutoff; that is a prepared value's, stage 3). A throw is rethrown with
-// `kind#key.name` appended to its provenance, so a chain reads as a path.
+// A getter for each computed value, with read and error counts; how computed values
+// behave is described in gad-doc, Computed values.
 /**
  * @param {typeof Doc} Kind the class whose own `computed` is installed
  * @param {string} registered the kind being registered, which `Kind` may be a base of

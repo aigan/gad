@@ -30,10 +30,10 @@
 // It imports no Node module by name, so gad/ stays a copy that reaches nothing
 // outside itself; `net` comes from `process.getBuiltinModule` (Node 22.3).
 import { Hub, Source } from './hub.mjs';
-import { RemoteSource, decode, encode, lines } from './hub-source.mjs';
+import { RemoteSource, decode, encode, line_splitter } from './hub-source.mjs';
 
 /** @typedef {{ destroy: () => unknown }} Socket what `close` needs of each open connection */
-/** @typedef {ReturnType<Hub['connect']>} Connection */
+/** @typedef {import('./hub-common.mjs').Connection} Connection */
 /** @typedef {import('./hub-common.mjs').Kind} Kind */
 /** @typedef {import('./hub-common.mjs').Actor} Actor */
 /** One stdin command, as the header describes it.
@@ -76,7 +76,7 @@ export async function serve({ dir, docs = [], sources = [], ver_base = 'test-hub
         send: (line) => { out({ source: name, sent: decode(line) }); sock.write(line); },
         close: () => sock.destroy(),
       });
-      const report = lines((line) => {
+      const report = line_splitter((line) => {
         let msg = null;
         try { msg = decode(line); } catch { /* the remote source ends the connection for it */ }
         if (msg) out({ source: name, got: msg });
@@ -178,8 +178,8 @@ if (main) {
     try { cmd = JSON.parse(line); } catch { write({ error: `not JSON: ${line}` }); return; }
     write(command(cmd));
   };
-  const push = lines((line) => run(line.slice(0, -1)));
-  /** Runs the commands that end in `chunk`. A line `lines` refuses is reported and ends the process. */
+  const push = line_splitter((line) => run(line.slice(0, -1)));
+  /** Runs the commands that end in `chunk`. A line `line_splitter` refuses is reported and ends the process. */
   const feed = (/** @type {Uint8Array} */ chunk) => {
     try { push(chunk); } catch (e) {
       write({ error: e.message });

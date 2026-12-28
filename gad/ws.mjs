@@ -1,11 +1,5 @@
 // @tt-about transport
-// Gad's own WebSocket server framing (RFC 6455): the handshake, masked client
-// frames, the three payload lengths, fragmented and coalesced input, ping and
-// pong, close, and backpressure through the socket's `drain`. It imports
-// nothing, so a copy of gad/ carries it: the caller hands it the socket of an
-// http server's `upgrade` event, and the accept key's SHA-1 comes from
-// `crypto.subtle`. The limits and timeouts are the options of `FrameReader`
-// (`max_message`) and `WsSocket` (`ping_ms`, `silence_ms`, `close_ms`) below.
+// Import nothing here: a consumer copies gad/ as it is.
 
 /**
  * The parts of Node's `IncomingMessage` and `Duplex` used here, spelled out since gad/ names no Node module.
@@ -45,8 +39,12 @@ const PING = 0x9;
 const PONG = 0xa;
 const CONT = 0x0;
 
+// Close codes that are only reported locally: RFC 6455 forbids sending them in a close frame.
+const NO_CODE_RECEIVED = 1005;
+const CLOSED_WITHOUT_FRAME = 1006;
+
 const utf8 = new TextEncoder();
-const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }); // a sent U+FEFF is text
+const strict_utf8_decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }); // a sent U+FEFF is text
 
 /**
  * The `Sec-WebSocket-Accept` value for a client's `Sec-WebSocket-Key`.
@@ -54,9 +52,7 @@ const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }); // a 
  */
 export async function accept_key(key) {
   const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-1', utf8.encode(key + GUID)));
-  let bin = '';
-  for (const b of digest) bin += String.fromCharCode(b);
-  return btoa(bin);
+  return btoa(String.fromCharCode(...digest));
 }
 
 /**
@@ -64,7 +60,7 @@ export async function accept_key(key) {
  * @param {number} opcode
  * @param {string | Uint8Array} [payload]
  */
-export function encode(opcode, payload = new Uint8Array(0), { fin = true } = {}) {
+export function encode_frame(opcode, payload = new Uint8Array(0), { fin = true } = {}) {
   const body = typeof payload === 'string' ? utf8.encode(payload) : payload;
   const n = body.length;
   const head = n < 126 ? 2 : n < 0x10000 ? 4 : 10;
@@ -116,8 +112,8 @@ export class FrameReader {
     this.max_message = max_message;
     this.buf = new Uint8Array(0);
     /** @type {Uint8Array[] | null} the fragments of a message in progress, or null when none is */
-    this.parts = null;
-    this.size = 0;
+    this.message_fragments = null;
+    this.fragment_bytes = 0;
     this.failed = false;
   }
 
@@ -133,17 +129,18 @@ export class FrameReader {
       b.set(this.buf); b.set(c, this.buf.length);
       this.buf = b;
     } else this.buf = c;
+
     const events = [];
     let at = 0;
     while (!this.failed) {
-      const r = this.#frame(at);
+      const r = this.#read_frame(at);
       if (!r) break;
       at = r.next;
       if (r.event) events.push(r.event);
       if (r.event?.type === 'error') this.failed = true;
     }
-    this.buf = this.buf.subarray(at);
-    if (this.failed) this.buf = new Uint8Array(0);
+
+    this.buf = this.failed ? new Uint8Array(0) : this.buf.subarray(at);
     return events;
   }
 
@@ -159,7 +156,7 @@ export class FrameReader {
    * @param {number} at
    * @returns {{ next: number, event?: WsEvent } | null}
    */
-  #frame(at) {
+  #read_frame(at) {
     const b = this.buf;
     if (b.length - at < 2) return null;
     const fin = (b[at] & 0x80) !== 0;
@@ -168,29 +165,18 @@ export class FrameReader {
     if (![CONT, TEXT, BINARY, CLOSE, PING, PONG].includes(op)) return this.#fail(1002, `opcode ${op}`);
     if (!(b[at + 1] & 0x80)) return this.#fail(1002, 'client frame not masked');
     const control = op >= 0x8;
-    let len = b[at + 1] & 0x7f;
-    let head = 2;
-    if (control && (!fin || len > 125)) return this.#fail(1002, 'bad control frame');
-    if (len === 126) {
-      if (b.length - at < 4) return null;
-      len = (b[at + 2] << 8) | b[at + 3];
-      if (len < 126) return this.#fail(1002, 'non-minimal payload length');
-      head = 4;
-    } else if (len === 127) {
-      if (b.length - at < 10) return null;
-      const dv = new DataView(b.buffer, b.byteOffset + at + 2, 8);
-      const hi = dv.getUint32(0);
-      if (hi & 0x80000000) return this.#fail(1002, 'length high bit set');
-      len = hi * 2 ** 32 + dv.getUint32(4);
-      if (len < 0x10000) return this.#fail(1002, 'non-minimal payload length');
-      head = 10;
-    }
+    const short_len = b[at + 1] & 0x7f;
+    if (control && (!fin || short_len > 125)) return this.#fail(1002, 'bad control frame');
+
+    const length = this.#read_length(at);
+    if (length === null || 'event' in length) return length;
+    const { len, head } = length;
+
     if (!control) {
-      if (op === CONT && !this.parts) return this.#fail(1002, 'continuation without a message');
-      if (op !== CONT && this.parts) return this.#fail(1002, 'new message inside a fragmented one');
-      if (op === BINARY) return this.#fail(1003, 'binary frames are not accepted');
-      if ((op === CONT ? this.size : 0) + len > this.max_message) return this.#fail(1009, 'message too big');
+      const refusal = this.#check_data_frame({ op, len });
+      if (refusal) return refusal;
     }
+
     if (b.length - at < head + 4 + len) return null;
     const mask = b.subarray(at + head, at + head + 4);
     // A copy: a node Buffer's slice is a view, and unmasking in place would
@@ -199,25 +185,87 @@ export class FrameReader {
     for (let i = 0; i < data.length; i++) data[i] ^= mask[i & 3];
     const next = at + head + 4 + len;
     if (op === PING || op === PONG) return { next, event: { type: op === PING ? 'ping' : 'pong', data } };
-    if (op === CLOSE) {
-      if (len === 1) return this.#fail(1002, 'close payload of one byte');
-      if (len === 0) return { next, event: { type: 'close', code: 1005, reason: '' } };
-      const code = (data[0] << 8) | data[1];
-      if (!valid_close_code(code)) return this.#fail(1002, `close code ${code}`);
-      let reason;
-      try { reason = strict.decode(data.subarray(2)); } catch { return this.#fail(1007, 'close reason not UTF-8'); }
-      return { next, event: { type: 'close', code, reason } };
+    if (op === CLOSE) return this.#read_close(data, next);
+    return this.#add_fragment(op, fin, data, next);
+  }
+
+  /**
+   * The payload length of the frame at `at` and the bytes before its mask, or null while
+   * the extended length is not all here.
+   * @param {number} at
+   * @returns {{ len: number, head: number } | { next: number, event: WsEvent } | null}
+   */
+  #read_length(at) {
+    const b = this.buf;
+    const short_len = b[at + 1] & 0x7f;
+    if (short_len === 126) {
+      if (b.length - at < 4) return null;
+      const len = (b[at + 2] << 8) | b[at + 3];
+      if (len < 126) return this.#fail(1002, 'non-minimal payload length');
+      return { len, head: 4 };
     }
-    if (op === TEXT) { this.parts = []; this.size = 0; }
-    this.parts.push(data);
-    this.size += len;
+    if (short_len === 127) {
+      if (b.length - at < 10) return null;
+      const dv = new DataView(b.buffer, b.byteOffset + at + 2, 8);
+      const hi = dv.getUint32(0);
+      if (hi & 0x80000000) return this.#fail(1002, 'length high bit set');
+      const len = hi * 2 ** 32 + dv.getUint32(4);
+      if (len < 0x10000) return this.#fail(1002, 'non-minimal payload length');
+      return { len, head: 10 };
+    }
+    return { len: short_len, head: 2 };
+  }
+
+  /**
+   * Returns the error for a data frame that is not allowed at this point or is too big, or null
+   * when the frame is accepted.
+   * @param {{ op: number, len: number }} frame its opcode and payload length
+   */
+  #check_data_frame({ op, len }) {
+    if (op === CONT && !this.message_fragments) return this.#fail(1002, 'continuation without a message');
+    if (op !== CONT && this.message_fragments) return this.#fail(1002, 'new message inside a fragmented one');
+    if (op === BINARY) return this.#fail(1003, 'binary frames are not accepted');
+    // fragment_bytes is 0 when no message is in progress.
+    if (this.fragment_bytes + len > this.max_message) return this.#fail(1009, 'message too big');
+    return null;
+  }
+
+  /**
+   * @param {Uint8Array} data a close frame's unmasked payload
+   * @param {number} next
+   * @returns {{ next: number, event: WsEvent }}
+   */
+  #read_close(data, next) {
+    if (data.length === 1) return this.#fail(1002, 'close payload of one byte');
+    if (data.length === 0) return { next, event: { type: 'close', code: NO_CODE_RECEIVED, reason: '' } };
+    const code = (data[0] << 8) | data[1];
+    if (!valid_close_code(code)) return this.#fail(1002, `close code ${code}`);
+    let reason;
+    try { reason = strict_utf8_decoder.decode(data.subarray(2)); } catch { return this.#fail(1007, 'close reason not UTF-8'); }
+    return { next, event: { type: 'close', code, reason } };
+  }
+
+  /**
+   * Adds a text or continuation frame's payload to the message; the final one completes it.
+   * @param {number} op
+   * @param {boolean} fin
+   * @param {Uint8Array} data
+   * @param {number} next
+   * @returns {{ next: number, event?: WsEvent }}
+   */
+  #add_fragment(op, fin, data, next) {
+    if (op === TEXT) { this.message_fragments = []; this.fragment_bytes = 0; }
+    const fragments = /** @type {Uint8Array[]} */ (this.message_fragments);
+    fragments.push(data);
+    this.fragment_bytes += data.length;
     if (!fin) return { next };
-    const whole = new Uint8Array(this.size);
+
+    const whole = new Uint8Array(this.fragment_bytes);
     let o = 0;
-    for (const p of this.parts) { whole.set(p, o); o += p.length; }
-    this.parts = null;
-    this.size = 0;
-    try { return { next, event: { type: 'text', text: strict.decode(whole) } }; } catch { return this.#fail(1007, 'text not UTF-8'); }
+    for (const p of fragments) { whole.set(p, o); o += p.length; }
+    this.message_fragments = null;
+    this.fragment_bytes = 0;
+    try { return { next, event: { type: 'text', text: strict_utf8_decoder.decode(whole) } }; } catch { return this.#fail(1007, 'text not UTF-8'); }
   }
 }
 
@@ -238,7 +286,7 @@ function header(req, name) {
  * @param {string} text
  * @param {{ headers?: string }} [options] `headers`: more header lines, each ending in CRLF
  */
-export function refuse(socket, status, text, { headers = '' } = {}) {
+export function refuse_upgrade(socket, status, text, { headers = '' } = {}) {
   socket.end(`HTTP/1.1 ${status} ${text}\r\n${headers}Connection: close\r\nContent-Length: 0\r\n\r\n`);
   socket.destroy();
 }
@@ -256,16 +304,18 @@ export async function upgrade(req, socket, head, opts = {}) {
   const key = header(req, 'sec-websocket-key');
   if (req.method !== 'GET' || header(req, 'upgrade').toLowerCase() !== 'websocket'
     || !/(^|,)\s*upgrade\s*(,|$)/i.test(header(req, 'connection'))) {
-    refuse(socket, 400, 'Bad Request');
+    refuse_upgrade(socket, 400, 'Bad Request');
     return null;
   }
   if (header(req, 'sec-websocket-version') !== '13') {
-    refuse(socket, 426, 'Upgrade Required', { headers: 'Sec-WebSocket-Version: 13\r\n' });
+    refuse_upgrade(socket, 426, 'Upgrade Required', { headers: 'Sec-WebSocket-Version: 13\r\n' });
     return null;
   }
+
   let raw;
   try { raw = atob(key); } catch { raw = ''; }
-  if (raw.length !== 16) { refuse(socket, 400, 'Bad Request'); return null; }
+  if (raw.length !== 16) { refuse_upgrade(socket, 400, 'Bad Request'); return null; }
+
   const accept = await accept_key(key);
   if (socket.destroyed) return null;
   const ws = new WsSocket(socket, head, opts);
@@ -316,9 +366,9 @@ export class WsSocket {
     this.closing = false; // a close frame was sent
     this.closed = false;
     this.ended = false; // the socket was ended: no frame follows
-    this.code = 1006;
-    this.reason = '';
-    this.seen = Date.now();
+    this.close_code = CLOSED_WITHOUT_FRAME;
+    this.close_reason = '';
+    this.last_received_at = Date.now();
     /** @type {ReturnType<typeof setTimeout>[]} */
     this.timers = [];
   }
@@ -326,13 +376,14 @@ export class WsSocket {
   start() {
     const s = this.socket;
     s.setNoDelay?.(true);
-    s.on('data', (chunk) => this.#read(chunk));
-    s.on('close', () => this.#gone());
-    s.on('error', () => this.#begin_close(this.code, this.reason));
+    s.on('data', (chunk) => this.#receive(chunk));
+    s.on('close', () => this.#finish_close());
+    s.on('error', () => this.#begin_close(this.close_code, this.close_reason));
     s.on('end', () => { if (!this.closed) this.#end(); });
+
     const beat = setInterval(() => {
-      if (Date.now() - this.seen >= this.silence_ms) {
-        this.#begin_close(1006, 'silent');
+      if (Date.now() - this.last_received_at >= this.silence_ms) {
+        this.#begin_close(CLOSED_WITHOUT_FRAME, 'silent');
         s.destroy();
         return;
       }
@@ -340,12 +391,13 @@ export class WsSocket {
     }, this.ping_ms);
     beat.unref?.();
     this.timers.push(beat);
-    if (this.head) { const h = this.head; this.head = null; this.#read(h); }
+
+    if (this.head) { const h = this.head; this.head = null; this.#receive(h); }
     return this;
   }
 
   /** Whether the text transport can accept a new message. */
-  get writable() { return !this.closing && !this.closed && !this.ended && !this.socket.destroyed && !this.socket.writableEnded; }
+  get writable() { return !this.closing && !this.closed && !this.#unwritable; }
 
   /**
    * Sends one text message and returns the write hook's result, or false if text I/O has ended.
@@ -353,7 +405,7 @@ export class WsSocket {
    */
   send(text) {
     if (!this.writable) return false;
-    return this.#frame(TEXT, text);
+    return this.#send_frame(TEXT, text);
   }
 
   /** Bytes held by the write hook or socket. */
@@ -386,12 +438,20 @@ export class WsSocket {
     });
   }
 
+  /**
+   * Whether the socket takes no more frames. A write after the end errors it, which drops the
+   * bytes still queued. `ended` covers a given `end` that ends the socket later.
+   */
+  get #unwritable() {
+    return this.ended || this.socket.destroyed || this.socket.writableEnded;
+  }
+
   /** Sends close and ends the socket on the peer's close, or after `close_ms`. */
   close(code = 1000, reason = '') {
     // No close frame follows an end or a destroy, so the recorded code and reason stay.
-    if (this.closing || this.closed || this.ended || this.socket.destroyed || this.socket.writableEnded) return;
+    if (this.closing || this.closed || this.#unwritable) return;
     this.#begin_close(code, reason);
-    this.#frame(CLOSE, close_payload(code, reason));
+    this.#send_frame(CLOSE, close_payload(code, reason));
     this.#destroy_later();
   }
 
@@ -399,8 +459,8 @@ export class WsSocket {
   #begin_close(code, reason) {
     if (this.closing || this.closed) return;
     this.closing = true;
-    this.code = code;
-    this.reason = reason;
+    this.close_code = code;
+    this.close_reason = reason;
     this.on_closing();
   }
 
@@ -414,30 +474,28 @@ export class WsSocket {
    * @param {number} op
    * @param {string | Uint8Array} [payload]
    */
-  #frame(op, payload) {
-    // A write after the end errors the socket, which drops the bytes still queued. `ended` covers a
-    // given `end` that ends the socket later.
-    if (this.socket.destroyed || this.socket.writableEnded || this.ended) return false;
-    return this.write_fn(this.socket, encode(op, payload));
+  #send_frame(op, payload) {
+    if (this.#unwritable) return false;
+    return this.write_fn(this.socket, encode_frame(op, payload));
   }
 
   /** @param {number} op @param {Uint8Array} [payload] */
   #control(op, payload) {
-    this.#frame(op, payload);
+    this.#send_frame(op, payload);
     this.on_control_write();
   }
 
   #end() {
     if (this.ended) return;
     this.ended = true;
-    this.#begin_close(this.code, this.reason);
+    this.#begin_close(this.close_code, this.close_reason);
     this.end_fn(this.socket);
     this.#destroy_later(); // a peer that keeps TCP open would hold off the `close` event
   }
 
   /** @param {Uint8Array} chunk */
-  #read(chunk) {
-    this.seen = Date.now();
+  #receive(chunk) {
+    this.last_received_at = Date.now();
     for (const e of this.reader.push(chunk)) {
       if (this.closed) return;
       if (e.type === 'text') { if (!this.closing) this.on_message(e.text); }
@@ -445,7 +503,7 @@ export class WsSocket {
       else if (e.type === 'close') {
         if (!this.closing) {
           this.#begin_close(e.code, e.reason);
-          this.#frame(CLOSE, e.code === 1005 ? new Uint8Array(0) : close_payload(e.code));
+          this.#send_frame(CLOSE, e.code === NO_CODE_RECEIVED ? new Uint8Array(0) : close_payload(e.code));
         }
         this.#end();
         return;
@@ -453,10 +511,10 @@ export class WsSocket {
     }
   }
 
-  #gone() {
+  #finish_close() {
     if (this.closed) return;
     this.closed = true;
     for (const t of this.timers) clearTimeout(t);
-    this.on_close(this.code, this.reason);
+    this.on_close(this.close_code, this.close_reason);
   }
 }

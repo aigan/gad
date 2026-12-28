@@ -320,12 +320,8 @@ export class Store {
     const book = book_of(doc);
     if (in_use(doc, book)) return;
     if (has_no_source(doc)) return;
-    if (this.idle.has(doc)) {
-      this.#cancel_idle(doc);
-      this.check_release(doc);
-      return;
-    }
-    this.#subscribe(doc);
+    if (this.idle.has(doc)) this.#cancel_idle(doc);
+    else this.#subscribe(doc);
     this.check_release(doc);
   }
 
@@ -371,8 +367,12 @@ export class Store {
       if (!active) return;
       active = false;
       book.views--;
-      this.source?.unsub(doc, options);
-      if (!book.views && !book.held) this.released(doc);
+      try {
+        this.source?.unsub(doc, options);
+      } finally {
+        // A second dispose does nothing, so a failed `unsub` still ends the hold.
+        if (!book.views && !book.held) this.released(doc);
+      }
     };
   }
 
@@ -434,8 +434,7 @@ export class Store {
   evict(doc) {
     const book = book_of(doc);
     if (!book || has_no_source(doc)) return false;
-    if (world.hasObservers(doc, 'doc_db')) { this.#cancel_idle(doc); return false; }
-    if (!book.held) { this.#cancel_idle(doc); return false; }
+    if (world.hasObservers(doc, 'doc_db') || !book.held) { this.#cancel_idle(doc); return false; }
     this.#evict(doc);
     return true;
   }
@@ -464,15 +463,19 @@ export class Store {
   // Waits for the doc unused longest. A doc used again only leaves `idle`, so the timer may come
   // early for the next one, and then waits again.
   #time_idle() {
-    if (this.idle_timer !== null || this.idle.size === 0 || !Number.isFinite(this.idle_ms ?? Infinity)) return;
+    if (this.idle_timer !== null || this.idle.size === 0 || !Number.isFinite(this.idle_ms)) return;
     const [used] = this.idle.values();
     this.idle_timer = setTimeout(() => {
       this.idle_timer = null;
-      for (const [doc, last_used] of this.idle) {
-        if (Date.now() - last_used < this.idle_ms) break;
-        this.evict(doc);
+      try {
+        for (const [doc, last_used] of this.idle) {
+          if (Date.now() - last_used < this.idle_ms) break;
+          this.evict(doc);
+        }
+      } finally {
+        // After a failed eviction the docs still unused keep their timer.
+        this.#time_idle();
       }
-      this.#time_idle();
     }, Math.min(MAX_TIMER_MS, Math.max(0, used + this.idle_ms - Date.now())));
     this.idle_timer.unref?.();
   }
@@ -489,8 +492,12 @@ export class Store {
     const book = book_of(doc);
     if (!book?.held) return;
     book.held = false;
-    this.source?.unsub(doc);
-    if (!book.views) this.released(doc);
+    try {
+      this.source?.unsub(doc);
+    } finally {
+      // With `held` gone nothing evicts the doc again, so a failed `unsub` still ends the hold.
+      if (!book.views) this.released(doc);
+    }
   }
 
   /**
@@ -502,7 +509,8 @@ export class Store {
   released(doc) {
     this.trace?.released(doc);
     transaction(() => {
-      // Confirmed when an announced restart began: asked for again before that ends, it is handed over.
+      // Remember through an announced hub restart that the data was confirmed until it
+      // ([[gad-doc]] § The one delay).
       doc.handover = Boolean(this.source?.handover && (doc.live || doc.handover));
       doc.subscribed = false;
       doc.live = false;
@@ -543,27 +551,25 @@ export class Store {
    */
   kind_of(kind) {
     const Kind = typeof kind === 'string' ? this.kinds.get(kind) : kind;
-    if (Kind === undefined || this.kinds.get(Kind.kind) !== Kind) throw new Error(`kind ${typeof kind === 'string' ? kind : kind?.kind ?? kind} is not registered`);
+    if (Kind === undefined || this.kinds.get(Kind.kind) !== Kind) throw new Error(`kind ${Kind?.kind ?? kind} is not registered`);
     return Kind;
   }
 
   /**
    * Apply what the source sent for `doc`, in one transaction:
-   * `{data}` replaces it, `{patch}` merges keys over it, `{gone: true}` says
-   * the source no longer has it; with `version` `{ver_base, ver_g}`, `by` the
-   * agent that made the change, and `cached` when it comes from the local
-   * cache. `{patch}` is an RFC 7396 merge patch. On a collection, `members`
-   * (`[{kind, key}]`, in order) replaces its membership, with or without a
-   * body. `append` (`{stream, at, end, items, more?}`) adds its items to the
-   * doc's stream when it continues what the doc holds, and makes them the
-   * stream otherwise; the link decides which appends reach here (wire rule
-   * 19), and gives `rewind`, a number of items, when the append answers a
-   * resume sent from that many. `stream: null` says the doc has no stream. The acknowledgement rules: `doc_old` moves to the replaced version
-   * only while the doc is acknowledged, and so does a collection's `old_members`, with every change,
-   * one without data or members included; a surprise clears `acknowledged`; the
-   * first version arrives acknowledged; a gone doc keeps its content in
-   * `doc_old`. A surprise is a change `by` another agent than `store.agent`
-   * at a version none of this store's actions was answered with.
+   * `{data}` replaces it, `{patch}` applies an RFC 7396 merge patch,
+   * `{gone: true}` says the source no longer has it; with `version`
+   * `{ver_base, ver_g}`, `by` the agent that made the change, and `cached` when
+   * it comes from the local cache. On a collection, `members` (`[{kind, key}]`,
+   * in order) replaces its membership, with or without a body. `append`
+   * (`{stream, at, end, items, more?}`) adds its items to the doc's stream when
+   * it continues what the doc holds, and makes them the stream otherwise; the
+   * link decides which appends reach here (wire rule 19), and gives `rewind`, a
+   * number of items, when the append answers a resume sent from that many.
+   * `stream: null` says the doc has no stream.
+   * For how a change moves `doc_old` and `acknowledged`, see [[gad-doc]] § Three
+   * versions; for `old_members` and what counts as a surprise, see [[collection]]
+   * § Acknowledgement of the list and § Expected or a surprise.
    * @param {Doc} doc
    * @param {Change} change
    */
@@ -573,46 +579,20 @@ export class Store {
       throw new TypeError(`${doc.id}: members apply only to a collection`);
     }
     const has_stream = change.append !== undefined || change.stream === null;
+    if (change.data === undefined && change.patch === undefined && !change.gone && !has_members && !change.version && !has_stream) {
+      throw new TypeError(`${doc.id}: a change needs data, patch, gone, members, a stream or a version`);
+    }
+
     const key = change.version === undefined ? null : version_key(change.version);
     const surprise = change.by !== undefined && change.by !== this.agent && !(key !== null && this.answered.has(key));
     transaction(() => {
-      const before = doc.doc_db;
       const was_acknowledged = doc.acknowledged;
-      // The first version arrives acknowledged, whoever made it.
-      let first = !doc.has_data();
-      // The accepted version moves to the one replaced: called before `doc.version` is written.
-      const keep_accepted = () => { doc.doc_old = before; doc.old_version = doc.version; };
-      if (change.data === undefined && change.patch === undefined && !change.gone) {
-        // Membership or the version alone: the data stays as it is.
-        if (!has_members && !change.version && !has_stream) throw new TypeError(`${doc.id}: a change needs data, patch, gone, members, a stream or a version`);
-        // It still replaces a version: while acknowledged, the accepted one moves to what was shown.
-        if (was_acknowledged && before !== undefined) keep_accepted();
-      } else if (change.gone) {
-        if (before !== undefined) keep_accepted();
-        doc.doc_db = undefined;
-        doc.gone = true;
-        doc.live = false;
-        doc.cached = false;
-      } else {
-        let next;
-        if (change.data !== undefined) next = freeze_data(change.data);
-        else next = freeze_data(merge_patch({ target: before ?? EMPTY, patch: change.patch }));
-        if (before === undefined) {
-          // A pending deletion leaves the version the reader saw. Compare a
-          // surprise restore with it, but only the new surprise needs an answer.
-          if (doc.gone && !was_acknowledged && doc.doc_old !== undefined) first = false;
-          this.forget_surprises(doc);
-          doc.acknowledged = true;
-        } else if (doc.acknowledged) keep_accepted();
-        doc.doc_db = next;
-        doc.gone = false;
-        doc.cached = change.cached === true;
-        if (doc.error && doc.error.from !== 'action') doc.error = null;
-      }
-      doc.apply_members(change.members, { surprise: surprise && !first, was_acknowledged });
+      const is_first_version = this.#apply_body(doc, change);
+
+      doc.apply_members(change.members, { surprise: surprise && !is_first_version, was_acknowledged });
       if (change.append !== undefined) doc.stream = stream_after(doc.stream, change.append, change.rewind);
       else if (change.stream === null && doc.stream !== null) doc.stream = null;
-      if (surprise && !first) this.surprise(doc, key);
+      if (surprise && !is_first_version) this.surprise(doc, key);
       if (change.version) doc.version = Object.freeze({ ver_base: change.version.ver_base, ver_g: change.version.ver_g });
       doc.update_range_metadata();
       // A job whose answer has arrived is checked with each version applied.
@@ -620,8 +600,61 @@ export class Store {
       // Inside the transaction: the reruns it wakes at its close look up this change's number.
       this.trace?.changed(doc);
     });
-    if (doc_has_data(doc)) this.trace?.data(doc);
+    if (doc_has_data(doc)) this.trace?.data_arrived(doc);
     this.time_wait(doc);
+  }
+
+  // The body step of `apply`, inside its transaction and before `doc.version` is written.
+  // Returns whether the change counts as the first version, which is never a surprise.
+  /**
+   * @param {Doc} doc
+   * @param {Change} change
+   * @returns {boolean}
+   */
+  #apply_body(doc, change) {
+    if (!change.gone && (change.data !== undefined || change.patch !== undefined)) return this.#apply_data_or_patch(doc, change);
+    const is_first_version = !doc.has_data();
+    const before = doc.doc_db;
+    // A gone doc keeps its content in `doc_old` whatever the acknowledgement. Membership, stream or
+    // version alone keeps the data, but a version is still replaced, so an acknowledged doc's `doc_old`
+    // moves to what was shown.
+    if (before !== undefined && (change.gone || doc.acknowledged)) set_doc_old(doc, before);
+    if (change.gone) {
+      doc.doc_db = undefined;
+      doc.gone = true;
+      doc.live = false;
+      doc.cached = false;
+    }
+    return is_first_version;
+  }
+
+  // `{data}` or `{patch}`: the new version and what it does to the acknowledgement.
+  /**
+   * @param {Doc} doc
+   * @param {Change} change
+   * @returns {boolean}
+   */
+  #apply_data_or_patch(doc, change) {
+    const before = doc.doc_db;
+    // The doc was deleted and the tab has not acknowledged that, so `doc_old` still holds the
+    // version it accepted. Data that arrives now is a change to a doc the tab has seen, not a
+    // first version ([[gad-doc]] § Three versions, Restore before acknowledgement).
+    const restores_unaccepted = before === undefined && doc.gone && !doc.acknowledged && doc.doc_old !== undefined;
+    // The first version arrives acknowledged, whoever made it.
+    const is_first_version = !doc.has_data() && !restores_unaccepted;
+    const next = change.data !== undefined ? deep_freeze(change.data) : merge_patch({ target: before ?? EMPTY, patch: change.patch });
+
+    if (before === undefined) {
+      // An answer that names the deletion's version must not acknowledge the restored data.
+      this.forget_surprises(doc);
+      doc.acknowledged = true;
+    } else if (doc.acknowledged) set_doc_old(doc, before);
+
+    doc.doc_db = next;
+    doc.gone = false;
+    doc.cached = change.cached === true;
+    if (doc.error && doc.error.from !== 'action') doc.error = null;
+    return is_first_version;
   }
 
   /**
@@ -682,7 +715,7 @@ export class Store {
 
   /**
    * Write facts about `doc` the source or the link learned, the fields of `Facts`.
-   * Plain data is deep-frozen. The one place that times the delay.
+   * Plain data is deep-frozen.
    * @param {Doc} doc
    * @param {Facts} facts
    */
@@ -762,6 +795,7 @@ export class Store {
       if (world.hasObservers(doc, 'doc_db')) { entry.observed++; observed++; }
       if (this.idle.has(doc)) { entry.idle++; idle++; }
     }
+
     const hits = Object.fromEntries([...this.hits].sort((a, b) => b[1] - a[1]));
     const computed = this.#of_registered(computed_counts);
     const prepared = this.#of_registered(prepared_counts);
@@ -790,6 +824,10 @@ export class Store {
     return out;
   }
 }
+
+// The data being replaced goes to `doc_old`: called before `doc.version` is written.
+/** @type {(doc: Doc, before: unknown) => void} */
+const set_doc_old =(doc, before) => { doc.doc_old = before; doc.old_version = doc.version; };
 
 /** @type {(doc: Doc) => DocState|'failed'} */
 const state_or_failed = (doc) => { try { return doc.state; } catch { return 'failed'; } };

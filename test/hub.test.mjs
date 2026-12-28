@@ -198,6 +198,18 @@ describe('actions run in the source', () => {
     assert.deepEqual([(await first).result, (await again).result, runs], ['slow', 'slow', 1]);
   });
 
+  it('answer a Refusal with an unknown class as internal', async (ctx) => {
+    ctx.mock.method(console, 'error', () => {});
+    const actions = { board: { odd() { throw new Refusal('weird', 'x'); } } };
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, authorize: { board: open }, docs: [board('b', {})], actions });
+    const hub = new Hub({ ver_base: 'H1', sources: [source] });
+    const conn = hub.connect({ actor: 'ann' });
+    conn.take();
+    conn.receive({ type: 'method', id: 1, req: 't.1', name: 'odd', kind: 'board', key: 'b', params: {}, version: null });
+    await hub.flush();
+    assert.deepEqual(conn.take().at(-1), { type: 'result', id: 1, error: { class: 'internal', why: 'x' } });
+  });
+
   it('keep no req for a refusal or a dry run, which changed nothing', async () => {
     let fail = true;
     const actions = { board: { flaky(_, tx) { if (fail) throw new Refusal('transient', 'busy'); tx.set(this, { ok: true }); return 'ok'; } } };
@@ -2525,6 +2537,35 @@ describe('request accounting, faults and the drain', () => {
     await hub.flush();
     assert.deepEqual(conn.take().map((m) => m.type), ['ack', 'offline', 'result']);
     assert.ok(conn.closed);
+  });
+
+  it('keep no connection, and have each joined source release it, when `joined` or the welcome throws', () => {
+    for (const failing of ['joined', 'welcome']) {
+      const failure = new Error(`${failing} failed`);
+      const joined = [];
+      const released = [];
+      const sources = ['r1', 'r2'].map((owner) => {
+        const source = new Source({ owner, ver_base: owner, ver_g: 1, kinds: [`${owner}_board`] });
+        const release = source.release.bind(source);
+        source.joined = (conn) => {
+          if (failing === 'joined' && owner === 'r2') throw failure;
+          joined.push([owner, conn]);
+        };
+        source.release = (conn) => {
+          released.push([owner, conn]);
+          release(conn);
+        };
+        return source;
+      });
+      const hub = new Hub({ ver_base: 'H1', sources });
+      const send = () => { if (failing === 'welcome') throw failure; };
+      let closed = 0;
+      assert.throws(() => hub.connect({ actor: 'ann', send, on_close: () => closed++ }), (e) => e === failure);
+      assert.equal(hub.conns.size, 0);
+      assert.equal(joined.length, failing === 'joined' ? 1 : 2);
+      for (const [owner, conn] of joined) assert.ok(released.some(([o, c]) => o === owner && c === conn), `${owner} released`);
+      assert.equal(closed, 0, 'the caller keeps its transport');
+    }
   });
 
   it('tell one connection offline while running on: answer its ids, refuse later ones, close it 1001', async () => {

@@ -15,11 +15,12 @@ export { DOC_FIELDS };
 /** @typedef {string & {readonly __brand: 'doc_id'}} DocId `kind/key`. */
 /** @typedef {string & {readonly __brand: 'actor'}} Actor Who a connection or an action is for. */
 /** @typedef {string & {readonly __brand: 'field'}} Field A field of a doc that a flux marks. */
+/** @typedef {string & {readonly __brand: 'action'}} ActionName */
 /** @typedef {number} RequestId */
 /** @typedef {import('./doc.mjs').ErrorClass} ErrorClass */
 /** @typedef {{class: ErrorClass, why: string}} WireError */
-/** @typedef {{ver_base: string, ver_g: number}} Version */
-/** @typedef {{owner: string, ver_base: string, ver_g: number}} OwnerVersion */
+/** @typedef {import('./doc.mjs').Version} Version */
+/** @typedef {Version & {owner: string}} OwnerVersion */
 /** @typedef {{kind: Kind, key: Key}} Ref */
 /** @typedef {Record<string, unknown>} DocData */
 /** @typedef {Record<string, unknown>} Patch A JSON merge patch (RFC 7396). */
@@ -33,19 +34,12 @@ export { DOC_FIELDS };
  */
 /** @typedef {{id: string, at?: number, items?: unknown[]}} StreamInit */
 /** @typedef {{id: string, at: number, items: {item: unknown, end: number}[]}} Stream Each item with the offset after it. */
-/** @typedef {{stream: string, at: number, end: number, items: unknown[], more?: true}} StreamPart */
+/** @typedef {import('./doc.mjs').Append & {more?: true}} StreamPart */
 /**
- * @typedef {object} DocRecord A doc as its source holds it.
- * @property {Kind} kind
- * @property {Key} key
- * @property {DocData | undefined} data
- * @property {Ref[] | null | undefined} members `null` for a doc with no list in this process; from another process, undefined
- *   for one its source never named members of
- * @property {DocFields} fields
- * @property {number} ver_g
- * @property {Stream | null} stream
- * @property {boolean} [deriving]
- * @property {boolean} [unread] set by a source in another process that could not read the doc it holds
+ * @typedef {Ref & {data: DocData | undefined, members: Ref[] | null | undefined, fields: DocFields, ver_g: number,
+ *   stream: Stream | null, deriving?: boolean, unread?: boolean}} DocRecord A doc as its source holds it. `members` is
+ *   `null` for a doc with no list in this process; from another process, undefined for one its source never named members
+ *   of. `unread` is set by a source in another process that could not read the doc it holds.
  */
 /**
  * @typedef {Ref & DocFields & {data?: DocData, patch?: Patch, base?: number, members?: Ref[] | null,
@@ -56,15 +50,16 @@ export { DOC_FIELDS };
  * @typedef {Omit<Change, 'append' | 'members' | 'stream'> & {members?: Ref[], append?: StreamPart, stream?: never}} TxChange
  *   A change as a `tx` carries it: a cleared list is `[]`, and stream items, a new stream's too, are a part in `append`.
  */
-/** @typedef {{type: 'tx', owner: string, ver_base: string, ver_g: number, changes: TxChange[]}} TxMessage */
+/** @typedef {OwnerVersion & {type: 'tx', changes: TxChange[]}} TxMessage */
 /**
  * @typedef {Record<string, unknown> & {type: string, id?: RequestId, kind?: Kind, key?: Key, version?: Version | null,
- *   push_members?: boolean, offset?: {stream: string, end: number}, field?: Field, value?: unknown, name?: string,
+ *   push_members?: boolean, offset?: {stream: string, end: number}, field?: Field, value?: unknown, name?: ActionName,
  *   params?: ActionParams, req?: string, error?: WireError}} WireMessage
  */
-/** @typedef {Ref & {data: DocData, actor?: Actor, client?: Connection}} Reservation */
-/** @typedef {{result: unknown, versions: OwnerVersion[], tentative?: Reservation[]}} RunAnswer */
-/** @typedef {(asked: {kind: Kind, key: Key, actor: Actor, version: Version | null, client: Connection}) => unknown} Load */
+/** @typedef {Ref & {data: DocData}} TentativeDoc A doc an action reserves, before it is recorded for whom. */
+/** @typedef {TentativeDoc & {actor?: Actor, client?: Connection}} Reservation */
+/** @typedef {{result: unknown, versions: OwnerVersion[], tentative?: TentativeDoc[]}} RunAnswer */
+/** @typedef {(asked: Ref & {actor: Actor, version: Version | null, client: Connection}) => unknown} Load */
 /** @typedef {Promise<void>[]} PushBatch The tails of the request chains for one gathering of pushes. */
 /**
  * @typedef {object} HubSource What a hub needs of a source: `Source`, or `RemoteSource`. What is optional is how a source in
@@ -78,7 +73,7 @@ export { DOC_FIELDS };
  * @property {Set<Hub>} hubs
  * @property {Map<DocId, Reservation>} reserved
  * @property {{why: string} | null} unreachable
- * @property {(name: string, kind: Kind, key: Key, params: ActionParams | undefined,
+ * @property {(name: ActionName, kind: Kind, key: Key, params: ActionParams | undefined,
  *   opts: {actor: Actor, version?: Version | null, req?: string, client?: Connection}) => Promise<RunAnswer>} run
  * @property {(kind: Kind, key: Key, field: Field, mark: {value: unknown, actor: Actor}) => (void | Promise<unknown>)} flux
  * @property {(kind: Kind, key: Key, actor: Actor, on: boolean) => void} presence

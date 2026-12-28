@@ -5,7 +5,7 @@
 // guide/03-source-hub-link.html and guide/05-two-tabs.html show them running.
 //
 // @tt-about memory-hub
-import { referents, UPDATING_AFTER_MS } from './wire.mjs';
+import { ERROR_CLASSES, pushed_referent_ids, UPDATING_AFTER_MS } from './wire.mjs';
 import { DOC_FIELDS, field_of, id_of, Refusal, same, split, stream_end } from './hub-common.mjs';
 import { FluxLedger, flux_key_parts } from './hub-flux.mjs';
 
@@ -445,7 +445,7 @@ export class Hub {
       // The tab may have sent `unsub` meanwhile.
       if (!moved() && !conn.quiet && conn.asked.has(id)) this.#push_standing(conn, [id]);
     } catch (e) {
-      const refused = refused_as(e);
+      const refused = logged_error_of(e, 'load', kind, key).class;
       if (refused !== 'denied' || moved() || conn.standing_loads.get(id) !== load) return;
       this.#end_refused(conn, id);
     }
@@ -552,9 +552,17 @@ export class Hub {
     conn.device = device;
     conn.serial = ++this.connected;
     this.conns.add(conn);
-    // Before the welcome: the connection has no sub yet, so what a source commits here is not sent on it.
-    for (const s of this.sources) s.joined?.(conn);
-    conn.welcome({ ver_base: this.ver_base, build: build ?? this.build });
+    try {
+      // Before the welcome: the connection has no sub yet, so what a source commits here is not sent on it.
+      for (const s of this.sources) s.joined?.(conn);
+      conn.welcome({ ver_base: this.ver_base, build: build ?? this.build });
+    } catch (e) {
+      // The caller still owns the transport when connecting throws.
+      conn.on_close = undefined;
+      try { this.close(conn); }
+      catch (cleanup_error) { console.error('gad hub: connection cleanup failed:', cleanup_error); }
+      throw e;
+    }
     return conn;
   }
 
@@ -651,7 +659,7 @@ export class Hub {
     try { key = takes.order && turn_key(takes.order, id_of(msg.kind, msg.key)); }
     catch (e) {
       // The request may already have a job even if its doc cannot be used to order it.
-      if (takes.refusal) this.#refuse(conn, msg, error_of(e));
+      if (takes.refusal) this.#refuse(conn, msg, logged_error_of(e, msg.type, msg.kind, msg.key, msg.id));
       else console.error('gad hub:', e);
       return;
     }
@@ -696,7 +704,10 @@ export class Hub {
         if (d) this.#push_standing(conn, [...this.#members(d)], source);
       }
       // A failed presence message has nothing to answer.
-      if (msg.id !== undefined && conn.working.has(msg.id)) this.#refuse(conn, msg, error);
+      if (msg.id !== undefined && conn.working.has(msg.id)) {
+        if (error.class === 'internal') console.error('gad hub:', e, msg.type, msg.kind, msg.key, msg.id);
+        this.#refuse(conn, msg, error);
+      }
       else console.error('gad hub:', e);
     };
     try {
@@ -858,7 +869,9 @@ export class Hub {
       const [kind, key] = split(id);
       const source = this.#source_of(kind, key);
       if (!source) continue;
-      try { this.ledger.edit(source, conn, kind, key, { field, value: undefined })?.catch(() => {}); } catch { continue; } // a source that refuses to take it back
+      const log_failure = (/** @type {unknown} */ error) => console.error('gad hub: could not take back flux:', error, kind, key, field);
+      try { this.ledger.edit(source, conn, kind, key, { field, value: undefined })?.catch(log_failure); }
+      catch (error) { log_failure(error); continue; }
       sources.add(source);
     }
     for (const s of sources) s.commit_pending();
@@ -1036,7 +1049,7 @@ export class Hub {
       (e) => {
         // A refusal by a source that no longer serves the doc does not answer the tab. It ends the read there.
         if (!conn.closed && moved()) {
-          if (refused_as(e) !== 'not_found' && !conn.subs.has(id) && conn.missing_pushes.get(id) !== source) source.unwant?.(kind, key, conn);
+          if (logged_error_of(e, 'load', kind, key).class !== 'not_found' && !conn.subs.has(id) && conn.missing_pushes.get(id) !== source) source.unwant?.(kind, key, conn);
           return this.#load(conn, msg, downgrade);
         }
         // After `not_found` the request stands until its `unsub`. `#sub` answers for a doc made since the load
@@ -1099,12 +1112,13 @@ export class Hub {
     const { kind, key } = msg;
     const source = this.#source_of(kind, key);
     const answer = (/** @type {WireError | undefined} */ error = undefined) => this.#answer(conn, { type: 'result', id: msg.id, ...(error ? { error } : {}) });
+    const failed = (/** @type {unknown} */ e) => answer(logged_error_of(e, msg.type, kind, key, msg.id));
+    if (!source) return answer({ class: 'not_found', why: `no ${kind} ${key}` });
     try {
-      if (!source) throw new Refusal('not_found', `no ${kind} ${key}`);
       const sent = this.ledger.edit(source, conn, kind, key, { field: msg.field, value });
-      if (sent) return sent.then(() => answer(), (e) => answer(error_of(e)));
+      if (sent) return sent.then(() => answer(), failed);
       return answer();
-    } catch (e) { return answer(error_of(e)); }
+    } catch (e) { return failed(e); }
   }
 
   /** @param {Connection} conn @param {WireMessage} msg a `method` @returns {Promise<void> | void} */
@@ -1138,7 +1152,7 @@ export class Hub {
         }
         this.#answer(conn, { type: 'result', id: msg.id, ...(result === undefined ? {} : { result }), versions });
       },
-      (e) => this.#refuse(conn, msg, error_of(e)),
+      (e) => this.#refuse(conn, msg, logged_error_of(e, 'method', msg.name, kind, key, msg.id)),
     );
   }
 
@@ -1433,7 +1447,7 @@ export class Hub {
   // The ids of the referents of a doc's pushed relations.
   /** @param {Pick<DocRecord, 'kind' | 'data'>} d @returns {Generator<DocId>} */
   *#referents(d) {
-    yield* /** @type {Generator<DocId>} */ (referents(this.relations[d.kind] ?? {}, d.data));
+    yield* /** @type {Generator<DocId>} */ (pushed_referent_ids({ relations: this.relations[d.kind] ?? {}, data: d.data }));
   }
 
   // The ids a doc names: its members, then the referents of its pushed relations.
@@ -1746,12 +1760,11 @@ function refuse_reserved(a, b) {
   if (taken) throw new Error(`${b.owner} joins ${a.owner} on a hub, and ${taken} is reserved for a tentative doc`);
 }
 
-// The class of a refusal that no answer tells the tab of. A failure is logged.
-/** @param {unknown} e */
-function refused_as(e) {
-  const refused = error_of(e).class;
-  if (refused === 'internal') console.error('gad hub:', e);
-  return refused;
+/** @param {unknown} e @param {...unknown} context */
+function logged_error_of(e, ...context) {
+  const error = error_of(e);
+  if (error.class === 'internal') console.error('gad hub:', e, ...context);
+  return error;
 }
 
 /** @param {unknown} e @returns {WireError} */
@@ -1759,7 +1772,7 @@ function error_of(e) {
   try {
     if (e instanceof Refusal) {
       const { class: kind, why } = e;
-      if (typeof kind === 'string' && typeof why === 'string') return { class: kind, why };
+      if (ERROR_CLASSES.includes(kind) && typeof why === 'string') return { class: kind, why };
     }
     return { class: 'internal', why: String(/** @type {{message?: unknown} | null | undefined} */ (e)?.message || e) };
   } catch { return { class: 'internal', why: 'unprintable error' }; }

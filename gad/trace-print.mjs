@@ -17,7 +17,7 @@ const host_of = (entry) => entry.host;
  * @param {Listed} entry
  * @returns {Listed | undefined}
  */
-function followed(entries, entry) {
+function followed_entry(entries, entry) {
   if (entry.after === null) return undefined;
   // An entry with an `after` has been read, so it has a `read` time.
   const read = /** @type {number} */ (entry.read);
@@ -36,7 +36,7 @@ function parents_of({ entries, all }) {
   /** @type {Map<Listed, Listed>} */
   const parents = new Map();
   for (const entry of entries.toSorted((a, b) => (a.read ?? 0) - (b.read ?? 0))) {
-    const found = followed(all, entry);
+    const found = followed_entry(all, entry);
     const before = found?.host === entry.host ? found : undefined;
     let up = before;
     while (up !== undefined && up !== entry) up = parents.get(up);
@@ -63,32 +63,22 @@ function line_of(entry, nested) {
  * @param {Pick<Console, 'log' | 'group' | 'groupEnd'>} out
  */
 function print_tree({ entries, all }, out) {
-  const roots = [];
-  /** @type {Map<Listed, Listed[]>} */
-  const dependents = new Map();
   const parents = parents_of({ entries, all });
-  for (const entry of entries) {
-    const before = parents.get(entry);
-    if (before === undefined) {
-      roots.push(entry);
-      continue;
-    }
-    const list = dependents.get(before);
-    if (list === undefined) dependents.set(before, [entry]);
-    else list.push(entry);
-  }
+  // The roots are grouped under undefined.
+  const dependents = Map.groupBy(entries, (entry) => parents.get(entry));
   /** @type {(entry: Listed, nested: boolean) => void} */
   const print = (entry, nested) => {
     const under = dependents.get(entry);
+    const line = line_of(entry, nested);
     if (under === undefined) {
-      out.log(line_of(entry, nested));
+      out.log(line);
       return;
     }
-    out.group(line_of(entry, nested));
+    out.group(line);
     for (const dependent of under) print(dependent, true);
     out.groupEnd();
   };
-  for (const root of roots) print(root, false);
+  for (const root of dependents.get(undefined) ?? []) print(root, false);
 }
 
 /**
@@ -105,6 +95,7 @@ export function print_subscriptions(entries, out = console) {
     out.log('no subscription trace: make the store with new Store({trace: true})');
     return;
   }
+
   const hosts = Map.groupBy(entries, host_of);
   for (const [host, own] of hosts) {
     if (host === null) continue;

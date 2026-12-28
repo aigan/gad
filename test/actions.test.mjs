@@ -8,6 +8,7 @@
 // test settles, so each async step is controlled.
 import assert from 'node:assert/strict';
 import { describe, it, afterEach } from 'node:test';
+import { format } from 'node:util';
 import { world, detached } from '../gad/engine.mjs';
 import { Doc, ACTION_DEADLINE_MS, gad_error, can_act } from '../gad/doc.mjs';
 import { Store } from '../gad/store.mjs';
@@ -620,6 +621,30 @@ describe('action failure', () => {
     await assert.rejects(done, (e) => e.class === 'internal' && e.why === 'bad');
   });
 
+  it('logs an unclassed throw with its doc and action, and not a classed one', async (t) => {
+    const log = t.mock.method(console, 'error', () => {});
+    const { s } = setup();
+    const doc = live(s, 'session', 'f-log');
+    const thrown = new TypeError('bad');
+    await assert.rejects(doc.action('x', {}, { via: () => { throw thrown; } }));
+    await assert.rejects(doc.action('x', { dry_run: true }, { via: () => { throw thrown; } }));
+    await assert.rejects(doc.action('x', {}, { via: () => Promise.reject({ class: 'denied' }) }));
+    assert.deepEqual(log.mock.calls.map((call) => call.arguments), [
+      ['gad: %s failed:', 'session#f-log: action x', thrown],
+      ['gad: %s failed:', 'session#f-log: action x', thrown],
+    ]);
+  });
+
+  it('logs the doc and the thrown error when the key holds a format specifier', async (t) => {
+    const log = t.mock.method(console, 'error', () => {});
+    const { s } = setup();
+    const doc = live(s, 'session', 'caf%c3%a9');
+    await assert.rejects(doc.action('x', {}, { via: () => { throw new TypeError('bad'); } }));
+    const printed = format(...log.mock.calls[0].arguments);
+    assert.ok(printed.includes('session#caf%c3%a9'), printed);
+    assert.ok(printed.includes('TypeError: bad'), printed);
+  });
+
   it('fails the action, and keeps no job, when the method throws before it answers', async () => {
     const { s } = setup();
     const doc = live(s, 'session', 'f4');
@@ -702,12 +727,14 @@ describe('can_act', () => {
     assert.match(can_act(live(s, 'session', 'fine'), dead), /not live/, 'the first reason among several');
   });
 
-  it('gives a reason of its own for a held, unreachable or not live doc without a why', async () => {
+  it('gives a reason of its own for a held, failed, unreachable or not live doc without a why', async () => {
     const { s } = setup();
     const doc = live(s, 'session', 'no-why');
     s.set_facts(doc, { held: { of: 'x' } });
     assert.equal(can_act(doc), 'it changed under the pointer');
     await assert.rejects(doc.action('set'), (e) => e.reason === 'it changed under the pointer');
+    s.set_facts(doc, { error: gad_error('transient', '') });
+    assert.equal(can_act(doc), 'it could not be read: transient');
     s.set_facts(doc, { not_live: {} });
     assert.equal(can_act(doc), 'its source cannot keep it live: not live');
     s.set_facts(doc, { unreachable: {} });

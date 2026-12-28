@@ -44,13 +44,27 @@ export const recording = () => world.state.inActiveRecording;
  * Returns `{repeater, dispose}`. Call `dispose()` to stop it: an engine
  * repeater's own `dispose()` leaves it running. What it wrote to an
  * `observable()` stays, since those are timeless; whoever ends it deletes that.
+ * A first run that throws leaves nothing running, and the error reaches the
+ * caller.
  */
 export function detached(...args) {
   const last = args[args.length - 1];
-  const options = typeof last === 'function' ? {} : args.pop();
-  // The first run is synchronous: under a caller's pause it would read nothing and never rerun.
-  const repeater = with_recording(() => world.repeat(...args, { ...options, independent: true }));
-  return { repeater, dispose: () => world.retractRepeater(repeater) };
+  // `repeat` accepts null or undefined options.
+  const options = typeof last === 'function' ? {} : (args.pop() ?? {});
+  // A first run that throws returns no repeater; `onRefresh` is handed it before the run.
+  let started = null;
+  const onRefresh = (repeater) => {
+    started = repeater;
+    options.onRefresh?.(repeater);
+  };
+  try {
+    // The first run is synchronous: under a caller's pause it would read nothing and never rerun.
+    const repeater = with_recording(() => world.repeat(...args, { ...options, onRefresh, independent: true }));
+    return { repeater, dispose: () => world.retractRepeater(repeater) };
+  } catch (thrown) {
+    if (started !== null) world.retractRepeater(started);
+    throw thrown;
+  }
 }
 
 /**

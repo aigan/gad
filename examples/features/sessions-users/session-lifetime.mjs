@@ -16,7 +16,7 @@ export default function demo(stage) {
   let clock = 0;
   const sessions = new SessionSource({ ver_base: 'S', new_key: () => `k${++keys}`, now: () => ++clock });
   const world = make_world({ kinds: [Session, Tab], sources: [sessions] });
-  const held = () => { stage.querySelector('#held').textContent = sessions.devices.size; };
+  const held = () => { stage.querySelector('#held').textContent = sessions.session_key_by_device.size; };
 
   let tab = null;
   let view = null;

@@ -1,11 +1,12 @@
-// The rules of the wire that both ends follow: how a doc is named, which fields
-// a source sets, what a patch does and which docs a doc's relations name. The
-// hub and its sources use them, and so do the tab's modules (protocol/wire.md).
+// Rules of the wire that both ends must compute identically (protocol/wire.md).
 //
 // @tt-about link
 import { deep_freeze } from './engine.mjs';
 
 /** @typedef {{kind: string, key: string}} Ref */
+
+/** The classes of a wire error and of a doc's `error`. */
+export const ERROR_CLASSES = Object.freeze(/** @type {const} */ (['not_found', 'denied', 'transient', 'internal']));
 
 /** How long a load runs before it shows: the one delay. */
 export const UPDATING_AFTER_MS = 1000;
@@ -17,17 +18,24 @@ export const UPDATING_AFTER_MS = 1000;
 export const DOC_FIELDS = Object.freeze(['flux', 'viewers', 'lock', 'not_live']);
 
 /**
+ * A JSON object, which a merge patch merges rather than replaces.
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+const is_object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/**
  * RFC 7396 merge patch of `patch` over `target`: objects merge, `null` deletes a
  * key, anything else replaces. The result is deep-frozen and shares every
- * subtree the patch leaves as it was. A whole doc is always enough: `patch` is
- * an optimisation, to remove if it ever complicates things.
+ * subtree the patch leaves as it was.
  * @param {{target: unknown, patch: unknown}} merge `patch` a JSON value
  * @returns {unknown}
  */
 export function merge_patch({ target, patch }) {
-  if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) return deep_freeze(patch);
-  const base = target !== null && typeof target === 'object' && !Array.isArray(target) ? target : {};
-  const out = { ...base };
+  if (!is_object(patch)) return deep_freeze(patch);
+
+  /** @type {Record<string, unknown>} */
+  const out = is_object(target) ? { ...target } : {};
   for (const [key, value] of Object.entries(patch)) {
     if (value === null) delete out[key];
     // Defined, not assigned: assigning a `__proto__` key would set the prototype.
@@ -77,11 +85,10 @@ export function relation_keys(spec, value) {
 /**
  * The ids named by the pushed relations of a doc holding `data`: what the tab and the hub must
  * agree on (wire rule 6). A relation is pushed unless it is declared `push: false`.
- * @param {Readonly<Record<string, {kind: string, many?: boolean, push?: boolean}>>} relations
- * @param {unknown} data
+ * @param {{relations: Readonly<Record<string, {kind: string, many?: boolean, push?: boolean}>>, data: unknown}} doc
  * @returns {Generator<string>}
  */
-export function* referents(relations, data) {
+export function* pushed_referent_ids({ relations, data }) {
   for (const [field, spec] of Object.entries(relations)) {
     if (spec.push === false) continue;
     const keys = relation_keys(spec, /** @type {Record<string, unknown>|null|undefined} */ (data)?.[field]);

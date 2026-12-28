@@ -1,7 +1,4 @@
-// Drawing: `track(host, draw)` redraws a host when what `draw()` read changes.
-// One shared microtask flush draws the queued hosts, each on its own, so one
-// failing host neither wedges the flush nor leaves its siblings undrawn. The
-// renderer is whatever `draw()` calls; track has none, and no property system.
+// Drawing: `track(host, draw)`.
 // guide/stack.html shows where track sits among Gad's parts, and
 // guide/01-doc-and-draw.html shows it running.
 //
@@ -9,7 +6,7 @@
 import { world, with_recording, observed_by, guard_writes, invalidation_of } from './engine.mjs';
 import { Doc, label_read, name_of, prepared_cause } from './doc.mjs';
 import { checks_pending } from './store.mjs';
-import { traced, within } from './trace.mjs';
+import { traced, run_as_reader } from './trace.mjs';
 
 /** @typedef {import('./trace.mjs').Cause} Cause */
 /** @typedef {{from: string, field: string}} Origin The doc written and the key that woke a host. */
@@ -29,12 +26,11 @@ export const WAIT = Object.freeze({ toString: () => 'WAIT' });
 /** How many reasons a host keeps, newest last. */
 export const REASONS_KEPT = 16;
 
-// The `data-gad-state` ladder: a host shows the highest rung any doc it drew holds. From
-// lowest to highest the rungs are locked, flux, stale (held data its source does not keep
-// current, `doc.shown_stale`), updating, initiating (a doc with no data yet, from the first
-// draw), loading (the same doc once the one delay has passed) and error. `initiating` and
-// `loading` are one absence of data before and after the delay, so they rank above every rung
-// about data a doc holds.
+/** How long `'frame'` pace waits where there is no `requestAnimationFrame`: about one frame. */
+const FRAME_FALLBACK_MS = 16;
+
+// A host shows the highest rung among the docs it drew, higher numbers winning; see [[track]]
+// (data-gad-state).
 /** @typedef {keyof typeof RUNGS} Rung */
 const RUNGS = Object.freeze({ locked: 1, flux: 2, stale: 3, updating: 4, initiating: 5, loading: 6, error: 7 });
 const RUNG_OF_STATE = Object.freeze({
@@ -71,18 +67,23 @@ const RUNG_OF_STATE = Object.freeze({
 /** @typedef {(error: unknown, handle: Handle | null) => void} Reporter */
 
 /** @type {{diagnostics: boolean, report: Reporter}} */
-const options = { diagnostics: false, report: (error) => console.error(error) };
+const options = { diagnostics: false, report: report_to_console };
+
+/** @type {Reporter} */
+function report_to_console(error, handle) {
+  console.error('gad track: %s:', handle === null ? 'row outside a draw' : handle.name, error);
+}
 
 /** @type {Set<Handle>} */
 const queued = new Set();          // handles to redraw in the next flush
 /** @type {Set<Handle>} */
-const restate = new Set();         // handles whose data-gad-state to recompute
-let scheduled = false;
-let paced = 0;                     // pace timers running
+const handles_to_restate = new Set(); // handles whose data-gad-state to recompute
+let flush_scheduled = false;
+let pace_timers_running = 0;
 /** @type {WeakSet<Recorder>} */
-const drawing = new WeakSet();     // the draws' own recorders, for the guard
+const draw_recorders = new WeakSet(); // the draws' own recorders, for the guard
 /** @type {Handle | null} */
-let current = null;                // the handle drawing now, for row()
+let drawing_handle = null;         // for row()
 
 /**
  * Set `development` (a write to an observable from a draw throws),
@@ -102,30 +103,20 @@ export function configure({ development, diagnostics, report } = {}) {
  * @param {PropertyKey} key
  */
 function refuse_draw_writes(handler, key) {
-  if (!drawing.has(world.state.context)) return true;
+  if (!draw_recorders.has(world.state.context)) return true;
   throw new Error(`a draw wrote ${label_read({ object: handler.proxy, key })}: draws are free of side effects`);
 }
 
 /**
  * Draw `host` with `draw.call(host, host)` now, and again after anything it
  * read changes. `pace` is a number of ms to throttle redraws to, or `'frame'`
- * for once per display refresh. A host that has nothing to do while nobody sees
- * it returns early: `if (!this.active) return;` first in the draw, `active`
- * being whatever condition the page writes. That draw read only the condition,
- * so only the condition runs it again; what it drew before stays, and it
- * unsubscribes nothing itself. A host inside it has a draw of its own, and so
- * needs the check too. Returns the host's handle: `connect()`, `disconnect()`,
- * `request_update(reason)`, `draws`, `error`, `state` (its `data-gad-state`, or
- * `''`), `waiting`, `reasons` and `causes`. With `diagnostics` configured,
- * `causes` holds for each newest reason `{reason, draw}`, `draw` being the
- * number of the draw it leads to, and for a `change` also `{from, field}`: the doc written (`kind#key`, or
- * `'(observable)'`) and the engine's name of the key. It names the first write
- * that woke the host; later ones before the draw are not recorded.
- * While a draw runs, `error` is null and `waiting` false: they describe that
- * attempt, and after it how it finished. A WAIT keeps the error of what stays
- * drawn.
+ * for once per display refresh. Returns the host's handle: `connect()`,
+ * `disconnect()`, `request_update(reason)`, `draws`, `error`, `state` (its
+ * `data-gad-state`, or `''`), `waiting`, `reasons` and `causes`.
  * `name` labels the host; when it is absent or empty, the host's `localName` is
  * used, then its constructor name, then `'host'`.
+ * See [[track]] for how a host pauses while inactive, and for what `causes`,
+ * `error` and `waiting` hold.
  *
  * @template {object} H
  * @param {H} host
@@ -166,8 +157,8 @@ export function track(host, draw, { pace = 0, name } = {}) {
 /** @param {Handle} handle */
 function stop(handle) {
   queued.delete(handle);
-  restate.delete(handle);
-  if (handle.timer !== null) clear_pace(handle);
+  handles_to_restate.delete(handle);
+  if (handle.timer !== null) clear_pace_timer(handle);
   handle.recorder?.dispose();
   handle.recorder = null;
   handle.pending_cause = null;
@@ -176,7 +167,7 @@ function stop(handle) {
 
 /** The values given, or WAIT when any is `undefined`: every one is read first, so all are asked for. */
 export function need(...values) {
-  for (const value of values) if (value === undefined) throw WAIT;
+  if (values.includes(undefined)) throw WAIT;
   return values;
 }
 
@@ -195,7 +186,7 @@ export function row(fn, on_error = (error) => /** @type {E} */ (error)) {
     return fn();
   } catch (error) {
     if (error === WAIT) throw error;
-    report({ error, handle: current });
+    report({ error, handle: drawing_handle });
     return on_error(error);
   }
 }
@@ -204,7 +195,8 @@ export function row(fn, on_error = (error) => /** @type {E} */ (error)) {
 export async function settled() {
   for (;;) {
     await new Promise((resolve) => setTimeout(resolve, 0));
-    if (!scheduled && queued.size === 0 && restate.size === 0 && paced === 0 && checks_pending() === 0) return;
+    // A handle in `queued` or `handles_to_restate` always has a flush scheduled.
+    if (!flush_scheduled && pace_timers_running === 0 && checks_pending() === 0) return;
   }
 }
 
@@ -215,9 +207,9 @@ export async function settled() {
  *   `causes`, `followed` is what a trace follows.
  */
 function note(handle, reason, { detail, followed = detail } = {}) {
-  keep(handle.reasons, reason);
+  append_capped(handle.reasons, reason);
   const draw = handle.draws + 1;
-  if (options.diagnostics) keep(handle.causes, { reason, draw, ...detail });
+  if (options.diagnostics) append_capped(handle.causes, { reason, draw, ...detail });
   if (traced) handle.pending_cause ??= Object.freeze({ reason, draw, ...followed });
 }
 
@@ -226,7 +218,7 @@ function note(handle, reason, { detail, followed = detail } = {}) {
  * @param {T[]} list
  * @param {T} entry
  */
-function keep(list, entry) {
+function append_capped(list, entry) {
   list.push(entry);
   if (list.length > REASONS_KEPT) list.shift();
 }
@@ -234,7 +226,11 @@ function keep(list, entry) {
 /** @param {{error: unknown, handle: Handle | null}} failure */
 function report({ error, handle }) {
   // Outside the recording: `row` reports from inside a draw, which must not depend on what the reporter reads.
-  try { world.withoutRecording(() => options.report(error, handle)); } catch { /* a reporter's own failure stops nothing */ }
+  try {
+    world.withoutRecording(() => options.report(error, handle));
+  } catch (failure) {
+    console.error('gad track: the reporter failed', handle?.name, failure, error);
+  }
 }
 
 // A change: the host is drawn in the shared flush, at its pace.
@@ -246,13 +242,14 @@ function changed(handle, recorder) {
   if (!handle.connected) return;
   const cause = options.diagnostics || traced ? cause_of(recorder) : undefined;
   note(handle, 'change', { detail: cause, followed: traced && cause ? followed_cause(recorder, cause) : cause });
+
   if (!handle.pace) { queue(handle); return; }
   if (handle.timer !== null) return;
-  paced++;
-  const run = () => { handle.timer = null; paced--; queue(handle); };
+  pace_timers_running++;
+  const run = () => { handle.timer = null; pace_timers_running--; queue(handle); };
   if (handle.pace === 'frame') {
     const raf = globalThis.requestAnimationFrame;
-    handle.timer = raf ? { frame: raf(run) } : { timeout: setTimeout(run, 16) };
+    handle.timer = raf ? { frame: raf(run) } : { timeout: setTimeout(run, FRAME_FALLBACK_MS) };
   } else {
     handle.timer = { timeout: setTimeout(run, Math.max(0, handle.last_draw + handle.pace - Date.now())) };
   }
@@ -281,28 +278,28 @@ function followed_cause(recorder, cause) {
 }
 
 /** @param {Handle} handle */
-function clear_pace(handle) {
+function clear_pace_timer(handle) {
   const timer = /** @type {Timer} */ (handle.timer);
   if (timer.frame !== undefined) globalThis.cancelAnimationFrame(timer.frame);
   else clearTimeout(timer.timeout);
   handle.timer = null;
-  paced--;
+  pace_timers_running--;
 }
 
 /** @param {Handle} handle */
 function queue(handle) {
   queued.add(handle);
-  schedule();
+  schedule_flush();
 }
 
-function schedule() {
-  if (scheduled) return;
-  scheduled = true;
+function schedule_flush() {
+  if (flush_scheduled) return;
+  flush_scheduled = true;
   queueMicrotask(flush);
 }
 
-// One round: each queued host drawn in its own try/catch, errors reported
-// after, and another round scheduled when hosts were queued meanwhile.
+// Each host is caught on its own, so a throwing draw neither wedges the flush nor leaves
+// its siblings undrawn.
 function flush() {
   /** @type {[unknown, Handle][]} */
   const errors = [];
@@ -310,17 +307,18 @@ function flush() {
     const round = [...queued];
     queued.clear();
     for (const handle of round) {
-      restate.delete(handle);
+      handles_to_restate.delete(handle);
       try { errors.push(...redraw(handle)); } catch (error) { errors.push([error, handle]); }
     }
-    const states = [...restate];
-    restate.clear();
+
+    const states = [...handles_to_restate];
+    handles_to_restate.clear();
     for (const handle of states) {
-      try { restate_dirty(handle, errors); } catch (error) { errors.push([error, handle]); }
+      try { rewatch_dirty_docs(handle, errors); } catch (error) { errors.push([error, handle]); }
     }
   } finally {
-    scheduled = false;
-    if (queued.size || restate.size) schedule();
+    flush_scheduled = false;
+    if (queued.size || handles_to_restate.size) schedule_flush();
   }
   for (const [error, handle] of errors) report({ error, handle });
 }
@@ -339,28 +337,18 @@ function reader_of(handle) {
   return { path: [handle.name], cause: handle.run_cause, handle };
 }
 
-// Draw inside invalidateOnChange with the catch inside the callback: a throw
-// that escaped would leave the reads made so far subscribed and the callback
-// leaked. Returns the errors to report.
 /**
  * @param {Handle} handle
- * @returns {[unknown, Handle][]}
+ * @returns {[unknown, Handle][]} the errors to report
  */
 function redraw(handle) {
   if (!handle.connected) return [];
   /** @type {[unknown, Handle][]} */
   const errors = [];
-  handle.recorder?.dispose();
-  handle.recorder = null;
-  // This draw covers what a pace timer waits to draw, and the next interval counts from it.
-  if (handle.timer !== null) clear_pace(handle);
-  handle.draws++;
-  handle.last_draw = Date.now();
-  handle.run_cause = handle.pending_cause;
-  handle.pending_cause = null;
-  const reader = traced ? reader_of(handle) : null;
-  const outer = current;
-  current = handle;
+
+  begin_draw(handle);
+  const outer_handle = drawing_handle;
+  drawing_handle = handle;
   try {
     /** @type {Recorder} */
     let own;
@@ -368,42 +356,69 @@ function redraw(handle) {
     // Both its draw and its state watches need their own reads.
     const drawn = with_recording(() => world.invalidateOnChange(`draw ${handle.name}`, (/** @type {Recorder} */ recorder) => {
       own = recorder;
-      drawing.add(recorder);
-      // While the draw runs, the handle describes this attempt: no error, not waiting. A WAIT
-      // keeps what was drawn, so it keeps the error of the draw that left it.
-      const previous = handle.error;
-      handle.error = null;
-      handle.waiting = false;
-      try {
-        if (reader) within(reader, () => handle.draw.call(handle.host, handle.host));
-        else handle.draw.call(handle.host, handle.host);
-        // Set again: a draw nested in this one left its own outcome, and this one finishes last.
-        handle.error = null;
-        handle.waiting = false;
-      } catch (error) {
-        handle.waiting = error === WAIT;
-        handle.error = error === WAIT ? previous : error;
-        if (error !== WAIT) errors.push([error, handle]);
-      }
+      draw_recorders.add(recorder);
+      run_draw(handle, errors);
     }, () => changed(handle, own)));
     // A draw that disconnects and reconnects its host has drawn it again inside this one.
     // This draw finished last, so its recorder is the one kept.
     /** @type {Recorder | null} */ (handle.recorder)?.dispose();
     handle.recorder = drawn;
   } finally {
-    current = outer;
+    drawing_handle = outer_handle;
   }
+
   if (!handle.connected) { stop(handle); return errors; }
   show_state(handle, errors);
   return errors;
 }
 
-// The host's data-gad-state and aria-busy, from the shown state of the docs its
-// draw read. Each doc has a watch of its own, a recorder apart from the draw's,
-// so a state change sets attributes and draws nothing, and costs that one doc's
-// watch however many docs the host shows: a list of members passing the one
-// delay one by one never re-reads the whole list. A doc with no data shows
-// `initiating` from the first draw, and `loading` once its one delay has passed.
+/** @param {Handle} handle */
+function begin_draw(handle) {
+  handle.recorder?.dispose();
+  handle.recorder = null;
+  // This draw covers what a pace timer waits to draw, and the next interval counts from it.
+  if (handle.timer !== null) clear_pace_timer(handle);
+  handle.draws++;
+  handle.last_draw = Date.now();
+  handle.run_cause = handle.pending_cause;
+  handle.pending_cause = null;
+}
+
+// Runs inside the draw's recorder and catches here: a throw that escaped the recorder would
+// leave the reads made so far subscribed and the callback leaked.
+/**
+ * @param {Handle} handle
+ * @param {[unknown, Handle][]} errors
+ */
+function run_draw(handle, errors) {
+  // While the draw runs, the handle describes this attempt: no error, not waiting. A WAIT
+  // keeps what was drawn, so it keeps the error of the draw that left it.
+  const previous_error = handle.error;
+  handle.error = null;
+  handle.waiting = false;
+
+  try {
+    const paint = () => handle.draw.call(handle.host, handle.host);
+    if (traced) run_as_reader(reader_of(handle), paint);
+    else paint();
+    // Set again: a draw nested in this one left its own outcome, and this one finishes last.
+    handle.error = null;
+    handle.waiting = false;
+  } catch (error) {
+    if (error === WAIT) {
+      handle.waiting = true;
+      handle.error = previous_error;
+    } else {
+      // Set here too: a draw nested in this one may have left the host waiting.
+      handle.waiting = false;
+      handle.error = error;
+      errors.push([error, handle]);
+    }
+  }
+}
+
+// Each doc has a watch of its own, so one doc's state change never re-reads the others; see
+// [[track]] (data-gad-state).
 /**
  * @param {Handle} handle
  * @param {[unknown, Handle][]} errors
@@ -424,7 +439,7 @@ function show_state(handle, errors) {
  * @param {Handle} handle
  * @param {[unknown, Handle][]} errors
  */
-function restate_dirty(handle, errors) {
+function rewatch_dirty_docs(handle, errors) {
   if (!handle.connected) return;
   for (const doc of handle.dirty) if (handle.watches.has(doc)) watch(handle, doc, errors);
   handle.dirty.clear();
@@ -454,9 +469,10 @@ function watch(handle, doc, errors) {
   }, () => {
     if (!handle.connected || handle.watches.get(doc)?.recorder !== recorder) return;
     handle.dirty.add(doc);
-    restate.add(handle);
-    schedule();
+    handles_to_restate.add(handle);
+    schedule_flush();
   }));
+
   for (const r of rungs) handle.counts[r] = (handle.counts[r] ?? 0) + 1;
   handle.watches.set(doc, { recorder, rungs });
   if (failed !== null) errors.push([failed, handle]);
@@ -492,6 +508,7 @@ function write_state(handle) {
       if (n > 0 && (rung === '' || RUNGS[r] > RUNGS[rung])) rung = r;
     }
   }
+
   handle.state = rung;
   const host = handle.host;
   if (typeof host.setAttribute !== 'function') return;

@@ -12,7 +12,14 @@
 // @tt-about ses
 import { Source } from './hub.mjs';
 
-const new_id = () => globalThis.crypto.randomUUID();
+/** @typedef {import('./hub-common.mjs').Actor} Actor */
+/** @typedef {import('./hub-common.mjs').Connection} Connection */
+/** @typedef {import('./hub-common.mjs').Key} Key */
+/** @typedef {import('./hub-common.mjs').Kind} Kind */
+
+const SESSION = /** @type {Kind} */ ('session');
+const TAB = /** @type {Kind} */ ('tab');
+const new_id = () => /** @type {Key} */ (globalThis.crypto.randomUUID());
 
 /**
  * The owner of the `session` and `tab` kinds. `on_logout({device, actor})` is
@@ -23,9 +30,13 @@ const new_id = () => globalThis.crypto.randomUUID();
  * is a secret of its cookie, and a hub answers every `sub`.
  */
 export class SessionSource extends Source {
-  constructor({ owner = 'session', ver_base, on_logout = () => {}, now = Date.now, new_key = new_id } = {}) {
+  /**
+   * @param {{owner?: string, ver_base: string, on_logout?: (ended: {device: unknown, actor: Actor}) => void,
+   *   now?: () => number, new_key?: () => Key}} options
+   */
+  constructor({ owner = 'session', ver_base, on_logout = () => {}, now = Date.now, new_key = new_id }) {
     super({
-      owner, ver_base, kinds: ['session', 'tab'],
+      owner, ver_base, kinds: [SESSION, TAB],
       authorize: {
         // Only the session's own actor, and only to log out: the built-in `set` is refused with the rest.
         session: ({ actor, name, doc }) => (name !== 'logout' ? `a session takes no ${name}`
@@ -33,14 +44,17 @@ export class SessionSource extends Source {
         tab: ({ name }) => `a tab takes no ${name}`,
       },
     });
-    Object.assign(this, { on_logout, now, new_key });
-    this.devices = new Map(); // device → its session doc's key
+    this.on_logout = on_logout;
+    this.now = now;
+    this.new_key = new_key;
+    this.session_key_by_device = /** @type {Map<unknown, Key>} */ (new Map());
     const self = this;
     this.actions = {
       session: {
         logout(params, tx) {
           if (params?.dry_run !== true) {
-            const [device] = [...self.devices].find(([, key]) => key === this.key) ?? [];
+            // `joined` enters the device of every session doc before it commits the doc.
+            const [device] = /** @type {[unknown, Key]} */ ([...self.session_key_by_device].find(([, key]) => key === this.key));
             self.on_logout({ device, actor: this.data.actor });
           }
           tx.set(this, { logged_out: true });
@@ -54,35 +68,45 @@ export class SessionSource extends Source {
    * a member of the device's session doc, which is made at the device's first
    * connection, and names both on the connection as `session` and `tab`. A
    * connection of another actor than the session's last makes it that actor's.
+   *
+   * @param {Connection} conn
    */
   joined(conn) {
     if (conn.device == null || conn.reader) return;
-    const tab = { kind: 'tab', key: this.new_key() };
-    let key = this.devices.get(conn.device);
-    const session = key === undefined ? null : this.view('session', key);
-    const changes = [];
+
+    const tab = { kind: TAB, key: this.new_key() };
+    let key = this.session_key_by_device.get(conn.device);
+    const session = key === undefined ? null : this.view(SESSION, key);
+    let session_change;
     if (!session) {
       key = this.new_key();
-      this.devices.set(conn.device, key);
-      changes.push({ kind: 'session', key, data: { actor: conn.actor, created: this.now(), logged_out: false }, members: [tab] });
+      this.session_key_by_device.set(conn.device, key);
+      session_change = { data: { actor: conn.actor, created: this.now(), logged_out: false }, members: [tab] };
     } else {
-      changes.push({ kind: 'session', key, members: [...session.members, tab],
-        ...(session.data.actor === conn.actor ? {} : { patch: { actor: conn.actor } }) });
+      session_change = { members: [...session.members, tab],
+        ...(session.data.actor === conn.actor ? {} : { patch: { actor: conn.actor } }) };
     }
-    changes.push({ ...tab, data: { session: key, actor: conn.actor, connected: this.now() } });
+
     conn.session = key;
     conn.tab = tab.key;
-    this.commit(changes);
+    this.commit([
+      { kind: SESSION, key, ...session_change },
+      { ...tab, data: { session: key, actor: conn.actor, connected: this.now() } },
+    ]);
   }
 
-  /** Ends everything of a closed connection: its tab doc goes, and the session doc lists it no more. */
+  /**
+   * Ends everything of a closed connection: its tab doc goes, and the session doc lists it no more.
+   *
+   * @param {Connection} conn
+   */
   release(conn) {
     super.release(conn);
-    if (conn.tab == null || !this.view('tab', conn.tab)) return;
-    const session = this.view('session', conn.session);
+    if (conn.tab == null || !this.view(TAB, conn.tab)) return;
+    const session = this.view(SESSION, conn.session);
     this.commit([
-      { kind: 'session', key: conn.session, members: session.members.filter((m) => m.key !== conn.tab) },
-      { kind: 'tab', key: conn.tab, gone: true },
+      { kind: SESSION, key: conn.session, members: session.members.filter((m) => m.key !== conn.tab) },
+      { kind: TAB, key: conn.tab, gone: true },
     ]);
   }
 }

@@ -174,6 +174,18 @@ describe('the link keeps a loss and an unreachable owner as the replayers do', (
   }
 });
 
+describe('the link rejects an unknown error class', () => {
+  it('keeps a nosub of one as internal, and the doc can still be read', (ctx) => {
+    ctx.mock.method(console, 'error', () => {});
+    const { link, conn, board } = setup();
+    const b = board('b');
+    link.sub(b);
+    conn().deliver({ type: 'nosub', id: 1, error: { class: 'weird', why: 'x' } });
+    assert.deepEqual(b.error, { class: 'internal', why: 'x' });
+    assert.deepEqual([b.lock_reason, b.state, can_act(b)], ['', 'unavailable', 'it is not read yet']);
+  });
+});
+
 describe('the link takes not_live from a doc sent whole at the version held', () => {
   for (const [name, not_live] of [['a reason', { why: 'slow disk' }], ['null', null]]) {
     it(`replaces the one said at that version with ${name}, and keeps data and version`, () => {
@@ -660,6 +672,86 @@ describe('connections come and go', () => {
     await until(() => conns.length === 2, 'the reconnect');
     welcome(conns[1]);
     assert.deepEqual(conns[1].sent.map((m) => [m.type, m.field, m.value]), [['flux', 'name', 'a']]);
+  });
+
+  it('puts the standing flux back when its unflux is refused', async () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    link.flux(b, { field: 'name', value: 'a' }).catch(() => {});
+    conns[0].deliver({ type: 'result', id: 1 });
+    const refused = link.unflux(b, 'name');
+    conns[0].deliver({ type: 'result', id: 2, error: { class: 'denied', why: 'no' } });
+    await assert.rejects(refused, { class: 'denied' });
+    conns[0].close();
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.field, m.value]), [['flux', 'name', 'a']]);
+  });
+
+  it('does not restore the flux before an unflux that was replaced unsent', async () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    link.flux(b, { field: 'name', value: 'a' }).catch(() => {});
+    conns[0].deliver({ type: 'result', id: 1 });
+    conns[0].close();
+    const withdrawn = link.unflux(b, 'name');
+    const refused = link.flux(b, { field: 'name', value: 'b' });
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    await withdrawn;
+    conns[1].deliver({ type: 'result', id: conns[1].sent[0].id, error: { class: 'denied', why: 'no' } });
+    await assert.rejects(refused, { class: 'denied' });
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.value]), [['flux', 'b']]);
+    conns[1].close();
+    await until(() => conns.length === 3, 'the second reconnect');
+    welcome(conns[2]);
+    assert.deepEqual(conns[2].sent, []);
+  });
+
+  it('sends no flux for an unflux still unanswered at the next welcome', () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    link.flux(b, { field: 'name', value: 'x' }).catch(() => {});
+    conns[0].deliver({ type: 'result', id: 1 });
+    link.unflux(b, 'name').catch(() => {});
+    conns[0].deliver({ type: 'offline' });
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent, []);
+  });
+
+  it('keeps the later flux when the unflux it replaced is accepted', async () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    link.flux(b, { field: 'name', value: 'a' }).catch(() => {});
+    conns[0].deliver({ type: 'result', id: 1 });
+    link.unflux(b, 'name').catch(() => {});
+    link.flux(b, { field: 'name', value: 'c' }).catch(() => {});
+    conns[0].deliver({ type: 'result', id: 2 });
+    conns[0].deliver({ type: 'result', id: 3 });
+    conns[0].close();
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.value]), [['flux', 'c']]);
+  });
+
+  it('leaves nothing standing when a flux is refused after its field\'s unflux was accepted', async () => {
+    const { link, conns, board, welcome } = setup();
+    const b = board('b');
+    link.flux(b, { field: 'name', value: 'a' }).catch(() => {});
+    conns[0].deliver({ type: 'result', id: 1 });
+    link.unflux(b, 'name').catch(() => {});
+    // The unflux stays on the first connection, so the refusal comes on another than it was written on.
+    conns[0].deliver({ type: 'offline' });
+    welcome(conns[1]);
+    const refused = link.flux(b, { field: 'name', value: 'b' });
+    conns[0].deliver({ type: 'result', id: 2 });
+    conns[1].deliver({ type: 'result', id: 3, error: { class: 'denied', why: 'no' } });
+    await assert.rejects(refused, { class: 'denied' });
+    assert.deepEqual(conns[1].sent.map((m) => [m.type, m.value]), [['flux', 'b']]);
+    conns[1].close();
+    await until(() => conns.length === 3, 'the second reconnect');
+    welcome(conns[2]);
+    assert.deepEqual(conns[2].sent, []);
   });
 
   it('sends the earlier flux on the connection that refused the one that replaced it unsent', async () => {

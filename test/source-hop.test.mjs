@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 
 import { compare, load_source_fixtures, replay } from '../protocol/replay.mjs';
 import { Hub, Refusal, Source } from '../gad/hub.mjs';
-import { LINE_MAX, RemoteSource, Violation, decode, encode, lines } from '../gad/hub-source.mjs';
+import { LINE_MAX, RemoteSource, Violation, decode, encode, line_splitter } from '../gad/hub-source.mjs';
 
 const fixtures = load_source_fixtures();
 
@@ -694,12 +694,12 @@ describe('the connection to a source', () => {
 
   it('reads lines from bytes, whatever the chunks, and refuses what is no line', () => {
     const got = [];
-    const push = lines((line) => got.push(line));
+    const push = line_splitter((line) => got.push(line));
     const bytes = new TextEncoder().encode(`${JSON.stringify({ type: 'alive', note: 'å\n' })}\n{"type":"alive"}\n{"type"`);
     for (let i = 0; i < bytes.length; i += 3) push(bytes.subarray(i, i + 3));
     assert.deepEqual(got.map(decode), [{ type: 'alive', note: 'å\n' }, { type: 'alive' }]);
-    assert.throws(() => lines(() => {})(Uint8Array.of(0xff, 10)), (e) => e instanceof Violation && e.code === 'shape');
-    assert.throws(() => lines(() => {})(new Uint8Array(LINE_MAX + 1)), (e) => e.code === 'shape');
+    assert.throws(() => line_splitter(() => {})(Uint8Array.of(0xff, 10)), (e) => e instanceof Violation && e.code === 'shape');
+    assert.throws(() => line_splitter(() => {})(new Uint8Array(LINE_MAX + 1)), (e) => e.code === 'shape');
     for (const bad of ['[1]\n', 'x\n', '{"id":1}\n', '{"type":"a"}\n{"type":"b"}\n']) assert.throws(() => decode(bad), (e) => e.code === 'shape', bad);
     const w = world();
     w.open();
@@ -1187,7 +1187,7 @@ describe('a connection counted at one source for a doc that another comes to ser
 describe('what the hub keeps and drops of a source', () => {
   it('copies the unfinished tail of a Buffer the transport fills again', () => {
     const got = [];
-    const push = lines((line) => got.push(line));
+    const push = line_splitter((line) => got.push(line));
     const buffer = Buffer.from('{"type":"al');
     push(buffer);
     buffer.fill('x');

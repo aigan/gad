@@ -136,7 +136,7 @@ server to copy.</p>
 among the hub's sources: the two exchange JSON lines over any byte stream, following
 <a href="../../protocol/source.md">protocol/source.md</a>, so the owner can be written in any language. While no
 connection to the owner is up, the hub marks its docs unreachable instead of serving them as current.</p>
-<p class="api">gad/hub-source.mjs: RemoteSource({kinds, on_state}), RemoteSource.connect({send, close}), encode, decode, lines · protocol/source.md · protocol/source.py</p>
+<p class="api">gad/hub-source.mjs: RemoteSource({kinds, on_state}), RemoteSource.connect({send, close}), encode, decode, line_splitter · protocol/source.md · protocol/source.py</p>
 <p>This needs two processes, so it has no demo here. <code>node --test test/source-hop-live.test.mjs</code> joins
 a hub to the Python source library of <code>protocol/source.py</code> in a <code>python3</code> process, and
 <code>node --test test/source-hop.test.mjs</code> drives the hub's end through the protocol's fixtures.

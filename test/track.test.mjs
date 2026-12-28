@@ -4,6 +4,7 @@
 // half is smoke/track-page.mjs (node tools/smoke.mjs track).
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { format } from 'node:util';
 import { world, observed_by } from '../gad/engine.mjs';
 import { Doc, UPDATING_AFTER_MS } from '../gad/doc.mjs';
 import { Store } from '../gad/store.mjs';
@@ -526,6 +527,18 @@ describe('the handle\'s name', () => {
       return t.name;
     });
     assert.deepEqual(names, ['list', 'h', 'Panel', 'host']);
+  });
+});
+
+describe('the default reporter', () => {
+  it('logs the name and the thrown error when the name holds a format specifier', async (t) => {
+    const log = t.mock.method(console, 'error', () => {});
+    // A separate instance: `configure` cannot restore the default this file replaces.
+    const fresh = await import('../gad/track.mjs?default-reporter');
+    fresh.track(stand_in('h'), () => { throw new TypeError('bad'); }, { name: 'caf%c3%a9' }).disconnect();
+    const printed = format(...log.mock.calls[0].arguments);
+    assert.ok(printed.includes('caf%c3%a9'), printed);
+    assert.ok(printed.includes('TypeError: bad'), printed);
   });
 });
 

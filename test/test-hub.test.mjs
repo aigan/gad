@@ -141,7 +141,26 @@ test('a command line that is not UTF-8 is reported and ends the program', async 
   assert.equal(text, '{"ready":{}}\n{"error":"shape: a line that is not UTF-8"}\n');
 });
 
-test('a command that names no source to drop, or nothing to do, is answered with an error', async (t) => {
+test('a tab connects as the actor its first command names, else as tab:<name>', async (t) => {
+  const events = [];
+  const { command, close } = await serve({ dir: temp_dir(t) }, (e) => events.push(e));
+  t.after(close);
+  command({ id: 1, tab: 'a', actor: 'user:x', send: { type: 'nope' } });
+  command({ id: 2, tab: 'b', send: { type: 'nope' } });
+  assert.deepEqual(events.filter((e) => e.got?.type === 'welcome').map((e) => [e.tab, e.got.actor]), [['a', 'user:x'], ['b', 'tab:b']]);
+});
+
+test('dropping a source ends its connections and answers how many there were', async (t) => {
+  const { command, sock, settled } = await connected(t);
+  sock.resume();
+  sock.write(WELCOME);
+  await settled;
+  const ended = once(sock, 'close');
+  assert.deepEqual(command({ id: 1, drop: 'r' }), { id: 1, dropped: 1 });
+  await ended;
+});
+
+test('a command that names no source to drop, or nothing to do, is answered with an error',async (t) => {
   const { command, close } = await serve({ dir: temp_dir(t) }, () => {});
   t.after(close);
   assert.deepEqual(command({ id: 1, drop: 'nope' }), { id: 1, error: 'no source nope' });

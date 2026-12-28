@@ -1456,6 +1456,19 @@ describe('links over WebSocket', () => {
     }
   });
 
+  it('logs a throw from the hub\'s connect and closes the socket, which then leaves `sockets`', async (t) => {
+    const logged = t.mock.method(console, 'error', () => {});
+    const { link, hub, source, port } = await serve_hub(t, { ws: { close_ms: 20 } });
+    const failure = new Error('joined failed');
+    source.joined = () => { throw failure; };
+    const { closed } = await raw(t, port);
+    await closed;
+    assert.equal(logged.mock.calls.at(-1).arguments[1], failure);
+    assert.equal(hub.conns.size, 0);
+    assert.equal((await link.stop({ timeout: 200 })).destroyed, 0);
+    assert.equal(link.sockets.size, 0);
+  });
+
   it('two stores and an upgrade with an action in flight, over Node\'s WebSocket client', async (t) => {
     const started = Promise.withResolvers();
     const gate = Promise.withResolvers();

@@ -8,8 +8,8 @@ import { Cache, plan_restore, plan_evict, scope_of, shape_of } from '../gad/cach
 import { Collection } from '../gad/collection.mjs';
 import { Doc, doc_id } from '../gad/doc.mjs';
 import { Store } from '../gad/store.mjs';
-import { Link } from '../gad/link.mjs';
-import { scripted } from './support/link.mjs';
+import { Link, RETRIES } from '../gad/link.mjs';
+import { scripted, until } from './support/link.mjs';
 
 // The IndexedDB calls a flush and a restore make, over Maps. The first
 // `failing_puts` put requests fail over quota as IndexedDB fails them: the
@@ -177,8 +177,9 @@ const cache_over = (db, more = {}) => {
 const tab_over = (db, ...Kinds) => {
   const store = new Store();
   for (const Kind of Kinds) store.register(Kind);
-  const link = new Link({ store, transport: () => ({ send() {}, close() {} }) });
-  return { store, link, cache: cache_over(db, { store }) };
+  const { transport, conns } = scripted();
+  const link = new Link({ store, transport, wait: () => 0 });
+  return { store, link, conns, cache: cache_over(db, { store }) };
 };
 // Stores `entries` with their metas, as earlier pages left them.
 const seed = (db, entries) => {
@@ -454,24 +455,57 @@ test('a cached or not-live doc is never written, and leaves the confirmed entry 
   }
 });
 
-test('a restored doc whose resume is answered not_found leaves storage', async () => {
+for (const refusal of ['not_found', 'denied']) {
+  test(`a restored doc whose resume is answered ${refusal} leaves storage with its stream`, async () => {
+    class Board extends Doc { static kind = 'board'; }
+    const db = memory_db();
+    const owned = { scope: scope_of({ build: 'b1', user: 'u1' }), owner: 'r1' };
+    seed(db, [entry('board', 'b', owned), entry('board', 'kept', owned)]);
+    db.tables.meta.get('board/b').stream = { id: 's', at: 0, end: 1, count: 1, parts: 1, size: 1 };
+    db.tables.stream.set('board/b\n0', { part: 'board/b\n0', items: ['x'] });
+    const { store, link, conns, cache } = tab_over(db, Board);
+    cache.attach(link);
+    assert.deepEqual((await cache.restore(link)).restored, ['board/b', 'board/kept']);
+    link.sub(store.peek('board', 'b'));
+    link.start();
+    conns[0].deliver({ type: 'welcome', ver_base: 'A', build: 'b1', actor: 'u1' });
+    const { id } = conns[0].sent.find((m) => m.type === 'sub');
+    conns[0].deliver({ type: 'nosub', id, error: { class: refusal, why: 'no board b for u1' } });
+    await cache.flush();
+    link.stop();
+    assert.equal(db.tables.stream.size, 0);
+    const next = tab_over(db, Board);
+    assert.deepEqual((await next.cache.restore(next.link)).restored, ['board/kept']);
+  });
+}
+
+test('a denied action, a transient refusal and a lost connection keep the stored copy', async () => {
   class Board extends Doc { static kind = 'board'; }
   const db = memory_db();
+  const card = doc_of('card', 'c');
+  await flush_docs(cache_over(db), [card]);
+  await flush_docs(cache_over(db), [{ ...card, error: { class: 'denied', why: 'not yours', from: 'action' } }]);
+  assert.deepEqual([...db.tables.docs.keys()], ['card/c']);
+
   seed(db, [entry('board', 'b', { scope: scope_of({ build: 'b1', user: 'u1' }), owner: 'r1' })]);
-  const store = new Store().register(Board);
-  const { transport, conns } = scripted();
-  const link = new Link({ store, transport });
-  const cache = cache_over(db, { store }).attach(link);
-  assert.deepEqual((await cache.restore(link)).restored, ['board/b']);
-  link.sub(store.peek('board', 'b'));
+  const { store, link, conns, cache } = tab_over(db, Board);
+  cache.attach(link);
+  await cache.restore(link);
+  const board = store.peek('board', 'b');
+  link.sub(board);
   link.start();
   conns[0].deliver({ type: 'welcome', ver_base: 'A', build: 'b1', actor: 'u1' });
-  const { id } = conns[0].sent.find((m) => m.type === 'sub');
-  conns[0].deliver({ type: 'nosub', id, error: { class: 'not_found', why: 'no board b' } });
+  const subs = () => conns[0].sent.filter((m) => m.type === 'sub');
+  for (let tries = 0; tries <= RETRIES; tries++) {
+    await until(() => subs().length > tries, 'the sub sent again');
+    conns[0].deliver({ type: 'nosub', id: subs()[tries].id, error: { class: 'transient', why: 'busy' } });
+  }
+  assert.equal(board.error.class, 'transient');
+  conns[0].close();
+  cache.mark(board, link.actor);
   await cache.flush();
   link.stop();
-  assert.deepEqual([...db.tables.docs.keys()], []);
-  assert.deepEqual([...db.tables.meta.keys()], []);
+  assert.ok(db.tables.docs.has('board/b'));
 });
 
 test('an action\'s not_found removes nothing', async () => {

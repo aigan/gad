@@ -114,6 +114,14 @@ describe('detached', () => {
     handle.dispose();
   });
 
+  it('leaves nothing running when its first run throws', () => {
+    const src = observable({ a: 1 });
+    let runs = 0;
+    assert.throws(() => detached(() => { runs++; if (src.a) throw new Error('boom'); }), /boom/);
+    src.a = 2;
+    assert.equal(runs, 1);
+  });
+
   it('as a prepared value writes its own $name, cuts off an equal deep-frozen result, and leaves it on dispose', () => {
     const doc = observable({ data: deep_freeze({ first: 'Ada', last: 'L', age: 36 }) });
     const prepared = detached('doc.$label', () => {

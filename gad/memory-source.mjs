@@ -11,6 +11,7 @@ import { DOC_FIELDS, field_of, id_of, Refusal, same, stream_end } from './hub-co
 /** @typedef {import('./hub-common.mjs').Key} Key */
 /** @typedef {import('./hub-common.mjs').DocId} DocId */
 /** @typedef {import('./hub-common.mjs').Actor} Actor */
+/** @typedef {import('./hub-common.mjs').ActionName} ActionName */
 /** @typedef {import('./hub-common.mjs').Field} Field */
 /** @typedef {import('./hub-common.mjs').Version} Version */
 /** @typedef {import('./hub-common.mjs').OwnerVersion} OwnerVersion */
@@ -25,12 +26,13 @@ import { DOC_FIELDS, field_of, id_of, Refusal, same, stream_end } from './hub-co
 /** @typedef {import('./hub-common.mjs').Change} Change */
 /** @typedef {import('./hub-common.mjs').TxChange} TxChange */
 /** @typedef {import('./hub-common.mjs').Reservation} Reservation */
+/** @typedef {import('./hub-common.mjs').TentativeDoc} TentativeDoc */
 /** @typedef {import('./hub-common.mjs').RunAnswer} RunAnswer */
 /** @typedef {import('./hub-common.mjs').Load} Load */
 /** @typedef {import('./hub-common.mjs').Connection} Connection */
 /** @typedef {import('./hub.mjs').Hub} Hub */
 
-/** @typedef {DocRecord & {data_g: number}} MemoryRecord A doc as `Source` holds it. `data_g`: the `ver_g` of its last change other than its flux and viewers. */
+/** @typedef {DocRecord & {members: Ref[] | null, data_g: number}} MemoryRecord A doc as `Source` holds it. `data_g`: the `ver_g` of its last change other than its flux and viewers. */
 /** @typedef {Ref & {data: DocData | undefined, members: Ref[] | null, appended?: unknown[]}} WorkDoc A doc as a transaction has it. */
 /**
  * @typedef {Ref & {created?: {data: DocData, members: null, held: boolean}, patches: Patch[], members?: Ref[],
@@ -113,7 +115,7 @@ export class Tx {
   /** @type {Source} */ #source;
   /** @type {Actor} */ #actor;
   /** @type {Map<DocId, WorkEntry>} */ #work = new Map();
-  /** @type {Reservation[]} */ #tentative = [];
+  /** @type {TentativeDoc[]} */ #tentative = [];
 
   /** @param {Source} source @param {Actor} actor */
   constructor(source, actor) { this.#source = source; this.#actor = actor; }
@@ -632,12 +634,12 @@ export class Source {
       ...(d.members ? { members: d.members } : {}), ...d.fields, ...(d.deriving ? { deriving: true } : {}),
       ...(this.pending.has(id_of(d.kind, d.key)) ? this.#present(id_of(d.kind, d.key)) : {}) }));
     const version = this.commit(all);
-    for (const r of this.reserved.values()) for (const hub of this.hubs) hub.tentative(this, r);
+    for (const r of this.reserved.values()) for (const hub of this.hubs) hub.send_tentative(this, r);
     return version;
   }
 
   // The source owns the kind from then on, as of a doc it stores: a hub finds a tentative doc's source by it.
-  /** @param {Reservation[]} list @param {Actor} actor @param {Connection} [client] */
+  /** @param {TentativeDoc[]} list @param {Actor} actor @param {Connection} [client] */
   #reserve(list, actor, client) {
     for (const t of list) {
       this.kinds.add(t.kind);
@@ -713,7 +715,7 @@ export class Source {
   }
 
   /**
-   * @param {string} name
+   * @param {ActionName} name
    * @param {Kind} kind
    * @param {Key} key
    * @param {ActionParams} params

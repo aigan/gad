@@ -1,7 +1,4 @@
-// The session kinds a tab registers: a device's session, whose members are the
-// tabs that device has open, and one tab. A hub with a `SessionSource`
-// (gad/hub-session.mjs) publishes them and names this tab's two in `welcome`,
-// which the link keeps as `link.session_key` and `link.tab_key`.
+// The session and tab kinds a tab registers.
 //
 // @tt-about ses
 import { Collection } from './collection.mjs';

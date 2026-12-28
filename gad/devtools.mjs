@@ -10,12 +10,13 @@
 // @tt-about devtools-formatters
 import { Doc, declared_names, inspect, inspect_held_value, state_uses_kind } from './doc.mjs';
 
-export { print_subscriptions } from './trace-print.mjs'; // exported from here in 0.0.3
+// Re-exported so that imports of print_subscriptions from this module keep working.
+export { print_subscriptions } from './trace-print.mjs';
 
 /** @typedef {import('./doc.mjs').TracedError} TracedError */
 /** @typedef {string | ['object', {object: unknown}]} Shown A value as `cell` hands it to Chrome. */
 
-const GAD_STYLE = 'color:#994700;font-weight:bold';
+const ID_STYLE = 'color:#994700;font-weight:bold';
 const TABLE_STYLE = 'border:thin solid grey';
 const CELL_STYLE = 'padding:.2em';
 
@@ -36,7 +37,7 @@ function cell(value) {
 
 // A value that threw, as its message and the path its provenance gives.
 /** @param {unknown} thrown */
-function failed(thrown) {
+function error_text(thrown) {
   const error = /** @type {Partial<TracedError> | null | undefined} */ (thrown);
   const path = Array.isArray(error?.provenance) ? error.provenance.join(' > ') : '';
   return `error: ${error?.message || thrown}${path ? ` (${path})` : ''}`;
@@ -44,7 +45,7 @@ function failed(thrown) {
 
 /** @param {() => unknown} read */
 function value_cell(read) {
-  try { return cell(inspect_held_value(read)); } catch (thrown) { return failed(thrown); }
+  try { return cell(inspect_held_value(read)); } catch (thrown) { return error_text(thrown); }
 }
 
 // The names of a kind's computed values, prepared values and relations, the base kind's first.
@@ -64,7 +65,7 @@ export const formatter_doc = {
     try {
       if (!(obj instanceof Doc)) return null;
       return inspect(() => {
-        const name = ['span', { style: GAD_STYLE }, obj.id];
+        const name = ['span', { style: ID_STYLE }, obj.id];
         // State can read computed data or call a kind's own lock rule.
         if (state_uses_kind(obj)) return ['span', {}, name];
         return ['span', {}, name, ' ', obj.state];

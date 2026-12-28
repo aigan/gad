@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { describe, it } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { FrameReader, WsSocket, accept_key, close_payload, encode, upgrade } from '../gad/ws.mjs';
+import { FrameReader, WsSocket, accept_key, close_payload, encode_frame, upgrade } from '../gad/ws.mjs';
 import { until, within } from './support/link.mjs';
 import { client, client_frame, close_frame, raw, serve_hub } from './support/ws.mjs';
 
@@ -53,14 +53,14 @@ const STREAM_EVENTS = [
 
 describe('frames', () => {
   it('encode the three payload lengths unmasked', () => {
-    assert.deepEqual([...encode(0x1, 'hi')], [0x81, 2, 0x68, 0x69]);
-    const mid = encode(0x1, 'a'.repeat(300));
+    assert.deepEqual([...encode_frame(0x1, 'hi')], [0x81, 2, 0x68, 0x69]);
+    const mid = encode_frame(0x1, 'a'.repeat(300));
     assert.deepEqual([...mid.subarray(0, 4)], [0x81, 126, 1, 44]);
-    const big = encode(0x1, 'a'.repeat(70_000));
+    const big = encode_frame(0x1, 'a'.repeat(70_000));
     assert.equal(big[1], 127);
     assert.equal(Buffer.from(big).readBigUInt64BE(2), 70_000n);
     assert.equal(big.length, 70_010);
-    assert.equal(encode(0x1, 'x', { fin: false })[0], 0x01);
+    assert.equal(encode_frame(0x1, 'x', { fin: false })[0], 0x01);
   });
 
   it('read coalesced frames, fragments and an interleaved ping alike when split at every byte boundary', () => {
@@ -507,7 +507,7 @@ describe('backpressure', () => {
     const ws = new WsSocket(sock, null, { ping_ms: 1e6 }).start();
     ws.close(1000);
     assert.equal(ws.send('x'), false);
-    assert.deepEqual(written, [encode(0x8, close_payload(1000))]);
+    assert.deepEqual(written, [encode_frame(0x8, close_payload(1000))]);
     sock.emit('close');
   });
 
@@ -524,7 +524,7 @@ describe('backpressure', () => {
     assert.equal(sock.writableEnded, false, "the socket waits for the peer's close");
     sock.emit('data', close_frame(1000, 'bye'));
     assert.equal(sock.writableEnded, true);
-    assert.deepEqual(written, [encode(0x8, close_payload(1013, 'busy'))]);
+    assert.deepEqual(written, [encode_frame(0x8, close_payload(1013, 'busy'))]);
     sock.emit('close');
     assert.deepEqual(got, [[1013, 'busy']]);
   });
@@ -535,9 +535,9 @@ describe('backpressure', () => {
     const got = closes(ws);
     ws.start();
     sock.emit('data', client_frame(0x9, 'p'));
-    assert.deepEqual(written, [encode(0xa, 'p')]);
+    assert.deepEqual(written, [encode_frame(0xa, 'p')]);
     sock.emit('data', client_frame(0x8, ''));
-    assert.deepEqual(written.slice(1), [encode(0x8)]);
+    assert.deepEqual(written.slice(1), [encode_frame(0x8)]);
     sock.emit('close');
     assert.deepEqual(got, [[1005, '']]);
   });

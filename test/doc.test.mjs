@@ -1739,6 +1739,61 @@ describe('subscription cache', () => {
     s.evict_idle();
   });
 
+  // A store whose source fails to unsubscribe `job#bad`.
+  const failing_store = (options = {}) => {
+    const log = [];
+    const source = {
+      sub() {},
+      unsub(doc) {
+        log.push(`unsub ${doc.id}`);
+        if (doc.key === 'bad') throw new Error('unsub failed');
+      },
+    };
+    const s = new Store({ ...options, source }).register(Job, Branch);
+    s.net.link = 'up';
+    return { s, log };
+  };
+
+  it('ends the hold of a collection view when unsub throws', async () => {
+    const { s } = failing_store();
+    const doc = s.peek('job', 'bad');
+    const dispose = s.watch_collection(doc);
+    answer(s, doc, {});
+    assert.throws(dispose, /unsub failed/);
+    assert.deepEqual([doc.subscribed, doc.live, doc.cached], [false, false, true]);
+    await settled();
+  });
+
+  it('releases an evicted doc when unsub throws', async () => {
+    const { s } = failing_store();
+    const doc = answer(s, s.doc('job', 'bad'), {});
+    await settled();
+    assert.throws(() => s.evict(doc), /unsub failed/);
+    assert.deepEqual([doc.subscribed, doc.live, doc.cached], [false, false, true]);
+    assert.equal(s.evict(doc), false);
+  });
+
+  it('keeps timing the other unused docs after unsub throws at an idle timeout', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    // The mocked clock runs a timer that threw once more, which would set the next timer by itself.
+    const mocked = globalThis.setTimeout;
+    const thrown = [];
+    globalThis.setTimeout = (run, ms) => mocked(() => {
+      try { run(); } catch (error) { thrown.push(error.message); }
+    }, ms);
+    t.after(() => { globalThis.setTimeout = mocked; });
+    const { s, log } = failing_store({ idle_ms: 500 });
+    s.doc('job', 'bad');
+    t.mock.timers.tick(0);
+    t.mock.timers.tick(300);
+    s.doc('job', 'good');
+    t.mock.timers.tick(0);
+    t.mock.timers.tick(200);
+    assert.deepEqual([log, thrown], [['unsub job#bad'], ['unsub failed']]);
+    t.mock.timers.tick(300);
+    assert.deepEqual([log, s.stats().idle], [['unsub job#bad', 'unsub job#good'], 0]);
+  });
+
   it('never releases an unused doc by time with idle_ms: null', (t) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     const { s, log } = cache_store({ idle_ms: null });

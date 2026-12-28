@@ -41,12 +41,12 @@ const { observable, transaction, withoutRecording } = world;
 /** How long after a reader's own action its changes show while it holds the list. */
 export const ACTION_WINDOW_MS = 1000;
 
-const id_of = (ref) => doc_id(ref);
+const id_of = (/** @type {Ref} */ ref) => doc_id(ref);
 // The stored form of a member ref, so `members` and `new_members` hold the same fields.
 const frozen_ref = (/** @type {Ref} */ { kind, key }) => Object.freeze({ kind, key });
 // A reader holds a doc by reading its `doc_db`: the store releases a doc nothing reads it from.
 const hold = (/** @type {Doc} */ doc) => doc.doc_db;
-const member_tag = (doc) => data_changed(doc) ? 'changed' : 'current';
+const member_tag = (/** @type {Doc} */ doc) =>data_changed(doc) ? 'changed' : 'current';
 
 // What a collection keeps that no reader depends on is in Gad's untracked
 // record (`gad_of`): per range, `held_ids`, the ids of the docs on which it

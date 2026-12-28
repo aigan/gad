@@ -20,7 +20,7 @@ import { wire_id, parse_wire_id } from './wire.mjs';
 /** @typedef {import('./doc.mjs').Version} Version */
 /** @typedef {import('./link.mjs').Link} Link */
 /**
- * A doc waiting to be written. `removal`: the cache's user confirmed it gone, missing or without data.
+ * A doc waiting to be written. `removal`: the cache's user confirmed it gone, without data or refused on subscription.
  * @typedef {{doc: Doc, actor: string|null, removal: boolean}} MarkedDoc
  */
 /**
@@ -322,9 +322,9 @@ export class Cache {
    * @param {string|null} actor
    */
   mark(doc, actor) {
-    // An action's own `not_found` says nothing of the doc.
-    const missing = doc.error?.class === 'not_found' && doc.error.from !== 'action';
-    const removal = actor === this.user && Boolean(doc.gone || doc.data === undefined || missing);
+    // An action's refusal leaves the cached copy eligible for storage.
+    const refused = (doc.error?.class === 'not_found' || doc.error?.class === 'denied') && doc.error.from !== 'action';
+    const removal = actor === this.user && Boolean(doc.gone || doc.data === undefined || refused);
     const marked = { doc, actor, removal };
     const id = id_of(doc);
     this.#marked.set(doc, marked);
