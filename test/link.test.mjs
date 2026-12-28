@@ -1785,6 +1785,28 @@ describe('action jobs settle on the answer\'s versions', () => {
     await done;
     assert.deepEqual([jobs(b), b.data.n], [0, 9]);
   });
+
+  it('sends a queued action only after the resume of its doc is answered', async () => {
+    const { b, conns, welcome } = acting();
+    const first = b.action('a', {}, { queue: true });
+    const second = b.action('b', {}, { queue: true });
+    await tick();
+    conns[0].close();
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    const sent = conns[1].sent;
+    const methods = () => sent.filter((m) => m.type === 'method').map((m) => m.name);
+    conns[1].deliver({ type: 'result', id: sent[1].id, versions: [] });
+    await first;
+    await tick();
+    assert.deepEqual(methods(), ['a'], 'the doc is still cached');
+    conns[1].deliver({ type: 'ready', id: sent[0].id, version: { ver_base: 'A', ver_g: 4 }, unchanged: true });
+    await tick();
+    assert.deepEqual(methods(), ['a', 'b']);
+    conns[1].deliver({ type: 'result', id: sent.at(-1).id, versions: [] });
+    await second;
+    assert.equal(jobs(b), 0);
+  });
 });
 
 describe('a host decides when the link tries again', () => {
