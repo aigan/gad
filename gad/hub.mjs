@@ -1041,8 +1041,8 @@ export class Hub {
       loading = source?.load?.({ kind, key, actor: conn.actor, version: msg.version ?? null, client: conn });
     } catch (e) { loading = Promise.reject(e); } // a load that throws refuses as one that rejects does
     if (typeof loading?.then !== 'function') return this.#sub(conn, msg, downgrade);
-    // Nothing is kept of the request while it loads. Another source, as one added meanwhile, can serve the doc by
-    // the time the load ends, and is then asked.
+    // Nothing is subscribed while it loads; `#serve` has already noted its `push_members: false`. Another source,
+    // as one added meanwhile, can serve the doc by the time the load ends, and is then asked.
     const moved = () => this.#source_of(kind, key) !== source;
     return Promise.resolve(loading).then(
       () => { if (!conn.closed) return moved() ? this.#load(conn, msg, downgrade) : this.#sub(conn, msg, downgrade); },

@@ -3117,6 +3117,24 @@ describe('requests are served as they arrive', () => {
     assert.equal(t.replayed().violation, null);
   });
 
+  it('push no member of a list pushed while its first sub with push_members false loads, until that is refused', async () => {
+    const [top, list] = [ref('list', 'top'), ref('list', 'all')];
+    const gate = Promise.withResolvers();
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['list'],
+      docs: [{ ...top, data: {}, members: [] }, { ...list, data: {}, members: [ref('job', 'one')] }, job('one', {})],
+      load: ({ key }) => (key === 'all' ? gate.promise : undefined) });
+    const t = talk([source]);
+    await t.ask({ type: 'sub', ...top });
+    t.send({ type: 'sub', ...list, push_members: false });
+    const idle = t.hub.flush();
+    source.commit([{ ...top, members: [list] }]);
+    assert.deepEqual(t.heard().flatMap((m) => m.changes).map((c) => c.key), ['top', 'all']);
+    gate.reject(new Refusal('denied', 'no'));
+    await idle;
+    assert.deepEqual(t.heard().flatMap((m) => m.changes ?? []).map((c) => c.key), ['one']);
+    assert.equal(t.replayed().violation, null);
+  });
+
   for (const refused of ['denied', 'transient']) {
     it(`push the members a list came to name while its switch to push_members false loaded, when that is refused ${refused}`, async () => {
       const list = ref('list', 'all');
