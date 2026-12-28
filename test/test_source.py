@@ -1782,6 +1782,19 @@ class Actions(unittest.TestCase):
         kept[0].done(1)
         self.assertEqual(hub.take()[-1]['result'], 1)
 
+    def test_a_result_that_fits_alone_but_not_in_its_line_leaves_the_action_open(self):
+        kept, saved = [], []
+        src, _, _ = make(record={}, on_method=kept.append)
+        hub = Hub(src)
+        hub.say(method(1))
+        for result in ('x' * (source.MAX_LINE - 30), 'é' * ((source.MAX_LINE - 30) // 6)):
+            for save in (None, lambda key, answer: saved.append(key)):
+                with self.subTest(result=result[0], save=bool(save)), self.assertRaises(ValueError):
+                    kept[0].done(result, save=save)
+        self.assertEqual((src.record, saved, kept[0].answered, hub.types()), ({}, [], False, ['ack']))
+        kept[0].done(1)
+        self.assertEqual(hub.take()[-1]['result'], 1)
+
     def test_a_result_that_is_not_json_or_a_record_that_cannot_be_written_leaves_the_action_to_answer_again(self):
         class Store(dict):
             broken = True
@@ -1923,6 +1936,14 @@ class Stopping(unittest.TestCase):
         self.assertEqual((hub.types(), hub.ended), (['method', 'offline'], False))
         hub.say({'type': 'result', 'id': 2, 'versions': []})
         self.assertEqual((results, hub.ended, src.unanswered()), ([{'versions': []}], True, []))
+
+    def test_params_that_fit_alone_but_not_in_their_line_are_not_sent(self):
+        src, hub, read = reading()
+        for text in ('x' * (source.MAX_LINE - 30), 'é' * ((source.MAX_LINE - 30) // 6)):
+            with self.subTest(text=text[0]), self.assertRaises(ValueError):
+                src.act('job', 'j1', 'set', {'a': text})
+        self.assertEqual((src.unanswered(), hub.types(), hub.ended), ([], [], False))
+        self.assertEqual(src.act('job', 'j1', 'set', {}), 'r1.1')
 
     def test_with_two_connections_resumes_nothing_on_the_one_that_ends_later(self):
         src, hub, read = reading()

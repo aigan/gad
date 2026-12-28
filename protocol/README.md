@@ -129,7 +129,7 @@ What the library does for you:
   answers every `sub` and resume from it, and sends a change to the connections that have the doc.
   A value that is not JSON, and a doc or transaction that would not fit a line of 16 MiB, causes
   `ValueError`. The library leaves its state unchanged. Pass `docs=[…]` to `Source` for the docs you hold
-  at the start.
+  at the start. `act` and `done` raise it too for `params` or a `result` whose line would not fit.
 - **A doc you cannot read.** `src.commit([{kind, key, not_live: {'why': …}}])` says so. A doc the
   library holds keeps its data. One it does not hold is made without data: a `sub` of it is answered
   with `not_live` and no `version`, so a page keeps what it shows, and an action on it is refused

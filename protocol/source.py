@@ -37,6 +37,7 @@ WORKING_S = 20  # wire rule 18: a request still open says working this often
 WANTED_S = 60  # source rule 17: a closed connection's docs stay wanted this long
 NEVER = float('-inf')  # when a doc that no commit changed yet was last committed
 MAX_LINE = 16 * 1024 * 1024
+MAX_ID = 2 ** 53 - 1  # room in a line checked before it has its id, which may differ each time it is sent
 JSON_HEADROOM = 32  # nesting for the wire envelope and the extra call frames at publish, tick or resend
 FLUX_LIMIT = 65536  # a doc's flux as JSON
 VIEWERS_LIMIT = 65536  # the viewers a doc lists, as JSON
@@ -74,6 +75,13 @@ def _copy(value, what):
         return json.loads(text), len(text)
     except RecursionError:
         raise ValueError(f'{what} is nested deeper than this source reads') from None
+
+
+def _check_line(msg, what):
+    """Refuses a message the host's value makes too long to send
+    raises ValueError for one whose line is over 16 MiB. `to_line` gives ASCII, so its characters are bytes."""
+    if len(replay.to_line(msg)) > MAX_LINE:
+        raise ValueError(f'{what} does not fit a line of 16 MiB')
 
 
 class Refusal(Exception):
@@ -127,7 +135,7 @@ class Action:
         changes take. When it raises, nothing changes, the action stays unanswered and the exception
         comes out of this call; raised on out of `on_method`, it refuses the action.
 
-        raises ValueError for a result that is not JSON, for changes `commit` would refuse, for
+        raises ValueError for a result that is not JSON or does not fit a line of 16 MiB, for changes `commit` would refuse, for
         `changes` without `save` and for `save` on a source that was given no `record`, RuntimeError
         for a second answer, and for `save` on a dry run or on an action that already committed."""
         self.source._answer_action(self, result=result, changes=changes, save=save)
@@ -606,7 +614,7 @@ class Source:
         the one held of the doc when not given. `req` is given only to send again an action a predecessor
         left unanswered (`unanswered`)
         returns the action's `req`
-        raises ValueError for params that are not a JSON object."""
+        raises ValueError for params that are not a JSON object, or too large for a line of 16 MiB."""
         with self._entry:
             held = self.read_docs.get(doc_id(kind, key))
             if version is None and req is None and held and not held['gone']:
@@ -619,6 +627,8 @@ class Source:
                 raise ValueError(str(e)) from None
             if req is None:
                 msg['req'] = f'{self.start}.{self.next_req}'
+            _check_line({**msg, 'id': MAX_ID}, 'an action')
+            if req is None:
                 self.next_req += 1
             entry = {'msg': msg, 'on_result': on_result, 'n': self.next_act}
             self.next_act += 1
@@ -1064,6 +1074,7 @@ class Source:
                 answer = {'versions': [dict(committed)] if committed else []}
                 if result is not None:
                     answer['result'] = _copy(result, 'a result')[0]
+                _check_line({'type': 'result', 'id': MAX_ID, **answer}, 'a result')
             else:
                 if a.committed:
                     raise RuntimeError(f'action {a.req} committed and cannot be refused')
