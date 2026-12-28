@@ -1082,7 +1082,7 @@ export class Hub {
     conn.asked.delete(id);
     if (conn.subs.has(id)) return;
     conn.without_members.delete(id);
-    const owing = this.#named(conn).has(id) ? conn.missing_pushes.get(id) : undefined;
+    const owing = this.#called_for(conn).has(id) ? conn.missing_pushes.get(id) : undefined;
     if (owing === undefined) conn.missing_pushes.delete(id);
     this.#unwant(conn, id, owing);
   }
@@ -1488,11 +1488,28 @@ export class Hub {
     return ids;
   }
 
-  // Releases the missing docs that nothing calls for any more: no doc the connection subscribes names them, and the
-  // tab has no `sub` of them standing or loading.
+  // `#named`, and the ids named by a named doc still to be sent to this connection. A pushed doc is subscribed only
+  // when it is sent, and a source can relay before that: `want` can commit, and a tx can be kept (`defer`).
+  /** @param {Connection} conn @returns {Map<DocId, HubSource>} */
+  #called_for(conn) {
+    const ids = this.#named(conn);
+    if (!conn.follows_names) return ids;
+    // The iteration reaches the ids it adds, so this follows a chain of docs not sent yet.
+    for (const [id, from] of ids) {
+      if (conn.subs.has(id) || conn.released.has(id)) continue;
+      const source = from.docs.has(id) ? from : this.#source_of(...split(id));
+      const d = source?.docs.get(id);
+      if (!d || source.stale?.(id) || conn.own(source) || !conn.serves(d)) continue;
+      for (const next of this.#names(conn, id, d)) if (!ids.get(next)?.docs.has(next)) ids.set(next, source);
+    }
+    return ids;
+  }
+
+  // Releases the missing docs that nothing calls for any more: no doc the connection subscribes or is still to be
+  // sent names them, and the tab has no `sub` of them standing or loading.
   /** @param {Connection} conn */
   #drop_unneeded_pushes(conn) {
-    const named = this.#named(conn);
+    const named = this.#called_for(conn);
     for (const id of conn.missing_pushes.keys()) {
       if (named.has(id) || conn.asked.has(id) || conn.turns.has(turn_key('sub', id))) continue;
       conn.missing_pushes.delete(id);

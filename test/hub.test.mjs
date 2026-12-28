@@ -681,6 +681,36 @@ describe('collections and pushed relations', () => {
     assert.equal(t.replayed().violation, null);
   });
 
+  // A source in the hub's process can commit in `want`, and that relay runs while the walk that called it has not
+  // yet sent the row that names the owed member.
+  it('asks once for an owed member of a pushed row when a later want commits before the row is sent', async () => {
+    const came = Promise.withResolvers();
+    const asked = [];
+    const office = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['boards', 'board'], docs: [
+      { kind: 'boards', key: 'all', data: {}, members: [ref('board', 'row')] },
+      { kind: 'board', key: 'row', data: {}, members: [ref('job', 'far'), ref('tag', 'made')] },
+    ] });
+    const depot = new class extends Source {
+      want(kind, key) { asked.push(`want ${key}`); return came.promise; }
+      unwant(kind, key) { asked.push(`unwant ${key}`); }
+    }({ owner: 'depot', ver_base: 'N', ver_g: 3, kinds: ['job'] });
+    const maker = new class extends Source {
+      want(kind, key) { if (!this.docs.has(`${kind}/${key}`)) this.commit([{ kind, key, data: {} }]); }
+    }({ owner: 'maker', ver_base: 'M', ver_g: 1, kinds: ['tag'] });
+    const t = talk([office, depot, maker]);
+    t.send({ type: 'sub', kind: 'boards', key: 'all' });
+    const served = t.hub.flush();
+    await tick();
+    assert.deepEqual(asked, ['want far']);
+    depot.commit([job('far', {})]);
+    came.resolve();
+    await served;
+    const sent = t.heard();
+    assert.equal(asked.includes('unwant far'), false, 'nor was it let go once the row was sent');
+    assert.deepEqual(sent.flatMap((m) => m.changes ?? []).map((c) => c.key).filter((key) => key === 'far'), ['far']);
+    assert.equal(sent.at(-1).type, 'ready');
+  });
+
   for (const [what, change, end] of [
     ['serves the list again when the connection was sent a newer one meanwhile', { patch: { n: 1 } }, { version: { ver_base: 'A', ver_g: 8 } }],
     ['confirms no version of a list that went gone meanwhile', { gone: true }, {}],
