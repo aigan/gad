@@ -33,8 +33,8 @@ async function run(mode) {
   const streams = new Set();
   const ready = new Set();
   const reports = [];
-  let all_ready = Promise.withResolvers();
-  let all_reported = Promise.withResolvers();
+  const all_ready = Promise.withResolvers();
+  const all_reported = Promise.withResolvers();
   let first_load = null; // when the browser asked for the first tab's page
   const handle = async (req, res) => {
     const url = new URL(req.url, 'http://x');

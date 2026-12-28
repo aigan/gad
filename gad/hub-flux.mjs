@@ -11,6 +11,7 @@ import { id_of, same, split } from './hub-common.mjs';
  *   connections their view of a doc's marks
  * @property {(conn: Connection, fluxed: string[]) => void} leave_later ends a closed connection's edits of
  *   the fields `fluxed` after the hub's delay
+ * @property {(source: HubSource, id: DocId) => boolean} routes whether the hub takes the doc to be `source`'s
  */
 
 /**
@@ -27,6 +28,7 @@ let last_edit = 0; // the last `serial` given to an edit: one count for all hubs
  * @typedef {object} FluxRequest A flux request its source has not answered.
  * @property {string} f its key of `FluxLedger.#fluxers`
  * @property {number} serial higher for a later request, also between the hubs of one source
+ * @property {HubSource} source the source it was sent to
  * @property {Edit[]} before this hub's edits when it came
  * @property {Edit[]} edits this hub's edits it left. A request `#answered` sends changes none: both lists are empty
  * @property {boolean} left whether `Hub.#left` sent it: a refusal of that one is final
@@ -43,14 +45,14 @@ const edit_of = (/** @type {Edit[]} */ edits, /** @type {Edit['mark'] | undefine
 const newest_first = (/** @type {{own: Edit[], others: Edit[]}} */ { own, others }) =>
   [...own.filter((e) => !e.moved), ...others].sort((a, b) => b.serial - a.serial);
 // What a connection is shown of a field the owner holds `mark` for: that mark, unless the connection wrote it
-// or the newest of `standing`. Then it is the newest standing edit besides its own. The mark's edit can have
-// ended while a newer one is unanswered: its writer is then found in `requested`.
+// or has an edit in `standing`. Then it is the newest standing edit besides its own. The mark's edit can have
+// ended while the owner still holds it: its writer is then found in `requested`.
 const mark_shown = (/** @type {Connection} */ conn, /** @type {Edit['mark'] | undefined} */ mark,
   /** @type {{standing: Edit[], requested: Edit[]}} */ { standing, requested }) => {
   if (!mark) return undefined;
   const written = edit_of(standing, mark);
   const own = written ? written.conn === conn : requested.some((e) => e.conn === conn && same(e.mark, mark));
-  return own || standing[0]?.conn === conn ? other_edit(standing, conn) : mark;
+  return own || standing.some((e) => e.conn === conn) ? other_edit(standing, conn) : mark;
 };
 
 // The edit a request of `conn` replaced: the connection's from before, or the closed connection's
@@ -72,11 +74,15 @@ export class FluxLedger {
   /** @type {Set<FluxRequest>} */ #unanswered = new Set(); // flux requests their source has not answered, oldest first
   /** @type {LedgerHost['send_flux']} */ #send_flux;
   /** @type {LedgerHost['leave_later']} */ #leave_later;
+  /** @type {LedgerHost['routes']} */ #routes;
+  // The edit whose mark a source kept when it was not brought to the newest standing one: its writer is found here.
+  /** @type {Map<HubSource, Map<string, Edit>>} */ #kept = new Map();
 
   /** @param {LedgerHost} host */
-  constructor({ send_flux, leave_later }) {
+  constructor({ send_flux, leave_later, routes }) {
     this.#send_flux = send_flux;
     this.#leave_later = leave_later;
+    this.#routes = routes;
   }
 
   /** The keys of the fields `conn` has a standing edit of. @param {Connection} conn @returns {string[]} */
@@ -144,7 +150,7 @@ export class FluxLedger {
     };
     if (sent) {
       const left = conn.closed; // whether `Hub.#left` sends this: a tab's own request comes while it is open
-      const request = { f, serial: ++last_edit, before, edits, left, held: previous, latest: standing };
+      const request = { f, serial: ++last_edit, source, before, edits, left, held: previous, latest: standing };
       this.#unanswered.add(request);
       return sent.then(() => {
         if (mine) mine.took = undefined;
@@ -167,6 +173,7 @@ export class FluxLedger {
   /** @param {DocId} id */
   forget_edits(id) {
     for (const f of this.#fluxers.keys()) if (flux_key_parts(f)[0] === id) this.#fluxers.delete(f);
+    for (const kept of this.#kept.values()) for (const f of kept.keys()) if (flux_key_parts(f)[0] === id) kept.delete(f);
     for (const request of this.#unanswered) {
       if (flux_key_parts(request.f)[0] !== id) continue;
       request.before.length = 0;
@@ -249,6 +256,9 @@ export class FluxLedger {
     if (open.length > 1) return;
     const [id, field] = flux_key_parts(f);
     const newest = newest_first({ own: this.#edits_of(f), others: this.#edits_elsewhere(source, id, f) })[0];
+    let kept = this.#kept.get(source);
+    if (!kept) this.#kept.set(source, kept = new Map());
+    if (held && newest?.mark !== held.mark) kept.set(f, held); else kept.delete(f);
     // What the owner holds needs no word, nor does what it just refused.
     if (newest?.mark === held?.mark || newest?.mark === latest?.mark) return;
     const [kind, key] = split(id);
@@ -257,7 +267,7 @@ export class FluxLedger {
       const sent = source.flux(kind, key, field, { value: newest?.mark.value, actor: (newest ?? held).mark.by });
       if (sent) {
         /** @type {FluxRequest} */
-        const again = { f, serial: ++last_edit, before: [], edits: [], left: false, held, latest: newest };
+        const again = { f, serial: ++last_edit, source, before: [], edits: [], left: false, held, latest: newest };
         this.#unanswered.add(again);
         // A source that refuses this too keeps what it holds, unless the newest edit has changed since.
         sent.then(() => this.#answered(source, again, true), () => this.#answered(source, again, false));
@@ -277,7 +287,7 @@ export class FluxLedger {
     const prior = prior_edit(conn, { before, edits });
     const all = [...this.#unanswered];
     for (const request of all.slice(all.indexOf(refused) + 1)) {
-      if (request.f !== f) continue;
+      if (request.f !== f || request.source !== source) continue;
       for (const list of [request.before, request.edits]) {
         if (mine) {
           const at = list.indexOf(mine);
@@ -298,25 +308,30 @@ export class FluxLedger {
   /** @param {string} f a key of `#fluxers` @returns {Edit[]} */
   #edits_of(f) { return this.#fluxers.get(f) ?? []; }
 
-  // The standing edits of a field on the other hubs of `source`, as after an upgrade in one process.
+  // The standing edits of a field on the other hubs of `source`, as after an upgrade in one process. A hub
+  // that takes the doc to be another source's has none here.
   // A removed doc has none: its mark can only be taken back.
   /** @param {HubSource} source @param {DocId} id @param {string} f a key of `#fluxers` @returns {Edit[]} */
   #edits_elsewhere(source, id, f) {
     if (!source.docs.has(id)) return [];
-    return [...source.hubs].flatMap((hub) => (hub.ledger === this ? [] : hub.ledger.#edits_of(f))).filter((e) => !e.moved);
+    return [...source.hubs].flatMap((hub) => (hub.ledger === this || !hub.ledger.#routes(source, id) ? [] : hub.ledger.#edits_of(f)))
+      .filter((e) => !e.moved);
   }
 
-  // Unanswered flux requests of a field on every hub of `source`, in send order.
+  // Unanswered flux requests to `source` of a field on every hub of it, in send order.
   /** @param {HubSource} source @param {string} f a key of `#fluxers` @returns {FluxRequest[]} */
   #open_flux(source, f) {
     const ledgers = new Set([...Array.from(source.hubs, (hub) => hub.ledger), this]); // this one too once its hub is detached
-    return [...ledgers].flatMap((l) => [...l.#unanswered].filter((r) => r.f === f)).sort((a, b) => a.serial - b.serial);
+    return [...ledgers].flatMap((l) => [...l.#unanswered].filter((r) => r.f === f && r.source === source))
+      .sort((a, b) => a.serial - b.serial);
   }
 
-  // The edits that the unanswered requests of a field name, on every hub of `source`: the owner can hold the mark
-  // of one that stands no more until they are answered.
+  // The edits whose mark the owner may hold though they stand no more, of every hub of `source`: those the
+  // unanswered requests of the field name, and the one it kept.
   /** @param {HubSource} source @param {string} f a key of `#fluxers` @returns {Edit[]} */
   #requested_edits(source, f) {
-    return this.#open_flux(source, f).flatMap((r) => [...r.before, r.held, r.latest]).filter((e) => e !== undefined);
+    const ledgers = new Set([...Array.from(source.hubs, (hub) => hub.ledger), this]);
+    const kept = Array.from(ledgers, (l) => l.#kept.get(source)?.get(f));
+    return [...this.#open_flux(source, f).flatMap((r) => [...r.before, r.held, r.latest]), ...kept].filter((e) => e !== undefined);
   }
 }

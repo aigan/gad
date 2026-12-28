@@ -1,5 +1,5 @@
 // The Chrome DevTools formatter for Gad docs: `console.log(doc)` shows
-// `kind#key` and the doc's state, and, opened, a table of what the doc holds,
+// `kind#key` and the doc's state (kind-dependent state in the body), and, opened, a table of what the doc holds,
 // instead of a Proxy's handler and target. A page imports this module; Chrome
 // uses it once "Custom formatters" is enabled in the DevTools settings, which
 // no code can do. guide/features/developer-tooling.html shows it.
@@ -8,7 +8,7 @@
 // nothing, subscribes no doc and starts no prepared value.
 //
 // @tt-about devtools-formatters
-import { Doc, declared_names, inspect } from './doc.mjs';
+import { Doc, declared_names, inspect, inspect_held_value, state_uses_kind } from './doc.mjs';
 
 export { print_subscriptions } from './trace-print.mjs'; // exported from here in 0.0.3
 
@@ -42,6 +42,11 @@ function failed(thrown) {
   return `error: ${error?.message || thrown}${path ? ` (${path})` : ''}`;
 }
 
+/** @param {() => unknown} read */
+function value_cell(read) {
+  try { return cell(inspect_held_value(read)); } catch (thrown) { return failed(thrown); }
+}
+
 // The names of a kind's computed values, prepared values and relations, the base kind's first.
 /** @param {typeof Doc} Kind */
 function value_names(Kind) {
@@ -58,7 +63,12 @@ export const formatter_doc = {
   header(obj) {
     try {
       if (!(obj instanceof Doc)) return null;
-      return inspect(() => ['span', {}, ['span', { style: GAD_STYLE }, obj.id], ' ', obj.state]);
+      return inspect(() => {
+        const name = ['span', { style: GAD_STYLE }, obj.id];
+        // State can read computed data or call a kind's own lock rule.
+        if (state_uses_kind(obj)) return ['span', {}, name];
+        return ['span', {}, name, ' ', obj.state];
+      });
     } catch {
       return null;
     }
@@ -70,14 +80,15 @@ export const formatter_doc = {
       // A kind's values are read by name.
       const fields = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (doc));
       const rows = [row({ name: 'doc_db', shown: cell(fields.doc_db) })];
+      if (state_uses_kind(doc)) {
+        rows.unshift(row({ name: 'state', shown: value_cell(() => doc.state) }));
+      }
       for (const name of ['doc_old', 'doc_new', 'members', 'old_members']) {
         if (fields[name] !== undefined) rows.push(row({ name, shown: cell(fields[name]) }));
       }
       for (const name of FACTS) rows.push(row({ name, shown: cell(fields[name]) }));
       for (const name of value_names(/** @type {typeof Doc} */ (doc.constructor))) {
-        let shown;
-        try { shown = cell(fields[name]); } catch (thrown) { shown = failed(thrown); }
-        rows.push(row({ name, shown }));
+        rows.push(row({ name, shown: value_cell(() => fields[name]) }));
       }
       return ['table', { style: TABLE_STYLE }, ...rows];
     });

@@ -93,6 +93,8 @@ describe('frames', () => {
     ['a reserved close code', [close_frame(1005)], 1002],
     ['a close reason that is not UTF-8', [client_frame(0x8, Buffer.from([0x03, 0xe8, 0xc3, 0x28]))], 1007],
     ['a 64-bit length with the high bit set', [Buffer.from([0x81, 0xff, 0x80, 0, 0, 0, 0, 0, 0, 0])], 1002],
+    ['a short length encoded in 16 bits', [Buffer.from([0x81, 0xfe, 0, 125])], 1002],
+    ['a 16-bit length encoded in 64 bits', [Buffer.from([0x81, 0xff, 0, 0, 0, 0, 0, 0, 0xff, 0xff])], 1002],
     ['a message over max_message', [client_frame(0x1, 'a'.repeat(6), { fin: false }), client_frame(0x0, 'a'.repeat(6))], 1009],
   ];
   for (const [what, chunks, code] of errors) {
@@ -106,6 +108,10 @@ describe('frames', () => {
 
   it('report 1005 for a close frame with an empty payload', () => {
     assert.deepEqual(read([client_frame(0x8, '')]), [{ type: 'close', code: 1005, reason: '' }]);
+  });
+
+  it('requires an end hook when writes use a custom hook', () => {
+    assert.throws(() => new WsSocket(null, null, { write: () => true }), /write hook needs an end hook/);
   });
 
   it('accept UTF-8 split across fragments', () => {
@@ -375,6 +381,33 @@ describe('a stream over a real socket', () => {
 });
 
 describe('backpressure', () => {
+  it('counts queued hook bytes and waits for both the hook and the raw socket', async () => {
+    const sock = Object.assign(new EventEmitter(), { writableLength: 0, writableNeedDrain: true,
+      write(bytes) { this.writableLength += bytes.length; return false; } });
+    const forwarded = Promise.withResolvers();
+    let queued;
+    const ws = new WsSocket(sock, null, {
+      write(_socket, bytes) { queued = bytes; return false; },
+      end() {},
+      buffered: () => queued?.length ?? 0,
+      drained: () => forwarded.promise,
+    });
+    assert.equal(ws.send('x'), false);
+    assert.equal(ws.buffered, 3);
+    let done = false;
+    const wait = ws.drained().then(() => { done = true; });
+    await setImmediate();
+    assert.equal(done, false);
+    sock.write(queued);
+    queued = undefined;
+    forwarded.resolve();
+    await setImmediate();
+    assert.deepEqual([done, ws.buffered], [false, 3]);
+    sock.writableLength = 0;
+    sock.emit('drain');
+    await within(wait, 'both buffers to drain');
+  });
+
   it("report a full buffer from send and resolve drained() on the socket's drain", async () => {
     const sock = Object.assign(new EventEmitter(), { writableLength: 0, writableNeedDrain: true, destroyed: false, setNoDelay() {}, write() { this.writableLength = 10; return false; }, end() {}, destroy() {} });
     const ws = new WsSocket(sock, null, { ping_ms: 1e6 }).start();
@@ -538,6 +571,23 @@ describe('backpressure', () => {
 });
 
 describe('a slow reader on a real socket', () => {
+  it('closes with 1013 when a pong passes max_buffered', async (t) => {
+    const s = await serve_hub(t, { hub: { max_buffered: 100 }, ws: {
+      write(socket, bytes) {
+        if (bytes[0] === 0x8a) socket.cork();
+        const written = socket.write(bytes);
+        if (bytes[0] === 0x88) socket.uncork();
+        return written;
+      },
+      end: (socket) => socket.end(),
+    } });
+    const peer = await raw(t, s.port);
+    peer.sock.write(client_frame(0x9, 'p'.repeat(125)));
+    const close = encode(0x8, close_payload(1013, 'slow reader'));
+    await until(() => peer.rest().includes(close), 'the slow reader close frame');
+    assert.equal(s.hub.conns.size, 0);
+  });
+
   it('is sent a stream no faster than it reads it, so one far over max_buffered reaches it whole', async (t) => {
     const MAX = 256 * 1024;
     const LOG = { kind: 'log', key: 'l' };

@@ -20,6 +20,10 @@ import { wire_id, parse_wire_id } from './wire.mjs';
 /** @typedef {import('./doc.mjs').Version} Version */
 /** @typedef {import('./link.mjs').Link} Link */
 /**
+ * A doc waiting to be written. `removal`: the cache's user confirmed it gone or without data.
+ * @typedef {{doc: Doc, actor: string|null, removal: boolean}} MarkedDoc
+ */
+/**
  * A stored doc.
  * @typedef {{id: string, scope: string, kind: string, key: string, shape: number, owner: string|null,
  *   version: Version, data: unknown, members?: Ref[]}} Entry
@@ -67,7 +71,11 @@ const part_owner = (key) => key.slice(0, key.lastIndexOf('\n'));
  * The scope entries are written under: the page's build and its user.
  * @param {{build: string, user: string}} of
  */
-export const scope_of = ({ build, user }) => JSON.stringify([build, user]);
+export const scope_of = ({ build, user }) => {
+  if (build === undefined) throw new TypeError('a cache needs a build');
+  if (user === undefined) throw new TypeError('a cache needs a user');
+  return JSON.stringify([build, user]);
+};
 
 /**
  * A kind's shape version: `static shape` on its class, 1 when it has none.
@@ -216,6 +224,9 @@ function put_stream(tx, { id, stream, stored, room }) {
  * starts, then `attach(link)` to persist what the link confirms.
  */
 export class Cache {
+  /** @type {WeakMap<Doc, MarkedDoc>} */
+  #marked = new WeakMap();
+
   /**
    * Opens the database `name` for `build` and `user` and deletes every entry
    * of another scope. `tier({kind, key})` ranks what eviction drops first
@@ -225,6 +236,7 @@ export class Cache {
    */
   static async open({ store, build, user, name = 'gad-cache', max_bytes = MAX_BYTES, tier = () => 0,
     flush_ms = FLUSH_MS, idb = globalThis.indexedDB }) {
+    scope_of({ build, user }); // Check before opening can upgrade and empty the database.
     const open = idb.open(name, VERSION);
     open.onupgradeneeded = () => {
       const db = open.result;
@@ -257,8 +269,8 @@ export class Cache {
     this.scope = scope_of({ build, user });
     /** @type {Link|null} */
     this.link = null;
-    /** @type {Map<string, Doc>} */
-    this.dirty = new Map(); // id → doc
+    /** @type {Map<string, MarkedDoc>} */
+    this.dirty = new Map(); // id → latest mark waiting to be written
     /** @type {ReturnType<typeof setTimeout>|undefined} */
     this.timer = undefined;
     this.flushing = Promise.resolve();
@@ -283,7 +295,7 @@ export class Cache {
       if (!stored || stored.over) return e;
       const held = Array.from({ length: stored.parts }, (_, n) => items.get(part_key(e.id, n))).flat();
       return { ...e, stream: { id: stored.id, at: stored.at, end: stored.end, items: held } };
-    }));
+    }), this.user);
     return { restored: keep.map((e) => e.id), dropped: drop };
   }
 
@@ -293,7 +305,7 @@ export class Cache {
    */
   attach(link) {
     this.link = link;
-    link.on_doc = (doc) => this.mark(doc);
+    link.on_doc = (doc, actor) => this.mark(doc, actor);
     if (typeof globalThis.addEventListener === 'function') {
       this.on_hide = () => { if (globalThis.document?.visibilityState !== 'visible') this.#flush_unwaited(); };
       globalThis.addEventListener('pagehide', this.on_hide);
@@ -303,11 +315,18 @@ export class Cache {
   }
 
   /**
-   * `doc` changed: write (or delete) it with the next flush.
+   * `doc` changed under `actor`: write (or delete) it with the next flush.
+   * A mark with no actor supersedes one for an earlier revision of the same doc,
+   * but only a mark of the cache's user replaces a removal that user confirmed.
    * @param {Doc} doc
+   * @param {string|null} actor
    */
-  mark(doc) {
-    this.dirty.set(id_of(doc), doc);
+  mark(doc, actor) {
+    const removal = actor === this.user && Boolean(doc.gone || doc.data === undefined);
+    const marked = { doc, actor, removal };
+    const id = id_of(doc);
+    this.#marked.set(doc, marked);
+    if (actor === this.user || !this.dirty.get(id)?.removal) this.dirty.set(id, marked);
     this.timer ??= setTimeout(() => this.#flush_unwaited(), this.flush_ms);
   }
 
@@ -326,7 +345,11 @@ export class Cache {
       try {
         await this.#write(docs);
       } catch (e) {
-        for (const doc of docs) if (!this.dirty.has(id_of(doc))) this.dirty.set(id_of(doc), doc);
+        for (const marked of docs) {
+          const id = id_of(marked.doc);
+          const newer = this.dirty.get(id);
+          if (!newer || (marked.removal && newer.actor !== this.user)) this.dirty.set(id, marked);
+        }
         throw e;
       }
     });
@@ -371,14 +394,23 @@ export class Cache {
     return { entry, meta };
   }
 
+  // Link.on_doc supplies the connection's confirmation for the doc's contents.
+  // After each IndexedDB read, a pending write may only use its own unchanged mark.
+  /** @param {MarkedDoc|undefined} marked */
+  #can_write(marked) {
+    return marked?.actor === this.user && this.#marked.get(marked.doc) === marked && this.link?.actor === this.user;
+  }
+
   /**
-   * @param {Doc[]} docs
+   * @param {MarkedDoc[]} docs
    * @returns {Promise<void>}
    */
   async #write(docs, retry = true) {
-    // Another user's connection writes nothing under this one's scope.
-    const actor = this.link?.actor ?? null;
-    if (actor !== null && actor !== this.user) return;
+    // Only a link whose actor is this cache's user puts under its scope: not
+    // another user's connection, one with no welcome yet, or no link. A removal
+    // its user confirmed is carried out whoever the link's actor is by now.
+    if (this.link?.actor !== this.user) docs = docs.filter((marked) => marked.removal);
+    if (docs.length === 0) return;
     const at = Date.now();
     const tx = this.db.transaction(STORES, 'readwrite');
     const ended = finished(tx);
@@ -402,10 +434,14 @@ export class Cache {
       for (const x of members_in(before)) if (!m.member_ids.includes(x)) dropped.add(x);
     };
     try {
-      for (const doc of docs) {
+      for (const marked of docs) {
+        const { doc } = marked;
         const id = id_of(doc);
         const before = await done(meta.get(id));
-        if (doc.gone || doc.data === undefined) {
+        if (!marked.removal && !this.#can_write(marked)) continue;
+        if (marked.removal || doc.gone || doc.data === undefined) {
+          // Another scope's entry is not this user's to remove.
+          if (before?.scope !== this.scope) continue;
           remove_entry(tx, id, before);
           for (const m of members_in(before)) dropped.add(m);
           continue;
@@ -413,7 +449,8 @@ export class Cache {
         if (storable(doc)) put(doc, before);
       }
       // A member its collection dropped goes unless another stored collection
-      // lists it or a reader in this tab holds it live (then it is written instead).
+      // lists it or a reader in this tab holds it live. A held member may be
+      // rewritten only under the actor that confirmed it.
       // What a deleted or rewritten member no longer lists is dropped in turn; an
       // id leaves the set when visited, so a later drop visits it again.
       for (const id of dropped) {
@@ -423,9 +460,10 @@ export class Cache {
         const before = await done(meta.get(id));
         const doc = this.store.docs.get(doc_id(ref_of(id)));
         if (doc && this.link?.holding(doc).holds && storable(doc)) {
-          put(doc, before);
+          if (this.#can_write(this.#marked.get(doc))) put(doc, before);
           continue;
         }
+        if (before?.scope !== this.scope) continue;
         remove_entry(tx, id, before);
         for (const x of members_in(before)) dropped.add(x);
       }

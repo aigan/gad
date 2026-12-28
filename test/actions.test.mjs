@@ -548,6 +548,28 @@ describe('interim settling', () => {
 });
 
 describe('action failure', () => {
+  it('rejects the action and clears its job when via answers with a malformed version', async () => {
+    const { s } = setup();
+    const doc = live(s, 'session', 'bad-version');
+    const via = async () => ({ versions: [null] });
+    await assert.rejects(doc.action('set', {}, { via, deadline: 100 }), { class: 'internal', from: 'action' });
+    assert.equal(jobs(doc).length, 0);
+    assert.equal(read(() => doc.error.class), 'internal');
+  });
+
+  for (const hook of ['settled', 'read']) {
+    it(`rejects the action and clears its job when the source's ${hook} throws on the answer`, async () => {
+      const { s, src } = setup();
+      const doc = live(s, 'session', hook);
+      src[hook] = () => { throw new Error(`${hook} failed`); };
+      const done = doc.action('set', {}, { deadline: 100 });
+      src.calls[0].resolve({ versions: [{ owner: 'r', ver_base: 1, ver_g: 2 }] });
+      await assert.rejects(done, { class: 'internal', why: `${hook} failed`, from: 'action' });
+      assert.equal(jobs(doc).length, 0);
+      assert.equal(read(() => doc.error.why), `${hook} failed`);
+    });
+  }
+
   it('clears the job and keeps an action error that is not stale and allows a retry', async () => {
     const { s, src } = setup();
     const doc = live(s, 'session', 'f');

@@ -37,7 +37,7 @@ export { KEEP_REQS, Source } from './memory-source.mjs';
  * @property {Actor} actor
  * @property {unknown} [device] Only compared, by the source that tells devices apart.
  * @property {string | null} [build] the build this connection is served, by default the hub's
- * @property {(msg: WireMessage) => void} [send]
+ * @property {(msg: WireMessage) => void} [send] throws if the transport cannot accept the message
  * @property {(code: number, why: string) => void} [on_close] `why` is `''` when the close gives no reason.
  * @property {() => Promise<void>} [drained] resolves once the transport has room: awaited between a stream's parts
  * @property {() => number} [buffered] the bytes the transport holds unsent, which `max_buffered` bounds
@@ -45,6 +45,10 @@ export { KEEP_REQS, Source } from './memory-source.mjs';
  */
 
 const utf8 = new TextEncoder();
+/** @type {WireMessage} */
+const OFFLINE = { type: 'offline' };
+// UTF-8 notice plus the WebSocket framing for a short server text message.
+const OFFLINE_BYTES = utf8.encode(JSON.stringify(OFFLINE)).length + 2;
 
 // `msg` as the wire carries it (JSON), detached from the caller's objects; throws for one it cannot.
 const as_wire = (/** @type {WireMessage} */ msg) => /** @type {WireMessage} */ (JSON.parse(JSON.stringify(msg)));
@@ -59,7 +63,7 @@ function stream_part(st, from, { part_bytes, part_items }) {
   let i = from === st.at ? 0 : st.items.findIndex((x) => x.end === from) + 1;
   /** @type {unknown[]} */
   const items = [];
-  let bytes = 0;
+  let bytes = 1; // the array's brackets, less the comma each item's size counts and the first has none of
   let end = from;
   for (; i < st.items.length; i++) {
     const size = utf8.encode(JSON.stringify(st.items[i].item)).length + 1;
@@ -91,8 +95,11 @@ const held_at = (/** @type {string} */ owner, /** @type {Version} */ { ver_base,
 
 const turn_key = (/** @type {string} */ order, /** @type {DocId} */ id) => `${order} ${id}`;
 
+/** @param {OwnerVersion} v */
+const version_key = (v) => JSON.stringify([v.owner, v.ver_base, v.ver_g]);
+
 /** @returns {Walk} */
-const new_walk = () => ({ groups: new Map(), seen: new Set(), waits: [], unread: [] });
+const new_walk = () => ({ groups: new Map(), seen: new Set(), waits: [], pushes: [], unread: [], continuations: new Set() });
 
 /** @param {HubSource} source @param {TxChange[]} changes @param {Version} [version] @returns {TxMessage} */
 const tx_of = (source, changes, { ver_base, ver_g } = source) => ({ type: 'tx', owner: source.owner, ver_base, ver_g, changes });
@@ -103,8 +110,13 @@ const tx_of = (source, changes, { ver_base, ver_g } = source) => ({ type: 'tx', 
  * @property {Map<HubSource, TxChange[]>} groups what to send, by owner
  * @property {Set<DocId>} seen
  * @property {Promise<unknown>[]} waits the answers sources in other processes owe for what is gathered
+ * @property {import('./hub-common.mjs').PushBatch} pushes bounds new upstream requests from this walk
  * @property {[HubSource, TxChange][]} unread for `Hub.unread` to send: the `not_live` of docs a holder cannot read
+ * @property {Set<DocId>} continuations whose next append has to wait for the socket
  */
+/** @typedef {'sent' | 'released' | 'failed'} AppendOutcome */
+/** @typedef {{stream: string, end: number, done: Promise<AppendOutcome>, resolve: (outcome: AppendOutcome) => void}} PendingAppend */
+/** @typedef {{run: Promise<void>, commits: Map<string, PendingAppend>}} Parts */
 /** @typedef {{n: number, source: HubSource | undefined}} View A connection's views of a doc, and the source that counts them. */
 /**
  * @typedef {object} Takes What a hub does with one type of message.
@@ -125,6 +137,7 @@ const tx_of = (source, changes, { ver_base, ver_g } = source) => ({ type: 'tx', 
 /** One tab's connection to a hub. Messages it sends land in `out`, or go to `send` when given. */
 class Connection {
   /** @type {WireMessage[]} */ out = [];
+  /** @type {WireMessage[]} noted as sent and not written yet, in order */ queued = [];
   /** @type {number} tells two connections of one actor apart in `Hub.demand` */ serial = 0;
   /** @type {boolean} */ closed = false;
   /** @type {boolean} told `offline`: it answers what is open, then closes */ offline = false;
@@ -145,7 +158,8 @@ class Connection {
   /** @type {Map<DocId, OwnerVersion>} the version last sent, or `NO_DATA`; kept after an `unsub` */ held = new Map();
   /** @type {Set<DocId>} told a `not_live` by `unread`, and sent no change with that field since */ marked = new Set();
   /** @type {Map<DocId, {stream: string, end: number}>} how far its stream was sent */ streams = new Map();
-  /** @type {Map<DocId, Promise<unknown>>} the transfer of the rest of its stream (wire rule 20) */ parts = new Map();
+  /** @type {Map<DocId, Parts>} the transfer of the rest of its stream (wire rule 20) */ parts = new Map();
+  /** @type {Promise<void>} the previous drain and send of one part on this connection */ part_turn = Promise.resolve();
   /** @type {Map<DocId, HubSource>} the source that still owes it a push */ missing_pushes = new Map();
   /** @type {Set<HubSource>} sources it was told the hub cannot reach (wire rule 21) */ told = new Set();
 
@@ -247,11 +261,29 @@ class Connection {
 
   /** @param {WireMessage} msg */
   #write(msg) {
-    const wire = as_wire(msg);
+    if (this.closed) return;
+    this.queued.push(as_wire(msg));
+    if (this.hub.holding) this.hub.unwritten.add(this); else this.write_queued();
+  }
+
+  /** Writes what is queued. A write can bring on a further send here, which goes out behind what was queued before it. */
+  write_queued() {
+    while (this.queued.length && !this.closed) {
+      this.send_wire(this.queued.shift());
+      this.check_buffered();
+    }
+  }
+
+  /** Hands a JSON-detached message to the transport. @param {WireMessage} wire */
+  send_wire(wire) {
     if (this.send_fn) this.send_fn(wire); else this.out.push(wire);
+  }
+
+  /** Also called by the WebSocket bridge after its ping and pong writes. */
+  check_buffered() {
     // A tab that reads slower than its docs change is closed at the bound and resumes by version,
     // so no connection holds more unsent than the bound and the message that passed it.
-    if (this.buffered_fn?.() > this.hub.max_buffered) this.hub.close(this, { code: 1013, why: 'slow reader' });
+    if (!this.closed && this.buffered_fn?.() > this.hub.max_buffered) this.hub.close(this, { code: 1013, why: 'slow reader' });
   }
 }
 
@@ -290,6 +322,8 @@ export class Hub {
   /** @type {((value?: void) => void) | null} resolves `running` */ idle = null;
   /** @type {boolean} */ pumping = false;
   /** @type {boolean} while `relay` sends a tx to its connections */ relaying = false;
+  /** @type {number} the `#hold_writes` under way: what is sent meanwhile is queued on its connection */ holding = 0;
+  /** @type {Set<Connection>} those with messages queued by `#hold_writes` */ unwritten = new Set();
   /** @type {ReturnType<typeof setTimeout> | null} */ timer = null;
   /**
    * @type {{promise: Promise<StopResult>, resolve: (value: StopResult) => void,
@@ -299,6 +333,7 @@ export class Hub {
   ledger = new FluxLedger({
     send_flux: (source, kind, key, connections) => this.#send_flux(source, kind, key, connections),
     leave_later: (conn, fluxed) => this.#leave_later(conn, fluxed),
+    routes: (source, id) => this.#source_of(...split(id)) === source,
   });
 
   /** @type {ReadonlyMap<string, Takes>} by `msg.type`: a hub takes no other */
@@ -317,8 +352,16 @@ export class Hub {
     unsub: { order: 'sub', refusal: 'result', read: true, after_offline: true, serve: (hub, conn, msg) => hub.#unsub(conn, msg) },
     // Wire rule 9: a method is acked on receipt; its result follows.
     method: { refusal: 'result', read: true, received: (conn, msg) => conn.deliver({ type: 'ack', id: msg.id }), serve: (hub, conn, msg) => hub.#method(conn, msg) },
-    flux: { order: 'flux', refusal: 'result', serve: (hub, conn, msg) => hub.#flux(conn, msg, msg.value) },
-    unflux: { order: 'flux', refusal: 'result', serve: (hub, conn, msg) => hub.#flux(conn, msg, undefined) },
+    flux: {
+      order: 'flux', refusal: 'result',
+      invalid: (msg) => (typeof msg.field !== 'string' ? 'flux needs a field' : null),
+      serve: (hub, conn, msg) => hub.#flux(conn, msg, msg.value),
+    },
+    unflux: {
+      order: 'flux', refusal: 'result',
+      invalid: (msg) => (typeof msg.field !== 'string' ? 'unflux needs a field' : null),
+      serve: (hub, conn, msg) => hub.#flux(conn, msg, undefined),
+    },
     viewed: { order: 'presence', serve: (hub, conn, msg) => hub.#view(conn, msg, true) },
     leaving: { order: 'presence', serve: (hub, conn, msg) => hub.#view(conn, msg, false) },
   }));
@@ -344,14 +387,16 @@ export class Hub {
 
   /**
    * Attaches a source, also after the hub was made: one that registers while the hub runs. What the
-   * connections already want of it is pushed, or asked of it, now (wire rules 6 and 8).
+   * connections already want of it is pushed, or asked of it, now (wire rules 6 and 8). Throws when a doc it or a
+   * source here reserved as tentative is held or reserved in the other: a tentative doc is in no source's `docs`.
    * @param {HubSource} source
    * @returns {HubSource}
    */
   add(source) {
-    // First, since it can refuse this hub: a refused source is then registered on neither side.
-    source.attach?.(this);
+    // First, since each can refuse: a refused source is then registered on neither side.
     const added = !this.sources.includes(source);
+    if (added) for (const s of this.sources) refuse_reserved(s, source);
+    source.attach?.(this);
     if (added) this.sources.push(source);
     source.hubs.add(this);
     if (added) this.#serve_standing(source);
@@ -364,28 +409,36 @@ export class Hub {
   /** @param {HubSource} source */
   #serve_standing(source) {
     this.#follow_views(source, source.docs.values());
+    // The first load starts now, each later one when the one before it has ended.
+    /** @type {Promise<void> | null} */
+    let loads = null;
     for (const conn of [...this.conns]) {
       if (conn.closed || conn.quiet) continue;
       /** @type {DocId[]} */
       const ids = [];
-      for (const id of new Set([...conn.asked, ...(conn.follows_names ? this.#named(conn) : [])])) {
+      for (const id of new Set([...conn.asked, ...(conn.follows_names ? this.#named(conn).keys() : [])])) {
         if (this.#source_of(...split(id)) !== source) continue;
         // A source in another process is asked through `want`, by `#gather`.
-        if (source.load && !source.want && conn.asked.has(id) && !conn.subs.has(id)) this.#track(this.#load_standing(conn, source, id));
-        else ids.push(id);
+        if (source.load && !source.want && conn.asked.has(id) && !conn.subs.has(id)) {
+          const load = () => this.#load_standing(conn, source, id);
+          loads = (loads ? loads.then(load) : load()).catch((e) => console.error('gad hub:', e));
+          this.#track(loads);
+        } else ids.push(id);
       }
       this.#push_standing(conn, ids);
     }
   }
 
   // Loads a doc for a request that was answered `not_found` before its source was added, then pushes
-  // it. Never rejects. `denied` ends the request (wire rule 8), unless a `sub` of the doc is open as the load
+  // it. `denied` ends the request (wire rule 8), unless a `sub` of the doc is open as the load
   // starts or arrives during it: that one's own answer decides. The request stands after any other failure.
   /** @param {Connection} conn @param {HubSource} source @param {DocId} id */
   async #load_standing(conn, source, id) {
     const [kind, key] = split(id);
     const moved = () => this.#source_of(kind, key) !== source;
     const load = {};
+    // While it waited its turn the request may have ended, been served, or passed to another source.
+    if (conn.closed || conn.quiet || !conn.asked.has(id) || conn.subs.has(id) || moved()) return;
     if (![...conn.open_subs.values()].includes(id)) conn.standing_loads.set(id, load);
     try {
       await source.load({ kind, key, actor: conn.actor, version: null, client: conn });
@@ -399,11 +452,11 @@ export class Hub {
   }
 
   // Pushes the docs of `ids` the connection neither subscribes nor released, with what they name.
-  // No request waits for them, so nothing waits for the answers a source still owes.
-  /** @param {Connection} conn @param {DocId[]} ids */
-  #push_standing(conn, ids) {
+  // No request waits for them, so nothing waits for the answers a source still owes. `from` is as `#gather` takes it.
+  /** @param {Connection} conn @param {DocId[]} ids @param {HubSource} [from] */
+  #push_standing(conn, ids, from) {
     const walk = new_walk();
-    for (const id of ids) this.#gather_pushed(conn, id, walk);
+    for (const id of ids) this.#gather_pushed(conn, id, walk, from);
     this.#send_groups(conn, walk.groups);
   }
 
@@ -416,12 +469,15 @@ export class Hub {
    */
   reach(source, down) {
     source.unreachable = down ?? null;
-    for (const conn of this.#tabs()) {
-      if (conn.closed) continue;
-      if (down) {
-        if ([...conn.subs].some((id) => source.docs.has(id))) conn.tell_upstream(source);
-      } else if (conn.told.delete(source)) conn.deliver({ type: 'upstream', owner: source.owner, down: null });
-    }
+    // Every tab is noted and its notice queued before any is written: a write can change the reachability again.
+    this.#hold_writes(() => {
+      for (const conn of this.#tabs()) {
+        if (conn.closed) continue;
+        if (down) {
+          if ([...conn.subs].some((id) => source.docs.has(id))) conn.tell_upstream(source);
+        } else if (conn.told.delete(source)) conn.deliver({ type: 'upstream', owner: source.owner, down: null });
+      }
+    });
   }
 
   /**
@@ -438,10 +494,14 @@ export class Hub {
     const at = conn.held.get(id);
     if (!at || !conn.subs.has(id) || conn.closed || conn.quiet || conn.own(source)) return;
     const from = at.ver_base === source.ver_base ? source : this.#sent_by_other(source, at);
+    if (conn.own(from)) return;
     const theirs = from === source ? undefined : from?.docs.get(id);
     if (theirs && !unreadable(theirs)) return;
+    const ver_g = from ? at.ver_g : source.docs.get(id)?.ver_g ?? source.sendable_version()?.ver_g;
+    if (ver_g === undefined) return;
     conn.tell_upstream(source);
-    const version = from ? at : { ver_base: source.ver_base, ver_g: source.docs.get(id)?.ver_g ?? source.sendable_version().ver_g };
+    if (from) conn.tell_upstream(from); // the tx names it, and `reach` told nothing if it no longer held the doc
+    const version = from ? at : { ver_base: source.ver_base, ver_g };
     conn.deliver(tx_of(from ?? source, [{ kind, key, not_live }], version));
     conn.marked.add(id);
   }
@@ -513,22 +573,38 @@ export class Hub {
     if (invalid) return this.close(conn, { code: 1008, why: invalid });
     if (!conn.may_send(takes)) return this.close(conn, { code: 1008, why: `a source sends no ${msg.type}` });
     if (!takes) return this.close(conn, { code: 1008, why: `the hub receives no ${msg.type}` });
+    const late = conn.offline;
     if (takes.refusal) {
       if (conn.working.has(msg.id)) return this.close(conn, { code: 1008, why: `id ${msg.id} is already open` });
       // Before the ack: a close that sending it brings on ends this job's timer with the others.
       this.#working(conn, msg.id);
-      takes.received?.(conn, msg);
+      try {
+        if (!late || msg.type === 'method') takes.received?.(conn, msg);
+      } catch (e) {
+        this.#write_failed(conn, e);
+      }
       if (conn.closed) return;
     }
-    this.queue.push([conn, msg, conn.offline]);
+    this.queue.push([conn, msg, late]);
     if (this.auto && !this.timer) this.timer = setTimeout(() => { this.timer = null; this.flush(); }, 0);
+  }
+
+  /** @param {Connection} conn @param {unknown} error */
+  #write_failed(conn, error) {
+    console.error('gad hub:', error);
+    try { this.close(conn, { code: 1011, why: 'write failed' }); }
+    catch (e) { console.error('gad hub:', e); } // a failing close hook must not interrupt other tabs
   }
 
   // Wire rule 18: says `working` every `working_ms` until the answer or the close. A quiet reader is sent none
   // (source rule 26).
   /** @param {Connection} conn @param {RequestId} id */
   #working(conn, id) {
-    const timer = setInterval(() => { if (!conn.quiet) conn.deliver({ type: 'working', id }); }, this.working_ms);
+    const timer = setInterval(() => {
+      if (conn.quiet) return;
+      try { conn.deliver({ type: 'working', id }); }
+      catch (e) { this.#write_failed(conn, e); }
+    }, this.working_ms);
     timer.unref?.();
     conn.working.set(id, timer);
   }
@@ -570,11 +646,20 @@ export class Hub {
   // Serves one message now, or behind the earlier one of its order class and doc on its connection (wire rule 17).
   /** @param {Connection} conn @param {WireMessage} msg @param {boolean} late */
   #start(conn, msg, late) {
-    const order = Hub.#TAKES.get(msg.type).order;
-    const key = order && turn_key(order, id_of(msg.kind, msg.key));
+    const takes = Hub.#TAKES.get(msg.type);
+    let key;
+    try { key = takes.order && turn_key(takes.order, id_of(msg.kind, msg.key)); }
+    catch (e) {
+      // The request may already have a job even if its doc cannot be used to order it.
+      if (takes.refusal) this.#refuse(conn, msg, error_of(e));
+      else console.error('gad hub:', e);
+      return;
+    }
     const before = key && conn.turns.get(key);
-    const run = before ? before.then(() => this.#serve(conn, msg, late)) : this.#serve(conn, msg, late);
-    if (!(run instanceof Promise)) return;
+    const served = before ? before.then(() => this.#serve(conn, msg, late)) : this.#serve(conn, msg, late);
+    if (!(served instanceof Promise)) return;
+    // Sending a refusal can throw: caught here, so the turn and the work still end.
+    const run = served.catch((e) => console.error('gad hub:', e));
     if (key) {
       conn.turns.set(key, run);
       run.then(() => { if (conn.turns.get(key) === run) conn.turns.delete(key); });
@@ -587,12 +672,12 @@ export class Hub {
   #track(run) {
     this.work++;
     this.running ??= new Promise((resolve) => { this.idle = resolve; });
-    run.then(() => { this.work--; this.#pump(); });
+    run.then(() => { this.work--; this.#pump(); }).catch((e) => console.error('gad hub:', e));
   }
 
   // One message, answered once whatever happens: a request after `offline` is refused unrun (wire
-  // rule 13), and one that fails unexpectedly is answered `internal`. Returns a promise, which
-  // never rejects, only when the request takes time.
+  // rule 13), and one that fails unexpectedly is answered `internal`. Returns a promise only when
+  // the request takes time; it rejects only if sending the refusal throws.
   /** @param {Connection} conn @param {WireMessage} msg @param {boolean} late @returns {Promise<void> | undefined} */
   #serve(conn, msg, late) {
     if (conn.closed) return undefined;
@@ -601,15 +686,17 @@ export class Hub {
     const new_mode = list !== null && !conn.without_members.has(list);
     const failed = (/** @type {unknown} */ e) => {
       // A sub its source answers `not_found` stands, and its setting with it (wire rules 6 and 8).
-      const stands = /** @type {{class?: unknown} | null | undefined} */ (e)?.class === 'not_found' && conn.asked.has(list);
+      const error = error_of(e);
+      const stands = error.class === 'not_found' && conn.asked.has(list);
       if (new_mode && !stands) {
         conn.without_members.delete(list);
         // A list still subscribed pushes its members again. `relay` left out those it came to name meanwhile.
-        const d = conn.subs.has(list) && conn.follows_names ? this.#source_of(msg.kind, msg.key)?.docs.get(list) : undefined;
-        if (d) this.#push_standing(conn, [...this.#members(d)]);
+        const source = conn.subs.has(list) && conn.follows_names ? this.#source_of(msg.kind, msg.key) : undefined;
+        const d = source?.docs.get(list);
+        if (d) this.#push_standing(conn, [...this.#members(d)], source);
       }
       // A failed presence message has nothing to answer.
-      if (msg.id !== undefined && conn.working.has(msg.id)) this.#refuse(conn, msg, error_of(e));
+      if (msg.id !== undefined && conn.working.has(msg.id)) this.#refuse(conn, msg, error);
       else console.error('gad hub:', e);
     };
     try {
@@ -631,16 +718,17 @@ export class Hub {
    * Says `offline` on every connection and closes each once its jobs are answered, or at `timeout` ms. Resolves,
    * once no connection is left, to the ids each connection the deadline closed still had open, which the tabs send
    * again (wire rule 14). A later call gives the same promise, and its `timeout` counts if it ends sooner.
-   * @param {{timeout?: number}} [options]
+   * @param {{timeout?: number, at?: number}} [options] `at` lets the bridge pass its absolute inner deadline.
    * @returns {Promise<StopResult>}
    */
-  stop({ timeout } = {}) {
-    if (!this.stopped) {
-      this.stopped = { ...Promise.withResolvers(), forced: [], at: Infinity };
-      for (const c of this.#tabs()) this.#say_offline(c);
+  stop({ timeout, at = timeout === undefined ? undefined : Date.now() + timeout } = {}) {
+    const first = !this.stopped;
+    this.stopped ??= { ...Promise.withResolvers(), forced: [], at: Infinity };
+    this.#deadline(at);
+    if (first) {
+      for (const c of this.#tabs()) this.#stop_notice(c);
       this.#drain();
     }
-    this.#deadline(timeout);
     this.#settled();
     return this.stopped.promise;
   }
@@ -652,7 +740,7 @@ export class Hub {
    * @param {Connection} conn
    */
   offline(conn) {
-    if (conn.closed || conn.offline || !conn.is_tab) return;
+    if (conn.closed || conn.offline || !conn.is_tab || this.stopping) return;
     this.#say_offline(conn);
     this.#drain();
   }
@@ -661,14 +749,43 @@ export class Hub {
   #say_offline(conn) {
     if (conn.offline) return;
     conn.offline = true; // before the send: what it brings on is already late
-    conn.deliver({ type: 'offline' });
+    try { conn.deliver(OFFLINE); }
+    catch (e) { this.#write_failed(conn, e); }
   }
 
-  // Closes what is still open `timeout` ms from now, unless an earlier call's deadline comes first.
-  /** @param {number} [timeout] */
-  #deadline(timeout) {
-    if (timeout === undefined || !this.#tabs().length) return;
-    const at = Date.now() + timeout;
+  // Keep the stop notice from making an otherwise healthy connection a slow reader while jobs remain.
+  /** @param {Connection} conn */
+  #stop_notice(conn) {
+    if (conn.closed || conn.offline) return;
+    const buffered = conn.buffered_fn?.();
+    if (conn.jobs.size && buffered > this.max_buffered - OFFLINE_BYTES) {
+      this.#wait_stop_notice(conn, buffered).catch((e) => this.#write_failed(conn, e));
+      return;
+    }
+    this.#say_offline(conn);
+  }
+
+  /** @param {Connection} conn @param {number} buffered */
+  async #wait_stop_notice(conn, buffered) {
+    try {
+      const drained = buffered > 0 ? conn.drained_fn?.() : undefined;
+      await (drained ?? new Promise((resolve) => setTimeout(resolve, 10).unref?.()));
+    } catch (error) {
+      if (!conn.closed) {
+        console.error('gad hub:', error);
+        conn.check_buffered();
+      }
+      // A failed wait alone gives no reason to abandon the jobs before the stop deadline.
+      return;
+    }
+    this.#stop_notice(conn);
+    this.#drain();
+  }
+
+  // Closes what is still open at `at`, unless an earlier call's deadline comes first.
+  /** @param {number} [at] */
+  #deadline(at) {
+    if (at === undefined || !this.#tabs().length) return;
     if (at >= this.stopped.at) return;
     clearTimeout(this.stopped.timer);
     this.stopped.at = at;
@@ -677,7 +794,7 @@ export class Hub {
         this.stopped.forced.push({ actor: c.actor, jobs: [...c.jobs] });
         this.close(c, { code: 1001, why: 'stop deadline' });
       }
-    }, timeout);
+    }, Math.max(0, at - Date.now()));
     t.unref?.();
     this.stopped.timer = t;
   }
@@ -707,13 +824,15 @@ export class Hub {
     const fluxed = this.ledger.fields_of(conn);
     if (conn.viewing.size) this.leaving.add(conn);
     if (conn.viewing.size || fluxed.length) this.#leave_later(conn, fluxed);
+    // Its tentative docs end with it, before anything `on_close` brings on.
+    for (const s of this.sources) s.end_reservations?.(conn);
     // A release can commit. When a send of `relay` brought this close on, it waits until every connection has the
-    // tx being relayed: a tab sent the newer one first would drop that tx (wire rule 2).
+    // tx being relayed, which a tab sent the newer one first would drop (wire rule 2).
     const release = () => { for (const s of this.sources) s.release(conn); };
     if (this.relaying) queueMicrotask(release); else release();
     this.conns.delete(conn);
-    conn.on_close?.(how.code ?? (this.stopping || conn.offline ? 1001 : 1000), how.why ?? '');
-    this.#settled();
+    try { conn.on_close?.(how.code ?? (this.stopping || conn.offline ? 1001 : 1000), how.why ?? ''); }
+    finally { this.#settled(); }
   }
 
   // Has `#left` run for a closed connection one delay from now.
@@ -749,7 +868,11 @@ export class Hub {
   detach() { for (const s of this.sources) s.hubs.delete(this); }
 
   #drain() {
-    for (const c of this.conns) if (c.offline && !c.jobs.size && !this.queue.some(([q]) => q === c)) this.close(c);
+    for (const c of this.conns) {
+      if (c.jobs.size || this.queue.some(([q]) => q === c)) continue;
+      if (this.stopping && c.is_tab && !c.offline) this.#stop_notice(c);
+      if (c.offline) this.close(c);
+    }
   }
 
   // The source of a doc: the one that holds it, else the one that reserved it as tentative, else
@@ -796,7 +919,8 @@ export class Hub {
         // The holder's own answer has told the connection when that one cannot read the doc.
         for (const [s, c] of again.unread) if (s !== holder) this.unread(s, c, conn);
         this.#send_groups(conn, again.groups);
-      }, () => {}); // refused: a later answer that confirms the doc sends it
+      }, () => {}) // refused: a later answer that confirms the doc sends it
+        .catch((e) => console.error('gad hub:', e)); // the send itself can throw
       return;
     }
     if (!d) return; // the holder removed it too while it was asked
@@ -816,16 +940,27 @@ export class Hub {
   }
 
   // The one answer to a job: a second is a hub bug and throws. An answer JSON cannot write throws with the job
-  // still open, so `#serve` answers it `internal`.
+  // still open, so `#serve` answers it `internal`. A transport write failure closes with the id open.
   /** @param {Connection} conn @param {WireMessage} msg the answer */
   #answer(conn, msg) {
     if (conn.closed) return;
     if (!conn.working.has(msg.id)) throw new Error(`id ${msg.id} answered twice or never asked`);
     const wire = as_wire(msg);
+    try {
+      conn.write_queued(); // what was sent before the answer goes out before it
+      if (conn.closed) return;
+      conn.send_wire(wire);
+    } catch (e) { this.#write_failed(conn, e); return; }
+    // A synchronous transport can close from inside its send callback. A returned write still counts.
+    if (conn.closed) {
+      const abandoned = conn.abandoned.indexOf(msg.id);
+      if (abandoned >= 0) conn.abandoned.splice(abandoned, 1);
+      return;
+    }
     conn.open_subs.delete(msg.id);
     conn.sent_whole.delete(msg.id);
     this.#worked(conn, msg.id);
-    conn.deliver(wire);
+    conn.check_buffered();
   }
 
   /** @param {Connection} conn @param {WireMessage} msg the request @param {WireError} error */
@@ -990,7 +1125,17 @@ export class Hub {
           const r = source.reserved.get(id_of(t.kind, t.key));
           if (r?.client === conn) this.tentative(source, r);
         }
-        if (conn.parts.size) await Promise.all(conn.parts.values());
+        const parts = [];
+        for (const version of versions) {
+          const key = version_key(version);
+          for (const { commits } of conn.parts.values()) {
+            const part = commits.get(key);
+            if (part) parts.push(part.done);
+          }
+        }
+        if (parts.length && (await Promise.all(parts)).includes('failed') && !conn.closed) {
+          throw new Error('stream transfer ended before the committed append was sent');
+        }
         this.#answer(conn, { type: 'result', id: msg.id, ...(result === undefined ? {} : { result }), versions });
       },
       (e) => this.#refuse(conn, msg, error_of(e)),
@@ -1001,10 +1146,15 @@ export class Hub {
   #sub(conn, msg, downgrade) {
     const { kind, key, version } = msg;
     const id = id_of(kind, key);
+    const source = this.#source_of(kind, key);
+    const own = this.#own(conn, source);
+    if (own) {
+      this.#unwant(conn, id);
+      return this.#refuse(conn, msg, own);
+    }
     const upgrade = msg.push_members !== false && conn.without_members.delete(id);
     conn.released.delete(id);
     conn.asked.add(id); // also when refused `not_found` below: the request stands until its `unsub`
-    const source = this.#source_of(kind, key);
     if (!source) return this.#refuse(conn, msg, { class: 'not_found', why: `no ${kind} ${key}` });
     const d = source.docs.get(id);
     // This can send a kept membership tx, which then answers this sub with its whole list (`pushed` below).
@@ -1013,17 +1163,31 @@ export class Hub {
       const r = source.reserved.get(id);
       // The connection a tentative doc is reserved for is answered with it again, a reading source excepted.
       if (conn.reserved_for(r)) {
-        this.tentative(source, r, { pushed: false });
-        return this.#answer(conn, { type: 'ready', id: msg.id, version: { ver_base: source.ver_base, ver_g: source.ver_g } });
+        const owed = this.tentative(source, r, { pushed: false });
+        // At the version it was sent at, as below: the send can bring on a commit of another doc.
+        const ready = () => {
+          conn.tell_upstream(source); // `reach` looks in `docs` alone
+          this.#answer(conn, { type: 'ready', id: msg.id, version: conn.sent_whole.get(msg.id) });
+        };
+        return owed.length ? Promise.allSettled(owed).then(ready) : ready();
       }
       // A tentative doc lives on one connection: its actor's resume on another ends it, and is answered `gone`.
       if (r && version && r.actor === conn.actor) source.unreserve(kind, key);
       if (!version) return this.#refuse(conn, msg, { class: 'not_found', why: `no ${kind} ${key}` });
-      // A resume of a doc its source no longer has: gone, then ready, from the
-      // source whose ver_base the resume names when several own the kind.
-      const was = this.sources.find((s) => s.ver_base === version.ver_base && s.kinds.has(kind)) ?? source;
+      // Use the previous owner's version if available, or that of the source that answered the
+      // load. A remote owner's `welcome` supplies no `ver_g`.
+      const previous = this.sources.find((s) => s.ver_base === version.ver_base && s.kinds.has(kind));
+      const previous_own = this.#own(conn, previous);
+      const previous_at = previous_own ? null : previous?.sendable_version();
+      const was = previous_at ? previous : source;
+      const at = previous_own ? null : previous_at ?? source.sendable_version();
+      if (!at) {
+        conn.asked.delete(id);
+        this.#unwant(conn, id);
+        return this.#refuse(conn, msg, previous_own ?? { class: 'transient', why: 'the source has no version for the removal yet' });
+      }
       conn.tell_upstream(was);
-      this.#send(conn, tx_of(was, [{ kind, key, gone: true }], was.sendable_version()));
+      this.#send(conn, tx_of(was, [{ kind, key, gone: true }], at));
       return this.#answer(conn, { type: 'ready', id: msg.id });
     }
     // source.md, *Left out*: a doc with a stream is not served to a source that reads it.
@@ -1051,26 +1215,30 @@ export class Hub {
     if (unchanged || pushed) {
       at = unchanged ? { ver_base: version.ver_base, ver_g: version.ver_g } : h;
       if (unchanged) {
-        conn.tell_upstream(source);
+        // Before any send, which can bring on a commit that moves it.
         conn.held.set(id, held_at(source.owner, at));
         conn.missing_pushes.delete(id);
+        conn.tell_upstream(source);
       }
       // An upgrade asks for the members of an unchanged list too. A push that answered this sub with the list
       // can still be waiting for its named docs on another open sub.
       if ((upgrade || (pushed && !unchanged)) && conn.follows_names) {
         walk.seen.add(id);
         const names = pushed && !unchanged ? this.#names(conn, id, d) : this.#members(d);
-        for (const named of names) this.#gather_pushed(conn, named, walk);
+        for (const named of names) this.#gather_pushed(conn, named, walk, source);
       }
     } else this.#gather(conn, id, 'sub', walk);
     this.#send_groups(conn, walk.groups);
-    at ??= { ver_base: source.ver_base, ver_g: source.ver_g };
+    // Not the source's version now: a send above can bring on a commit that leaves this doc as it was.
+    at ??= conn.sent_whole.get(msg.id) ?? { ver_base: source.ver_base, ver_g: source.ver_g };
     // The answer follows every member another process owes (rule 6) and the last part of the doc's stream (rule 20).
     const { waits } = walk;
-    if (conn.parts.has(id)) waits.push(conn.parts.get(id));
+    if (conn.parts.has(id)) waits.push(conn.parts.get(id).run);
     // It names the version the doc was sent whole at. A doc sent with no data names none: it confirms nothing.
     const ready = { type: 'ready', id: msg.id, ...(unreadable(d) ? {} : { version: at }), ...(unchanged ? { unchanged: true } : {}) };
     const finish = () => {
+      // The source may have gone away while this waited, and `reach` told nothing if it no longer held the doc.
+      conn.tell_upstream(source);
       this.#answer(conn, ready);
       // The tab takes `unchanged` to say the doc has no `not_live`, so one the doc stands with follows (rule 7).
       const not_live = unchanged && source.docs.get(id)?.fields.not_live;
@@ -1078,36 +1246,49 @@ export class Hub {
       // An edit may have ended while this tab was away with no new version. After `ready`, the tab can apply this.
       if (unchanged && conn.is_tab && source.docs.get(id)?.fields.flux) this.#send_flux(source, kind, key, [conn]);
     };
-    if (!waits.length) return finish();
+    const end = () => {
+      if (conn.closed) return undefined;
+      // A `tx` of the doc sent meanwhile, also one a send above brought on, ended the version `unchanged` confirms
+      // (rule 7): the resume is served again. So did a change its source keeps from this connection for now (`defer`).
+      const now = source.docs.get(id);
+      const current = now && source.ver_base === at.ver_base && now.ver_g <= at.ver_g;
+      if (unchanged && !(current && same(conn.held.get(id), held_at(source.owner, at)))) return this.#load(conn, msg, false);
+      return finish();
+    };
+    if (!waits.length) return end();
     return (async () => {
       await Promise.allSettled(waits);
-      while (conn.parts.has(id)) await conn.parts.get(id); // an append since the last part may have begun another
-      if (conn.closed) return;
-      // A `tx` of the doc sent meanwhile ended the version `unchanged` confirms (rule 7): the resume is served again.
-      if (unchanged && !same(conn.held.get(id), held_at(source.owner, at))) return this.#load(conn, msg, false);
-      finish();
+      while (conn.parts.has(id)) await conn.parts.get(id).run; // an append since the last part may have begun another
+      await end();
     })();
   }
 
   /**
    * Sends a tentative doc to the connection it is reserved for, whole and marked `tentative`, and subscribes it.
+   * The referents of its pushed relations go with it. Returns the answers sources in other processes owe for them.
    * It is `pushed`, unless the connection subscribes it already or it answers that connection's own `sub`. A
    * connection of another hub, a closed one, one that unsubscribed the doc and a reader's are sent nothing.
    * @param {HubSource} source
    * @param {Reservation} r
    * @param {{pushed?: boolean}} [options]
+   * @returns {Promise<unknown>[]}
    */
   tentative(source, r, { pushed = true } = {}) {
     const conn = /** @type {Connection} */ (r.client);
     const id = id_of(r.kind, r.key);
-    if (!this.conns.has(conn) || !conn.reserved_for(r) || conn.closed || (pushed && conn.released.has(id))) return;
-    const version = source.sendable_version();
+    if (!this.conns.has(conn) || !conn.reserved_for(r) || conn.closed || (pushed && conn.released.has(id))) return [];
+    source.sendable_version(); // the tx names the source's version, which is at least 1 from here
     const c = this.#with_fields(/** @type {TxChange} */ ({ kind: r.kind, key: r.key, data: r.data }), { fields: {}, members: null });
     c.tentative = true;
     // A doc the connection subscribes already is no push: a restarted owner sends it again as its own.
     if (pushed && !conn.subs.has(id)) c.pushed = true;
     conn.subs.add(id);
-    this.#send(conn, tx_of(source, [c], version));
+    const walk = new_walk();
+    walk.groups.set(source, [c]);
+    walk.seen.add(id);
+    for (const named of this.#referents(r)) this.#gather_pushed(conn, named, walk, source);
+    this.#send_groups(conn, walk.groups);
+    return walk.waits;
   }
 
   // Unchanged only for a version of this run at or after the doc's last change (rule 7). It answers for the doc
@@ -1134,14 +1315,18 @@ export class Hub {
   }
 
   // A doc sent whole carries one part of its stream (rule 19): from where this connection was sent it, when that is
-  // a place in it now, else from its start. `#send_groups` starts the transfer of what `more` says is left.
+  // a place in it now, else from its start. On a continuation, an empty append keeps the held stream in a whole
+  // doc update while `#send_groups` sends the remaining items through the drain turn.
   /** @param {Connection} conn @param {TxChange} c @param {DocRecord} d @returns {TxChange} */
   #with_stream(conn, c, d) {
     const id = id_of(d.kind, d.key);
     if (!d.stream) return c;
     const sent = conn.streams.get(id);
-    const from = sent && sent.stream === d.stream.id && stream_holds(d.stream, sent.end) ? sent.end : d.stream.at;
-    c.append = stream_part(d.stream, from, this);
+    const same_stream = sent?.stream === d.stream.id && stream_holds(d.stream, sent.end);
+    const from = same_stream ? sent.end : d.stream.at;
+    c.append = same_stream && from < stream_end(d.stream) && (conn.parts.has(id) || (conn.drained_fn && conn.buffered_fn))
+      ? { stream: d.stream.id, at: from, end: from, items: [], more: true }
+      : stream_part(d.stream, from, this);
     return c;
   }
 
@@ -1152,50 +1337,73 @@ export class Hub {
   #send_parts(conn, id) {
     if (conn.parts.has(id)) return;
     const [kind, key] = split(id);
-    // What is left to send now, or null.
+    // What is left to send now, or null. The stream is the one of the source that last sent the doc here: another
+    // that holds the doc too can come before it in `sources`.
     const left = () => {
       if (conn.closed || !conn.subs.has(id)) return null;
-      const source = this.#source_of(kind, key);
+      const h = conn.held.get(id);
+      const source = this.sources.find((s) => s.owner === h?.owner && s.ver_base === h.ver_base && s.docs.has(id)) ?? this.#source_of(kind, key);
       const d = source?.docs.get(id);
       const stream = d?.stream;
       const sent = conn.streams.get(id);
       return stream && conn.serves(d) && sent && sent.stream === stream.id && sent.end !== stream_end(stream) ? { source, d, stream, from: sent.end } : null;
     };
+    const commits = /** @type {Parts['commits']} */ (new Map());
     const run = (async () => {
       try {
         // In a promise's turn, so the entry below is set before anything here can end it.
         await null;
-        do {
-          await conn.drained_fn?.();
-          const rest = left();
-          if (!rest) return;
-          const { source, d, stream, from } = rest;
-          // The tab ends `deriving` on a newer version without the mark.
-          const append = stream_part(stream, from, this);
-          this.#send(conn, tx_of(source, [{ kind, key, append, ...(d.deriving ? { deriving: true } : {}) }]));
-        } while (left());
-      } finally { conn.parts.delete(id); }
+        while (left()) {
+          const before = conn.part_turn;
+          const { promise, resolve } = /** @type {PromiseWithResolvers<void>} */ (Promise.withResolvers());
+          conn.part_turn = promise;
+          try {
+            await before;
+            if (!left()) return;
+            // A small write can refill the socket after the drain signal, before this turn resumes.
+            do { await conn.drained_fn?.(); } while (left() && conn.drained_fn && conn.buffered_fn?.() > 0);
+            const rest = left();
+            if (!rest) return;
+            const { source, d, stream, from } = rest;
+            // The tab ends `deriving` on a newer version without the mark.
+            const append = stream_part(stream, from, this);
+            this.#send(conn, tx_of(source, [{ kind, key, append, ...(d.deriving ? { deriving: true } : {}) }]));
+          } finally { resolve(); }
+        }
+      } catch (e) {
+        // The sub's `ready` and an action's `result` follow the last part (rule 20), which this connection will not
+        // get: it closes, before anything waiting on the transfer goes on, and the tab resumes from its offset.
+        console.error('gad hub:', e);
+        this.close(conn, { code: 1013, why: 'slow reader' });
+      } finally {
+        conn.parts.delete(id);
+        // A live subscription still owes the offset. An unsubscribe ends the obligation.
+        const outcome = !conn.closed && !conn.subs.has(id) ? 'released' : 'failed';
+        for (const part of commits.values()) part.resolve(outcome);
+      }
     })().catch((e) => console.error('gad hub:', e));
-    conn.parts.set(id, run);
+    conn.parts.set(id, { run, commits });
     this.#track(run);
   }
 
   // The changes that bring a doc to this connection, grouped by owner: the doc whole, then its members and the
   // referents of its pushed relations, each marked `pushed`. One no source has adds nothing, and `walk.waits`
-  // collects the answers a source in another process owes. Nothing is gathered for a closed connection: `want`
-  // would count it among a doc's readers with nothing left to release it.
-  /** @param {Connection} conn @param {DocId} id @param {'sub' | 'pushed'} how @param {Walk} walk */
-  #gather(conn, id, how, walk) {
+  // collects the answers a source in another process owes. `walk.pushes` bounds new upstream requests,
+  // while `want` records each reader and its owed answer immediately. Nothing is gathered for a closed
+  // connection: `want` would count it among a doc's readers with nothing left to release it. `from` is the source
+  // of the doc that names this one, which sends it when it holds it too.
+  /** @param {Connection} conn @param {DocId} id @param {'sub' | 'pushed'} how @param {Walk} walk @param {HubSource} [from] */
+  #gather(conn, id, how, walk, from) {
     const { groups, seen, waits } = walk;
     if (conn.closed || seen.has(id)) return;
     seen.add(id);
     const [kind, key] = split(id);
-    const source = this.#source_of(kind, key);
+    const source = from?.docs.has(id) ? from : this.#source_of(kind, key);
     if (conn.own(source)) return;
     let d = source?.docs.get(id);
     // Source rule 7: a source in another process is told that this connection is owed the doc, held or not.
     if (how === 'pushed') {
-      const asked = source?.want?.(kind, key, conn);
+      const asked = source?.want?.(kind, key, conn, walk.pushes);
       // A stale record is not held yet: it is pushed once its source has answered for it.
       if (source?.stale?.(id)) d = undefined;
       if (!d && source?.want) conn.missing_pushes.set(id, source);
@@ -1213,17 +1421,17 @@ export class Hub {
     if (!groups.has(source)) groups.set(source, []);
     groups.get(source).push(c);
     // Source rule 23: nothing a doc names is pushed to a source that reads it.
-    if (conn.follows_names) for (const named of this.#names(conn, id, d)) this.#gather_pushed(conn, named, walk);
+    if (conn.follows_names) for (const named of this.#names(conn, id, d)) this.#gather_pushed(conn, named, walk, source);
   }
 
   // A member or a pushed referent: none is sent twice, or pushed back after its `unsub`.
-  /** @param {Connection} conn @param {DocId} id @param {Walk} walk */
-  #gather_pushed(conn, id, walk) {
-    if (!conn.subs.has(id) && !conn.released.has(id)) this.#gather(conn, id, 'pushed', walk);
+  /** @param {Connection} conn @param {DocId} id @param {Walk} walk @param {HubSource} [from] as `#gather` takes it */
+  #gather_pushed(conn, id, walk, from) {
+    if (!conn.subs.has(id) && !conn.released.has(id)) this.#gather(conn, id, 'pushed', walk, from);
   }
 
   // The ids of the referents of a doc's pushed relations.
-  /** @param {DocRecord} d @returns {Generator<DocId>} */
+  /** @param {Pick<DocRecord, 'kind' | 'data'>} d @returns {Generator<DocId>} */
   *#referents(d) {
     yield* /** @type {Generator<DocId>} */ (referents(this.relations[d.kind] ?? {}, d.data));
   }
@@ -1240,15 +1448,20 @@ export class Hub {
     for (const m of d.members ?? []) yield id_of(m.kind, m.key);
   }
 
-  // The ids named by the docs this connection subscribes, as its sources have them now.
-  /** @param {Connection} conn @returns {Set<DocId>} */
+  // The ids named by the docs this connection subscribes, as its sources have them now, its tentative ones included.
+  // Each with the source of a doc that names it, one that holds the named doc too when there is one.
+  /** @param {Connection} conn @returns {Map<DocId, HubSource>} */
   #named(conn) {
-    /** @type {Set<DocId>} */
-    const ids = new Set();
+    /** @type {Map<DocId, HubSource>} */
+    const ids = new Map();
     for (const sub of conn.subs) {
       const [kind, key] = split(sub);
-      const d = this.#source_of(kind, key)?.docs.get(sub);
-      if (d) for (const id of this.#names(conn, sub, d)) ids.add(id);
+      const source = this.#source_of(kind, key);
+      if (!source) continue;
+      const d = source.docs.get(sub);
+      const r = source.reserved.get(sub);
+      const names = d ? this.#names(conn, sub, d) : conn.reserved_for(r) ? this.#referents(r) : [];
+      for (const id of names) if (!ids.get(id)?.docs.has(id)) ids.set(id, source);
     }
     return ids;
   }
@@ -1267,6 +1480,25 @@ export class Hub {
     for (const source of this.sources) source.reconsider?.(conn);
   }
 
+  // Runs `send`, and writes what it sent only once the connections' records say what that is. A write can bring on
+  // a commit: its `tx` is then fitted to those records, and goes out behind what they say was sent. A connection
+  // whose write fails is closed, and the others are still written to.
+  /** @param {() => void} send */
+  #hold_writes(send) {
+    this.holding++;
+    try { send(); }
+    finally {
+      this.holding--;
+      if (!this.holding) {
+        const conns = [...this.unwritten];
+        this.unwritten.clear();
+        for (const conn of conns) {
+          try { conn.write_queued(); } catch (e) { this.#write_failed(conn, e); }
+        }
+      }
+    }
+  }
+
   // One tx per owner, a pushed doc's before that of the doc that names it. An owner met twice in a chain has one tx,
   // so this order is not a promise.
   /** @param {Connection} conn @param {Map<HubSource, TxChange[]>} groups */
@@ -1276,14 +1508,16 @@ export class Hub {
     if (!conn.closed) for (const [s, changes] of groups) {
       for (const c of changes) if (!c.gone) s.want?.(c.kind, c.key, conn);
     }
-    for (const [s, changes] of [...groups].reverse()) {
-      if (!changes.length) continue;
-      const tx = tx_of(s, changes);
-      conn.tell_upstream(s);
-      tx.changes = changes.map((c) => this.ledger.others_flux(conn, s, c));
-      this.#send(conn, tx);
-      for (const c of changes) if (c.append?.more) this.#send_parts(conn, id_of(c.kind, c.key));
-    }
+    this.#hold_writes(() => {
+      for (const [s, changes] of [...groups].reverse()) {
+        if (!changes.length) continue;
+        const tx = tx_of(s, changes);
+        conn.tell_upstream(s);
+        tx.changes = changes.map((c) => this.ledger.others_flux(conn, s, c));
+        this.#send(conn, tx);
+        for (const c of changes) if (c.append?.more) this.#send_parts(conn, id_of(c.kind, c.key));
+      }
+    });
   }
 
   // Sends connections their view of a doc's marks when the owner committed nothing. It goes at the version the
@@ -1296,7 +1530,7 @@ export class Hub {
     if (!d) return;
     for (const conn of connections) {
       const h = conn.held.get(id);
-      if (conn.closed || conn.own(source) || !conn.subs.has(id) || h?.ver_base !== source.ver_base) continue;
+      if (conn.closed || conn.quiet || conn.own(source) || !conn.subs.has(id) || h?.ver_base !== source.ver_base) continue;
       const change = this.ledger.others_flux(conn, source, { kind, key, flux: d.fields.flux ?? null });
       conn.tell_upstream(source);
       conn.deliver(tx_of(source, [change], h));
@@ -1322,6 +1556,16 @@ export class Hub {
       conn.held.set(id, has_data ? held_at(tx.owner, tx) : NO_DATA);
     }
     conn.deliver(tx);
+    for (const c of tx.changes) {
+      if (!c.append && !('data' in c) && !c.gone) continue;
+      const { commits } = conn.parts.get(id_of(c.kind, c.key)) ?? {};
+      if (commits) for (const [version, part] of commits) {
+        const same_stream = c.append?.stream === part.stream;
+        if (same_stream && part.end > c.append.end) continue;
+        commits.delete(version);
+        part.resolve(same_stream ? 'sent' : 'released');
+      }
+    }
   }
 
   // A tab drops a second change of a doc at one `ver_g` (wire rule 2), so a doc a tx changes more than once goes as
@@ -1347,8 +1591,8 @@ export class Hub {
 
   // Fits a change `c` of a doc, made at `ver_base`, to what the connection holds: the source's words where they say
   // enough, else the doc whole.
-  /** @param {Connection} conn @param {HubSource} source @param {TxChange} c @param {string} ver_base */
-  #fit(conn, source, c, ver_base) {
+  /** @param {Connection} conn @param {HubSource} source @param {TxChange} c @param {string} ver_base @param {Walk} walk */
+  #fit(conn, source, c, ver_base, walk) {
     const id = id_of(c.kind, c.key);
     const d = source.docs.get(id);
     const held = conn.held.get(id);
@@ -1360,12 +1604,14 @@ export class Hub {
     else if ('patch' in c || (is_bodyless(c) && held && held.ver_base !== ver_base)) whole();
     // Fields the tab holds from another source, whichever its run, or from none, do not describe this data.
     else if ('data' in c && d && (marked || held?.owner !== source.owner)) this.#with_fields(c, d);
-    // An append goes out from where this connection was sent the stream (rule 19), or is left to the parts still
-    // going out. A connection that was sent another place, or none, gets the doc whole.
+    // An append goes out from where this connection was sent the stream (rule 19). A continuation waits
+    // for a buffered write even if the transfer of the earlier parts already ended.
     const sent = conn.streams.get(id);
     if (c.append && !('data' in c)) {
-      if (conn.parts.has(id)) delete c.append;
-      else if (sent?.stream !== c.append.stream || sent.end !== c.append.at) whole();
+      if (conn.parts.has(id) || (conn.drained_fn && conn.buffered_fn && sent?.stream === c.append.stream && stream_holds(d.stream, sent.end))) {
+        walk.continuations.add(id);
+        delete c.append;
+      } else if (sent?.stream !== c.append.stream || sent.end !== c.append.at) whole();
     }
     if ('data' in c) { delete c.append; this.#with_stream(conn, c, d); }
     else if (c.append) c.append = stream_part(d.stream, sent.end, this);
@@ -1388,6 +1634,7 @@ export class Hub {
       const id = id_of(ch.kind, ch.key);
       if (ch.gone && !this.#holder_beside(source, id)) this.ledger.forget_edits(id);
     }
+    const appends = new Map(tx.changes.filter((c) => c.append).map((c) => [id_of(c.kind, c.key), c.append]));
     tx = { ...tx, changes: this.#one_per_doc(source, tx.changes) };
     const by = new Map(tx.changes.filter((ch) => 'by' in ch).map((ch) => [id_of(ch.kind, ch.key), ch.by]));
     const out = [];
@@ -1399,7 +1646,11 @@ export class Hub {
       /** @type {TxChange[]} */
       const changes = [];
       walk.groups.set(source, changes);
+      /** @type {TxChange[]} those of `changes`, and those left wholly to a stream's parts */
+      const fitted = [];
       const held_elsewhere = [];
+      /** @type {TxChange[]} the changes of docs with no data, which are not sent */
+      const withheld = [];
       for (const ch of tx.changes) {
         const id = id_of(ch.kind, ch.key);
         if (!conn.subs.has(id)) continue;
@@ -1409,34 +1660,43 @@ export class Hub {
         const c = !conn.serves(d) ? { kind: ch.kind, key: ch.key, gone: true, ...('by' in ch ? { by: ch.by } : {}) } : { ...ch };
         if (is_bodyless(c) && unreadable(d)) {
           if (c.not_live) walk.unread.push([source, c]);
+          withheld.push(c);
           continue;
         }
-        this.#fit(conn, source, c, tx.ver_base);
+        this.#fit(conn, source, c, tx.ver_base, walk);
         walk.seen.add(id);
+        fitted.push(c);
         // Nothing is left of a change that was only an append its parts will bring.
         if (Object.keys(c).some((f) => f !== 'kind' && f !== 'key' && f !== 'by')) changes.push(c);
       }
       const direct = changes.length;
+      // While a `sub` of the doc is open, its data goes with the list and the fields: the tab may have lost a change
+      // of those, and would drop the doc sent again at this version (wire rule 2). Done before what the changes name
+      // is gathered, since a list sent here brings its members (rule 6).
+      const open = new Set(conn.open_subs.values());
+      for (const c of fitted) {
+        const id = id_of(c.kind, c.key);
+        if ('data' in c && open.has(id)) this.#with_fields(c, source.docs.get(id));
+      }
       for (const id of held_elsewhere) this.#gather_holder(conn, id, walk);
       let named = null; // what this connection's subscribed docs name, worked out when first needed
       for (const ch of tx.changes) {
         const id = id_of(ch.kind, ch.key);
         if (ch.gone || conn.subs.has(id) || conn.released.has(id)) continue;
-        if (conn.asked.has(id) || (conn.follows_names && (named ??= this.#named(conn)).has(id))) this.#gather(conn, id, 'pushed', walk);
+        const from = conn.follows_names ? (named ??= this.#named(conn)).get(id) : undefined;
+        if (from || conn.asked.has(id)) this.#gather(conn, id, 'pushed', walk, from);
       }
-      for (const c of changes.slice(0, direct)) {
+      for (const c of fitted) {
         if (c.gone || !conn.follows_names) continue;
         const parent = id_of(c.kind, c.key);
-        if (!conn.without_members.has(parent)) for (const member of this.#members(c)) this.#gather_pushed(conn, member, walk);
+        if (!conn.without_members.has(parent)) for (const member of this.#members(c)) this.#gather_pushed(conn, member, walk, source);
         const d = source.docs.get(parent);
-        if (d) for (const id of this.#referents(d)) this.#gather_pushed(conn, id, walk);
+        if (d) for (const id of this.#referents(d)) this.#gather_pushed(conn, id, walk, source);
       }
-      // While a `sub` of the doc is open, its data goes with the list and the fields: the tab may have lost a change
-      // of those, and would drop the doc sent again at this version (wire rule 2). It pushes no member: the answer does.
-      const open = new Set(conn.open_subs.values());
-      for (const c of changes.slice(0, direct)) {
-        const id = id_of(c.kind, c.key);
-        if ('data' in c && open.has(id)) this.#with_fields(c, source.docs.get(id));
+      // The members a list without data comes to name are pushed too, though the change is not sent (rule 6).
+      for (const c of withheld) {
+        if (!conn.follows_names || conn.without_members.has(id_of(c.kind, c.key))) continue;
+        for (const member of this.#members(c)) this.#gather_pushed(conn, member, walk, source);
       }
       // A doc this tx made or changed and a change here names keeps the tx's `by`.
       for (const c of changes.slice(direct)) if (by.has(id_of(c.kind, c.key))) c.by = by.get(id_of(c.kind, c.key));
@@ -1446,10 +1706,23 @@ export class Hub {
     const outer = this.relaying;
     this.relaying = true;
     try {
-      for (const [conn, { groups, unread }] of out) {
-        for (const [s, c] of unread) this.unread(s, c, conn);
-        if (!conn.closed) this.#send_groups(conn, groups);
-      }
+      const version = version_key(tx);
+      this.#hold_writes(() => {
+        for (const [conn, { groups, unread, continuations }] of out) {
+          for (const [s, c] of unread) this.unread(s, c, conn);
+          if (conn.closed) continue;
+          this.#send_groups(conn, groups);
+          for (const id of continuations) this.#send_parts(conn, id);
+          for (const [id, append] of appends) {
+            if (!conn.subs.has(id)) continue;
+            const parts = conn.parts.get(id);
+            const sent = conn.streams.get(id);
+            if (!parts || sent?.stream !== append.stream || sent.end >= append.end) continue;
+            const { promise, resolve } = /** @type {PromiseWithResolvers<AppendOutcome>} */ (Promise.withResolvers());
+            parts.commits.set(version, { stream: append.stream, end: append.end, done: promise, resolve });
+          }
+        }
+      });
     } finally { this.relaying = outer; }
     // A changed doc may no longer name one still missing. After every send: a release can make a source relay.
     if (!tx.changes.some((ch) => ch.gone || 'members' in ch || 'data' in ch || 'patch' in ch)) return;
@@ -1466,6 +1739,13 @@ function unreadable(d) { return d.data === undefined || d.unread === true; }
 /** @param {TxChange} c */
 function is_bodyless(c) { return !('data' in c) && !('patch' in c) && !c.gone; }
 
+// Throws when one of two sources reserved a doc the other holds or reserved.
+/** @param {HubSource} a @param {HubSource} b */
+function refuse_reserved(a, b) {
+  const taken = [...a.reserved.keys()].find((id) => b.docs.has(id) || b.reserved.has(id)) ?? [...b.reserved.keys()].find((id) => a.docs.has(id));
+  if (taken) throw new Error(`${b.owner} joins ${a.owner} on a hub, and ${taken} is reserved for a tentative doc`);
+}
+
 // The class of a refusal that no answer tells the tab of. A failure is logged.
 /** @param {unknown} e */
 function refused_as(e) {
@@ -1476,6 +1756,11 @@ function refused_as(e) {
 
 /** @param {unknown} e @returns {WireError} */
 function error_of(e) {
-  if (e instanceof Refusal) return { class: e.class, why: e.why };
-  return { class: 'internal', why: String(/** @type {{message?: unknown} | null | undefined} */ (e)?.message || e) };
+  try {
+    if (e instanceof Refusal) {
+      const { class: kind, why } = e;
+      if (typeof kind === 'string' && typeof why === 'string') return { class: kind, why };
+    }
+    return { class: 'internal', why: String(/** @type {{message?: unknown} | null | undefined} */ (e)?.message || e) };
+  } catch { return { class: 'internal', why: 'unprintable error' }; }
 }

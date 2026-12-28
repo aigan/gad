@@ -6,7 +6,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { detached, reads_of, world } from '../gad/engine.mjs';
-import { Doc, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, can_act, gad_of } from '../gad/doc.mjs';
+import {
+  Doc, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, can_act, gad_of,
+  declared_names, label_read, prepared_cause,
+} from '../gad/doc.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { Store, DOC_CEILING, IDLE_MS } from '../gad/store.mjs';
 import { merge_patch, parse_wire_id, relation_keys, wire_id } from '../gad/wire.mjs';
@@ -40,6 +43,23 @@ class Paid extends Doc { static kind = 'paid'; get kind_lock() { return this.dat
 function store(options) { return new Store(options).register(Session, Tree, Group, Pane, Paid); }
 function live(s, doc) { s.net.link = 'up'; s.set_facts(doc, { subscribed: true, live: true }); return doc; }
 const v = (ver_g, ver_base = 1) => ({ ver_base, ver_g });
+
+describe('required arguments to doc helpers', () => {
+  it('rejects a missing kind when listing declarations', () => {
+    assert.throws(() => declared_names(undefined), TypeError);
+  });
+  it('rejects a missing kind when listing relations', () => {
+    assert.throws(() => relations_of(undefined), TypeError);
+  });
+  it('rejects a missing read key', () => {
+    assert.throws(() => label_read({ object: {}, key: undefined }), TypeError);
+  });
+  it('distinguishes a missing name from a value without a recorded cause', () => {
+    const doc = store().doc('session', 'k');
+    assert.equal(prepared_cause(doc, 'title'), undefined);
+    assert.throws(() => prepared_cause(doc, undefined), TypeError);
+  });
+});
 
 describe('identity: one observable per (kind, key)', () => {
   it('memoises observable(new Kind(key)), which keeps instanceof and is the doc itself', () => {
@@ -681,6 +701,26 @@ describe('derived and local docs', () => {
     assert.equal(a.tab, 'steps');
     assert.equal(b.tab, 'plan');
     await assert.rejects(a.action('set', {}), /local doc has no source/);
+  });
+
+  it('a doc stores plain data alone, and refuses a class instance at any depth', () => {
+    class Rows extends Array {}
+    const s = store();
+    assert.throws(() => s.local('pane', 'p', { rows: new Rows() }), /only plain objects/);
+    assert.throws(() => s.local('pane', 'p', { at: [new Date()] }), /only plain objects/);
+    const pane = s.local('pane', 'p', { tab: 'x' });
+    assert.throws(() => s.apply(pane, { data: { seen: new Set() } }), /only plain objects/);
+    assert.throws(() => s.apply(pane, { patch: { rows: [new Map()] } }), /only plain objects/);
+    assert.deepEqual(pane.data, { tab: 'x' });
+    const hidden = Object.defineProperty({}, 'rows', { value: [] });
+    for (const data of [hidden, { [Symbol('rows')]: [] }, { get rows() { return []; } }]) {
+      assert.throws(() => s.apply(pane, { data }), /only enumerable, string-keyed values/);
+    }
+  });
+
+  it('refuses a kind name that holds a #, which would let two docs share an id', () => {
+    class Hashed extends Doc { static kind = 'a#b'; }
+    assert.throws(() => new Store().register(Hashed), { name: 'TypeError', message: 'Hashed.kind holds a #' });
   });
 
   it('a source doc sends actions to the store, which refuses one it cannot gate yet', async () => {
@@ -1434,6 +1474,9 @@ for (const [via, reader, settle] of [
         const { s } = lifetime_store();
         const job = s.doc('job', 'g2');
         assert.equal(job.tree, undefined, 'no data yet');
+        assert.equal(job.steps, undefined, 'no data yet');
+        answer(s, job, null);
+        assert.equal(job.steps, null, 'loaded data holds no list');
         answer(s, job, { tree: null, steps: [] });
         assert.equal(job.tree, null);
         assert.deepEqual(job.steps, []);
@@ -1765,6 +1808,16 @@ describe('subscription cache', () => {
 });
 
 describe('permitted input at the edges', () => {
+  for (const method of ['prepared', 'latch']) {
+    it(`refuses an undefined ${method} name`, () => {
+      const doc = store().doc('session', 'k');
+      const name = /** @type {any} */ (undefined);
+      assert.throws(() => doc[method](name, () => 1), {
+        name: 'TypeError', message: `session#k: ${method} needs a name`,
+      });
+    });
+  }
+
   it('installs the statics a registered kind inherits', () => {
     class Base extends Doc { static kind = 'base_of_sum'; static computed = { total() { return 1; } }; }
     class Sum extends Base { static kind = 'sum'; }
@@ -1777,6 +1830,10 @@ describe('permitted input at the edges', () => {
     const merged = merge_patch({ target: {}, patch: JSON.parse('{"__proto__":{"x":1},"a":{"__proto__":1}}') });
     assert.equal(Object.getPrototypeOf(merged), Object.prototype);
     assert.equal(JSON.stringify(merged), '{"__proto__":{"x":1},"a":{"__proto__":1}}');
+  });
+
+  it('refuses a wire id without a key', () => {
+    assert.throws(() => wire_id({ kind: 'board' }), TypeError);
   });
 
   it('splits a wire id at its first slash only', () => {

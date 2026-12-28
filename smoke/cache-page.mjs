@@ -69,6 +69,12 @@ async function tab({ db = DB, build = 'dev', user = 'user:ann', kinds = [Board, 
   return { store, link, cache, restored, docs, close: () => { for (const r of readers) r.dispose(); link.stop(); cache.close(); } };
 }
 
+// Starts the link of a tab that holds nothing: its cache writes only once welcomed.
+async function welcomed(t) {
+  t.link.start();
+  await until(() => t.link.actor !== null, 'the welcome');
+}
+
 /** First visit: what the hub sent is stored, a collection with its members. */
 async function first_visit() {
   for (const name of [DB, 'gad-smoke-scope', 'gad-smoke-shape', 'gad-smoke-evict', 'gad-smoke-stream']) await wipe(name);
@@ -96,8 +102,9 @@ async function after_reload() {
   // A write would restamp its meta's `at`, so equal records mean nothing was written back.
   const records = async () => JSON.stringify([await stored(), await stored(DB, 'meta')]);
   const before = await records();
-  t.cache.mark(b);
-  t.cache.mark(l);
+  t.link.actor = 'user:ann'; // as its welcome will, so only `cached` holds the write back
+  t.cache.mark(b, t.link.actor);
+  t.cache.mark(l, t.link.actor);
   await t.cache.flush();
   const written_while_cached = await records() !== before;
   t.link.start();
@@ -221,18 +228,20 @@ async function stream() {
   t.link.restore([{ kind: 'log', key: 'l', owner: 'o', version: { ver_base: 'A', ver_g: 1 }, data: {},
     stream: { id: 's', at: 0, end: 2, items: ['a', 'b'] } }]);
   const doc = t.store.peek('log', 'l');
+  await welcomed(t);
   t.store.set_facts(doc, { cached: false, live: true });
-  t.cache.mark(doc);
+  t.cache.mark(doc, t.link.actor);
   await t.cache.flush();
   t.store.apply(doc, { append: { stream: 's', at: 2, end: 3, items: ['c'] }, version: { ver_base: 'A', ver_g: 2 } });
-  t.cache.mark(doc);
+  t.cache.mark(doc, t.link.actor);
   await t.cache.flush();
   const parts = (await stored(db, 'stream')).map((p) => p.items.join(''));
   t.close();
   const t2 = await tab({ db, kinds: [Log], start: false });
   const log = t2.store.peek('log', 'l');
   const restored = { items: log.stream?.items.join(''), end: log.stream?.end, cached: log.cached };
-  t2.cache.mark({ kind: 'log', key: 'l', gone: true });
+  await welcomed(t2);
+  t2.cache.mark({ kind: 'log', key: 'l', gone: true }, t2.link.actor);
   await t2.cache.flush();
   const left = (await stored(db, 'stream')).length + (await stored(db)).length;
   t2.close();

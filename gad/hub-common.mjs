@@ -65,6 +65,7 @@ export { DOC_FIELDS };
 /** @typedef {Ref & {data: DocData, actor?: Actor, client?: Connection}} Reservation */
 /** @typedef {{result: unknown, versions: OwnerVersion[], tentative?: Reservation[]}} RunAnswer */
 /** @typedef {(asked: {kind: Kind, key: Key, actor: Actor, version: Version | null, client: Connection}) => unknown} Load */
+/** @typedef {Promise<void>[]} PushBatch The tails of the request chains for one gathering of pushes. */
 /**
  * @typedef {object} HubSource What a hub needs of a source: `Source`, or `RemoteSource`. What is optional is how a source in
  *   another process counts the readers of its docs (gad/hub-source.mjs).
@@ -82,15 +83,16 @@ export { DOC_FIELDS };
  * @property {(kind: Kind, key: Key, field: Field, mark: {value: unknown, actor: Actor}) => (void | Promise<unknown>)} flux
  * @property {(kind: Kind, key: Key, actor: Actor, on: boolean) => void} presence
  * @property {(client: Connection) => void} release ends everything of a closed connection
+ * @property {(client: Connection) => void} [end_reservations] ends a closed connection's tentative docs, and publishes nothing
  * @property {(id: DocId) => boolean} [stale] whether the doc held may be older than the version it would be sent at
  * @property {(kind: Kind, key: Key) => void} unreserve
- * @property {() => Version} sendable_version the version, its `ver_g` at least 1, of what the hub sends in the owner's name:
- *   called only once `ver_base` is set
+ * @property {() => Version | null} sendable_version a version to send in the owner's name, its `ver_g` at least 1,
+ *   or null when a remote owner has not supplied one yet
  * @property {() => unknown} commit_pending
  * @property {(hub: Hub) => void} [attach]
  * @property {(kind: Kind, key: Key) => boolean} [serves] claims a doc it does not hold yet
  * @property {Load} [load] makes a `sub` wait for the promise it returns
- * @property {(kind: Kind, key: Key, client: Connection) => Promise<unknown> | undefined} [want] counts a connection as a reader
+ * @property {(kind: Kind, key: Key, client: Connection, pushes?: PushBatch) => Promise<unknown> | undefined} [want] counts a connection as a reader
  *   when another doc names this one, the tab asked for it before the source joined, or the hub sends it from this source
  * @property {(kind: Kind, key: Key, client: Connection) => void} [unwant] says a connection stopped reading a doc. Every
  *   source is told, also one that does not count the connection: it does nothing then

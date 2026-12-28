@@ -31,6 +31,8 @@ const fail = (code, why) => { throw new Violation(code, why); };
 const is_obj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const is_str = (v) => typeof v === 'string' && v.length > 0;
 const is_int = (v, min = 0) => Number.isInteger(v) && v >= min;
+// A doc's id is `kind/key`, split at its first slash, so a kind holds none.
+const is_kind = (v) => is_str(v) && !v.includes('/');
 
 function fields(msg, required, optional = []) {
   for (const f of required) if (!(f in msg)) fail('shape', `${msg.type} lacks ${f}`);
@@ -40,7 +42,7 @@ function fields(msg, required, optional = []) {
 }
 
 function check_ref(v, what) {
-  if (!is_obj(v) || !is_str(v.kind) || !is_str(v.key) || Object.keys(v).length !== 2) fail('shape', `${what} is not {kind, key}`);
+  if (!is_obj(v) || !is_kind(v.kind) || !is_str(v.key) || Object.keys(v).length !== 2) fail('shape', `${what} is not {kind, key}`);
 }
 
 function check_version(v, what) {
@@ -89,7 +91,7 @@ export function check_message(from, msg, hop = 'page') {
   const by = source ? ['actor'] : [];
   const actor = () => { if (source && !is_str(msg.actor)) fail('shape', `${t} lacks the actor it is sent for`); };
   const id = () => { if (!is_int(msg.id, 1)) fail('shape', `${t} id is not a positive integer`); };
-  const doc = () => { if (!is_str(msg.kind) || !is_str(msg.key)) fail('shape', `${t} lacks kind or key`); };
+  const doc = () => { if (!is_kind(msg.kind) || !is_str(msg.key)) fail('shape', `${t} lacks kind or key`); };
   if (from === 'client') {
     if (t === 'sub') {
       fields(msg, ['id', 'kind', 'key'], hop === 'page' ? ['version', 'offset', 'push_members'] : ['version']); id(); doc();
@@ -167,7 +169,7 @@ export function check_message(from, msg, hop = 'page') {
 }
 
 function check_change(c, hop = 'page') {
-  if (!is_obj(c) || !is_str(c.kind) || !is_str(c.key)) fail('shape', 'a change is an object with kind and key');
+  if (!is_obj(c) || !is_kind(c.kind) || !is_str(c.key)) fail('shape', 'a change is an object with kind and key');
   for (const f of Object.keys(c)) if (!CHANGE_FIELDS.includes(f)) fail('shape', `a change has unknown field ${f}`);
   // source.md, Left out: no stream and no tentative doc crosses the source hop.
   if (hop !== 'page') for (const f of ['append', 'tentative']) if (f in c) fail('shape', `a change on the source hop carries no ${f}`);
@@ -247,6 +249,7 @@ function clear_model(m) {
 
 const new_part = () => ({ subs: new Set(), more: new Set(), standing: new Map() });
 const subscribed = (m, id) => m.conns.some((c) => !c.closed && c[m.key].subs.has(id));
+
 const pending_sub = (m, id) => [...m.open.values()].some((o) => o.type === 'sub' && o.doc === id);
 
 // A request with an id, from the side whose model `m` is.
@@ -337,6 +340,8 @@ function answered(m, c, msg) {
     }
     // Rule 19: a tab that was told more of the stream follows holds less than its source.
     if (d.stream?.more) fail('unchanged_mismatch', `unchanged answers a resume of ${o.doc}, whose stream the tab holds only part of`);
+    // Rule 7: nor a resume that did not carry the end of the stream held.
+    if (d.stream && !o.mark) fail('unchanged_mismatch', `unchanged answers a resume of ${o.doc} that did not carry the end of its stream`);
     // Rule 7: it says the doc has no `not_live`, unless one arrived while this sub was open.
     if (!o.unread) d.not_live = null;
   } else {
@@ -351,11 +356,13 @@ function answered(m, c, msg) {
   }
   if (!d.gone) s.subs.add(o.doc);
   // A `ready` with no version confirms no data.
-  if (msg.version) d.cached = false;
+  const behind_lost = !!o.lost && !reached(m, d.version, o.lost);
+  const behind_stream = !!msg.version && !d.gone && d.stream?.more === true;
+  if (msg.version && !behind_lost && !behind_stream) d.cached = false;
   d.error = null;
   // Rules 3 and 19: a `tx` lost after the one that answered this sub is not in the answer, so the doc
   // is still to resume. It shows as a change the doc never reached, or as a stream that still says `more`.
-  const behind = (!!o.lost && !reached(m, d.version, o.lost)) || (!!msg.version && !d.gone && d.stream?.more === true);
+  const behind = behind_lost || behind_stream;
   if (behind) m.resync.add(o.doc);
   else m.resync.delete(o.doc);
 }
@@ -368,6 +375,8 @@ const reached = (m, held, lost) => !!held
 // sub of it that is open may have been answered already.
 function miss(m, id, tx) {
   m.resync.add(id);
+  const d = m.docs[id];
+  if (d.data !== null && !d.gone) d.cached = true;
   for (const o of m.open.values()) {
     if (o.type === 'sub' && o.doc === id) o.lost = { owner: tx.owner, ver_base: tx.ver_base, ver_g: tx.ver_g };
   }
@@ -443,7 +452,8 @@ function apply_tx(m, c, tx) {
     // The gone the doc went by, once more: from another connection's hub, or repeated by the transport.
     const gone_again = dropped && !!ch.gone && d.gone && tx.ver_g === d.version.ver_g;
     // Rule 8, tested before the change is applied: a gone change ends the subscription it is tested against.
-    if (!subscribed(m, id) && !pending_sub(m, id) && !gone_again) fail('unsubscribed_change', `tx changes ${id}, which this tab has not subscribed`);
+    const pending = [...open.values()].some((o) => o.type === 'sub' && o.doc === id && o.conn === c);
+    if (!part.subs.has(id) && !pending && !gone_again) fail('unsubscribed_change', `tx changes ${id}, which this tab has not subscribed`);
     if (dropped) {
       if (!m.source && !c.offline && !d.cached && !resync.has(id) && tx.ver_g === d.version.ver_g &&
           'flux' in ch && Object.keys(ch).length === 3) d.flux = ch.flux;

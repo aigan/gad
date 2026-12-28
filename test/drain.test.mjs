@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Refusal } from '../gad/hub.mjs';
 import { until, within } from './support/link.mjs';
-import { client, raw, serve_hub } from './support/ws.mjs';
+import { client, close_frame, raw, serve_hub } from './support/ws.mjs';
 
 const ms = (n) => new Promise((r) => setTimeout(r, n));
 
@@ -18,6 +18,7 @@ function holding() {
     async hold(params, tx) { started++; await held.promise; tx.set(this, { held: true }); return 'done'; },
     refuse() { throw new Refusal('denied', 'no'); },
     crash() { throw new Error('boom'); },
+    unprintable() { throw Object.create(null); },
   } };
   return { held, actions, started: () => started };
 }
@@ -101,6 +102,23 @@ describe('the drain', () => {
     const s = await serve_hub(t);
     assert.deepEqual(await within(s.link.stop({ timeout: 5000 }), 'the idle bridge to stop'), { forced: [], destroyed: 0 });
   });
+
+  it('removes its listener and destroys a pending upgrade even if the hub stop throws', async (t) => {
+    const entered = Promise.withResolvers();
+    const s = await serve_hub(t, { ws: { actor_of: (req) => {
+      if (req.headers.host === 'pending') { entered.resolve(); return new Promise(() => {}); }
+      return 'ann';
+    } } });
+    const active = client(s.url);
+    await active.until((got) => got.some((msg) => msg.type === 'welcome'), 'the active tab to be welcomed');
+    const pending = assert.rejects(raw(t, s.port, { headers: { Host: 'pending' } }), /closed before|ECONNRESET/);
+    await within(entered.promise, 'the pending upgrade to reach actor_of');
+    t.mock.method(s.hub, 'stop', () => { throw new Error('hub stop failed'); });
+    await assert.rejects(within(s.link.stop({ timeout: 1000 }), 'bridge shutdown'), /hub stop failed/);
+    assert.equal(s.server.listenerCount('upgrade'), 0);
+    await pending;
+    await active.closed;
+  });
 });
 
 describe('request accounting', () => {
@@ -122,15 +140,16 @@ describe('request accounting', () => {
       { type: 'unflux', id: 9, kind: 'board', key: 'b', field: 'n' },
       { type: 'leaving', kind: 'board', key: 'b' },
       { type: 'unsub', id: 10, kind: 'board', key: 'b' },
+      { type: 'method', id: 11, name: 'unprintable', kind: 'board', key: 'b', params: {}, version: null },
     ];
     for (const m of sent) a.send(m);
-    await a.until((g) => g.filter((m) => 'id' in m && m.type !== 'ack').length >= 10, 'all ten request answers');
+    await a.until((g) => g.filter((m) => 'id' in m && m.type !== 'ack').length >= 11, 'all eleven request answers');
     const ids = a.got.filter((m) => 'id' in m && m.type !== 'ack').map((m) => m.id);
-    assert.deepEqual([...ids].sort((x, y) => x - y), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'each id once');
-    const no_method = ids.filter((id) => ![3, 4, 5, 6].includes(id));
+    assert.deepEqual([...ids].sort((x, y) => x - y), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], 'each id once');
+    const no_method = ids.filter((id) => ![3, 4, 5, 6, 11].includes(id));
     assert.deepEqual(no_method, [1, 2, 7, 8, 9, 10], 'what the hub answers by itself comes in the order sent; an action is answered when its owner is done');
     const err = (id) => a.got.find((m) => m.id === id && m.type !== 'ack').error?.class;
-    assert.deepEqual([2, 3, 4, 5, 6, 8].map(err), ['not_found', 'denied', 'internal', 'not_found', 'denied', 'not_found']);
+    assert.deepEqual([2, 3, 4, 5, 6, 8, 11].map(err), ['not_found', 'denied', 'internal', 'not_found', 'denied', 'not_found', 'internal']);
     const conn = [...s.hub.conns][0];
     assert.equal(conn.jobs.size, 0);
     a.ws.close();
@@ -152,5 +171,22 @@ describe('request accounting', () => {
     h.held.resolve();
     await ms(10);
     assert.equal(conn.jobs.size, 0);
+  });
+
+  it('abandons jobs when the peer closes text I/O before the TCP socket ends', async (t) => {
+    const h = holding();
+    const ending = Promise.withResolvers();
+    const socket = await serve_hub(t, { actions: h.actions, ws: { close_ms: 5000, end: ending.resolve } });
+    const { sock } = await raw(t, socket.port);
+    const conn = [...socket.hub.conns][0];
+    conn.receive({ type: 'method', id: 1, name: 'hold', kind: 'board', key: 'b', params: {} });
+    await until(h.started, 'the held action to start');
+    sock.write(close_frame(1000));
+    const server_socket = await within(ending.promise, 'the peer close frame to reach the server');
+    assert.equal(server_socket.writableEnded, false);
+    h.held.resolve();
+    await socket.hub.flush();
+    assert.deepEqual(conn.abandoned, [1]);
+    server_socket.end();
   });
 });

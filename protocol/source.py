@@ -37,10 +37,11 @@ WORKING_S = 20  # wire rule 18: a request still open says working this often
 WANTED_S = 60  # source rule 17: a closed connection's docs stay wanted this long
 NEVER = float('-inf')  # when a doc that no commit changed yet was last committed
 MAX_LINE = 16 * 1024 * 1024
+JSON_HEADROOM = 32  # nesting for the wire envelope and the extra call frames at publish, tick or resend
 FLUX_LIMIT = 65536  # a doc's flux as JSON
 VIEWERS_LIMIT = 65536  # the viewers a doc lists, as JSON
 # What one doc, and the changes of one transaction, may come to as JSON, names, data and fields: the rest of a line
-# of 16 MiB is the tx around them and a doc's flux and viewers.
+# of 16 MiB is the tx around them and a doc's flux and viewers. A large tx envelope lowers this limit.
 DOC_LIMIT = MAX_LINE - FLUX_LIMIT - VIEWERS_LIMIT - 65536
 KEEP_REQS = 10_000  # how many answers the library's own request record keeps; a host's record is the host's to prune
 DOC_FIELDS = ('lock', 'not_live', 'members')  # what a host sets on a doc beside its data
@@ -60,13 +61,20 @@ def _copy(value, what):
     """A copy of a JSON value the host handed over, so a later change of the host's own is not the library's
     returns the copy and its length as JSON
     raises ValueError for a value that is not JSON."""
+    # Exercise the encoder with room to spare before the source takes a version or records a request.
+    for _ in range(JSON_HEADROOM):
+        value = [value]
     try:
         text = json.dumps(value, allow_nan=False)
     except (TypeError, ValueError, RecursionError) as e:
         raise ValueError(f'{what} is not JSON: {e}') from None
+    text = text[JSON_HEADROOM:-JSON_HEADROOM]
     if len(text) > MAX_LINE:
         raise ValueError(f'{what} does not fit a line of 16 MiB')
-    return json.loads(text), len(text)
+    try:
+        return json.loads(text), len(text)
+    except RecursionError:
+        raise ValueError(f'{what} is nested deeper than this source reads') from None
 
 
 class Refusal(Exception):
@@ -113,15 +121,13 @@ class Action:
     def done(self, result=None):
         """Answers the action. The answer is recorded under its actor and req (wire rule 16)
         raises ValueError for a result that is not JSON, RuntimeError for a second answer."""
-        answer = {'versions': [dict(self.committed)] if self.committed else []}
-        if result is not None:
-            answer['result'] = _copy(result, 'a result')[0]
-        self.source._answer_action(self, answer, True)
+        self.source._answer_action(self, result=result)
 
     def refuse(self, cls, why=''):
         """Answers the action with an error. A refused action records nothing
-        raises ValueError for an error class wire.md does not have."""
-        self.source._answer_action(self, {'error': {'class': Refusal(cls, why).cls, 'why': why}}, False)
+        raises ValueError for an error class wire.md does not have, RuntimeError for an action that
+        committed: it ran, so `done` answers it."""
+        self.source._answer_action(self, refusal=(cls, why))
 
 
 class Read:
@@ -162,6 +168,7 @@ class Connection:
         self.sent_at = self.heard_at = source.clock()
         # The hub's conversation: this source owns the docs.
         self.open = {}  # the hub's id → {type, said}, until it is answered
+        self.seen = set()  # every id the hub sent a request under: none is used twice (wire rule 9)
         self.standing = {}  # doc id → the id of the sub its request stands by (source rule 6)
         self.queue = {}  # doc id → the hub's subs and unsubs of it not served yet, in the order sent
         self.subs = set()  # doc ids whose changes go to this connection
@@ -185,6 +192,10 @@ class Connection:
     def take(self):
         """returns the lines to write to the hub, in order, and forgets them. One thread writes for one
         connection, and closes the transport once `drained` says so."""
+        with self.source._entry:
+            return self._popped()
+
+    def _popped(self):
         out = []
         while True:
             try:
@@ -201,7 +212,8 @@ class Connection:
     @property
     def pending(self):
         """How many lines wait to be taken: a number that keeps growing says the hub does not read."""
-        return len(self._outbox)
+        with self.source._entry:
+            return len(self._outbox)
 
     @property
     def drained(self):
@@ -217,9 +229,12 @@ class Connection:
         line = replay.to_line(msg)
         if len(line) > MAX_LINE // 4 and len(line.encode('utf-8')) > MAX_LINE:
             # Docs that each fit a line, pushed whole in one transaction, may not fit one together. The receiver
-            # would close on such a line (source.md, Transport), so the connection ends here: the hub then
-            # asks for each doc again and gets each in a tx of its own.
-            self.source._drop(self, True)
+            # would close on such a line (source.md, Transport), so the connection ends: the hub then
+            # asks for each doc again and gets each in a tx of its own. It ends when the call into the library
+            # does, so that the withdrawal of its presence cannot reach another connection before this tx.
+            self._aborted = True
+            self._outbox.clear()
+            self.source._unfit.append(self)
             return
         self.sent_at = self.source.clock()
         self._outbox.append(line)
@@ -240,6 +255,8 @@ class _Entry:
 
     def __exit__(self, kind, value, traceback):
         s = self.source
+        while self.depth == 1 and s._unfit:
+            s._drop(s._unfit.pop(0), True)
         self.depth -= 1
         dirty, failed = (), None
         if not self.depth:
@@ -264,6 +281,12 @@ def _read_doc():
 
 
 _KEEP = object()  # a change that leaves the doc's data as it is
+
+
+def _fits(body, sent, doc_limit):
+    """Whether changes fit one tx, which is one line: `body` is their docs, names, data and fields, `sent`
+    adds what goes with them, flux, viewers and marks. Both leave room for the tx around them."""
+    return body <= doc_limit and sent <= doc_limit + FLUX_LIMIT + VIEWERS_LIMIT + 32768
 
 
 class Source:
@@ -293,6 +316,7 @@ class Source:
         self._entry = _Entry(self)
         self._dirty = set()  # connections to wake when the call into the library ends
         self._failed = []  # what the host's hooks raised during it
+        self._unfit = []  # connections a line did not fit, ended when the call into the library does
         self.owner = owner
         self.build = build
         self.ver_base = ver_base or uuid.uuid4().hex
@@ -310,11 +334,12 @@ class Source:
         self.conns = []
         self.stopped = False
         self.docs = {}
+        doc_limit = self._tx_doc_limit() if docs else DOC_LIMIT
         for d in docs:
             if not 1 <= d.get('ver_g', ver_g) <= ver_g:
                 raise ValueError(f"{d['kind']} {d['key']} starts at a ver_g that is not between 1 and the source's")
             doc, length = _copy({'kind': d['kind'], 'key': d['key'], 'data': d['data'], **{f: d.get(f) for f in DOC_FIELDS}}, 'a doc')
-            if length > DOC_LIMIT:
+            if length > doc_limit:
                 raise ValueError(f"{d['kind']} {d['key']} would not fit a line of 16 MiB")
             self.docs[doc_id(d['kind'], d['key'])] = {'ver_g': d.get('ver_g', ver_g), 'data_g': d.get('ver_g', ver_g),
                                                       'deriving': False, 'size': length,
@@ -377,32 +402,40 @@ class Source:
         source holds none: it has no data until a change gives it some (source.md, A doc a source cannot read)
         returns its `{owner, ver_base, ver_g}`, or None when nothing was committed now
         raises ValueError, with nothing changed, for a change the source hop does not carry, the docs do
-        not allow, or that makes a doc too large for a line, and for a `patch` with `pace`."""
+        not allow, or that makes a doc or the transaction too large for a line, for a `patch` with `pace`,
+        and for a `by` that is no actor id."""
         with self._entry:
+            if by is not None and not replay.is_str(by):
+                raise ValueError('by is an actor id')
             if pace is not None and (isinstance(pace, bool) or not isinstance(pace, (int, float)) or not pace >= 0):
                 raise ValueError('pace is a number of seconds')
             now = self.clock()
-            plans, held, seen, total = [], {}, set(), 0
+            doc_limit = self._tx_doc_limit()
+            plans, held, seen, total, sent = [], {}, set(), 0, 0
             for raw in list(changes):
-                c, i, data, size, length = self._plan(raw)
+                c, i, data, size, length = self._plan(raw, doc_limit)
                 if i in seen:
                     raise ValueError(f"{c['kind']} {c['key']} changes twice in one transaction")
                 seen.add(i)
                 d = self.docs.get(i)
+                plan = (c, i, data, size)
                 if pace is not None:
                     if 'patch' in c:
                         raise ValueError(f"{c['kind']} {c['key']}: a paced change carries the doc whole, data or gone")
                     if d is not None and now < d['at'] + pace:
-                        held[i] = {'plan': (c, i, data, size), 'length': length, 'due': d['at'] + pace}
+                        if 'data' not in c and length > doc_limit:
+                            raise ValueError(f"{c['kind']} {c['key']} would not fit a line of 16 MiB")
+                        held[i] = {'plan': plan, 'length': length, 'due': d['at'] + pace}
                         continue
-                total += length
-                plans.append((c, i, data, size))
-            if total > DOC_LIMIT:  # one transaction is one tx, which is one line
+                body, whole = self._weigh(plan, length, by)
+                total, sent = total + body, sent + whole
+                plans.append(plan)
+            if plans and not _fits(total, sent, doc_limit):
                 raise ValueError('the changes of this transaction would not fit a line of 16 MiB')
             self.paced.update(held)
             return self._transact(plans, by)
 
-    def _plan(self, raw):
+    def _plan(self, raw, doc_limit):
         """Checks one change the host handed over against the docs as they are
         returns `(the change copied, doc id, the doc's data after it or _KEEP, the doc's size, the change's length)`
         raises ValueError for a change that cannot be committed."""
@@ -443,13 +476,31 @@ class Source:
             data = c['data']
         # `size` is an upper bound of the doc whole, names and fields too, cheap to keep: only a doc
         # near the limit is measured.
-        size = 0 if c.get('gone') else length if d is None else d['size'] + length
-        if size > DOC_LIMIT:
+        if c.get('gone'):
+            size = 0
+        elif d is None:
+            size = length
+        elif 'data' in c:  # sent whole, with the fields the doc keeps
+            size = length + len(json.dumps({f: d[f] for f in DOC_FIELDS if f not in c}))
+        else:
+            size = d['size'] + length
+        if size > doc_limit:
             fields = {f: c[f] if f in c else d and d[f] for f in DOC_FIELDS}
             size = len(json.dumps([c['kind'], c['key'], d and d.get('data') if data is _KEEP else data, fields]))
-            if size > DOC_LIMIT:
+            if size > doc_limit:
                 raise ValueError(f"{c['kind']} {c['key']} would not fit a line of 16 MiB")
         return c, i, data, size, length
+
+    def _weigh(self, plan, length, by=None):
+        """What one change comes to in a tx. A change with `data` is sent as the whole doc (`_apply`)
+        returns `(its doc or change, that with what goes with it)`, as `_fits` takes them."""
+        c, i, _, size = plan
+        whole = 'data' in c
+        body = size if whole else length
+        extra = [by, self.fluxes.get(i), self._viewers(i)] if whole else [by]
+        if 'patch' in c:
+            extra.append(self.docs[i]['ver_g'])  # the base is added by _apply
+        return body, body + len(json.dumps(extra)) + (128 if whole else 32)
 
     def _transact(self, plans, by=None):
         """Commits checked changes as one transaction at the next `ver_g`. A change held for one of
@@ -608,16 +659,20 @@ class Source:
                 if now >= until and self.linger.get(i) == until:  # a hook this tick called may have opened a new window
                     del self.linger[i]
                     self._edge(i)
-            plans, total = [], 0
-            for i, h in sorted(self.paced.items(), key=lambda item: item[1]['due']):
-                if now < h['due']:
+            while True:  # a hook run while one tx publishes may commit or forget a held doc, so each reads anew
+                plans, total, sent = [], 0, 0
+                doc_limit = self._tx_doc_limit()
+                for i, h in sorted(self.paced.items(), key=lambda item: item[1]['due']):
+                    if now < h['due']:
+                        break
+                    body, whole = self._weigh(h['plan'], h['length'])
+                    if plans and not _fits(total + body, sent + whole, doc_limit):
+                        break
+                    plans.append(h['plan'])
+                    total, sent = total + body, sent + whole
+                if not plans:
                     break
-                if total + h['length'] > DOC_LIMIT:  # one transaction is one line: the rest go in the next
-                    self._transact(plans)
-                    plans, total = [], 0
-                plans.append(h['plan'])
-                total += h['length']
-            self._transact(plans)
+                self._transact(plans)
 
     def _hook(self, hook, *args):
         """Calls a hook of the host's. What it raises waits for the end of the call into the library."""
@@ -715,8 +770,17 @@ class Source:
             out.append((i, {'kind': d['kind'], 'key': d['key'], field: value, **({'deriving': True} if d['deriving'] else {})}))
         self._publish(out)
 
+    def _tx_message(self, ver_g, changes):
+        return {'type': 'tx', 'owner': self.owner, 'ver_base': self.ver_base, 'ver_g': ver_g, 'changes': changes}
+
+    def _tx_doc_limit(self):
+        # Half the 64 KiB reserve is for the envelope, the other half for marks across the changes.
+        # Charge a larger envelope to the docs so each still has room for its flux and viewers.
+        envelope = len(replay.to_line(self._tx_message(self.ver_g + 1, [])))
+        return DOC_LIMIT - max(0, envelope - 32768)
+
     def _tx(self, c, ver_g, changes):
-        c._send({'type': 'tx', 'owner': self.owner, 'ver_base': self.ver_base, 'ver_g': ver_g, 'changes': changes})
+        c._send(self._tx_message(ver_g, changes))
 
     def _publish(self, items):
         """Sends the transaction at `self.ver_g` to each connection, with what that connection is owed."""
@@ -837,8 +901,10 @@ class Source:
             return None
         if t in replay.ANSWERS:
             return self._answered(c, msg)
-        if 'id' in msg and msg['id'] in c.open:
-            replay.fail('duplicate_id', f"id {msg['id']} is open")
+        if 'id' in msg:
+            if msg['id'] in c.seen:
+                replay.fail('duplicate_id', f"id {msg['id']} was used before")
+            c.seen.add(msg['id'])
         if c.offline and t not in ('unsub', 'leaving'):
             # Wire rule 13: a request that arrives after offline is not run. An unsub still runs, and so does a
             # leaving: it takes back a count this connection carries, as the unsub takes back a subscription.
@@ -960,8 +1026,18 @@ class Source:
                 pass  # the record again: the action stays open, and a method sent again waits for its answer
         return None
 
-    def _answer_action(self, a, answer, keep):
+    def _answer_action(self, a, *, result=None, refusal=None):
         with self._entry:
+            keep = refusal is None
+            if keep:
+                answer = {'versions': [dict(a.committed)] if a.committed else []}
+                if result is not None:
+                    answer['result'] = _copy(result, 'a result')[0]
+            else:
+                if a.committed:
+                    raise RuntimeError(f'action {a.req} committed and cannot be refused')
+                cls, why = refusal
+                answer = {'error': {'class': Refusal(cls, why).cls, 'why': why}}
             if a.answered:
                 raise RuntimeError(f'action {a.req} was answered before')
             if keep and a.record_key is not None:
@@ -1066,6 +1142,10 @@ class Source:
                     self.resend.append({'msg': o['msg'], 'on_result': o['on_result'], 'n': o['n']})
         self.resend.sort(key=lambda e: e['n'])  # sent again in the order they were asked
         c.mine.clear()
+        # Wire rule 14: a close hook can connect the next hub. Its unanswered resume cannot
+        # confirm a doc that was subscribed only here.
+        subscribed = [i for i in self.reading if i in c.read_subs and not self._fed_elsewhere(i)]
+        self._unconfirm(subscribed)
         for i in asked:
             self._edge(i)
         # Source rule 11: the counts the connection carried are withdrawn, in one transaction, at once.
@@ -1074,13 +1154,10 @@ class Source:
         left = [i for i in dict.fromkeys(left) if i in self.docs]
         if left:
             self._own([(i, 'viewers', self._viewers(i)) for i in left])
-        subscribed = [i for i in self.reading if i in c.read_subs]  # in the order first read, as they are resumed
         asked = [i for i in self.reading if i in c.read_standing and i not in c.read_subs]
         c.read_subs.clear()
         c.read_standing.clear()
         c.read_released.clear()
-        # Wire rule 14: a doc subscribed only here is unconfirmed until its resume is answered.
-        self._unconfirm([i for i in subscribed if not self._read_elsewhere(i)])
         # Source rule 24 says the next connection. One that already said hello is it: no hello will come there.
         other = None if self.stopped else self._reader()
         if other:
@@ -1090,12 +1167,15 @@ class Source:
         self._unconfirm([i for i in asked if not self._read_elsewhere(i)])
 
     def _unconfirm(self, ids):
+        changed = []
         for i in ids:
             d = self.read_docs.get(i)
             if d and d['version'] and not d['gone'] and not d['cached']:
                 d['cached'] = True
                 d['deriving'] = False
-                self._changed(i)
+                changed.append(i)
+        for i in changed:
+            self._changed(i)
 
     # What the source reads.
 
@@ -1109,6 +1189,14 @@ class Source:
     def _read_elsewhere(self, i):
         """Whether a sub of the doc stands on a connection. One whose unsub is on its way does not count."""
         return any(i in c.read_standing for c in self.conns)
+
+    def _fed_elsewhere(self, i):
+        """Whether a connection still subscribes the doc for the current holds. Its request need not stand: a
+        resume refused for now ends the request and leaves the subscription. A request with no subscription yet
+        feeds nothing, and a subscription the source released feeds nobody (`_read_tx`). Nor does one count
+        while a tx of the doc is known lost and no resume is open there to bring it on."""
+        return any(i in c.read_subs and not c.read_released.get(i) and (i not in self.behind or self._open_sub(c, i))
+                   for c in self.conns)
 
     def _open_sub(self, c, i):
         """Whether a sub of the doc that the current holds asked for is open on `c`."""
@@ -1267,6 +1355,10 @@ class Source:
                 elif i in self.behind and not c.offline and not self._open_sub(c, i):
                     self._ask_sub(c, i)  # a tx was found lost while this sub was open: the resume it then could not send
             self._changed(i)
+        elif t == 'ready' and ('version' in msg or o['unread']):
+            # The hold is gone, but the connection subscribes until the unsub's ready.
+            # A resume answered with gone leaves no subscription.
+            c.read_subs.add(i)
         self._maybe_close(c)
         return None
 
@@ -1287,7 +1379,8 @@ class Source:
                 d = self.read_docs.get(i)
                 if c.read_released.get(i) and i not in c.read_standing:
                     continue  # a subscription the source gave up here: the doc, if read again, is fed elsewhere
-                if d and d['owner'] == owner and (d['version'] or {}).get('ver_base') != vb and not d['cached']:
+                if (d and d['version'] and not d['gone'] and d['owner'] == owner
+                        and d['version']['ver_base'] != vb and not d['cached']):
                     d['cached'] = True
                     changed.append(i)
         for ch in tx['changes']:
@@ -1303,12 +1396,17 @@ class Source:
                 for p in self.asked.values():
                     if p['doc'] == i and p['conn'] is c and p['msg']['type'] == 'sub':
                         p['seen' if whole else 'unread'] = True
+            # A push subscribes the connection, also while the unsub of a released hold is on its way: until that
+            # unsub's ready the doc is subscribed here, though the change itself is for nobody.
+            if ch.get('pushed') and not ch.get('gone'):
+                c.read_subs.add(i)
+            # With no hold and no request of it here, the hub pushes nothing after this gone.
+            if ch.get('gone') and i not in self.reading and not released:
+                c.read_subs.discard(i)
             # Applied only for a subscription the current holds have on this connection: what a released one
             # still feeds is for nobody, also when the doc is read again elsewhere.
             if i not in self.reading or not (i in c.read_standing or (i in c.read_subs and not released)):
                 continue
-            if ch.get('pushed') and not ch.get('gone') and i in c.read_standing:
-                c.read_subs.add(i)
             d = self.read_docs.get(i)
             ver = d and d['version']
             if ver and ver['ver_base'] == vb and g <= ver['ver_g']:
@@ -1323,6 +1421,9 @@ class Source:
                     d['deriving'] = deriving
                     self.behind.discard(i)
                 if ch.get('gone') and d['gone'] and g == ver['ver_g']:
+                    c.read_subs.discard(i)
+                # With no request standing here the hub cannot have pushed the doc again, so an older gone ends it too.
+                if ch.get('gone') and i not in c.read_standing:
                     c.read_subs.discard(i)
                 # Its source cannot read the doc and committed nothing: it says so at the version held.
                 if unread and g == ver['ver_g']:
@@ -1370,7 +1471,9 @@ class Source:
                     d[f] = ch[f]
             d['owner'] = owner
             d['version'] = {'ver_base': vb, 'ver_g': g}
-            d['cached'] = False
+            # An ordinary update can advance the version before ready confirms the resume.
+            if d['cached'] and (d['gone'] or ch.get('pushed') or not self._open_sub(c, i)):
+                d['cached'] = False
             changed.append(i)
         for i in dict.fromkeys(changed):
             self._changed(i)

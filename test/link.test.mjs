@@ -620,6 +620,14 @@ describe('connections come and go', () => {
     assert.deepEqual(conns[1].sent.map((m) => [m.type, m.field, m.value]), [['flux', 'name', 'a']]);
   });
 
+  it('rejects a flux and an unflux with no field, and sends neither', async () => {
+    const { link, conns, board } = setup();
+    const b = board('b');
+    await assert.rejects(link.flux(b, /** @type {any} */ ({ value: 'a' })), { name: 'TypeError', message: 'board#b: flux needs a field' });
+    await assert.rejects(link.unflux(b, /** @type {any} */ (undefined)), { name: 'TypeError', message: 'board#b: unflux needs a field' });
+    assert.deepEqual([conns[0].sent, link.fluxing.size, link.flux_calls.size], [[], 0, 0]);
+  });
+
   it('rejects a method whose signal is already aborted, and does not send it', async () => {
     const { link, conns, board } = setup();
     const answer = link.method(board('b'), 'set', {}, { signal: AbortSignal.abort() });
@@ -1248,6 +1256,22 @@ describe('connections come and go', () => {
     assert.deepEqual(conn().sent.map((m) => [m.type, m.key]), [['sub', 'a'], ['sub', 'b']], 'denied ends the request');
   });
 
+  it('unconfirms a collection held with members alone until the restarted owner sends it again', () => {
+    const { link, store, conn } = setup();
+    const version = { ver_base: 'A', ver_g: 4 };
+    const list = { kind: 'boards', key: 'l', members: [{ kind: 'board', key: 'm' }] };
+    link.restore([{ ...list, owner: 'r1', version }]);
+    const doc = store.peek('boards', 'l');
+    link.sub(doc);
+    conn().deliver({ type: 'ready', id: 1, version, unchanged: true });
+    assert.deepEqual([doc.data, doc.cached], [undefined, false]);
+    const restart = { type: 'tx', owner: 'r1', ver_base: 'B' };
+    conn().deliver({ ...restart, ver_g: 1, changes: [whole({ n: 1 })] });
+    assert.equal(doc.cached, true);
+    conn().deliver({ ...restart, ver_g: 2, changes: [{ ...whole({}), ...list }] });
+    assert.equal(doc.cached, false);
+  });
+
   it('unconfirms what an owner has not sent again when its first tx the link sees is of a new ver_base', () => {
     const { link, conn, board } = setup();
     const v = { ver_base: 'A', ver_g: 4 };
@@ -1259,6 +1283,38 @@ describe('connections come and go', () => {
     conn().deliver({ type: 'tx', owner: 'r1', ver_base: 'B', ver_g: 1, changes: [{ kind: 'board', key: 'd1', data: { n: 2 } }] });
     assert.deepEqual([d1.cached, d2.cached], [false, true], 'd2 waits for its own change under the new run');
   });
+
+  for (const unchanged of [true, false]) {
+    it(`resumes a doc the draining hub answers ${unchanged ? 'unchanged' : 'whole'} under a superseded owner run`, () => {
+      const { link, board, conns, welcome, tx } = setup();
+      const a = board('a');
+      const b = board('b');
+      const version = { ver_base: 'A', ver_g: 4 };
+      link.restore([{ kind: 'board', key: 'b', owner: 'r1', version, data: { n: 4 } }]);
+      link.sub(b);
+      const old = conns[0];
+      if (!unchanged) tx(4, [{ ...whole({ n: 4 }), key: 'a', pushed: true }], old);
+      old.deliver({ type: 'offline' });
+      welcome();
+      const current = conns[1];
+      link.sub(a);
+      const restart = { type: 'tx', owner: 'r1', ver_base: 'B' };
+      current.deliver({ ...restart, ver_g: 1, changes: [{ ...whole({ n: 1 }), key: 'a' }] });
+      current.deliver({ type: 'ready', id: 2, version: a.version });
+
+      if (unchanged) old.deliver({ type: 'ready', id: 1, version, unchanged: true });
+      else {
+        tx(5, [whole({ n: 5 })], old);
+        assert.deepEqual([a.cached, b.cached, b.data.n], [false, true, 4]);
+        old.deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 5 } });
+      }
+      assert.deepEqual([b.cached, b.live, b.version], [true, false, version]);
+      assert.deepEqual(current.sent.slice(1), [{ type: 'sub', id: 3, kind: 'board', key: 'b', version }]);
+      current.deliver({ ...restart, ver_g: 2, changes: [whole({ n: 2 })] });
+      current.deliver({ type: 'ready', id: 3, version: b.version });
+      assert.deepEqual([a.cached, b.cached, b.live, b.data.n], [false, false, true, 2]);
+    });
+  }
 
   it('is down once stopped, and connecting when started again', () => {
     const { link, store } = setup();

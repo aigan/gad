@@ -27,13 +27,13 @@ const { observable, transaction, withoutRecording } = world;
 /** @typedef {{membership(): {rows: readonly Row[]}|undefined}} Members */
 /**
  * The facts of a range that a collection view's draws read.
- * @typedef {{gone: boolean, members: readonly Ref[]|undefined, old_members: readonly Ref[]|undefined,
+ * @typedef {{gone: boolean, members: readonly Ref[]|undefined, baseline: readonly Ref[]|undefined,
  *   acknowledged: boolean, new_members: readonly Ref[], has_more: boolean|undefined}} RangeFacts
  */
 /**
  * Gad's untracked record of one observable, with what a collection, a member or a viewer keeps in it.
  * @typedef {Partial<Book> & {adding?: Map<string, {timer: ReturnType<typeof setTimeout>|null, unanswered: number,
- *   deadline: number|null}>, removed?: Set<string>,
+ *   deadline: number|null}>, removed?: Set<string>, initial_members?: readonly Ref[],
  *   held_ids?: Set<string>, holding?: Set<string>, view_sets?: Set<Collection[]>, projection?: RangeFacts,
  *   action_timer?: ReturnType<typeof setTimeout>}} CollectionRecord
  */
@@ -168,7 +168,9 @@ export class Collection extends Doc {
   get takes_members() { return true; }
 
   membership_changed() {
-    return this.old_members !== undefined && !world.sameAsPreviousDeep(this.old_members, this.members);
+    const members = this.members;
+    const baseline = membership_baseline(this);
+    return baseline !== undefined && !world.sameAsPreviousDeep(baseline, members);
   }
 
   /**
@@ -182,24 +184,27 @@ export class Collection extends Doc {
    */
   apply_members(members, { surprise, was_acknowledged }) {
     const before = this.members;
-    if (members === undefined) {
+    const next = members === undefined ? undefined : Object.freeze(members.map(frozen_ref));
+    if (before !== undefined && was_acknowledged) {
+      this.old_members = before;
+      gad_of(this).initial_members = undefined;
+    }
+    if (next === undefined) {
       if (before === undefined) return;
-      if (was_acknowledged) this.old_members = before;
       // `apply` acknowledged the list with this change, and a surprise takes that back after this call.
-      else if (this.acknowledged && !surprise) this.write_held(new Set());
+      if (!was_acknowledged && this.acknowledged && !surprise) this.write_held(new Set());
       return;
     }
-    const next = Object.freeze(members.map(frozen_ref));
     this.confirm_new(next);
     if (before === undefined) {
+      // The first list supplies a comparison even when no acknowledged list has been replaced.
+      if (!was_acknowledged || surprise) gad_of(this).initial_members = next;
       this.members = next;
       if (this.doc_db === undefined) this.acknowledged = true;
       if (gad_of(this).view_sets !== undefined) refresh_range_holds(this);
       return;
     }
-    // Kept in `old_members` also when the first list left it unset and unacknowledged.
-    const accepted = was_acknowledged ? before : this.old_members ?? before;
-    this.old_members = accepted;
+    const accepted = membership_baseline(this) ?? before;
     this.members = next;
     // `this.acknowledged`, not `was_acknowledged`: a list that comes back after being gone
     // is acknowledged by `apply`, and then shows no removed row to hold.
@@ -260,7 +265,8 @@ export class Collection extends Doc {
   membership(viewer) {
     hold(this);
     if (this.members === undefined) return undefined;
-    return held_rows(member_rows(this), viewer?.adopted, (ref) => identity_row(ref, 'removed', true));
+    const rows = member_rows(this);
+    return held_rows(rows, viewer?.adopt?.(rows), (ref) => identity_row(ref, 'removed', true));
   }
 
   /**
@@ -308,33 +314,33 @@ export class Viewer {
     this.collection = collection;
     this.holding = false;
     this.acting = false;
-    /** The adopted refs, with `removed: true` when already removed on entry, or null outside a hold. */
-    this.adopted = /** @type {readonly AdoptedRef[]|null} */ (null);
+    /** The active hold's snapshot, or null when the viewer is showing live rows. */
+    this.adopt = /** @type {ReturnType<typeof adopt_when_shown>|null} */ (null);
   }
 
   /** The pointer or focus entered the list: keep its rows as they are now. */
   hold() {
-    if (this.holding && this.adopted !== null) return;
+    if (this.holding && this.adopt?.() !== undefined) return;
     transaction(() => {
       this.holding = true;
-      if (!this.acting) this.adopted = snapshot(this.collection);
+      if (!this.acting) this.adopt = adopt_when_shown(this.collection);
     });
   }
 
   /** The pointer and focus left the list: show what is current. */
   release() {
-    transaction(() => { this.holding = false; this.adopted = null; });
+    transaction(() => { this.holding = false; this.adopt = null; });
   }
 
   /** The reader acted on the list: show changes for `ACTION_WINDOW_MS`, then hold again if still in it. */
   mark_action() {
     clearTimeout(gad_of(this).action_timer);
-    transaction(() => { this.acting = true; this.adopted = null; });
+    transaction(() => { this.acting = true; this.adopt = null; });
     gad_of(this).action_timer = setTimeout(() => {
       gad_of(this).action_timer = undefined;
       transaction(() => {
         this.acting = false;
-        if (this.holding) this.adopted = snapshot(this.collection);
+        if (this.holding) this.adopt = adopt_when_shown(this.collection);
       });
     }, ACTION_WINDOW_MS);
   }
@@ -346,14 +352,28 @@ export class Viewer {
   }
 }
 
-// The rows shown now, as refs, read without recording: what a hold adopts.
+// Capture the rows already shown or, during loading, memoize the first rows
+// drawn. The memo belongs to this hold and does not write an observable in a draw.
 /** @param {Members} collection */
-function snapshot(collection) {
+function adopt_when_shown(collection) {
   const shown = withoutRecording(() => collection.membership());
-  if (shown === undefined) return null;
-  return Object.freeze(shown.rows.map(({ id, kind, key, tag }) => {
+  let adopted = shown === undefined ? undefined : adopted_refs(shown.rows);
+  return (/** @type {readonly Row[]|undefined} */ rows = undefined) => {
+    if (rows !== undefined) adopted ??= adopted_refs(rows);
+    return adopted;
+  };
+}
+
+/** @param {readonly Row[]} rows */
+function adopted_refs(rows) {
+  return Object.freeze(rows.map(({ id, kind, key, tag }) => {
     return Object.freeze(/** @type {AdoptedRef} */ (tag === 'removed' ? { id, kind, key, removed: true } : { id, kind, key }));
   }));
+}
+
+/** @param {Collection} collection */
+function membership_baseline(collection) {
+  return collection.old_members ?? gad_of(collection).initial_members;
 }
 
 // A collection's rows before a viewer's hold, as identity rows: the accepted
@@ -362,7 +382,7 @@ function snapshot(collection) {
 /** @param {Collection} collection */
 function member_rows(collection) {
   const members = /** @type {readonly Ref[]} */ (collection.members);
-  const accepted = collection.old_members;
+  const accepted = membership_baseline(collection);
   const current = new Set(members.map(id_of));
   let rows;
   if (collection.acknowledged || accepted === undefined) rows = members.map((ref) => identity_row(ref, 'current'));
@@ -498,7 +518,7 @@ function range_rows(ranges) {
     if (members === undefined) continue;
     loaded = true;
     for (const ref of members) current.set(id_of(ref), ref);
-    for (const ref of range.acknowledged ? members : range.old_members ?? members) accepted.set(id_of(ref), ref);
+    for (const ref of range.acknowledged ? members : range.baseline ?? members) accepted.set(id_of(ref), ref);
   }
   if (!loaded) return undefined;
   const rows = merged_rows({ accepted: [...accepted.values()], members: [...current.values()], current });
@@ -539,7 +559,7 @@ function range_facts(range) {
   return {
     gone: range.gone,
     members: range.gone ? undefined : range.members,
-    old_members: range.old_members,
+    baseline: membership_baseline(range),
     acknowledged: range.acknowledged,
     new_members: range.new_members,
     has_more: range.gone ? undefined : range.data?.has_more,
@@ -590,7 +610,7 @@ export function collection_view(store, kind, rangeKeys, { push_members = true } 
     combined() {
       const rows = range_rows(facts);
       if (rows === undefined) return undefined;
-      const shown = held_rows(rows, viewer.adopted, (ref) => identity_row(ref, 'removed', true));
+      const shown = held_rows(rows, viewer.adopt?.(rows), (ref) => identity_row(ref, 'removed', true));
       if (!push_members) return shown;
       return with_docs(store, shown, (r, doc, tag) => {
         hold(doc);

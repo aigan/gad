@@ -2,11 +2,11 @@
 // it is observed and applies what the source sends.
 //
 // @tt-about gad-doc
-import { world, deep_freeze } from './engine.mjs';
+import { world, deep_freeze, freeze_data } from './engine.mjs';
 import { Trace } from './trace.mjs';
 import { DOC_FIELDS, UPDATING_AFTER_MS, merge_patch } from './wire.mjs';
 import {
-  EMPTY, MAX_TIMER_MS, Doc, gad_of, book_of, in_use, computed_counts, prepared_counts, doc_id, inspecting, inspect,
+  EMPTY, MAX_TIMER_MS, Doc, gad_of, book_of, in_use, computed_counts, prepared_counts, doc_id, inspecting, inspect, require_held_doc,
   has_no_source, waits, report_change, install_kind,
 } from './doc.mjs';
 import { run_action } from './actions.mjs';
@@ -224,6 +224,8 @@ export class Store {
     for (const Kind of kinds) {
       if (!(Kind.prototype instanceof Doc)) throw new TypeError(`${Kind.name} does not extend Doc`);
       if (!Object.hasOwn(Kind, 'kind')) throw new TypeError(`${Kind.name} has no static kind`);
+      // A doc's id is `kind#key`, split at its first `#`: a key may hold one, a kind may not.
+      if (Kind.kind.includes('#')) throw new TypeError(`${Kind.name}.kind holds a #`);
       const known = this.kinds.get(Kind.kind);
       if (known && known !== Kind) throw new Error(`kind ${Kind.kind} is already registered`);
       install_kind(Kind);
@@ -276,6 +278,7 @@ export class Store {
    * The doc of `kind` and `key`, made once, without watching it: the link makes
    * the docs a `tx` brings (a pushed member or referent) this way. The hub has
    * subscribed such a doc, and no reader holds it until one reads it through `doc()`.
+   * A formatter row stops at a missing doc. Other `inspect` reads may make one without storing it.
    * `kind` comes before `key`, the order of the doc's `kind#key` id.
    * @param {string|typeof Doc} kind
    * @param {string} key
@@ -286,10 +289,13 @@ export class Store {
     const id = doc_id({ kind: Kind.kind, key });
     let doc = this.docs.get(id);
     if (doc === undefined) {
+      require_held_doc();
       doc = observable(new Kind(key));
       Object.assign(gad_of(doc), new_book(this, false));
-      this.docs.set(id, doc);
-      this.check_ceiling();
+      if (!inspecting) {
+        this.docs.set(id, doc);
+        this.check_ceiling();
+      }
     }
     return doc;
   }
@@ -525,7 +531,7 @@ export class Store {
     this.locals++;
     transaction(() => {
       doc.live = true;
-      if (data !== undefined) { doc.doc_db = deep_freeze(data); doc.acknowledged = true; }
+      if (data !== undefined) { doc.doc_db = freeze_data(data); doc.acknowledged = true; }
     });
     this.time_wait(doc);
     return doc;
@@ -589,8 +595,8 @@ export class Store {
         doc.cached = false;
       } else {
         let next;
-        if (change.data !== undefined) next = deep_freeze(change.data);
-        else next = merge_patch({ target: before ?? EMPTY, patch: change.patch });
+        if (change.data !== undefined) next = freeze_data(change.data);
+        else next = freeze_data(merge_patch({ target: before ?? EMPTY, patch: change.patch }));
         if (before === undefined) {
           // A pending deletion leaves the version the reader saw. Compare a
           // surprise restore with it, but only the new surprise needs an answer.
@@ -684,7 +690,7 @@ export class Store {
     transaction(() => {
       for (const [name, value] of Object.entries(facts)) {
         if (!FACTS.has(name)) throw new TypeError(`${name} is not a fact set_facts writes`);
-        doc[name] = deep_freeze(value);
+        doc[name] = freeze_data(value);
       }
       this.trace?.changed(doc);
     });

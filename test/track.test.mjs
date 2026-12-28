@@ -280,6 +280,46 @@ describe('WAIT', () => {
 });
 
 describe('data-gad-state', () => {
+  it('records both the draw and the state of a host connected by an attribute callback', async () => {
+    const { s } = store();
+    const doc = answer(s, s.doc('item', 'nested'), { v: 1 });
+    const host = stand_in();
+    const set = host.setAttribute.bind(host);
+    let child;
+    host.setAttribute = (name, value) => {
+      set(name, value);
+      child ??= track(stand_in(), (h) => { h.out = doc.data.v; });
+    };
+    const parent = track(host, () => { void s.doc('item', 'loading').data; });
+    assert.equal(child.host.out, 1);
+    s.set_facts(doc, { lock: { why: 'closing' } });
+    await flush();
+    assert.equal(child.state, 'locked');
+    assert.equal(child.draws, 1);
+    s.apply(doc, { data: { v: 2 } });
+    await flush();
+    assert.equal(child.host.out, 2);
+    child.disconnect();
+    parent.disconnect();
+  });
+
+  it("keeps what a child's attribute callback reads out of the parent's draw", async () => {
+    const { s } = store();
+    const doc = s.doc('item', 'attr');
+    const o = world.observable({ n: 0 });
+    const host = stand_in('child');
+    const set = host.setAttribute.bind(host);
+    host.setAttribute = (name, value) => { void o.n; set(name, value); };
+    let child = null;
+    const parent = track(stand_in('parent'), () => { child ??= track(host, () => { void doc.data; }); });
+    assert.equal(host.getAttribute('data-gad-state'), 'initiating');
+    o.n = 1;
+    await flush();
+    assert.equal(parent.draws, 1);
+    child.disconnect();
+    parent.disconnect();
+  });
+
   it('follows the ladder error > loading > updating > flux > locked over the docs drawn', async () => {
     const { s } = store();
     const a = answer(s, s.doc('item', 's1'), { v: 1 });
@@ -455,6 +495,16 @@ describe('row', () => {
     t.disconnect();
   });
 
+  it('does not make the draw depend on what the reporter reads', async () => {
+    const seen = world.observable({ n: 0 });
+    configure({ report: () => seen.n });
+    const t = track(stand_in(), (h) => { h.out = row(() => { throw new Error('bad row'); }, () => 'ERR'); });
+    seen.n = 1;
+    await flush();
+    assert.equal(t.draws, 1);
+    t.disconnect();
+  });
+
   it('lets WAIT through to the host', () => {
     const t = track(stand_in(), (h) => { h.out = row(() => { throw WAIT; }); });
     assert.equal(t.waiting, true);
@@ -564,12 +614,13 @@ describe('pace', () => {
   });
 
   it('waits for one animation frame where there is one, and cancels it on disconnect', async () => {
-    const { requestAnimationFrame, cancelAnimationFrame } = globalThis;
+    const globals = ['requestAnimationFrame', 'cancelAnimationFrame'].map((name) =>
+      [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
     const frames = [];
     const cancelled = [];
-    globalThis.requestAnimationFrame = (run) => frames.push(run);
-    globalThis.cancelAnimationFrame = (id) => cancelled.push(id);
     try {
+      globalThis.requestAnimationFrame = (run) => frames.push(run);
+      globalThis.cancelAnimationFrame = (id) => cancelled.push(id);
       const o = world.observable({ n: 0 });
       const t = track(stand_in(), (h) => { h.out = o.n; }, { pace: 'frame' });
       o.n = 1; await flush(); o.n = 2; await flush();
@@ -582,7 +633,10 @@ describe('pace', () => {
       assert.deepEqual(cancelled, [2]);
       await settled();
     } finally {
-      Object.assign(globalThis, { requestAnimationFrame, cancelAnimationFrame });
+      for (const [name, descriptor] of globals) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else delete globalThis[name];
+      }
     }
   });
 });

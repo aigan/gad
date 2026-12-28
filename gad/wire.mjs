@@ -40,10 +40,15 @@ export function merge_patch({ target, patch }) {
 }
 
 /**
- * The id the hub, the link and the cache key a doc by, `kind/key`.
+ * The id the hub, the link and the cache key a doc by, `kind/key`. A kind holds no slash, or two
+ * docs would share an id.
  * @param {Ref} ref
  */
-export const wire_id = ({ kind, key }) => `${kind}/${key}`;
+export const wire_id = ({ kind, key }) => {
+  if (kind.includes('/')) throw new TypeError(`a kind holds no slash: ${kind}`);
+  if (key === undefined) throw new TypeError(`a ${kind} doc needs a key`);
+  return `${kind}/${key}`;
+};
 
 /**
  * The `[kind, key]` of a `wire_id`, split at its first slash.

@@ -142,9 +142,10 @@ visible without anyone asking.</p>
 <h3>Chrome console view of a doc <span class="status built">built</span></h3>
 <p>A doc is a reactive proxy, and a console shows a proxy as its handler and target. With
 <code>gad/devtools.mjs</code> imported, <code>console.log(doc)</code> in Chrome shows <code>kind#key</code> and
-the doc's state on one line. Opened, it is a table of the doc's data, its facts, and each computed value, prepared
-value and relation, with a value that fails shown as its error and provenance. The formatter only reads: it
-subscribes no doc and starts no prepared value.</p>
+the doc's state on one line when state uses Gad's base logic. Opening the doc shows kind-dependent state,
+the doc's data and facts, and each computed value, prepared value and relation. A failed value shows its
+error and provenance. A value that needs a missing doc shows <code>...</code>. The formatter only reads: it
+creates and subscribes no doc and starts no prepared value.</p>
 <p>Chrome uses a formatter only after <em>Custom formatters</em> is turned on in the DevTools settings, which no
 page can do for its reader. The demo asks the same formatter and draws the answer in the page.</p>
 <p class="api">gad/devtools.mjs: formatter_doc (header, hasBody, body), added to window.devtoolsFormatters on import</p>

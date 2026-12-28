@@ -375,8 +375,8 @@
   "what": "commit applies before it checks all",
   "edits": [
    {
-    "old": "                plans.append((c, i, data, size))\n",
-    "new": "                plans.append((c, i, data, size))\n                if d is not None and data is not _KEEP:\n                    d['data'] = data\n"
+    "old": "                plans.append(plan)\n",
+    "new": "                plans.append(plan)\n                if d is not None and data is not _KEEP:\n                    d['data'] = data\n"
    }
   ]
  },
@@ -538,8 +538,8 @@
   "what": "doc limit off by one",
   "edits": [
    {
-    "old": "            if size > DOC_LIMIT:\n",
-    "new": "            if size > DOC_LIMIT + 1:\n"
+    "old": "            if size > doc_limit:\n",
+    "new": "            if size > doc_limit + 1:\n"
    }
   ]
  },
@@ -1212,6 +1212,17 @@
   ]
  },
  {
+  "id": "reader-released_sub_ready_ignored",
+  "batch": "reader",
+  "what": "a released sub's ready leaves the connection unsubscribed before the unsub is answered",
+  "edits": [
+   {
+    "old": "        elif t == 'ready' and ('version' in msg or o['unread']):",
+    "new": "        elif False:"
+   }
+  ]
+ },
+ {
   "id": "reader-ready_subscribes_without_standing",
   "batch": "reader",
   "what": "ready subscribes without standing",
@@ -1420,7 +1431,7 @@
   "what": "pushed not subscribed",
   "edits": [
    {
-    "old": "            if ch.get('pushed') and not ch.get('gone') and i in c.read_standing:\n                c.read_subs.add(i)\n",
+    "old": "            if ch.get('pushed') and not ch.get('gone'):\n                c.read_subs.add(i)\n",
     "new": ""
    }
   ]
@@ -1907,7 +1918,7 @@
   "what": "Action.done lists no versions",
   "edits": [
    {
-    "old": "answer = {'versions': [dict(self.committed)] if self.committed else []}",
+    "old": "answer = {'versions': [dict(a.committed)] if a.committed else []}",
     "new": "answer = {'versions': []}"
    }
   ]
@@ -1929,8 +1940,8 @@
   "what": "Action.done records nothing",
   "edits": [
    {
-    "old": "self.source._answer_action(self, answer, True)",
-    "new": "self.source._answer_action(self, answer, False)"
+    "old": "if keep and a.record_key is not None:",
+    "new": "if False:"
    }
   ]
  },
@@ -1940,8 +1951,8 @@
   "what": "Action.refuse is recorded",
   "edits": [
    {
-    "old": "self.source._answer_action(self, {'error': {'class': Refusal(cls, why).cls, 'why': why}}, False)",
-    "new": "self.source._answer_action(self, {'error': {'class': Refusal(cls, why).cls, 'why': why}}, True)"
+    "old": "if keep and a.record_key is not None:",
+    "new": "if a.record_key is not None:"
    }
   ]
  },
@@ -1973,8 +1984,8 @@
   "what": "Action.done aliases versions entry",
   "edits": [
    {
-    "old": "[dict(self.committed)] if self.committed else []",
-    "new": "[self.committed] if self.committed else []"
+    "old": "[dict(a.committed)] if a.committed else []",
+    "new": "[a.committed] if a.committed else []"
    }
   ],
   "class": "equivalent",
@@ -6239,8 +6250,8 @@
   "what": "_read_tx: rule 4 tells holds of an already cached doc again",
   "edits": [
    {
-    "old": "(d['version'] or {}).get('ver_base') != vb and not d['cached']:",
-    "new": "(d['version'] or {}).get('ver_base') != vb:"
+    "old": "d['version']['ver_base'] != vb and not d['cached']):",
+    "new": "d['version']['ver_base'] != vb):"
    }
   ]
  },
@@ -6363,7 +6374,7 @@
   "what": "_read_tx: a pushed doc does not subscribe",
   "edits": [
    {
-    "old": "            if ch.get('pushed') and not ch.get('gone') and i in c.read_standing:\n                c.read_subs.add(i)\n",
+    "old": "            if ch.get('pushed') and not ch.get('gone'):\n                c.read_subs.add(i)\n",
     "new": ""
    }
   ]
@@ -6790,15 +6801,13 @@
  {
   "id": "r2-P49",
   "batch": "general-r2",
-  "what": "_read_tx: pushed subscribes though the request does not stand",
+  "what": "_read_tx: pushed subscribes only where the request stands",
   "edits": [
    {
-    "old": "            if ch.get('pushed') and not ch.get('gone') and i in c.read_standing:",
-    "new": "            if ch.get('pushed') and not ch.get('gone'):"
+    "old": "            if ch.get('pushed') and not ch.get('gone'):",
+    "new": "            if ch.get('pushed') and not ch.get('gone') and i in c.read_standing:"
    }
-  ],
-  "class": "equivalent",
-  "why": "a pushed change is applied only where the request stands or the doc is subscribed already"
+  ]
  },
  {
   "id": "r2-P50",
@@ -6806,12 +6815,12 @@
   "what": "_read_tx: a pushed gone subscribes",
   "edits": [
    {
-    "old": "            if ch.get('pushed') and not ch.get('gone') and i in c.read_standing:",
-    "new": "            if ch.get('pushed') and i in c.read_standing:"
+    "old": "            if ch.get('pushed') and not ch.get('gone'):",
+    "new": "            if ch.get('pushed'):"
    }
   ],
   "class": "equivalent",
-  "why": "a gone newer than what is held ends the subscription two lines later, and `read_subs` of a doc held as gone is never read"
+  "why": "a gone newer than what is held ends the subscription again when it is applied, `read_subs` of a doc held as gone is never read, and one of a released hold ends at the unsub's ready"
  },
  {
   "id": "r2-P51",
@@ -7306,8 +7315,8 @@
   "what": "Action.done: refuse answered as recorded done (keep flag) -> done not kept when result given",
   "edits": [
    {
-    "old": "self.source._answer_action(self, answer, True)",
-    "new": "self.source._answer_action(self, answer, result is None)"
+    "old": "if keep and a.record_key is not None:",
+    "new": "if keep and a.record_key is not None and result is None:"
    }
   ]
  },
@@ -7317,8 +7326,8 @@
   "what": "Action.refuse: why dropped from the error",
   "edits": [
    {
-    "old": "{'class': Refusal(cls, why).cls, 'why': why}}, False)",
-    "new": "{'class': Refusal(cls, why).cls, 'why': ''}}, False)"
+    "old": "answer = {'error': {'class': Refusal(cls, why).cls, 'why': why}}",
+    "new": "answer = {'error': {'class': Refusal(cls, why).cls, 'why': ''}}"
    }
   ]
  },
@@ -7800,7 +7809,7 @@
   "what": "commit: a doc measured over the limit is let through",
   "edits": [
    {
-    "old": "            if size > DOC_LIMIT:\n                raise ValueError",
+    "old": "            if size > doc_limit:\n                raise ValueError",
     "new": "            if False:\n                raise ValueError"
    }
   ]
@@ -7898,7 +7907,7 @@
   "what": "commit: the measured size is not kept (bound restarts)",
   "edits": [
    {
-    "old": "plans.append((c, i, data, size))",
+    "old": "plans.append(plan)",
     "new": "plans.append((c, i, data, length))"
    }
   ]
@@ -7944,8 +7953,8 @@
   "what": "commit: partial apply — a refused later change leaves earlier ones applied",
   "edits": [
    {
-    "old": "                plans.append((c, i, data, size))\n",
-    "new": "                plans.append((c, i, data, size))\n                if d is not None and data is not _KEEP:\n                    d['data'] = data\n"
+    "old": "                plans.append(plan)\n",
+    "new": "                plans.append(plan)\n                if d is not None and data is not _KEEP:\n                    d['data'] = data\n"
    }
   ]
  },
@@ -9040,8 +9049,8 @@
   "what": "_answer_action: not under the entry (no wake)",
   "edits": [
    {
-    "old": "    def _answer_action(self, a, answer, keep):\n        with self._entry:",
-    "new": "    def _answer_action(self, a, answer, keep):\n        if True:"
+    "old": "    def _answer_action(self, a, *, result=None, refusal=None):\n        with self._entry:",
+    "new": "    def _answer_action(self, a, *, result=None, refusal=None):\n        if True:"
    }
   ]
  },
@@ -9980,8 +9989,8 @@
   "what": "_read_tx: an owner that started again marks docs already under the new ver_base",
   "edits": [
    {
-    "old": "if d and d['owner'] == owner and (d['version'] or {}).get('ver_base') != vb and not d['cached']:",
-    "new": "if d and d['owner'] == owner and not d['cached']:"
+    "old": "and d['version']['ver_base'] != vb and not d['cached']):",
+    "new": "and not d['cached']):"
    }
   ]
  },
@@ -9991,8 +10000,8 @@
   "what": "_read_tx: an owner that started again marks other owners' docs",
   "edits": [
    {
-    "old": "if d and d['owner'] == owner and (d['version'] or {}).get('ver_base') != vb and not d['cached']:",
-    "new": "if d and (d['version'] or {}).get('ver_base') != vb and not d['cached']:"
+    "old": "if (d and d['version'] and not d['gone'] and d['owner'] == owner",
+    "new": "if (d and d['version'] and not d['gone']"
    }
   ]
  },
@@ -10872,8 +10881,8 @@
   "what": "tick commits a held change only after its moment",
   "edits": [
    {
-    "old": "                if now < h['due']:\n                    break",
-    "new": "                if now <= h['due']:\n                    break"
+    "old": "                    if now < h['due']:\n                        break",
+    "new": "                    if now <= h['due']:\n                        break"
    }
   ]
  },
@@ -10894,8 +10903,8 @@
   "what": "tick puts all that is due in one line",
   "edits": [
    {
-    "old": "                if total + h['length'] > DOC_LIMIT:",
-    "new": "                if False:"
+    "old": "                    if plans and not _fits(total + body, sent + whole, doc_limit):",
+    "new": "                    if False:"
    }
   ]
  },
@@ -10905,8 +10914,8 @@
   "what": "tick does not count what a transaction holds",
   "edits": [
    {
-    "old": "                plans.append(h['plan'])\n                total += h['length']",
-    "new": "                plans.append(h['plan'])"
+    "old": "                    total, sent = total + body, sent + whole",
+    "new": "                    pass"
    }
   ]
  },
@@ -10962,6 +10971,113 @@
    {
     "old": "                                                      'at': NEVER, **doc}",
     "new": "                                                      'at': 0, **doc}"
+   }
+  ]
+ },
+ {
+  "id": "read-restart-1",
+  "batch": "read-restart",
+  "what": "_read_tx: an owner's restart caches gone and never-sent docs",
+  "edits": [
+   {
+    "old": "if (d and d['version'] and not d['gone'] and d['owner'] == owner\n                        and d['version']['ver_base'] != vb and not d['cached']):",
+    "new": "if d and d['owner'] == owner and (d['version'] or {}).get('ver_base') != vb and not d['cached']:"
+   }
+  ]
+ },
+ {
+  "id": "action-lock-1",
+  "batch": "action-lock",
+  "what": "answering an action reads its committed version before taking the lock",
+  "edits": [
+   {
+    "old": "    def _answer_action(self, a, *, result=None, refusal=None):\n        with self._entry:",
+    "new": "    def _answer_action(self, a, *, result=None, refusal=None):\n        committed = a.committed\n        with self._entry:"
+   },
+   {
+    "old": "[dict(a.committed)] if a.committed else []",
+    "new": "[dict(committed)] if committed else []"
+   },
+   {
+    "old": "if a.committed:\n                    raise RuntimeError",
+    "new": "if committed:\n                    raise RuntimeError"
+   }
+  ]
+ },
+ {
+  "id": "tx-envelope-1",
+  "batch": "tx-envelope",
+  "what": "commit and tick leave a fixed allowance for the transaction envelope",
+  "edits": [
+   {
+    "old": "return DOC_LIMIT - max(0, envelope - 32768)",
+    "new": "return DOC_LIMIT"
+   }
+  ]
+ },
+ {
+  "id": "commit-actor-1",
+  "batch": "commit-actor",
+  "what": "commit: an actor that is no actor id is found only when a line is made",
+  "edits": [
+   {
+    "old": "            if by is not None and not replay.is_str(by):\n                raise ValueError('by is an actor id')\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "fed-elsewhere-1",
+  "batch": "fed-elsewhere",
+  "what": "_closed: a standing request elsewhere, not a subscription, keeps a doc confirmed",
+  "edits": [
+   {
+    "old": "i in c.read_subs and not self._fed_elsewhere(i)]",
+    "new": "i in c.read_subs and not self._read_elsewhere(i)]"
+   }
+  ]
+ },
+ {
+  "id": "fed-elsewhere-2",
+  "batch": "fed-elsewhere",
+  "what": "_fed_elsewhere: a released subscription keeps a doc confirmed",
+  "edits": [
+   {
+    "old": "i in c.read_subs and not c.read_released.get(i) and (i not in",
+    "new": "i in c.read_subs and (i not in"
+   }
+  ]
+ },
+ {
+  "id": "fed-elsewhere-3",
+  "batch": "fed-elsewhere",
+  "what": "_fed_elsewhere: a subscription keeps a doc confirmed though a tx of it is known lost",
+  "edits": [
+   {
+    "old": " and (i not in self.behind or self._open_sub(c, i))\n",
+    "new": "\n"
+   }
+  ]
+ },
+ {
+  "id": "fed-elsewhere-4",
+  "batch": "fed-elsewhere",
+  "what": "_read_tx: a gone with no hold and no request leaves the subscription",
+  "edits": [
+   {
+    "old": "            if ch.get('gone') and i not in self.reading and not released:\n                c.read_subs.discard(i)\n",
+    "new": ""
+   }
+  ]
+ },
+ {
+  "id": "fed-elsewhere-5",
+  "batch": "fed-elsewhere",
+  "what": "_read_tx: an older gone leaves a subscription whose request does not stand",
+  "edits": [
+   {
+    "old": "                if ch.get('gone') and i not in c.read_standing:\n                    c.read_subs.discard(i)\n",
+    "new": ""
    }
   ]
  }

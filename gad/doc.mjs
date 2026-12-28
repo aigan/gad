@@ -11,7 +11,7 @@ import { world, deep_freeze, reads_of, detached, recording } from './engine.mjs'
 import { traced, frame, within } from './trace.mjs';
 import { UPDATING_AFTER_MS, relation_keys } from './wire.mjs';
 
-const { transaction, untrackedMeta } = world;
+const { observable, transaction, untrackedMeta } = world;
 
 export { UPDATING_AFTER_MS };
 
@@ -43,7 +43,8 @@ export const ERROR_CLASSES = Object.freeze(/** @type {const} */ (['not_found', '
 /** @typedef {{kind?: Job['kind'], label?: string, deadline?: number, staged?: object, via?: Method, queue?: boolean}} ActionOptions */
 /**
  * @typedef {{handle: ReturnType<typeof detached>|null, checking: boolean, latched: boolean,
- *   follow?: ReturnType<import('./trace.mjs').Trace['follow']>, inputs?: {object: Doc, key: string}[], awaited?: boolean}} PreparedEntry
+ *   follow?: ReturnType<import('./trace.mjs').Trace['follow']>, inputs?: {object: Doc, key: string}[], awaited?: boolean,
+ *   rewired: {count: number}}} PreparedEntry
  */
 /**
  * @typedef {{store: import('./store.mjs').Store, local: boolean, timer: ReturnType<typeof setTimeout>|null, held: boolean, checking: boolean,
@@ -72,6 +73,7 @@ const ERROR_POLICY = Object.freeze({
  */
 export function gad_error(error_class, why, from) {
   if (!ERROR_CLASSES.includes(error_class)) throw new TypeError(`unknown error class ${error_class}`);
+  if (why === undefined) throw new TypeError(`a ${error_class} error needs a why`);
   return deep_freeze(from === undefined ? { class: error_class, why } : { class: error_class, why, from });
 }
 
@@ -121,7 +123,10 @@ const read_held = (doc) => {
 };
 
 /** @type {(entry?: {latched?: boolean, follow?: PreparedEntry['follow']}) => PreparedEntry} */
-const new_entry = ({ latched = false, follow } = {}) => ({ handle: null, checking: false, latched, follow });
+// `rewired` counts when the value reads other inputs, equal result or not, or is torn down. It is
+// observed, and kept in the entry, which is beside the doc and not on it.
+const new_entry = ({ latched = false, follow } = {}) => ({ handle: null, checking: false, latched, follow,
+  rewired: observable({ count: 0 }) });
 
 // The field of a doc that holds its prepared or latched value `name`, and the
 // name such a field holds the value of, or null for any other field.
@@ -129,10 +134,6 @@ const new_entry = ({ latched = false, follow } = {}) => ({ handle: null, checkin
 const prepared_key = (name) => `$${name}`;
 /** @type {(key: string|symbol|null) => string|null} */
 const prepared_name = (key) => (typeof key === 'string' && key.startsWith('$') ? key.slice(1) : null);
-// The field of a doc that changes when the value in `$name` reads other inputs, equal result or not.
-/** @type {(name: string) => string} */
-const rewired_key = (name) => `~${name}`;
-
 // Library base classes whose own names a kind may not take: Doc's, and Collection's.
 /** @type {Set<Doc>} */
 const base_prototypes = new Set();
@@ -214,7 +215,11 @@ export const fresh = (doc) => {
  * The id a store keys its docs by, `kind#key`.
  * @param {Ref} ref
  */
-export const doc_id = ({ kind, key }) => `${kind}#${key}`;
+export const doc_id = ({ kind, key }) => {
+  if (kind === undefined) throw new TypeError('a doc needs a kind');
+  if (key === undefined) throw new TypeError(`a ${kind} doc needs a key`);
+  return `${kind}#${key}`;
+};
 
 /**
  * The base class of every kind. A kind sets `static kind` and may set
@@ -231,6 +236,7 @@ export class Doc {
 
   /** @param {string} key */
   constructor(key) {
+    if (key === undefined) throw new TypeError('a doc needs a key');
     // The stored fields, own properties: the only reactive state of a doc.
     this.key = key;
     /** @type {unknown} */
@@ -376,6 +382,7 @@ export class Doc {
    * @param {Record<string, unknown>} patch
    */
   stage(patch) {
+    if (patch === undefined) throw new TypeError(`${this.id}: stage needs a patch`);
     transaction(() => {
       this.doc_new = Object.freeze({ ...this.doc_new, ...deep_freeze(patch) });
       report_change(this);
@@ -411,6 +418,7 @@ export class Doc {
    * @returns {Promise<unknown>}
    */
   action(name, params = {}, options = {}) {
+    if (name === undefined) return Promise.reject(new TypeError(`${this.id}: action needs a name`));
     const mode = mode_of(this);
     if (!mode.sourced) return Promise.reject(new Error(`${this.id}: a ${mode.name} doc has no source and refuses action ${name}`));
     const reason = world.withoutRecording(() => can_act(this));
@@ -446,6 +454,7 @@ export class Doc {
    * @returns {T|undefined}
    */
   prepared(name, fn) {
+    if (name === undefined) throw new TypeError(`${this.id}: prepared needs a name`);
     const book = book_of(this);
     if (book === undefined) return fn.call(this);
     const doc = this;
@@ -482,6 +491,8 @@ export class Doc {
    * @returns {T|undefined}
    */
   latch(name, fn) {
+    if (name === undefined) throw new TypeError(`${this.id}: latch needs a name`);
+    if (fn === undefined) throw new TypeError(`${this.id}: latch needs a callback`);
     const book = book_of(this);
     if (book === undefined) return undefined;
     const doc = this;
@@ -521,6 +532,7 @@ export class Doc {
    * @param {unknown} value
    */
   latch_set(name, value) {
+    if (name === undefined) throw new TypeError(`${this.id}: latch_set needs a name`);
     const book = book_of(this);
     if (book === undefined) return;
     const frozen = deep_freeze(value); // before the entry is marked: a throw leaves the latch as it was
@@ -635,7 +647,7 @@ function check_prepared(doc, name) {
     count_teardown(doc, name);
     transaction(() => {
       delete doc[key];
-      delete doc[rewired_key(name)];
+      count_rewired(entry);
     });
   });
 }
@@ -655,7 +667,7 @@ function detached_reader(doc, name, { label, entry, run }) {
     // The first run has no handle yet: what it read is taken below.
     if (entry.handle === null) return;
     follow?.saw(entry.handle.repeater);
-    note_inputs(doc, name, entry, entry.handle.repeater);
+    note_inputs(entry, entry.handle.repeater);
   });
   follow?.saw(handle.repeater);
   entry.inputs = inputs_of(handle.repeater);
@@ -673,21 +685,23 @@ const inputs_of = (repeater) => /** @type {{object: Doc, key: string}[]} */ (wor
 // After a rerun. An equal result wakes no reader, so a change of inputs is written beside it,
 // as is the end of a wait that a caller saw: a caller that walked through this value walks again.
 /**
- * @param {Doc} doc
- * @param {string} name
  * @param {PreparedEntry} entry
  * @param {object} repeater
  */
-function note_inputs(doc, name, entry, repeater) {
+function note_inputs(entry, repeater) {
   const inputs = inputs_of(repeater);
   const before = entry.inputs;
   entry.inputs = inputs;
   const { awaited } = entry;
   entry.awaited = false;
   if (!awaited && before.length === inputs.length && inputs.every(({ object, key }, i) => object === before[i].object && key === before[i].key)) return;
-  const rewired = rewired_key(name);
-  // Read unrecorded: the repeater that writes the count must not depend on it.
-  doc[rewired] = (world.withoutRecording(() => doc[rewired]) ?? 0) + 1;
+  count_rewired(entry);
+}
+
+// Read unrecorded: the repeater that writes the count must not depend on it.
+/** @param {PreparedEntry} entry */
+function count_rewired(entry) {
+  entry.rewired.count = world.withoutRecording(() => entry.rewired.count) + 1;
 }
 
 /**
@@ -696,6 +710,7 @@ function note_inputs(doc, name, entry, repeater) {
  * @param {string} name
  */
 export function prepared_cause(doc, name) {
+  if (name === undefined) throw new TypeError('prepared_cause needs a name');
   return book_of(doc)?.prepared.get(name)?.follow?.cause;
 }
 
@@ -787,6 +802,7 @@ export function name_of(object) {
  * @param {{object: object, key: PropertyKey}} read
  */
 export function label_read({ object, key }) {
+  if (key === undefined) throw new TypeError('label_read needs a key');
   return `${name_of(object)}.${String(key)}`;
 }
 
@@ -807,6 +823,38 @@ export function inspect(fn) {
   try { return world.withoutRecording(fn); } finally { inspecting--; }
 }
 
+/** @type {(() => void)|undefined} */
+let note_missing_doc;
+
+/**
+ * Read one formatter row. A missing doc makes the whole result unavailable,
+ * even if the kind catches the exception from the lookup.
+ * @template T
+ * @param {() => T} read
+ * @returns {T|undefined}
+ */
+export function inspect_held_value(read) {
+  const outer = note_missing_doc;
+  let missing = false;
+  note_missing_doc = () => { missing = true; };
+  try {
+    const value = inspect(read);
+    return missing ? undefined : value;
+  } catch (thrown) {
+    if (!missing) throw thrown;
+    return undefined;
+  } finally {
+    note_missing_doc = outer;
+  }
+}
+
+/** Stop a formatter row before the store constructs a doc it does not hold. */
+export function require_held_doc() {
+  if (note_missing_doc === undefined) return;
+  note_missing_doc();
+  throw new Error('an inspected value needs a doc the store does not hold');
+}
+
 /** @param {Doc} doc */
 export function has_no_source(doc) {
   return !mode_of(doc).sourced;
@@ -814,6 +862,18 @@ export function has_no_source(doc) {
 
 /** @type {(doc: Doc) => boolean} */
 const is_local = (doc) => book_of(doc)?.local === true;
+
+// Hooks read by `derive_state` and the getters it uses. A formatter can read
+// state in its header only when these come from Gad's base classes.
+const STATE_HOOKS = ['state', 'data', 'store', 'takes_members', 'has_data', 'lock_reason', 'kind_lock', 'membership_changed'];
+
+/** @param {Doc} doc */
+export function state_uses_kind(doc) {
+  for (let owner = doc; owner !== Doc.prototype && !base_prototypes.has(owner); owner = Object.getPrototypeOf(owner)) {
+    if (STATE_HOOKS.some((name) => Object.hasOwn(owner, name))) return true;
+  }
+  return doc.constructor.derived;
+}
 
 // The order of `STATES`. `delay` hides the `updating` of an announced handover and a `loading` that have not
 // waited yet: loading then shows as initiating, the other as the row below.
@@ -832,7 +892,7 @@ function derive_state(doc, delay) {
   if (doc.gone) return 'deleted';
   if (has_delete_job(doc)) return 'deleting';
   const update_job = Object.keys(doc.jobs).length > 0;
-  if (doc.data === undefined) return mode.no_data(doc, delay);
+  if (doc.data === undefined && !(doc.takes_members && doc.has_data())) return mode.no_data(doc, delay);
   if (doc.lock_reason) return 'locked';
   if (Object.keys(doc.flux).length) return 'flux';
   // A `cached` doc its source cannot keep live has nothing on its way.
@@ -953,8 +1013,8 @@ function some_input(doc, test, pending) {
     const { object, key } = read;
     if (key === 'doc_db') return test(object);
     const name = /** @type {string} */ (prepared_name(key));
-    void object[rewired_key(name)]; // recorded: the caller reruns when the value reads other inputs
     const entry = book_of(object)?.prepared.get(name);
+    if (entry) void entry.rewired.count; // recorded: the caller reruns when the value reads other inputs
     if (!entry?.handle || seen.has(entry.handle)) return false;
     seen.add(entry.handle);
     // The read of the value brought it up to date, except inside a transaction: it then has no
@@ -1081,6 +1141,7 @@ function ancestor_lock(doc, seen) {
  * @returns {Readonly<Record<string, Relation>>}
  */
 export function relations_of(Kind) {
+  if (Kind === undefined) throw new TypeError('relations_of needs a kind');
   /** @type {Record<string, Relation>} */
   const out = {};
   for (let k = Kind; k && k !== Doc; k = Object.getPrototypeOf(k)) {
@@ -1123,6 +1184,7 @@ export function install_kind(Kind) {
  * @param {typeof Doc} Kind
  */
 export function declared_names(Kind) {
+  if (Kind === undefined) throw new TypeError('declared_names needs a kind');
   /** @type {[Group, string][][]} */
   const levels = [];
   for (let level = Kind; level && level !== Doc; level = Object.getPrototypeOf(level)) {
@@ -1188,8 +1250,8 @@ function install_prepared(Kind, registered) {
 
 // A relation is a lazy computed over the keys in `data[field]`: the referent
 // doc, or a frozen array of them, `undefined` while data or any referent is
-// missing and `null` when the field holds no key. Every referent is read
-// before it decides.
+// missing and `null` when loaded data supplies no key or list. It reads every
+// referent before deciding.
 /**
  * @param {typeof Doc} Kind
  * @param {string} registered
@@ -1204,7 +1266,7 @@ function install_relations(Kind, registered) {
         try {
           const data = this.data;
           if (data === undefined) return undefined;
-          const keys = relation_keys(spec, data[field]);
+          const keys = relation_keys(spec, data?.[field]);
           if (keys === null) return null;
           const read = () => {
             if (spec.many) return this.store.gather(spec.kind, keys);

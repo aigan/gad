@@ -15,7 +15,7 @@ import { scripted } from './support/link.mjs';
 // `failing_puts` put requests fail over quota as IndexedDB fails them: the
 // error event reaches the transaction while its `error` is still null, its
 // other requests end in AbortError, and only the abort sets `error`.
-function memory_db({ failing_puts = 0 } = {}) {
+function memory_db({ failing_puts = 0, on_meta_get = () => {} } = {}) {
   const tables = { docs: new Map(), meta: new Map(), stream: new Map() };
   let closed = false;
   return {
@@ -35,7 +35,10 @@ function memory_db({ failing_puts = 0 } = {}) {
         return req;
       };
       const table = (map) => ({
-        get: (id) => request(map.get(id)),
+        get: (id) => {
+          if (map === tables.meta) on_meta_get();
+          return request(map.get(id));
+        },
         getAll: () => request([...map.values()]),
         getAllKeys: () => request([...map.keys()]),
         put: (value) => {
@@ -83,6 +86,15 @@ test('scope_of: build and user both separate scopes', () => {
   assert.notEqual(scope('b1', 'ann'), scope('b2', 'ann'));
   assert.notEqual(scope('b1', 'ann'), scope('b1', 'bob'));
   assert.notEqual(scope('a/b', 'c'), scope('a', 'b/c'));
+});
+
+test('a cache needs both build and user before it opens IndexedDB', async () => {
+  const idb = { open() { assert.fail('opened IndexedDB with an incomplete scope'); } };
+  for (const scope of [{ build: 'b1' }, { user: 'ann' }]) {
+    await assert.rejects(Cache.open({ store: new Store(), idb, ...scope }), TypeError);
+    assert.throws(() => new Cache({ db: memory_db(), store: new Store(), ...scope }), TypeError);
+    assert.throws(() => scope_of(scope), TypeError);
+  }
 });
 
 test('plan_restore keeps valid entries, members before their collections', () => {
@@ -153,7 +165,14 @@ test('plan_evict passes over a listed member that has no entry of its own', () =
 });
 
 const doc_of = (kind, key, members) => ({ kind, key, version: v, data: { key }, live: true, cached: false, ...(members ? { members } : {}) });
-const cache_over = (db, more = {}) => new Cache({ db, store: { docs: new Map() }, build: 'b1', user: 'u1', max_bytes: 10_000, tier: () => 0, flush_ms: 0, ...more });
+// A link as the cache reads it, welcomed as `actor`, with `holds` readers of each doc.
+const link_as = (actor, holds = 0) => ({ actor, owner_of: () => null, holding: () => ({ holds }) });
+// A cache with its user's link, unless a test attaches another.
+const cache_over = (db, more = {}) => {
+  const cache = new Cache({ db, store: { docs: new Map() }, build: 'b1', user: 'u1', max_bytes: 10_000, tier: () => 0, flush_ms: 0, ...more });
+  cache.link = link_as(cache.user);
+  return cache;
+};
 // A page's store, link and cache over `db`, with `Kinds` registered.
 const tab_over = (db, ...Kinds) => {
   const store = new Store();
@@ -176,7 +195,7 @@ const idb_of = (db) => ({
   },
 });
 const flush_docs = (cache, docs) => {
-  for (const doc of docs) cache.mark(doc);
+  for (const doc of docs) cache.mark(doc, cache.link?.actor ?? null);
   return cache.flush();
 };
 
@@ -346,6 +365,7 @@ test('a written collection and its member restore with members, data and owners,
     { kind: 'list', key: 'l', owner: 'o2', version: v, data: {}, members },
   ]);
   before.cache.attach(before.link);
+  before.link.actor = 'u1'; // as its welcome would
   const docs = [before.store.peek('list', 'l'), before.store.peek('card', 'c')];
   for (const doc of docs) before.store.set_facts(doc, { cached: false, live: true });
   await flush_docs(before.cache, docs);
@@ -396,8 +416,8 @@ test('marked docs wait flush_ms, are written in one transaction, and a later one
   const db = memory_db();
   const transaction = t.mock.method(db, 'transaction');
   const cache = cache_over(db, { flush_ms: 250 });
-  cache.mark(doc_of('card', 'a'));
-  cache.mark(doc_of('card', 'b'));
+  cache.mark(doc_of('card', 'a'), 'u1');
+  cache.mark(doc_of('card', 'b'), 'u1');
   t.mock.timers.tick(249);
   await cache.flushing;
   assert.equal(transaction.mock.callCount(), 0);
@@ -405,7 +425,7 @@ test('marked docs wait flush_ms, are written in one transaction, and a later one
   await cache.flushing;
   assert.deepEqual([...db.tables.docs.keys()], ['card/a', 'card/b']);
   assert.equal(transaction.mock.callCount(), 1);
-  cache.mark(doc_of('card', 'c'));
+  cache.mark(doc_of('card', 'c'), 'u1');
   t.mock.timers.tick(250);
   await cache.flushing;
   assert.deepEqual([...db.tables.docs.keys()], ['card/a', 'card/b', 'card/c']);
@@ -434,8 +454,6 @@ test('a cached or not-live doc is never written, and leaves the confirmed entry 
   }
 });
 
-const link_as = (actor, holds = 0) => ({ actor, owner_of: () => null, holding: () => ({ holds }) });
-
 test('a tentative doc is never written', async () => {
   const db = memory_db();
   await flush_docs(cache_over(db), [{ ...doc_of('card', 'c'), tentative: true }]);
@@ -447,6 +465,85 @@ test('another actor\'s connection writes nothing under the cache\'s user', async
   const cache = cache_over(db).attach(link_as('u2'));
   await flush_docs(cache, [doc_of('card', 'c')]);
   assert.equal(db.tables.docs.size, 0);
+});
+
+function linked_cache(db, t) {
+  class Card extends Doc { static kind = 'card'; }
+  const store = new Store().register(Card);
+  const { transport, conns } = scripted();
+  const link = new Link({ store, transport });
+  const cache = cache_over(db, { store }).attach(link);
+  link.start();
+  t.after(() => { link.stop(); cache.close(); });
+  const welcome = (conn, actor) => conn.deliver({ type: 'welcome', build: 'b1', ver_base: 'A', actor });
+  const publish = (conn, ver_g, fields) => conn.deliver({ type: 'tx', owner: 'o', ver_base: 'A', ver_g,
+    changes: [{ kind: 'card', key: 'c', ...fields }] });
+  return { cache, conns, welcome, publish };
+}
+
+test('a write only takes data confirmed for its user even if a doc changes during the IndexedDB read', async (t) => {
+  let handover;
+  const db = memory_db({ on_meta_get: () => { const run = handover; handover = undefined; run?.(); } });
+  const { cache, conns, welcome, publish } = linked_cache(db, t);
+  welcome(conns[0], 'u1');
+  publish(conns[0], 1, { data: { n: 1 } });
+  handover = () => {
+    conns[0].deliver({ type: 'offline' });
+    welcome(conns[1], 'u2');
+    publish(conns[1], 2, { data: { n: 2 } });
+  };
+  await cache.flush();
+  assert.notEqual(db.tables.docs.get('card/c')?.data.n, 2);
+});
+
+test('a draining connection cannot write under the new connection\'s actor', async (t) => {
+  const db = memory_db();
+  const { cache, conns, welcome, publish } = linked_cache(db, t);
+  welcome(conns[0], 'u2');
+  conns[0].deliver({ type: 'offline' });
+  welcome(conns[1], 'u1');
+  publish(conns[0], 1, { data: { private: true } });
+  await cache.flush();
+  assert.equal(db.tables.docs.size, 0);
+  publish(conns[1], 2, { patch: { n: 2 }, base: 1 });
+  await cache.flush();
+  assert.equal(db.tables.docs.size, 0, 'a patch still holds data from the earlier actor');
+  publish(conns[1], 3, { data: { n: 3 } });
+  await cache.flush();
+  assert.deepEqual(db.tables.docs.get('card/c').data, { n: 3 });
+});
+
+test('a confirmed deletion survives a switch of actors before or during its flush', async (t) => {
+  for (const when of ['before', 'before, with a newer report', 'during']) {
+    let handover;
+    const db = memory_db({ on_meta_get: () => { const run = handover; handover = undefined; run?.(); } });
+    const { cache, conns, welcome, publish } = linked_cache(db, t);
+    welcome(conns[0], 'u1');
+    publish(conns[0], 1, { data: { n: 1 } });
+    await cache.flush();
+    assert.equal(db.tables.docs.size, 1, when);
+    publish(conns[0], 2, { gone: true });
+    const hand_over = () => {
+      conns[0].deliver({ type: 'offline' });
+      welcome(conns[1], 'u2');
+      if (when === 'before, with a newer report') publish(conns[1], 3, { data: { n: 3 } });
+    };
+    if (when === 'during') handover = hand_over;
+    else hand_over();
+    await cache.flush();
+    assert.equal(db.tables.docs.size, 0, when);
+    assert.equal(db.tables.meta.size, 0, when);
+  }
+});
+
+test('a cache with no link, or one not yet welcomed, writes nothing', async () => {
+  for (const link of [null, link_as(null)]) {
+    const db = memory_db();
+    const cache = cache_over(db);
+    cache.link = link;
+    await flush_docs(cache, [doc_of('card', 'c')]);
+    assert.equal(db.tables.docs.size, 0, JSON.stringify(link));
+  }
 });
 
 test('a dropped member a reader in this tab holds is written, not removed', async () => {
@@ -492,25 +589,29 @@ test('attach flushes at once when the page is hidden or left', async (t) => {
   for (const type of ['visibilitychange', 'pagehide']) {
     const db = memory_db();
     const cache = cache_over(db);
-    cache.flush_ms = 60_000;
-    const link = link_as('u1');
-    cache.attach(link);
-    link.on_doc(doc_of('card', 'c'));
-    shown.visibilityState = 'visible';
-    page.dispatchEvent(new Event('visibilitychange'));
-    await cache.flushing;
-    assert.equal(db.tables.docs.size, 0, 'a visible page waits for the timer');
-    shown.visibilityState = 'hidden';
-    page.dispatchEvent(new Event(type));
-    await cache.flushing;
-    assert.deepEqual([...db.tables.docs.keys()], ['card/c'], type);
-    cache.close();
+    try {
+      cache.flush_ms = 60_000;
+      const link = link_as('u1');
+      cache.attach(link);
+      link.on_doc(doc_of('card', 'c'), link.actor);
+      shown.visibilityState = 'visible';
+      page.dispatchEvent(new Event('visibilitychange'));
+      await cache.flushing;
+      assert.equal(db.tables.docs.size, 0, 'a visible page waits for the timer');
+      shown.visibilityState = 'hidden';
+      page.dispatchEvent(new Event(type));
+      await cache.flushing;
+      assert.deepEqual([...db.tables.docs.keys()], ['card/c'], type);
+    } finally {
+      cache.close();
+    }
   }
 });
 
 test('an older page whose database a newer one upgrades closes it and writes nothing more', async () => {
   const db = memory_db();
   const cache = await Cache.open({ store: { docs: new Map() }, build: 'b1', user: 'u1', idb: idb_of(db) });
+  cache.attach(link_as('u1'));
   db.onversionchange();
   await assert.rejects(flush_docs(cache, [doc_of('card', 'c')]), { name: 'InvalidStateError' });
   assert.equal(db.tables.docs.size, 0);

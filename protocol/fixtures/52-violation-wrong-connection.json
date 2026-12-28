@@ -91,6 +91,7 @@
           {
             "kind": "board",
             "key": "b2",
+            "pushed": true,
             "data": {
               "name": "Side"
             }

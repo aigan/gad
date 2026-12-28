@@ -81,20 +81,22 @@ export const LINE_MAX = 16 * 1024 * 1024;
 /**
  * The one request of a doc. `promise` and its two functions stand while it is being asked for,
  * and are null once it is answered. `since` is the owner's `ver_g` when that asking began.
- * @typedef {{kind: Kind, key: Key, entry: RequestEntry | null, since?: number,
+ * `queued` holds a new push request until its turn to go out, across connection changes.
+ * @typedef {{kind: Kind, key: Key, entry: RequestEntry | null, since?: number, queued?: boolean,
  *   promise: Promise<void> | null, resolve: (() => void) | null, reject: ((error: Error) => void) | null}} DocRequest
  */
 /**
  * One transport connection to the source.
  * @typedef {{send: (line: string) => void, close_fn: (how: {code: ViolationCode | 'dead' | 'closed', why: string}) => void,
- *   welcome: Welcome | null, spoken: number | null, offline: boolean, closed: boolean, reader: HubConnection | null,
+ *   welcome: Welcome | null, spoken: number | null, hello_sent: boolean, offline: boolean, closed: boolean, reader: HubConnection | null,
  *   sent_at: number, got_at: number, timer: ReturnType<typeof setInterval> | null}} SourceConnection
  */
 /**
  * A doc held, as `Source` holds one. `refused`: the source refused its last `sub`, so it sends no
- * change of the doc, and what is held is known at its own version only, until a later `sub` brings
- * the doc or is answered `ready`. `members` is `[]` for a list its source cleared, and undefined for
- * a doc it never named members of. `unread` marks a resume answered as unreadable.
+ * change of the doc, and what is held is known at its own version only. The flag clears when
+ * the doc is brought, confirmed by a versioned `ready`, or marked `unread` by a buffered answer.
+ * `members` is `[]` for a list its source cleared, and undefined for a doc it never named members
+ * of. `unread` marks a resume answered as unreadable.
  * `not_live_read` is then the `not_live` the data held had before that answer, `null` for none.
  * @typedef {{kind: Kind, key: Key, data: unknown, members: {kind: Kind, key: Key}[] | undefined, fields: DocFields,
  *   ver_base: string, ver_g: number, stream: null, deriving: boolean, refused?: boolean, unread?: boolean,
@@ -110,6 +112,9 @@ const READS = new Set(['sub', 'unsub', 'method']);
 const utf8 = new TextEncoder();
 // The state of a doc's request while nothing is asked for.
 const idle = () => ({ entry: null, promise: null, resolve: null, reject: null });
+
+// Let a few pushes overlap without starting a request for every member of a large list at once.
+const PUSH_WINDOW = 4;
 const is_not_found = (/** @type {Answer} */ msg) => msg.type === 'nosub' && msg.error?.class === 'not_found';
 
 /**
@@ -211,7 +216,8 @@ export function lines(on_line) {
  * version it came at), which connections read each (`wants`), the request that
  * stands for each (`reqs`), every request not yet answered (`requests`) and the
  * presence its tabs hold (`viewing`). A doc is held only while a reader wants
- * it: the last one to leave sends one `unsub` and drops the doc.
+ * it: the last one to leave drops the doc and sends one `unsub` if its request still stands on
+ * a connection that can send.
  */
 export class RemoteSource {
   // What differs between the types of request: `answers`, the types of message that answer one;
@@ -307,6 +313,11 @@ export class RemoteSource {
     const id = id_of(kind, key);
     this.#want(id, client);
     const r = this.reqs.get(id) ?? this.#ask(kind, key);
+    // An explicit sub has its own turn. It can start the request already registered for a push.
+    if (r.queued) {
+      r.queued = false;
+      this.#flush();
+    }
     if (this.#held_while_away(id)) return undefined;
     // A request answered `not_found` is asked again at the next `hello`: the reader waits for that.
     if (!this.conn) this.#asking(r);
@@ -321,12 +332,13 @@ export class RemoteSource {
    * @param {Kind} kind
    * @param {Key} key
    * @param {HubConnection} client
+   * @param {import('./hub-common.mjs').PushBatch} [pushes] limits new requests from the same gather
    * @returns {Promise<void> | undefined}
    */
-  want(kind, key, client) {
+  want(kind, key, client, pushes) {
     const id = id_of(kind, key);
     this.#want(id, client);
-    const r = this.reqs.get(id) ?? (this.#refused?.has(id) ? undefined : this.#ask(kind, key));
+    const r = this.reqs.get(id) ?? (this.#refused?.has(id) ? undefined : this.#ask(kind, key, pushes));
     if (this.#held_while_away(id)) return undefined;
     return r?.promise ?? undefined;
   }
@@ -353,13 +365,12 @@ export class RemoteSource {
   }
 
   /**
-   * The version to send what is no `tx` of the owner's at: `ver_g` is at least 1 from then on. The hub
-   * asks only once the source answered or sent something, so after its `welcome` set `ver_base`.
-   * @returns {Version}
+   * The version to use in the owner's name, once the owner has sent a positive `ver_g`.
+   * @returns {Version | null}
    */
   sendable_version() {
-    if (this.ver_g < 1) this.ver_g = 1;
-    return { ver_base: /** @type {string} */ (this.ver_base), ver_g: this.ver_g };
+    if (this.ver_base === null || this.ver_g < 1) return null;
+    return { ver_base: this.ver_base, ver_g: this.ver_g };
   }
 
   /**
@@ -377,8 +388,8 @@ export class RemoteSource {
    * and 5). Resolves with `{result, versions}` once the owner answered, after
    * the `tx` of its effect was relayed; rejects with the owner's `Refusal`.
    * Across a closed connection it is sent again under its `req`, so it runs
-   * once (wire rule 16). One without a `req` could run twice, so it is refused
-   * `transient` instead.
+   * once (wire rule 16). A close refuses an already-sent action that lacks a
+   * `req` as `transient`, since sending it again could run it twice.
    * @param {ActionName} name
    * @param {Kind} kind
    * @param {Key} key
@@ -473,7 +484,7 @@ export class RemoteSource {
     if (typeof send !== 'function') throw new TypeError('a connection needs send(line)');
     const now = Date.now();
     /** @type {SourceConnection} */
-    const c = { send, close_fn: close, welcome: null, spoken: null, offline: false, closed: false, reader: null,
+    const c = { send, close_fn: close, welcome: null, spoken: null, hello_sent: false, offline: false, closed: false, reader: null,
       sent_at: now, got_at: now, timer: null };
     c.timer = setInterval(() => this.#tick(c), Math.max(1, Math.min(this.alive_ms, this.dead_ms) / 4));
     c.timer.unref?.();
@@ -536,15 +547,33 @@ export class RemoteSource {
   /**
    * @param {Kind} kind
    * @param {Key} key
+   * @param {import('./hub-common.mjs').PushBatch} [pushes]
    */
-  #ask(kind, key) {
+  #ask(kind, key, pushes) {
     const id = id_of(kind, key);
     /** @type {DocRequest} */
     const r = { kind, key, ...idle() };
     this.reqs.set(id, r);
     this.#asking(r);
     this.requests.push(this.#sub_entry(id, r));
-    this.#flush();
+    const before = pushes?.length === PUSH_WINDOW ? pushes.shift() : undefined;
+    if (pushes) {
+      const answered = r.promise.then(() => {}, () => {});
+      // Register the answer now: a repeated gather shares it, and a kept tx can wait for it.
+      if (before) {
+        r.queued = true;
+        pushes.push(before.then(() => {
+          if (!r.queued || this.reqs.get(id) !== r) return;
+          r.queued = false;
+          const c = this.conn;
+          try { this.#flush(); } catch (e) {
+            console.error('gad hub:', e);
+            if (c) this.#end(c, 'closed', 'write failed');
+          }
+        }).catch((e) => console.error('gad hub:', e)).then(() => answered));
+      } else pushes.push(answered);
+    }
+    if (!before) this.#flush();
     return r;
   }
 
@@ -718,7 +747,6 @@ export class RemoteSource {
     const e = r.entry;
     const unsent = e && e.id === null;
     if (unsent) this.requests.splice(this.requests.indexOf(e), 1);
-    if (e) this.#resumed(e);
     // A request that was sent stands on `conn`: every new connection is sent each of them again.
     const c = unsent ? null : this.#sendable_conn();
     if (c) {
@@ -728,6 +756,8 @@ export class RemoteSource {
       this.#write(c, { ...u.body, id: u.id });
     }
     this.#release();
+    // Behind the `unsub`: the word that the owner is back can bring a tab's `sub` of this doc (source rule 6).
+    if (e) this.#resumed(e);
     // A hub request that waited on it ends: its connection has closed.
     r.resolve?.();
   }
@@ -747,7 +777,7 @@ export class RemoteSource {
   // The connection that requests can be written on now, or null.
   #sendable_conn() {
     const c = this.conn;
-    return c && !c.closed && !c.offline ? c : null;
+    return c && c.hello_sent && !c.closed && !c.offline ? c : null;
   }
 
   // Sends what is not on a connection yet, each under the hub's next id. Nothing goes out before
@@ -755,10 +785,14 @@ export class RemoteSource {
   #flush() {
     const c = this.#sendable_conn();
     if (!c) return;
-    for (const e of this.requests) {
-      if (e.id !== null) continue;
+    let i = 0;
+    while (i < this.requests.length && this.#sendable_conn() === c) {
+      const e = this.requests[i++];
+      if (e.id !== null || e.req?.queued) continue;
       e.id = this.hub.next_id();
       this.#write(c, { ...e.body, id: e.id });
+      // An answer delivered inside the write can remove an entry before the cursor.
+      if (this.requests[i - 1] !== e) i = 0;
     }
   }
 
@@ -768,6 +802,10 @@ export class RemoteSource {
    */
   #write(c, msg) {
     if (c.closed) return;
+    // Source rules 18 and 26: the old connection still carries answers to the source's reads. A `tx` there is
+    // such an answer: the hub's own requests are held back by `#sendable_conn`, and the reader is `quiet`.
+    if (c.offline && msg.type !== 'alive' && msg.type !== 'ack' && msg.type !== 'working' && msg.type !== 'tx'
+      && !RemoteSource.#ANSWER_TYPES.has(msg.type)) return;
     c.sent_at = Date.now();
     c.send(encode(msg));
   }
@@ -868,9 +906,19 @@ export class RemoteSource {
   // there any more: the next connection waits for its close.
   #hello() {
     const c = this.conns[0];
-    if (!c || !c.welcome || c.offline || c === this.conn) return;
+    if (!c || !c.welcome || c.offline || c.spoken !== null) return;
     const w = c.welcome;
     c.spoken = Math.min(this.proto, w.proto);
+    if (c.spoken >= 2) {
+      // <!-- not-tested: `#read` refuses every message the hub would close a reader for, so no line reaches `on_close` with the connection open -->
+      const reader = this.hub.connect({ actor: this.actor, reader: this, send: (msg) => this.#write(c, msg),
+        on_close: (code, why) => this.#end(c, 'shape', why) });
+      if (c.closed || c.offline) {
+        this.hub.close(reader);
+        return;
+      }
+      c.reader = reader;
+    }
     this.owner = w.owner;
     // A source that started again counts its transactions from the start.
     if (w.ver_base !== this.ver_base) {
@@ -879,12 +927,6 @@ export class RemoteSource {
       for (const r of this.reqs.values()) r.since = 0;
     }
     this.conn = c;
-    this.#write(c, { type: 'hello', proto: this.proto, build: this.build, ...(c.spoken >= 2 ? { actor: this.actor } : {}) });
-    if (c.spoken >= 2) {
-      // <!-- not-tested: `#read` refuses every message the hub would close a reader for, so no line reaches `on_close` with the connection open -->
-      c.reader = this.hub.connect({ actor: this.actor, reader: this, send: (msg) => this.#write(c, msg),
-        on_close: (code, why) => this.#end(c, 'shape', why) });
-    }
     // A doc with no data has no version to resume by: it is asked for anew.
     for (const [id, d] of this.docs) {
       if (d.data !== undefined) continue;
@@ -908,12 +950,19 @@ export class RemoteSource {
     for (const [id, r] of this.reqs) if (!this.docs.has(id)) again(id, r);
     this.requests = [...subs, ...others];
     this.resumes = new Set(subs.filter((e) => this.docs.has(e.doc)));
+    // The transport can deliver reads or cause a tab to subscribe inside the write. Those
+    // subscriptions join the queue already built above and wait for the write to return.
+    this.#write(c, { type: 'hello', proto: this.proto, build: this.build, ...(c.spoken >= 2 ? { actor: this.actor } : {}) });
+    c.hello_sent = true;
+    if (this.conn !== c) return;
     this.#flush();
     for (const v of this.viewing.values()) {
-      for (let i = 0; i < v.n; i++) this.#write(c, { type: 'viewed', kind: v.kind, key: v.key, actor: v.actor });
+      for (let i = 0; i < v.n && this.#sendable_conn() === c; i++) {
+        this.#write(c, { type: 'viewed', kind: v.kind, key: v.key, actor: v.actor });
+      }
     }
-    this.on_state('up');
-    if (!this.resumes.size) this.#reach(null);
+    if (this.#sendable_conn() === c) this.on_state('up');
+    if (this.conn === c && !this.resumes.size) this.#reach(null);
   }
 
   // Wire rule 21: the hub's tabs are told the owner cannot be reached, and told it can once every
@@ -1098,7 +1147,11 @@ export class RemoteSource {
       const id = id_of(ch.kind, ch.key);
       const r = this.reqs.get(id);
       if (!r) continue;
-      if (!this.#apply(id, r, ch, tx)) continue;
+      const applied = this.#apply(id, r, ch, tx);
+      // A resume written there can bring a successor of a source that started again. The rest of this tx is of
+      // the run before, and the answers to the successor's subs bring its docs.
+      if (this.ver_base !== tx.ver_base) return;
+      if (!applied) continue;
       // `pushed` was the source's word to the hub. The hub marks what it pushes its own readers.
       const change = { ...ch };
       delete change.pushed;
@@ -1211,7 +1264,6 @@ export class RemoteSource {
     this.conns.splice(this.conns.indexOf(c), 1);
     const was_current = this.conn === c;
     if (was_current) this.conn = null;
-    if (c.reader) this.hub.close(c.reader);
     for (const e of was_current ? [...this.requests] : []) {
       if (e.id === null) continue;
       e.id = null;
@@ -1220,11 +1272,14 @@ export class RemoteSource {
       if (e.req?.entry === e) e.req.entry = null;
       e.reject?.(new Refusal('transient', 'the connection to the source closed'));
     }
-    if (!this.conn) {
+    if (was_current && !this.conn) {
       this.resumes.clear();
       this.#reach({ why: 'source unreachable' });
     }
     this.on_state('down');
+    // After the word that it is down: releasing its reads writes to other owners, and a write can bring on
+    // this source's successor.
+    if (c.reader) this.hub.close(c.reader);
     // A successor that welcomed while this one was open has waited for this (source rule 18).
     this.#hello();
   }

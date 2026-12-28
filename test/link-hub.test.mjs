@@ -248,11 +248,11 @@ describe('links on the in-memory hub', () => {
     const old = now.hub;
     now = make('B', [{ kind: 'board', key: 'b', not_live: why }, { kind: 'board', key: 'c', not_live: why }]);
     for (const c of [...old.conns]) old.close(c, { code: 1006 });
-    await until(() => t.b.not_live && t.b.live, 'the resume answered');
+    await until(() => t.b.not_live && t.link.resync.length === 0, 'the resume answered');
     const c = t.store.peek('board', 'c');
     t.link.sub(c);
     await until(() => c.not_live && c.live, 'the fresh sub answered');
-    assert.deepEqual([t.b.data, t.b.cached, t.b.version.ver_base, t.b.stale_reason, t.b.state], [{ n: 1 }, true, 'A', why.why, 'normal']);
+    assert.deepEqual([t.b.data, t.b.cached, t.b.live, t.b.version.ver_base, t.b.stale_reason, t.b.state], [{ n: 1 }, true, false, 'A', why.why, 'normal']);
     assert.deepEqual([c.data, c.state], [undefined, 'unavailable']);
     now.source.commit([{ kind: 'board', key: 'b', data: {}, not_live: null }, { kind: 'board', key: 'c', data: { n: 2 }, not_live: null }]);
     await until(() => live(t.b) && live(c), 'read again');
@@ -1270,12 +1270,16 @@ describe('resumes through Store, Link and Hub', () => {
     const second = detached(() => { t.store.doc('card', 'b').data?.n; });
     await until(() => old.queue.length === 1, 'the second doc\'s sub at the hub');
     w.swap('H2');
-    old.stop({ timeout: 2000 });
-    await until(() => t.link.conns.length === 2 && t.link.current.welcomed && t.link.open.size === 1, 'the new connection welcomed, its resume answered');
-    second.dispose(); // the reader leaves: its unsub goes out on the new connection
-    await until(() => t.sent('unsub', 2).includes('card/b') && t.link.open.size === 1, 'the unsub answered');
-    t.conns[0].close(); // the old connection dies with the sub open
-    old.detach();
+    const stopped = old.stop({ timeout: 2000 });
+    try {
+      await until(() => t.link.conns.length === 2 && t.link.current.welcomed && t.link.open.size === 1, 'the new connection welcomed, its resume answered');
+      second.dispose(); // the reader leaves: its unsub goes out on the new connection
+      await until(() => t.sent('unsub', 2).includes('card/b') && t.link.open.size === 1, 'the unsub answered');
+    } finally {
+      t.conns[0].close(); // the old connection dies with the sub open
+      old.detach();
+      await stopped;
+    }
     await until(() => t.link.conns.length === 1 && t.link.open.size === 0, 'the old connection closed, and nothing left open');
     await sleep(5);
     const b = t.store.peek('card', 'b');
@@ -1416,23 +1420,26 @@ describe('links over WebSocket', () => {
     await nextTurn(); // an unhandled rejection of the listener would fail the test here
   });
 
-  it('ends a socket whose peer never answers the close at a stop timeout under a second', async (t) => {
-    const { link, port } = await serve_hub(t);
+  it('rejects a stop timeout under a second and ends a socket at the supported minimum', async (t) => {
+    const { hub, link, port } = await serve_hub(t, { ws: { close_ms: 5000 } });
     await raw(t, port);
+    await assert.rejects(link.stop({ timeout: 200 }), RangeError);
+    assert.equal(hub.stopping, false);
     const from = performance.now();
-    const report = await link.stop({ timeout: 200 });
+    const report = await link.stop({ timeout: 1000 });
     const took = performance.now() - from;
     assert.equal(report.destroyed, 1);
-    assert.ok(took < 800, `stop took ${took} ms`);
+    assert.ok(took >= 990 && took < 2000, `stop took ${took} ms`);
   });
 
   it('ends a socket whose upgrade still waits for actor_of at the stop timeout', async (t) => {
     const asked = Promise.withResolvers();
-    const { link, port } = await serve_hub(t, { ws: { actor_of: () => { asked.resolve(); return new Promise(() => {}); } } });
+    const { server, link, port } = await serve_hub(t, { ws: { actor_of: () => { asked.resolve(); return new Promise(() => {}); } } });
     const refused = assert.rejects(raw(t, port), /closed before|ECONNRESET/);
     await within(asked.promise, 'actor_of to be asked');
-    const report = await link.stop({ timeout: 200 });
+    const report = await link.stop({ timeout: 1000 });
     assert.equal(report.destroyed, 1);
+    assert.equal(server.listenerCount('upgrade'), 0);
     await refused;
   });
 
@@ -1445,7 +1452,7 @@ describe('links over WebSocket', () => {
       assert.match(head, /^HTTP\/1\.1 500 /);
       await closed;
       assert.equal(logged.mock.calls.at(-1).arguments[1], failure);
-      assert.equal((await link.stop({ timeout: 200 })).destroyed, 0);
+      assert.equal((await link.stop()).destroyed, 0);
     }
   });
 
@@ -1559,15 +1566,19 @@ describe('a log through Store, Link and Hub', () => {
     const writer = setInterval(write, 1);
     // Something happens to the link's world; then the log has to arrive at its end again, with `back()` true.
     const cut = async (how, what, back = ((before) => () => w.sent.length > before)(w.sent.length)) => {
-      how();
-      await until(() => back() && w.caught_up(), what);
+      const stopped = how();
+      try {
+        await until(() => back() && w.caught_up(), what);
+      } finally {
+        await stopped;
+      }
     };
     try {
       await until(() => n > 10, 'some appends');
       await cut(() => { for (const c of [...w.hub().conns]) w.hub().close(c, { code: 1006 }); }, 'a closed connection');
       await cut(() => { const old = w.hub(); w.swap('H2'); for (const c of [...old.conns]) old.close(c, { code: 1006 }); }, 'a hub that died');
       await cut(() => { w.source.restart('B'); }, 'an owner that started again', () => w.log.version.ver_base === 'B');
-      await cut(() => { const old = w.hub(); w.swap('H3'); old.stop({ timeout: 500 }); }, 'a hub that stopped and drained');
+      await cut(() => { const old = w.hub(); w.swap('H3'); return old.stop({ timeout: 500 }); }, 'a hub that stopped and drained');
       await until(() => n > 60, 'appends after the last cut');
     } finally { clearInterval(writer); }
     await until(w.caught_up, 'the end of the log');

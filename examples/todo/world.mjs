@@ -16,6 +16,7 @@ import { TodoList } from './model/todo_list.mjs';
 import { Filter } from './der.mjs';
 import { Entry } from './list.mjs';
 import { actions as sandbox_actions, authorize as sandbox_open } from './hub/sandbox.mjs';
+import { make_actions as make_todo_actions, authorize as todo_open } from './hub/todo.mjs';
 import { actions as list_actions, authorize as list_open } from './hub/todo_list.mjs';
 
 export const KINDS = [Server, Sandbox, Todo, TodoGroup, Filter, TodoList, Entry];
@@ -24,18 +25,7 @@ export function make_world() {
   const runs = {}; // `${name} ${req}` → how often the source ran it
   let release = Promise.withResolvers();
   const held = new Set(); // todo keys whose `hold` waits
-  // `hold` is the demos' slow action: it runs until release(), then marks the todo done.
-  const todo_actions = {
-    // The built-in set, named here only so its runs are counted.
-    set(params, tx) { tx.set(this, params); },
-    async hold(params, tx) {
-      held.add(this.key);
-      await release.promise;
-      held.delete(this.key);
-      tx.set(this, { done: true });
-      return 'held and done';
-    },
-  };
+  const todo_actions = make_todo_actions({ held, wait_for_release: () => release.promise });
   const count = (kind_actions) => Object.fromEntries(Object.entries(kind_actions).map(([name, fn]) => [name, function (params, tx) {
     runs[name] = (runs[name] ?? 0) + 1;
     return fn.call(this, params, tx);
@@ -43,7 +33,7 @@ export function make_world() {
   const source = new Source({ owner: 'sandbox', ver_base: 'A', ver_g: 1, kinds: ['server', 'sandbox', 'todo', 'todo_list'],
     actions: { sandbox: count(sandbox_actions), todo: count(todo_actions), todo_list: count(list_actions) },
     // Handlers by kind: a kind with none refuses every action, so `server` takes none.
-    authorize: { sandbox: sandbox_open, todo: () => true, todo_list: list_open },
+    authorize: { sandbox: sandbox_open, todo: todo_open, todo_list: list_open },
     docs: [
       { kind: 'server', key: 'main', data: { sandbox: 'main' } },
       { kind: 'sandbox', key: 'main', data: { todos: ['t1', 't2', 't3', 't4'] } },

@@ -144,7 +144,7 @@ describe('membership', () => {
     transaction(() => { s.net.link = 'up'; });
     const list = s.doc('cards', 'all');
     assert.equal(list.combined(), undefined, 'before the membership arrives');
-    s.apply(list, { data: {}, members: [ref('a'), ref('b')], version: v(1) });
+    s.apply(list, { members: [ref('a'), ref('b')], version: v(1) });
     s.apply(s.doc('card', 'a'), { data: { title: 'A' }, version: v(1) });
     const b = s.doc('card', 'b');
     const rows = () => list.combined().rows.map((r) => [r.doc.key, r.tag, r.doc.data?.title, r.doc.state]);
@@ -266,6 +266,8 @@ describe('acknowledgement of the list', () => {
     assert.equal(list.acknowledged, false);
     assert.deepEqual(tags(list.combined()), ['a:current', 'b:current']);
     change(s, list, ['b'], { by: 'ann', ver_g: 3, removed: ['a'] });
+    assert.equal(list.old_members, undefined);
+    assert.equal(list.state, 'changed');
     assert.deepEqual(tags(list.combined()), ['a:removed', 'b:current']);
   });
 
@@ -434,6 +436,21 @@ describe('expected or surprise by answered versions', () => {
 
 describe("a viewer's pointer hold", () => {
   afterEach(() => mock.timers.reset());
+
+  it('adopts the first rows shown during a hold that began before membership arrived', () => {
+    const s = store();
+    const list = s.doc('cards', 'all');
+    const viewer = list.viewer();
+    viewer.hold();
+    assert.equal(list.combined(viewer), undefined);
+    change(s, list, ['a', 'b'], { by: 'me', ver_g: 1, added: ['a', 'b'] });
+    assert.deepEqual(tags(list.combined(viewer)), ['a:current', 'b:current']);
+    change(s, list, ['b', 'a', 'c'], { by: 'me', ver_g: 2, added: ['c'] });
+    assert.deepEqual(tags(list.combined(viewer)), ['a:current', 'b:current']);
+    viewer.release();
+    assert.deepEqual(tags(list.combined(viewer)), ['b:current', 'a:current', 'c:current']);
+    viewer.dispose();
+  });
 
   it('keeps the adopted rows and order while holding and counts what waits', () => {
     const s = store();

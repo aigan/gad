@@ -6,7 +6,7 @@
 // guide/01-doc-and-draw.html shows it running.
 //
 // @tt-about track
-import { world, observed_by, guard_writes, invalidation_of } from './engine.mjs';
+import { world, with_recording, observed_by, guard_writes, invalidation_of } from './engine.mjs';
 import { Doc, label_read, name_of, prepared_cause } from './doc.mjs';
 import { checks_pending } from './store.mjs';
 import { traced, within } from './trace.mjs';
@@ -233,7 +233,8 @@ function keep(list, entry) {
 
 /** @param {{error: unknown, handle: Handle | null}} failure */
 function report({ error, handle }) {
-  try { options.report(error, handle); } catch { /* a reporter's own failure stops nothing */ }
+  // Outside the recording: `row` reports from inside a draw, which must not depend on what the reporter reads.
+  try { world.withoutRecording(() => options.report(error, handle)); } catch { /* a reporter's own failure stops nothing */ }
 }
 
 // A change: the host is drawn in the shared flush, at its pace.
@@ -363,7 +364,9 @@ function redraw(handle) {
   try {
     /** @type {Recorder} */
     let own;
-    const drawn = world.invalidateOnChange(`draw ${handle.name}`, (/** @type {Recorder} */ recorder) => {
+    // An attribute callback can connect a host while recording is paused.
+    // Both its draw and its state watches need their own reads.
+    const drawn = with_recording(() => world.invalidateOnChange(`draw ${handle.name}`, (/** @type {Recorder} */ recorder) => {
       own = recorder;
       drawing.add(recorder);
       // While the draw runs, the handle describes this attempt: no error, not waiting. A WAIT
@@ -382,7 +385,7 @@ function redraw(handle) {
         handle.error = error === WAIT ? previous : error;
         if (error !== WAIT) errors.push([error, handle]);
       }
-    }, () => changed(handle, own));
+    }, () => changed(handle, own)));
     // A draw that disconnects and reconnects its host has drawn it again inside this one.
     // This draw finished last, so its recorder is the one kept.
     /** @type {Recorder | null} */ (handle.recorder)?.dispose();
@@ -442,7 +445,7 @@ function watch(handle, doc, errors) {
   /** @type {unknown} */
   let failed = null;
   // The catch inside the callback, as for a draw: an escaping throw would leak the recorder.
-  const recorder = world.invalidateOnChange(`state ${handle.name}`, () => {
+  const recorder = with_recording(() => world.invalidateOnChange(`state ${handle.name}`, () => {
     try {
       const r = /** @type {Partial<Record<string, Rung>>} */ (RUNG_OF_STATE)[doc.shown_state];
       if (r !== undefined) rungs.push(r);
@@ -453,7 +456,7 @@ function watch(handle, doc, errors) {
     handle.dirty.add(doc);
     restate.add(handle);
     schedule();
-  });
+  }));
   for (const r of rungs) handle.counts[r] = (handle.counts[r] ?? 0) + 1;
   handle.watches.set(doc, { recorder, rungs });
   if (failed !== null) errors.push([failed, handle]);
@@ -506,6 +509,10 @@ function write_state(handle) {
  * @param {{name: 'data-gad-state' | 'aria-busy', value: string | null}} attribute
  */
 function set_attribute(host, { name, value }) {
-  if (typeof host.getAttribute === 'function' && host.getAttribute(name) === value) return;
-  if (value === null) host.removeAttribute(name); else host.setAttribute(name, value);
+  // Outside the recording: a host started by a parent's draw must not make the parent depend on
+  // what its attribute callbacks read.
+  world.withoutRecording(() => {
+    if (typeof host.getAttribute === 'function' && host.getAttribute(name) === value) return;
+    if (value === null) host.removeAttribute(name); else host.setAttribute(name, value);
+  });
 }

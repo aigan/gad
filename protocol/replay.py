@@ -52,6 +52,11 @@ def is_int(v, least=0):
     return (isinstance(v, int) or isinstance(v, float) and v.is_integer()) and not isinstance(v, bool) and v >= least
 
 
+def is_kind(v):
+    """A doc's id is `kind/key`, split at its first slash, so a kind holds none."""
+    return is_str(v) and '/' not in v
+
+
 def fields(msg, required, optional=()):
     for f in required:
         if f not in msg:
@@ -62,7 +67,7 @@ def fields(msg, required, optional=()):
 
 
 def check_ref(v, what):
-    if not is_obj(v) or not is_str(v.get('kind')) or not is_str(v.get('key')) or len(v) != 2:
+    if not is_obj(v) or not is_kind(v.get('kind')) or not is_str(v.get('key')) or len(v) != 2:
         fail('shape', f'{what} is not {{kind, key}}')
 
 
@@ -127,7 +132,7 @@ def check_message(sender, msg, hop='page'):
             fail('shape', f'{t} id is not a positive integer')
 
     def need_doc():
-        if not is_str(msg.get('kind')) or not is_str(msg.get('key')):
+        if not is_kind(msg.get('kind')) or not is_str(msg.get('key')):
             fail('shape', f'{t} lacks kind or key')
 
     if sender == 'client':
@@ -260,7 +265,7 @@ def check_message(sender, msg, hop='page'):
 
 
 def check_change(c, hop='page'):
-    if not is_obj(c) or not is_str(c.get('kind')) or not is_str(c.get('key')):
+    if not is_obj(c) or not is_kind(c.get('kind')) or not is_str(c.get('key')):
         fail('shape', 'a change is an object with kind and key')
     for f in c:
         if f not in CHANGE_FIELDS:
@@ -516,6 +521,9 @@ def new_model(key, conns, rules, strict):
             # Rule 19: a tab that was told more of the stream follows holds less than its source.
             if (d['stream'] or {}).get('more'):
                 fail('unchanged_mismatch', f"unchanged answers a resume of {o['doc']}, whose stream the tab holds only part of")
+            # Rule 7: nor a resume that did not carry the end of the stream held.
+            if d['stream'] and not o['mark']:
+                fail('unchanged_mismatch', f"unchanged answers a resume of {o['doc']} that did not carry the end of its stream")
             # Rule 7: it says the doc has no not_live, unless one arrived while this sub was open.
             if not o['unread']:
                 d['not_live'] = None
@@ -533,13 +541,14 @@ def new_model(key, conns, rules, strict):
         if not d['gone']:
             part.subs.add(o['doc'])
         # A `ready` with no version confirms no data.
-        if 'version' in msg:
+        behind_lost = o['lost'] is not None and not reached(d['version'], o['lost'])
+        behind_stream = 'version' in msg and not d['gone'] and (d['stream'] or {}).get('more') is True
+        if 'version' in msg and not behind_lost and not behind_stream:
             d['cached'] = False
         d['error'] = None
         # Rules 3 and 19: a `tx` lost after the one that answered this sub is not in the answer, so the doc
         # is still to resume. It shows as a change the doc never reached, or as a stream that still says `more`.
-        behind = (o['lost'] is not None and not reached(d['version'], o['lost'])) \
-            or ('version' in msg and not d['gone'] and (d['stream'] or {}).get('more') is True)
+        behind = behind_lost or behind_stream
         if behind:
             resync.add(o['doc'])
         else:
@@ -557,6 +566,9 @@ def new_model(key, conns, rules, strict):
         """A change of `tx` to doc `i` is left out, one before it being lost: the doc is to resume, and each
         sub of it that is open may have been answered already."""
         resync.add(i)
+        d = docs[i]
+        if d['data'] is not None and not d['gone']:
+            d['cached'] = True
         for o in open_.values():
             if o['type'] == 'sub' and o['doc'] == i:
                 o['lost'] = {'owner': tx['owner'], 'ver_base': tx['ver_base'], 'ver_g': tx['ver_g']}
@@ -622,7 +634,8 @@ def new_model(key, conns, rules, strict):
             # The gone the doc went by, once more: from another connection's hub, or repeated by the transport.
             gone_again = dropped and bool(ch.get('gone')) and d['gone'] and g == ver['ver_g']
             # Rule 8, tested before the change is applied: a gone change ends the subscription it is tested against.
-            if not subscribed(i) and not pending_sub(i) and not gone_again:
+            pending = any(o['type'] == 'sub' and o['doc'] == i and o['conn'] is c for o in open_.values())
+            if i not in part.subs and not pending and not gone_again:
                 fail('unsubscribed_change', f'tx changes {i}, which this tab has not subscribed')
             if dropped:
                 if (not rules and not c.offline and not d['cached'] and i not in resync and g == ver['ver_g']

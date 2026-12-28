@@ -542,6 +542,54 @@ describe('one upstream subscription per doc', () => {
 });
 
 describe('the connection to a source', () => {
+  it('sends one sub for a tab that subscribes during the hello write', () => {
+    const w = world();
+    const tab = w.hub.connect({ actor: 'user:ann' });
+    const sent = [];
+    const handle = w.remote.connect({ send(line) {
+      const msg = decode(line);
+      sent.push(msg.type);
+      if (msg.type === 'hello') tab_sub(tab, 1, 'b1');
+    } });
+    handle.receive({ type: 'welcome', owner: 'source:r1', ver_base: 'r1-a', proto: 1 });
+    assert.deepEqual(sent, ['hello', 'sub']);
+    handle.closed();
+    tab.close();
+  });
+
+  it('keeps unsent requests and views for the successor when a write brings offline', () => {
+    const w = world();
+    const tab = w.hub.connect({ actor: 'user:ann' });
+    tab_sub(tab, 1, 'b1');
+    tab_sub(tab, 2, 'b2');
+    tab.receive({ type: 'viewed', kind: 'board', key: 'b2' });
+    w.hub.flush();
+    const sent = [];
+    const handle = w.remote.connect({ send(line) {
+      const msg = decode(line);
+      sent.push([msg.type, msg.key]);
+      if (msg.key === 'b1') handle.receive({ type: 'offline' });
+    } });
+    handle.receive({ type: 'welcome', owner: 'source:r1', ver_base: 'r1-a', proto: 1 });
+    assert.deepEqual(sent, [['hello', undefined], ['sub', 'b1']]);
+    handle.closed();
+    w.open();
+    assert.deepEqual(w.take().map((m) => [m.type, m.key]),
+      [['hello', undefined], ['sub', 'b1'], ['sub', 'b2'], ['viewed', 'b2']]);
+    w.link.handle.closed();
+    tab.close();
+  });
+
+  it('marks an owner unreachable only if its closed connection got a hello', () => {
+    const w = world();
+    const waiting = w.remote.connect({ send: () => assert.fail('sent before welcome') });
+    waiting.closed();
+    assert.equal(w.remote.unreachable, null);
+    w.open();
+    w.link.handle.closed();
+    assert.deepEqual(w.remote.unreachable, { why: 'source unreachable' });
+  });
+
   it('says alive when it sent nothing, and ends a connection that delivers nothing', async () => {
     const w = world({ alive_ms: 20, dead_ms: 120 });
     const states = [];
@@ -681,6 +729,31 @@ describe('two sources of one kind', () => {
   const remove = (other) => other.commit([{ kind: 'board', key: 'x', gone: true }]);
   const not_found = (w, id) => w.feed({ type: 'nosub', id, error: { class: 'not_found', why: 'no board x' }, version: { ver_base: 'r1-a', ver_g: 1 } });
   const sent = (conn) => conn.take().filter((m) => m.type === 'tx').map((m) => [m.owner, m.changes[0].gone ? 'gone' : m.changes[0].data ?? m.changes[0].patch]);
+
+  it('answers a missing resume at the current owner when the previous remote owner has only welcomed', () => {
+    const other = mem();
+    make(other, {});
+    remove(other);
+    const w = world({ first: [other] });
+    w.open();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    tab_sub(a, 1, 'x', { version: { ver_base: 'r1-a', ver_g: 3 } });
+    assert.deepEqual(sent(a), [['mem', 'gone']]);
+    assert.equal(w.remote.ver_g, 0);
+    w.link.handle.closed();
+    a.close();
+  });
+
+  it('denies a reading source a missing resume in its own version', () => {
+    const other = mem();
+    const w = world({ actor: 'source:r1', first: [other] });
+    w.open();
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 4, changes: [] });
+    w.take();
+    w.feed({ type: 'sub', id: 1, kind: 'board', key: 'x', version: { ver_base: 'r1-a', ver_g: 3 } });
+    assert.deepEqual(w.take().map((m) => [m.type, m.error?.class]), [['nosub', 'denied']]);
+    w.link.handle.closed();
+  });
 
   async function subscribed(other) {
     const w = world({ others: [other] });
@@ -2360,6 +2433,95 @@ describe('what the hub refuses and repeats on the source hop', () => {
     w.feed({ type: 'tx', owner: 'source:r1', ...at(6), changes: [{ kind: 'board', key: 'b1', patch: { n: 2 }, base: 5 }] });
     assert.deepEqual(w.take().map((m) => [m.type, m.key, m.version]), [['sub', 'b1', at(5)]]);
     assert.deepEqual(changes_of(a, 'b1'), []);
+  });
+
+  it('writes the unsub before a tab told the owner is back can subscribe the dropped doc', async () => {
+    const w = await holding();
+    tab_sub(w.a, 2, 'b2');
+    w.feed(w.doc('b2', { n: 2 }, 6));
+    w.feed({ type: 'ready', id: w.take('sub')[0].id, version: at(6) });
+    await tick();
+    const b = w.hub.connect({ actor: 'user:bob', send: (msg) => {
+      if (msg.type === 'upstream' && msg.down === null) tab_sub(b, 2, 'b2');
+    } });
+    tab_sub(b, 1, 'b1');
+    w.link.handle.closed();
+    w.open();
+    const id = Object.fromEntries(w.take('sub').map((m) => [m.key, m.id]));
+    w.feed({ type: 'ready', id: id.b1, version: at(5), unchanged: true });
+    w.a.close();
+    assert.deepEqual(w.take().map((m) => [m.type, m.key]), [['unsub', 'b2'], ['sub', 'b2']]);
+  });
+
+  it('answers a reading source\'s open sub with its doc after offline', async () => {
+    const gate = Promise.withResolvers();
+    const jobs = new Source({ owner: 'depot', ver_base: 'nx-a', ver_g: 7, kinds: ['job'],
+      docs: [{ kind: 'job', key: 'j1', data: { n: 1 } }], load: () => gate.promise });
+    const w = world({ actor: 'source:r1', others: [jobs] });
+    w.open();
+    w.take();
+    w.feed({ type: 'sub', id: 1, kind: 'job', key: 'j1' });
+    w.feed({ type: 'offline' });
+    gate.resolve();
+    await tick();
+    assert.deepEqual(w.take().map((m) => m.type), ['tx', 'ready']);
+  });
+
+  it('keeps no ver_g of the run before when a resume brings a successor that started again', async () => {
+    const w = await holding();
+    w.link.handle.closed();
+    let resumed = false;
+    w.link.handle = w.remote.connect({ send: (line) => {
+      const msg = decode(line);
+      if (msg.type !== 'sub' || !msg.version) return;
+      if (resumed) {
+        w.link.handle.closed();
+        w.open({ ver_base: 'r1-b' });
+      }
+      resumed = true;
+    } });
+    w.feed({ type: 'welcome', ver_base: 'r1-a', build: 's', actor: 'hub', proto: 2, owner: 'source:r1' });
+    w.a.take();
+    // The hello's resume is answered, so the off-base patch sends another.
+    w.feed({ type: 'ready', id: w.hub.ids, version: at(5), unchanged: true });
+    w.feed({ type: 'tx', owner: 'source:r1', ...at(8), changes: [{ kind: 'board', key: 'b1', patch: { n: 3 }, base: 7 }] });
+    assert.equal(w.remote.sendable_version(), null);
+    assert.deepEqual(w.a.take().filter((m) => m.type === 'tx'), []);
+  });
+
+  it('tells a down before a successor brought on by releasing its reads', async () => {
+    const other = new RemoteSource({ kinds: ['tree'], build: 'h' });
+    const w = world({ actor: 'source:r1', others: [other] });
+    w.open();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    tab_sub(a, 1, 'b1');
+    w.feed(w.doc('b1', { n: 1 }, 5));
+    w.feed({ type: 'ready', id: w.take('sub')[0].id, version: at(5) });
+    await tick();
+    const link = other.connect({ send: (line) => { if (decode(line).type === 'unsub') w.open(); } });
+    link.receive(encode({ type: 'welcome', ver_base: 't-a', build: 's', actor: 'hub', proto: 1, owner: 'source:t' }));
+    w.feed({ type: 'sub', id: 1, kind: 'tree', key: 't1' });
+    w.take();
+    a.take();
+    w.link.handle.closed();
+    w.feed({ type: 'ready', id: w.take('sub')[0].id, version: at(5), unchanged: true });
+    assert.deepEqual(a.take().map((m) => m.down), [{ why: 'source unreachable' }, null]);
+    assert.equal(w.link.ended, null);
+  });
+
+  it('tells every tab both changes when a write of the first brings the owner back', async () => {
+    const w = await holding();
+    const first = w.hub.connect({ actor: 'user:bob', send: (msg) => {
+      if (msg.type !== 'upstream' || !msg.down) return;
+      w.open();
+      w.feed({ type: 'ready', id: w.take('sub')[0].id, version: at(5), unchanged: true });
+    } });
+    tab_sub(first, 1, 'b1');
+    const last = w.hub.connect({ actor: 'user:cy' });
+    tab_sub(last, 1, 'b1');
+    last.take();
+    w.link.handle.closed();
+    assert.deepEqual(last.take().map((m) => m.down), [{ why: 'source unreachable' }, null]);
   });
 
   it('takes deriving from a doc it drops at the version held', async () => {

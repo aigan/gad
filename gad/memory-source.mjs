@@ -56,8 +56,19 @@ import { DOC_FIELDS, field_of, id_of, Refusal, same, stream_end } from './hub-co
 // What a change may carry and still leave every version of its doc current (wire rule 11).
 const PRESENCE_ONLY = new Set(['kind', 'key', 'flux', 'viewers', 'deriving', 'by']);
 
-// A deep-frozen copy, so a source never shares state with its caller.
-const freeze = (value) => deep_freeze(structuredClone(value));
+// A deep-frozen copy, so a source never shares state with its caller. Throws for a value JSON cannot write: a
+// source holds only what a hub can send, so a commit is never refused once it is applied.
+const freeze = (value) => {
+  const copy = structuredClone(value);
+  JSON.stringify(copy);
+  return deep_freeze(copy);
+};
+
+// An action's result as the wire carries it (JSON). Throws for one JSON cannot write.
+const as_result = (/** @type {unknown} */ value) => {
+  const json = JSON.stringify(value);
+  return json === undefined ? undefined : JSON.parse(json);
+};
 
 // An append stream as a source holds it: `id` names this run of it, `at` is the offset of its first
 // item and each item's `end` the offset after it, in the source's own unit (wire rule 19).
@@ -152,11 +163,12 @@ export class Tx {
     return { kind, key };
   }
 
-  // Only the actor a key is reserved for may create a doc under it.
+  // Only the actor a key is reserved for may create a doc under it, and only in the source that reserved it.
   /** @param {Kind} kind @param {Key} key */
   #refuse_reserved(kind, key) {
-    const reserved = this.#source.reserved.get(id_of(kind, key));
-    if (reserved && reserved.actor !== this.#actor) throw new Refusal('denied', `${kind} ${key} is reserved`);
+    const id = id_of(kind, key);
+    const reserved = this.#source.reserved.get(id);
+    if ((reserved && reserved.actor !== this.#actor) || this.#source.reserved_beside(id)) throw new Refusal('denied', `${kind} ${key} is reserved`);
   }
 
   /**
@@ -240,8 +252,11 @@ export class Tx {
   changes(by) {
     /** @type {Change[]} */
     const out = [];
-    // Another run stored a doc under the key: a tentative doc is never among `docs`.
-    for (const { kind, key } of this.#tentative) if (this.#source.docs.has(id_of(kind, key))) throw new Refusal('denied', `${kind} ${key} exists`);
+    // Another run stored a doc under the key: a tentative doc is never among `docs`, here or in a source beside this one.
+    for (const { kind, key } of this.#tentative) {
+      const id = id_of(kind, key);
+      if (this.#source.docs.has(id) || this.#source.taken_beside(id)) throw new Refusal('denied', `${kind} ${key} exists`);
+    }
     for (const [id, w] of this.#work) {
       const d = this.#source.docs.get(id);
       if (w.removed) { if (d) out.push({ kind: w.kind, key: w.key, gone: true, by }); continue; }
@@ -359,11 +374,25 @@ export class Source {
     }
   }
 
-  /** The next generated key for `kind` that no doc holds and none is reserved under. @param {Kind} kind @returns {Key} */
+  // The other sources on this source's hubs. They can own the same kinds, and a hub serves one doc under a kind and key.
+  #beside() { return [...this.hubs].flatMap((hub) => hub.sources).filter((s) => s !== this); }
+
+  /** Whether another source on a hub of this one reserved the doc as tentative. @param {DocId} id */
+  reserved_beside(id) { return this.#beside().some((s) => s.reserved.has(id)); }
+
+  /** Whether another source on a hub of this one holds the doc or reserved it. @param {DocId} id */
+  taken_beside(id) { return this.#beside().some((s) => s.docs.has(id) || s.reserved.has(id)); }
+
+  /** The next generated key for `kind` that no doc holds and none is reserved under, here or beside. @param {Kind} kind @returns {Key} */
   new_key(kind) {
+    /** @type {Key} */
     let key;
-    do key = /** @type {Key} */ (`${kind}-${++this.keys}`);
-    while (this.docs.has(id_of(kind, key)) || this.reserved.has(id_of(kind, key)));
+    /** @type {DocId} */
+    let id;
+    do {
+      key = /** @type {Key} */ (`${kind}-${++this.keys}`);
+      id = id_of(kind, key);
+    } while (this.docs.has(id) || this.reserved.has(id) || this.taken_beside(id));
     return key;
   }
 
@@ -389,13 +418,20 @@ export class Source {
    * stream, and `stream: {id, at?, items}` starts its stream over under a new
    * id, as a truncated or rotated log does; neither goes with a `patch`, nor with the other: what the
    * new stream starts with is in its `items`. Returns its `{owner, ver_base, ver_g}`, or null when there was
-   * nothing to commit. A batch with a change that cannot apply throws and commits nothing: the docs,
-   * `ver_g` and the pending presence and flux stay as they were, and no hub is sent a `tx`.
+   * nothing to commit. A change that makes a doc under a reserved key cannot apply, whichever source on its
+   * hubs reserved it: only an action of that source creates a tentative doc. A batch with a change that cannot apply throws and commits nothing: the docs,
+   * `ver_g` and the pending presence and flux stay as they were, and no hub is sent a `tx`. Content JSON cannot
+   * write cannot apply.
    * @param {Change[]} [changes]
    * @param {{ver_g?: number}} [opts]
    * @returns {OwnerVersion | null}
    */
-  commit(changes = [], { ver_g } = {}) {
+  commit(changes = [], { ver_g } = {}) { return this.#commit(changes, ver_g); }
+
+  // `commit`, where `reserve` says the batch is an action's, which alone may make a doc under a key reserved here.
+  // It stores what the action reserved, before a hub hears of the batch: a send can bring on another commit.
+  /** @param {Change[]} changes @param {number | undefined} ver_g @param {() => void} [reserve] @returns {OwnerVersion | null} */
+  #commit(changes, ver_g, reserve) {
     changes = this.#with_pending(changes);
     if (!changes.length) { this.pending.clear(); return null; }
     const g = ver_g ?? this.ver_g + 1;
@@ -409,6 +445,8 @@ export class Source {
     let out;
     try {
       out = changes.map((ch) => this.#apply(ch, g, undo, created));
+      const held = created.find(({ id }) => (!reserve && this.reserved.has(id)) || this.reserved_beside(id));
+      if (held) throw new Error(`${this.owner} makes ${held.id}, which is reserved for a tentative doc`);
     } catch (e) {
       for (const [id, { rec, len }] of undo) {
         if (rec) this.docs.set(id, rec); else this.docs.delete(id);
@@ -428,6 +466,7 @@ export class Source {
       // A tentative doc that is created is stored: its reservation ends, under the same key.
       this.reserved.delete(id);
     }
+    reserve?.();
     const tx = { type: 'tx', owner: this.owner, ver_base: this.ver_base, ver_g: g, changes: out };
     for (const hub of this.hubs) hub.relay(this, tx);
     return { owner: this.owner, ver_base: this.ver_base, ver_g: g };
@@ -478,6 +517,8 @@ export class Source {
         stream_add(d.stream, ch.append, this.measure);
         c.append = append_of(d.stream, from);
       }
+      // A member without a kind or key throws here, where the batch is still taken back, and not in a hub's relay.
+      for (const m of ch.members ?? []) id_of(m.kind, m.key);
       // A list cleared with `null` is `[]` (wire.md, `members`); a doc with no list takes none.
       if ('members' in ch && (ch.members || d.members)) c.members = d.members = freeze(ch.members ?? []);
       for (const f of DOC_FIELDS) if (f in ch) c[f] = d.fields[f] = freeze(ch[f]);
@@ -570,10 +611,12 @@ export class Source {
    */
   flux(kind, key, field, { value, actor }) {
     const id = id_of(kind, key);
+    if (field === undefined) throw new TypeError(`${id}: flux needs a field`);
     if (value !== undefined && !this.docs.has(id)) throw new Refusal('not_found', `no ${kind} ${key}`);
     const map = { ...(this.fluxes.get(id) ?? {}) };
     if (value === undefined) delete map[field]; else map[field] = { by: actor, value };
-    if (Object.keys(map).length) this.fluxes.set(id, map); else this.fluxes.delete(id);
+    // Copied now: a value JSON cannot write is refused here, not by the commit it would ride on.
+    if (Object.keys(map).length) this.fluxes.set(id, freeze(map)); else this.fluxes.delete(id);
     this.pending.add(id);
   }
 
@@ -593,8 +636,6 @@ export class Source {
     return version;
   }
 
-  // Reserving and releasing each take a `ver_g` and publish nothing: a `gone` that later answers a
-  // resume of the tentative doc is then above the version it was sent at, so a tab applies it (rule 2).
   // The source owns the kind from then on, as of a doc it stores: a hub finds a tentative doc's source by it.
   /** @param {Reservation[]} list @param {Actor} actor @param {Connection} [client] */
   #reserve(list, actor, client) {
@@ -602,15 +643,22 @@ export class Source {
       this.kinds.add(t.kind);
       this.reserved.set(id_of(t.kind, t.key), { ...t, actor, client });
     }
-    this.ver_g++;
   }
 
-  /** Ends every reservation of `client`, as when its connection closes: nobody added those docs. @param {Connection} client */
-  release(client) {
+  /**
+   * Ends every reservation of `client`, as when its connection closes: nobody added those docs. It takes a `ver_g`
+   * and publishes nothing: a `gone` that later answers a resume of a tentative doc is then above the version it was
+   * sent at, so a tab applies it (rule 2).
+   * @param {Connection} client
+   */
+  end_reservations(client) {
     let any = false;
     for (const [id, r] of this.reserved) if (r.client === client) { this.reserved.delete(id); any = true; }
     if (any) this.ver_g++;
   }
+
+  /** Ends everything of a closed connection. @param {Connection} client */
+  release(client) { this.end_reservations(client); }
 
   /** Ends the reservation of one tentative doc. @param {Kind} kind @param {Key} key */
   unreserve(kind, key) {
@@ -633,7 +681,8 @@ export class Source {
    * run meanwhile. `client` is whoever the docs the action reserves
    * (`tx.tentative`) are for: a hub gives its connection, which the source only compares. The
    * answer lists them as `tentative: [{kind, key, data}]` when it reserved any. A run that reserved
-   * and changed nothing keeps no `req` either: sent again, it reserves anew.
+   * and changed nothing keeps no `req` either: sent again, it reserves anew. `result` is what the
+   * action returned as JSON carries it, and an action whose result JSON cannot write fails and commits nothing.
    * @param {string} name
    * @param {Kind} kind
    * @param {Key} key
@@ -687,12 +736,15 @@ export class Source {
     // No wait for an action that did not ask for one: a hub starts every action as it arrives
     // (wire rule 17), and one that yielded here would let the next read the doc before this commit.
     const out = fn.call(doc, params, tx);
-    const result = typeof out?.then === 'function' ? await out : out;
+    // Before anything is committed or reserved: a result no answer can carry refuses the action.
+    const result = as_result(typeof out?.then === 'function' ? await out : out);
     const changes = params.dry_run === true ? [] : tx.changes(actor);
-    const version_out = changes.length ? this.commit(changes) : null;
     // Reserved only now: a dry run, a refusal and a failure reserve nothing.
     const tentative = params.dry_run === true ? [] : tx.reservations();
-    if (tentative.length) this.#reserve(tentative, actor, client);
+    const reserve = () => this.#reserve(tentative, actor, client);
+    const version_out = changes.length ? this.#commit(changes, undefined, reserve) : null;
+    // With no change to ride on, reserving takes a `ver_g` of its own and publishes nothing.
+    if (!changes.length && tentative.length) { reserve(); this.ver_g++; }
     return { result, versions: version_out ? [version_out] : [], ...(tentative.length ? { tentative } : {}) };
   }
 }

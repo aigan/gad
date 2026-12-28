@@ -61,9 +61,10 @@ const { transaction } = world;
 /** @typedef {(q: {what: 'reconnect'|'request', attempt: number, error?: ErrorInfo}) => number|null} Wait */
 
 /**
- * One connection. `subs`, `asked` and `refs_only` are doc ids.
- * @typedef {{welcomed: boolean, offline: boolean, closed: boolean, handover: boolean,
- *   subs: Set<string>, asked: Set<string>, refs_only: Set<string>, watch: Timer|null, ack: Timer|null,
+ * One connection. `actor` comes from its own welcome and stays through handover. `subs`, `asked`,
+ * `refs_only` and `dropped` are doc ids; `dropped` are the docs evicted while it drained.
+ * @typedef {{actor: string|null, welcomed: boolean, offline: boolean, closed: boolean, handover: boolean,
+ *   subs: Set<string>, asked: Set<string>, refs_only: Set<string>, dropped: Set<string>, watch: Timer|null, ack: Timer|null,
  *   hello: Timer|null, t: Socket|null}} Conn
  */
 /**
@@ -99,8 +100,9 @@ const { transaction } = world;
  *   answer: (link: Link, conn: Conn, entry: Entry, msg: Answer) => void}} RequestKind
  */
 /**
- * What the link holds of one doc. `refs_only` counts the holds that want no members.
- * @typedef {{doc: Doc, owner: string|null, by: string|null, pushed: boolean, resync: boolean,
+ * What the link holds of one doc. `refs_only` counts holds that want no members. `actor` is the
+ * actor under which its stored fields were received, or null when their origins differ or are unknown.
+ * @typedef {{doc: Doc, actor: string|null, owner: string|null, by: string|null, pushed: boolean, resync: boolean,
  *   sub: Entry|null, grace: Timer|null, refs_only: number}} Meta
  */
 /**
@@ -200,8 +202,9 @@ export function websocket_transport(url, { WebSocket: WS = globalThis.WebSocket 
  * The link of one tab. `transport({on_message, on_close})` opens a connection
  * and returns `{send(msg), close(code)}`; `build` is the page's, and a
  * `welcome` naming another calls `on_reload(build)` once. `tab` names this page
- * load in each action's `req` (random by default). `on_doc(doc)` hears each doc a `tx`
- * changed and each whose resume was confirmed (the cache persists them).
+ * load in each action's `req` (random by default). `on_doc(doc, actor)` hears each doc a `tx`
+ * changed and each whose resume was confirmed. `actor` names the confirming connection's actor
+ * when the doc's contents came from that actor, and is null otherwise (the cache persists them).
  * The link becomes `store.source`.
  *
  * `wait({what, attempt, error})` is the host's retry policy. The link calls it
@@ -270,7 +273,7 @@ export class Link {
 
   /**
    * @param {{store: Store, transport: Transport, build?: string|null, on_reload?: (build: string) => void,
-   *   on_doc?: (doc: Doc) => void, tab?: string, retry_ms?: number, retry_max_ms?: number, silence_ms?: number,
+   *   on_doc?: (doc: Doc, actor: string|null) => void, tab?: string, retry_ms?: number, retry_max_ms?: number, silence_ms?: number,
    *   push_grace_ms?: number, ack_min_ms?: number, welcome_ms?: number, wait?: Wait}} options
    */
   constructor({ store, transport, build = null, on_reload = () => {}, on_doc = () => {}, tab = globalThis.crypto.randomUUID(),
@@ -316,7 +319,9 @@ export class Link {
     /** @type {Set<string>} */
     this.deferred = new Set(); // doc ids held with no sub of their own: an open sub that names each owes it as a push
     /** @type {Map<string, string>} */
-    this.owners = new Map(); // owner → its ver_base last seen
+    this.owners = new Map(); // owner → the ver_base of its current txs
+    /** @type {Map<string, Set<string>>} */
+    this.retired = new Map(); // owner → runs a later tx superseded, including versions held from cache
     /** @type {Map<string, string[]>} */
     this.runs = new Map(); // owner → every ver_base learned of it, oldest first: from its txs, an `unchanged` and action answers
     /** @type {Map<string, Map<Conn, string>>} */
@@ -341,10 +346,10 @@ export class Link {
     this.stopped = false;
   }
 
-  /** Opens the first connection. */
+  /** Opens the first connection. A link already running is left as it is, also one whose reconnect waits. */
   start() {
     this.stopped = false;
-    if (!this.current) this.#connect();
+    if (!this.current && this.timer === null && !this.held) this.#connect();
     return this;
   }
 
@@ -457,8 +462,9 @@ export class Link {
 
   /**
    * The wire's `method`: resolves `{result, versions}`, rejects `{class, why}`.
-   * An aborted `signal` rejects `transient` `aborted`, and the request is not written after that; one
-   * written before may have run.
+   * An aborted `signal` rejects `transient` `aborted`, and the request is not written after that. A
+   * method already written may have run, so only a dry run is still aborted then; any other ignores
+   * the signal and settles with its answer.
    * @param {Doc} doc
    * @param {string} name
    * @param {object} params
@@ -473,6 +479,7 @@ export class Link {
       const req = `${this.tab}.${++this.reqs}`;
       const entry = this.#request({ type: 'method', req, name, kind: doc.kind, key: doc.key, params, version }, doc, { resolve, reject });
       signal?.addEventListener('abort', () => {
+        if (entry.sent !== undefined && /** @type {{dry_run?: unknown}} */ (params)?.dry_run !== true) return;
         entry.aborted = true;
         entry.resolve = entry.reject = () => {};
         abort();
@@ -488,11 +495,13 @@ export class Link {
    * A later `flux` or `unflux` of the field replaces one not yet sent again: that one resolves unsent.
    * A refused one rejects, and what stood before it stands again.
    * A `value` the wire cannot carry rejects `{class: 'internal'}` and leaves the standing one.
+   * An undefined `field` rejects a `TypeError`.
    * @param {Doc} doc
    * @param {{field: string, value: unknown}} change
    * @returns {Promise<void>}
    */
   flux(doc, { field, value }) {
+    if (field === undefined) return Promise.reject(new TypeError(`${doc.id}: flux needs a field`));
     const f = flux_key(doc, field);
     /** @type {Standing} */
     let standing;
@@ -503,11 +512,13 @@ export class Link {
   }
 
   /**
+   * An undefined `field` rejects a `TypeError`.
    * @param {Doc} doc
    * @param {string} field
    * @returns {Promise<void>}
    */
   unflux(doc, field) {
+    if (field === undefined) return Promise.reject(new TypeError(`${doc.id}: unflux needs a field`));
     const f = flux_key(doc, field);
     this.fluxing.delete(f);
     this.flux_calls.set(f, (this.flux_calls.get(f) ?? 0) + 1);
@@ -590,14 +601,17 @@ export class Link {
    * members?, stream?}]`, `stream` being `{id, at, end, items, more?}`: shown `cached`, never acted on, each until its own resume is
    * answered or a `tx` carries it (rule 15). A list's answer confirms no member.
    * @param {Restored[]} entries
+   * @param {string|null} [actor] the user scope the entries were read from
    */
-  restore(entries) {
+  restore(entries, actor = null) {
     transaction(() => {
       for (const e of entries) {
         let doc;
         try { doc = this.store.peek(e.kind, e.key); } catch { this.skipped++; continue; }
-        this.#meta(doc).owner = e.owner;
-        this.#mark(this.#meta(doc));
+        const m = this.#meta(doc);
+        m.owner = e.owner;
+        m.actor = actor;
+        this.#mark(m);
         const change = { data: e.data, version: e.version, cached: true };
         if (e.members) change.members = e.members;
         if (e.stream) change.append = { stream: e.stream.id, at: e.stream.at, end: e.stream.end, items: e.stream.items, more: e.stream.more };
@@ -639,7 +653,7 @@ export class Link {
     this.timer = null;
     this.held = false;
     /** @type {Conn} */
-    const conn = { welcomed: false, offline: false, closed: false, handover: this.handover, subs: new Set(), asked: new Set(), refs_only: new Set(), watch: null, ack: null, hello: null, t: null };
+    const conn = { actor: null, welcomed: false, offline: false, closed: false, handover: this.handover, subs: new Set(), asked: new Set(), refs_only: new Set(), dropped: new Set(), watch: null, ack: null, hello: null, t: null };
     this.conns.push(conn);
     this.current = conn;
     if (!this.conns.some((c) => c.welcomed && !c.closed)) this.#net('connecting');
@@ -732,6 +746,7 @@ export class Link {
    * @param {WelcomeMessage} msg
    */
   #welcome(conn, msg) {
+    conn.actor ??= msg.actor;
     conn.welcomed = true;
     clearTimeout(conn.hello);
     conn.hello = null;
@@ -828,7 +843,9 @@ export class Link {
       if (kind.releases) unsubs.set(entry.doc, [...ahead, entry]);
       if (!kind.subscribes) continue;
       const id = id_of(entry.doc);
-      subs.set(id, { doc: entry.doc, entries: [...ahead, entry] });
+      // A sub nobody holds is not sent, so the unsubs ahead of it stay in their place.
+      const kept = this.wants.get(id) || this.#meta(entry.doc).pushed;
+      subs.set(id, { doc: entry.doc, entries: kept ? [...ahead, entry] : [entry] });
     }
     /** @type {Set<Entry>} */
     const sent = new Set();
@@ -952,7 +969,7 @@ export class Link {
     // A connection welcomed before this close resumed only what was owed then, so the docs this
     // close leaves owed are resumed on it now, in one order with the subs sent again. With no
     // welcomed connection the requests wait, and the next welcome resumes the docs.
-    const rest = this.current?.welcomed ? this.#send_subs(resend, this.#unfed(owed)) : resend;
+    const rest = this.current?.welcomed && !this.stopped ? this.#send_subs(resend, this.#unfed(owed)) : resend;
     for (const entry of rest) this.#dispatch(entry);
     // A connection still opening here is the one an `offline` asked for. `net.link` stays `up` until
     // it is welcomed or fails: a hub upgrade shows the page no disconnect, though the old connection
@@ -999,7 +1016,7 @@ export class Link {
   // The connection that takes work now, or null.
   #ready() {
     const conn = this.current;
-    return conn && conn.welcomed && !conn.offline && !conn.closed ? conn : null;
+    return !this.stopped && conn && conn.welcomed && !conn.offline && !conn.closed ? conn : null;
   }
 
   // Whether a request sent on `conn` is still open.
@@ -1303,13 +1320,20 @@ export class Link {
       // A doc that went `gone` stays deleted when its source answers that it has none: that
       // says what `gone` said, and `not_found` would draw the doc as missing.
       if (doc.gone && msg.error.class === 'not_found') return;
-      this.store.set_facts(doc, { error: { class: msg.error.class, why: msg.error.why }, live: false });
+      const facts = { error: { class: msg.error.class, why: msg.error.why }, live: false };
+      // Rule 8: the hub drops a request refused other than `not_found`, so the doc is subscribed only if something else feeds it.
+      if (msg.error.class !== 'not_found' && !this.#on_wire(id_of(doc))) facts.subscribed = false;
+      this.store.set_facts(doc, facts);
       return;
     }
     const ready = /** @type {ReadyAnswer} */ (msg); // a `sub` is answered `nosub` or `ready`
-    if (ready.unchanged && !(same(ready.version, entry.msg.version) && same(doc.version, entry.msg.version) && !doc.stream?.more)) {
-      // An unchanged answer for another version than the one held confirms nothing, nor does one
-      // for a stream the doc holds only part of (rule 19).
+    // A draining hub can echo the exact version held or answer with a tx we dropped (rules 4 and 13).
+    // A versioned ready can only confirm a doc we hold under the owner's current run (rule 5).
+    const current = m.owner === null ? undefined : this.owners.get(m.owner);
+    const missing = ready.version && (!doc.version || (current !== undefined && doc.version.ver_base !== current));
+    // An unchanged answer must also match both the request and the complete doc held (rules 7 and 19).
+    const mismatch = ready.unchanged && (!same(ready.version, entry.msg.version) || !same(doc.version, entry.msg.version) || doc.stream?.more);
+    if (missing || mismatch) {
       m.resync = true;
       this.#subscribe(doc);
       // With no hold left that sub is ended unsent, and what was left to this one is asked for here.
@@ -1327,9 +1351,12 @@ export class Link {
       // A doc held gone whose source cannot read it stays gone, and the hub subscribes it (rule 5).
       if (!doc.gone || entry.unread) conn.subs.add(id_of(doc));
       conn.asked.add(id_of(doc));
-      const facts = { subscribed: !doc.gone, live: !doc.gone };
+      // A `cached` doc stays unconfirmed, and not `live`, unless this `ready` confirms it.
+      const confirmed = !!ready.version && !behind;
+      // A doc held gone that its source cannot read is subscribed all the same (rule 5).
+      const facts = { subscribed: conn.subs.has(id_of(doc)) || this.#live_has('subs', id_of(doc)), live: !doc.gone && !behind && (confirmed || !doc.cached) };
       // A `ready` with no version confirms no data: the doc is gone, or its source cannot read it.
-      if (ready.version) facts.cached = false;
+      if (confirmed) facts.cached = false;
       // `unchanged` brings no field, so it says the doc has no `not_live`, unless one arrived while this sub was open (rule 7).
       if (ready.unchanged && !entry.unread) facts.not_live = null;
       if (doc.error && doc.error.from !== 'action') facts.error = null;
@@ -1337,7 +1364,7 @@ export class Link {
     });
     this.store.recheck(doc);
     if (ready.unchanged) this.store.trace?.data(doc);
-    this.on_doc(doc);
+    this.#report_doc(m, conn);
     if (behind) this.#subscribe(doc);
     this.#update_member_delivery(doc);
     // A named doc that a hold wants and that is on no connection is asked for itself: the hub
@@ -1427,8 +1454,14 @@ export class Link {
   #meta(doc) {
     const id = id_of(doc);
     let m = this.meta.get(id);
-    if (!m) this.meta.set(id, m = { doc, owner: null, by: null, pushed: false, resync: false, sub: null, grace: null, refs_only: 0 });
+    if (!m) this.meta.set(id, m = { doc, actor: null, owner: null, by: null, pushed: false, resync: false, sub: null, grace: null, refs_only: 0 });
     return m;
+  }
+
+  // An answer or a facts-only change cannot change where the held contents came from.
+  /** @param {Meta} m @param {Conn} conn */
+  #report_doc(m, conn) {
+    this.on_doc(m.doc, m.actor === conn.actor ? conn.actor : null);
   }
 
   // ── transactions ─────────────────────────────────────────────────────
@@ -1440,17 +1473,25 @@ export class Link {
    * @param {TxMessage} tx
    */
   #tx(conn, tx) {
+    // Rule 13 lets an old connection finish requests after the successor has delivered a new run.
+    // Drop the entire old tx before it can unconfirm the successor's docs or confirm one of its own.
+    const previous = this.owners.get(tx.owner);
+    if (previous !== tx.ver_base && this.retired.get(tx.owner)?.has(tx.ver_base)) return;
     transaction(() => {
-      if (this.owners.get(tx.owner) !== tx.ver_base) {
+      if (previous !== tx.ver_base) {
         // Rule 4: the owner started again; what it has not sent again is unconfirmed. Its first tx here
         // may show that too: an `unchanged` can have confirmed docs under its earlier run.
+        const retired = this.retired.get(tx.owner) ?? new Set();
+        if (previous !== undefined) retired.add(previous);
         for (const m of this.meta.values()) {
-          if (m.owner === tx.owner && m.doc.version?.ver_base !== tx.ver_base && m.doc.data !== undefined) {
+          if (m.owner === tx.owner && m.doc.version?.ver_base !== tx.ver_base) {
+            if (m.doc.version) retired.add(m.doc.version.ver_base);
             this.store.set_facts(m.doc, { cached: true });
           }
         }
+        this.retired.set(tx.owner, retired);
+        this.owners.set(tx.owner, tx.ver_base);
       }
-      this.owners.set(tx.owner, tx.ver_base);
       this.#learn_run(tx);
       for (const ch of tx.changes) this.#change(conn, tx, ch);
     });
@@ -1462,12 +1503,15 @@ export class Link {
    * @param {Change} ch
    */
   #change(conn, tx, ch) {
+    if (conn.dropped.has(`${ch.kind}/${ch.key}`)) return;
     let doc;
     try { doc = this.store.peek(ch.kind, ch.key); } catch { this.skipped++; return; }
     const id = id_of(doc);
     const m = this.#meta(doc);
     if (ch.pushed && !ch.gone) {
       conn.subs.add(id);
+      // The source holds it from here, whatever rule 2 makes of the body.
+      if (!doc.subscribed) this.store.set_facts(doc, { subscribed: true });
       this.store.trace?.pushed(doc);
       // A sub open on this connection answers for the push. One open on another connection says
       // nothing of it, so the pushed doc gets its grace.
@@ -1494,6 +1538,11 @@ export class Link {
     };
     const continues = rewinds || (!!a && s !== null && s.id === a.stream && a.at === s.end);
     const repeats = !!a && s !== null && s.id === a.stream && a.end <= s.end && !continues;
+    const append_only = () => {
+      if (m.actor !== conn.actor) m.actor = null;
+      this.store.apply(doc, append());
+      this.#report_doc(m, conn);
+    };
     const bodyless = !('data' in ch) && !('patch' in ch) && !ch.gone;
     if (same_run && tx.ver_g <= held.ver_g) {
       // A source that cannot read the doc commits nothing, so it says so at the version held too.
@@ -1502,14 +1551,14 @@ export class Link {
       if (tx.ver_g === held.ver_g && !conn.offline && !doc.cached && !m.resync &&
           'flux' in ch && Object.keys(ch).length === 3) {
         this.store.set_facts(doc, { flux: ch.flux ?? EMPTY });
-        this.on_doc(doc);
+        this.#report_doc(m, conn);
         return;
       }
       // A pushed doc sent whole at exactly the version held confirms a cached one (rule 15).
       if (ch.pushed && 'data' in ch && tx.ver_g === held.ver_g && doc.cached) {
         m.resync = false;
         this.store.set_facts(doc, { cached: false, live: !conn.closed });
-        this.on_doc(doc);
+        this.#report_doc(m, conn);
       }
       // A whole doc at exactly the version held changes no data, and still says whether its source
       // is reading it again, the answer to a resume the hub could not call `unchanged` for that reason,
@@ -1520,11 +1569,13 @@ export class Link {
           ('not_live' in ch && doc.not_live?.why !== ch.not_live?.why);
         if (differs) {
           this.store.set_facts(doc, facts);
-          this.on_doc(doc);
+          this.#report_doc(m, conn);
         }
       }
+      // Rule 8: a gone said once more ends the subscription on the connection it came on.
+      if (ch.gone && doc.gone && tx.ver_g === held.ver_g) conn.subs.delete(id);
       // The parts of one transfer share a ver_g (rule 20): one that continues is added all the same.
-      if (continues) { this.store.apply(doc, append()); this.on_doc(doc); }
+      if (continues) append_only();
       return;
     }
     // Rule 2: a change with no body names no version it builds on, so it applies only to a doc held
@@ -1538,7 +1589,7 @@ export class Link {
     const partial = 'data' in ch && !(DOC_FIELDS.every((f) => f in ch) && (!doc.takes_members || doc.members === undefined || 'members' in ch));
     if ((bodyless && (!held || doc.cached || m.resync)) || (partial && held && m.resync)) {
       if (ch.not_live) this.#unreadable(doc, m, tx.owner, ch.not_live);
-      if (continues) { this.store.apply(doc, append()); this.on_doc(doc); }
+      if (continues) append_only();
       return;
     }
     // An append that neither continues nor repeats, outside a whole doc: one was lost, or the stream
@@ -1560,16 +1611,24 @@ export class Link {
       change.gone = true;
       m.resync = false;
       this.#end_grace(m);
-      for (const c of this.conns) c.subs.delete(id);
+      conn.subs.delete(id);
       if (!this.wants.get(id)) this.store.trace?.released(doc);
     } else if (continues) Object.assign(change, append());
     if ('members' in ch) change.members = ch.members ?? [];
     if ('by' in ch) { change.by = ch.by; m.by = ch.by; }
+    // A replacement can establish provenance. A partial write may keep data, members,
+    // or stream items from an earlier connection, so both actors must agree.
+    const keeps_members = doc.members !== undefined && !('members' in ch);
+    const keeps_items = rewinds ? mark.count > 0 : continues && !!s?.items.length;
+    if (ch.gone || ('data' in ch && !keeps_members && !keeps_items)) m.actor = conn.actor;
+    else if (m.actor !== conn.actor || doc.gone) m.actor = null;
     m.owner = tx.owner;
     this.#mark(m);
     // Deriving is no kept field: the doc is deriving while its last change said so.
     const facts = { cached: false, deriving: ch.deriving === true };
     if (!ch.gone) facts.live = !conn.closed;
+    // Rule 8: the hub keeps no subscription of a gone doc that no `sub` of this tab asked for.
+    else if (!this.wants.get(id) && !m.sub && !this.#live_has('asked', id)) facts.subscribed = false;
     // A field changes only when the change carries it, and null clears it. A hub sends all four with a whole doc.
     const none = { flux: EMPTY, viewers: NO_VIEWERS };
     for (const f of DOC_FIELDS) if (f in ch) facts[f] = ch[f] ?? none[f] ?? null;
@@ -1581,7 +1640,7 @@ export class Link {
     // Rule 8: the hub keeps only the tab's own `sub` of a gone doc. A doc it pushed has none, so one a
     // hold wants is asked for, after the `gone` is applied so that it carries no version.
     if (ch.gone && this.wants.get(id) && !m.sub && !this.#live_has('asked', id)) this.#subscribe(doc);
-    this.on_doc(doc);
+    this.#report_doc(m, conn);
   }
 
   // The source says it cannot read the doc. Nothing else of it changes, its version included.
@@ -1607,6 +1666,8 @@ export class Link {
   #resync(doc, tx) {
     const m = this.#meta(doc);
     m.resync = true;
+    // The doc missed a change: its confirmation is lost until the resume is answered.
+    if (!doc.gone) this.#unconfirm(doc);
     if (m.sub) m.sub.lost = { owner: tx.owner, ver_base: tx.ver_base, ver_g: tx.ver_g };
     else this.#subscribe(doc);
   }
@@ -1620,6 +1681,8 @@ export class Link {
       m.grace = null;
       if (!m.pushed || this.wants.get(id_of(doc))) return;
       this.unsub(doc);
+      // Released as the `unsub` is said, as an eviction is (`Store.#evict`): the hub runs whatever
+      // this tab sends later after it.
       this.store.released(doc);
     }, this.push_grace_ms);
     m.grace.unref?.();
@@ -1657,6 +1720,7 @@ export class Link {
         }
         this.#end_resume(m);
       }
+      for (const c of this.conns) if (c.offline) c.dropped.add(id);
       this.store.evict(doc);
     }
   }

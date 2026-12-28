@@ -9,6 +9,7 @@ import { Doc } from '../gad/doc.mjs';
 import { Store } from '../gad/store.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { formatter_doc } from '../gad/devtools.mjs';
+import { Sandbox } from '../examples/todo/model/sandbox.mjs';
 
 class Session extends Doc {
   static kind = 'session';
@@ -68,6 +69,34 @@ describe('the header names a doc and owns nothing else', () => {
     store.apply(doc, { data: { title: 'One' }, version: v(1) });
     assert.equal(formatter_doc.header(doc)[4], 'normal');
     check_jsonml(formatter_doc.header(doc));
+  });
+
+  it('leaves a derived doc\'s state to the body, so the header runs no computed data', () => {
+    let runs = 0;
+    class Sum extends Doc {
+      static kind = 'sum';
+      static computed = { data() { runs++; return 1; } };
+    }
+    const store = new Store({ source: { sub() {}, unsub() {} } }).register(Sum);
+    const doc = store.doc('sum', 's');
+    assert.deepEqual(formatter_doc.header(doc), ['span', {}, ['span', { style: 'color:#994700;font-weight:bold' }, 'sum#s']]);
+    assert.equal(runs, 0);
+    assert.equal(rows_of(formatter_doc.body(doc)).state, doc.state);
+  });
+
+  it('leaves a kind lock to the body, so the header runs no lock computation', () => {
+    let runs = 0;
+    class Lockable extends Doc {
+      static computed = { lock_label() { runs++; return 'locked by the kind'; } };
+      get kind_lock() { return this.lock_label; }
+    }
+    class Card extends Lockable { static kind = 'card'; }
+    const store = new Store({ source: { sub() {}, unsub() {} } }).register(Card);
+    const doc = store.doc('card', 'c');
+    store.apply(doc, { data: {}, version: v(1) });
+    assert.deepEqual(formatter_doc.header(doc), ['span', {}, ['span', { style: 'color:#994700;font-weight:bold' }, 'card#c']]);
+    assert.equal(runs, 0);
+    assert.equal(rows_of(formatter_doc.body(doc)).state, 'locked');
   });
 
   it('returns null for anything that is not a Gad doc', () => {
@@ -188,6 +217,32 @@ describe('a formatter only reads', () => {
     assert.deepEqual(subs, before.subs);
     assert.deepEqual(store.stats().hits, before.hits);
     assert.deepEqual(store.stats().prepared, before.prepared);
+  });
+
+  it('adds no doc to the store for a value that reads an absent one', () => {
+    const { store } = make();
+    const doc = store.doc('session', 's1');
+    store.apply(doc, { data: { tree: 't', steps: ['a'] }, version: v(1) });
+    const before = [...store.docs.keys()];
+    formatter_doc.body(doc);
+    assert.deepEqual([...store.docs.keys()], before);
+  });
+
+  it('shows a computed array of docs only when the store holds every doc', () => {
+    let made = 0;
+    class TodoGroup extends Doc {
+      static kind = 'todo_group';
+      constructor(key) { super(key); made++; }
+    }
+    const store = new Store({ source: { sub() {}, unsub() {} } }).register(Sandbox, TodoGroup);
+    const sandbox = store.doc('sandbox', 's');
+    const long = store.peek('todo_group', 's/long');
+    assert.equal(rows_of(formatter_doc.body(sandbox)).todo_groups, '...');
+    assert.equal(made, 1);
+    assert.deepEqual([...store.docs.keys()], ['sandbox#s', 'todo_group#s/long']);
+    const short = store.peek('todo_group', 's/short');
+    assert.deepEqual(rows_of(formatter_doc.body(sandbox)).todo_groups, ['object', { object: [long, short] }]);
+    assert.equal(made, 2);
   });
 
   it('leaves the doc as it was', () => {

@@ -1,8 +1,8 @@
 // @tt-about transport
-// Binds a Gad hub to a node http server's WebSocket upgrades: each socket is
-// one hub connection, each text frame one JSON message. `stop` gives the hub a
-// deadline one second shorter than its own, leaves that last second to the
-// sockets' close handshakes, and ends what is left at its own deadline.
+// Binds a Gad hub to a node http server's WebSocket upgrades: each admitted
+// socket is one hub connection, each text frame one JSON message. `stop` gives
+// the hub a deadline one second shorter than its own, leaves that last second
+// to the close handshakes, and ends any remaining sockets at its own deadline.
 import { refuse, upgrade } from './ws.mjs';
 
 /**
@@ -38,8 +38,8 @@ export function attach(server, hub, { path = '/gad', actor_of = () => /** @type 
   const sockets = /** @type {Set<import('./ws.mjs').WsSocket>} */ (new Set());
   // Upgrades not (yet) in `sockets`, such as one waiting for `actor_of`: `stop` ends these too.
   const pending = /** @type {Set<import('./ws.mjs').Socket>} */ (new Set());
-  let empty = () => {};
-  const check_empty = () => { if (!sockets.size && !pending.size) empty(); };
+  const empty = /** @type {Set<() => void>} */ (new Set());
+  const check_empty = () => { if (!sockets.size && !pending.size) for (const done of empty) done(); };
 
   /**
    * @param {Request} req
@@ -54,18 +54,19 @@ export function attach(server, hub, { path = '/gad', actor_of = () => /** @type 
     if (hub.stopping) return refuse(socket, 503, 'Service Unavailable');
     pending.add(socket);
     socket.once('close', () => { pending.delete(socket); check_empty(); });
-    let actor, device, build;
+    let actor, device, build, ws;
     try {
       actor = await actor_of(req);
       if (actor == null) return refuse(socket, 403, 'Forbidden');
       device = await device_of(req) ?? null;
       build = await build_of(req) ?? null;
+      if (socket.destroyed) return;
+      ws = await upgrade(req, socket, head, ws_opts);
     } catch (e) {
       // Nothing awaits this listener: answer here, and the socket's close takes it out of `pending`.
       console.error('gad hub:', e);
       return refuse(socket, 500, 'Internal Server Error');
     }
-    const ws = await upgrade(req, socket, head, ws_opts);
     if (!ws) return;
     if (hub.stopping) { ws.start().close(1001, 'stopping'); return; }
     pending.delete(socket);
@@ -74,13 +75,18 @@ export function attach(server, hub, { path = '/gad', actor_of = () => /** @type 
       actor,
       device,
       build,
-      send: (msg) => ws.send(JSON.stringify(msg)),
-      on_close: (code, why) => ws.close(code, why),
+      send: (msg) => {
+        if (!ws.writable) throw new Error('WebSocket no longer accepts messages');
+        ws.send(JSON.stringify(msg));
+      },
+      on_close: (code, why) => {
+        try { ws.close(code, why); }
+        catch (e) { ws.socket.destroy(); console.error('gad hub:', e); }
+      },
       // The hub waits for this between the parts of a stream (wire rule 20), so a slow tab is not
       // sent a body faster than it reads one.
       drained: () => ws.drained(),
-      // The hub closes a connection that holds more than its `max_buffered` unsent (1013), so a
-      // tab that reads slower than its docs change cannot grow this socket's buffer without end.
+      // This counts both queues when a write hook keeps bytes before handing them to the socket.
       buffered: () => ws.buffered,
     });
     ws.on_message = (text) => {
@@ -93,6 +99,8 @@ export function attach(server, hub, { path = '/gad', actor_of = () => /** @type 
       conn.receive(msg);
       if (!hub.auto) hub.flush();
     };
+    ws.on_closing = () => hub.close(conn);
+    ws.on_control_write = () => conn.check_buffered();
     ws.on_close = () => {
       sockets.delete(ws);
       hub.close(conn);
@@ -105,26 +113,40 @@ export function attach(server, hub, { path = '/gad', actor_of = () => /** @type 
   return {
     sockets,
     /**
-     * Refuses new upgrades and stops the hub with `timeout - 1000` ms; at
-     * `timeout` ends every socket still open. Resolves to the hub's report plus
+     * Refuses new upgrades and sets the hub's deadline one second inside the bridge's.
+     * `timeout` is a whole number of milliseconds from 1000 to 2147483647.
+     * Stops listening for upgrades and ends every remaining socket by that deadline.
+     * Resolves to the hub's report plus
      * `destroyed`, the sockets that had to be ended, those of upgrades still
      * pending among them.
      */
     async stop({ timeout = 10_000 } = {}) {
-      const report = await hub.stop({ timeout: Math.max(0, timeout - 1000) });
-      // The sockets' close handshakes get what remains of this level.
-      if (sockets.size || pending.size) {
-        await new Promise((resolve) => {
-          // A timeout under that second left the hub none, so all of it is what remains.
-          const t = setTimeout(resolve, Math.min(1000, timeout));
-          t.unref();
-          empty = () => { clearTimeout(t); resolve(); };
-        });
+      if (!Number.isInteger(timeout) || timeout < 1000 || timeout > 0x7fffffff) {
+        throw new RangeError('bridge stop timeout must be an integer from 1000 to 2147483647 ms');
       }
-      const open = [...pending, ...[...sockets].map((ws) => ws.socket)];
-      for (const socket of open) socket.destroy();
-      server.off('upgrade', on_upgrade);
-      return { ...report, destroyed: open.length };
+      const deadline = Date.now() + timeout;
+      // Own this deadline independently of the hub's report, including on failure.
+      const closed = new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(t);
+          empty.delete(done);
+          server.off('upgrade', on_upgrade);
+          const open = [...pending, ...[...sockets].map((ws) => ws.socket)].filter((socket) => !socket.destroyed);
+          for (const socket of open) socket.destroy();
+          resolve(open.length);
+        };
+        const t = setTimeout(done, deadline - Date.now());
+        t.unref();
+        empty.add(done);
+      });
+      try {
+        const report = hub.stop({ at: deadline - 1000 });
+        check_empty();
+        return { ...await report, destroyed: await closed };
+      } finally {
+        check_empty();
+        await closed;
+      }
     },
   };
 }

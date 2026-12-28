@@ -10,7 +10,8 @@ export class TodoGroup extends Doc {
     data(){
       const [sandbox, which] = this.key.split('/')
       const todos = this.store.doc('sandbox', sandbox).todos
-      if( !todos ) return                        // loading
+      if( todos === undefined ) return           // loading
+      if( !todos?.length ) return null           // the sandbox has none
       return {
         name: which === 'long' ? 'Long todos' : 'Short todos',
         todos: todos.filter(todo => todo.long === (which === 'long')),
@@ -18,6 +19,7 @@ export class TodoGroup extends Doc {
     },
 
     percent_done(){
+      if( this.data === null ) return null
       const todos = this.data?.todos
       if( !todos ) return
       if( !todos.length ) return 100

@@ -53,10 +53,13 @@ export function detached(...args) {
   return { repeater, dispose: () => world.retractRepeater(repeater) };
 }
 
-// Run `fn` with any `withoutRecording` pause around the caller lifted, so that
-// a recorder `fn` enters records. The engine documents no way to resume.
-function with_recording(fn) {
+/**
+ * Internal to Gad's modules. Lift the caller's `withoutRecording` pause while
+ * `fn` starts a recorder. The engine documents no way to resume.
+ */
+export function with_recording(fn) {
   const paused = world.state.recordingPaused;
+  if (paused === 0) return fn();
   world.state.recordingPaused = 0;
   try {
     return fn();
@@ -141,20 +144,42 @@ export function invalidation_of(recorder) {
  * equal content again notifies no reader: that is Gad's `equals`. Content that
  * reaches itself throws a `TypeError`.
  */
-export function deep_freeze(value, above = new Set()) {
-  if (!is_plain_data(value)) return value;
+export function deep_freeze(value, above = new Set(), data_only = false) {
+  if (!is_plain_data(value)) {
+    if (data_only && (typeof value === 'function' || (value !== null && typeof value === 'object'))) {
+      throw new TypeError('doc data holds only plain objects, arrays and primitive values');
+    }
+    return value;
+  }
   if (above.has(value)) throw new TypeError('a cyclic value cannot be frozen');
+  // The walk below sees only enumerable string keys: what a doc stores has no other own
+  // property (an array's `length` aside) and no accessor, either of which could stay mutable.
+  if (data_only && Reflect.ownKeys(value).some((key) => !(Array.isArray(value) && key === 'length') && !is_data_property(value, key))) {
+    throw new TypeError('doc data holds only enumerable, string-keyed values');
+  }
   above.add(value);
-  for (const key of Object.keys(value)) deep_freeze(value[key], above);
+  for (const key of Object.keys(value)) deep_freeze(value[key], above, data_only);
   above.delete(value);
   return Object.freeze(value);
+}
+
+/**
+ * Internal to Gad's modules. `deep_freeze` for what a doc stores: a function, a
+ * class instance or an observable anywhere in it throws a `TypeError`.
+ */
+export const freeze_data = (value) => deep_freeze(value, new Set(), true);
+
+/** @param {object} value @param {string|symbol} key an own key of `value` */
+function is_data_property(value, key) {
+  const property = /** @type {PropertyDescriptor} */ (Object.getOwnPropertyDescriptor(value, key));
+  return typeof key === 'string' && property.enumerable === true && 'value' in property;
 }
 
 // What the engine compares by content: arrays and plain objects that are not
 // observables. An already frozen one is walked too, since its children may not be.
 function is_plain_data(value) {
   if (value === null || typeof value !== 'object' || world.isObservable(value)) return false;
-  if (Array.isArray(value)) return true;
   const prototype = Object.getPrototypeOf(value);
+  if (Array.isArray(value)) return prototype === Array.prototype;
   return prototype === Object.prototype || prototype === null;
 }

@@ -29,6 +29,8 @@
  * @property {number} [max_message] bytes
  * @property {(socket: Socket, bytes: Uint8Array) => boolean} [write]
  * @property {(socket: Socket) => void} [end]
+ * @property {(socket: Socket) => number} [buffered] bytes still held by a write hook
+ * @property {(socket: Socket) => Promise<void>} [drained] resolves once the hook hands its queued writes to the socket
  * @typedef {{ type: 'text', text: string }
  *   | { type: 'ping' | 'pong', data: Uint8Array }
  *   | { type: 'close', code: number, reason: string }
@@ -172,6 +174,7 @@ export class FrameReader {
     if (len === 126) {
       if (b.length - at < 4) return null;
       len = (b[at + 2] << 8) | b[at + 3];
+      if (len < 126) return this.#fail(1002, 'non-minimal payload length');
       head = 4;
     } else if (len === 127) {
       if (b.length - at < 10) return null;
@@ -179,6 +182,7 @@ export class FrameReader {
       const hi = dv.getUint32(0);
       if (hi & 0x80000000) return this.#fail(1002, 'length high bit set');
       len = hi * 2 ** 32 + dv.getUint32(4);
+      if (len < 0x10000) return this.#fail(1002, 'non-minimal payload length');
       head = 10;
     }
     if (!control) {
@@ -264,19 +268,23 @@ export async function upgrade(req, socket, head, opts = {}) {
   if (raw.length !== 16) { refuse(socket, 400, 'Bad Request'); return null; }
   const accept = await accept_key(key);
   if (socket.destroyed) return null;
+  const ws = new WsSocket(socket, head, opts);
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
     + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
-  return new WsSocket(socket, head, opts);
+  return ws;
 }
 
 /**
  * One server-side WebSocket over a node socket. Set `on_message(text)` and
- * `on_close(code, reason)`, then `start()`. `ping_ms` and `silence_ms` are the
+ * `on_close(code, reason)`, then `start()`. `on_closing()` marks the end of
+ * text I/O, before the TCP socket closes. `ping_ms` and `silence_ms` are the
  * heartbeat (wire.md § Transport), `close_ms` how long a close waits for the
  * peer's close, and an ended socket for its `close` event, before the socket is
  * destroyed. `write(socket, bytes)` and `end(socket)`
  * replace the socket's own, together, so an end never overtakes a write (the
- * browser smoke splits and joins frames with them).
+ * browser smoke splits and joins frames with them). A hook that queues writes
+ * also supplies `buffered(socket)` and `drained(socket)`. A synchronous hook
+ * writes to the socket before returning.
  */
 export class WsSocket {
   /**
@@ -284,7 +292,11 @@ export class WsSocket {
    * @param {Uint8Array | null} head bytes read past the upgrade request, or null
    * @param {WsOptions} [options]
    */
-  constructor(socket, head, { ping_ms = 20_000, silence_ms = 60_000, close_ms = 1000, max_message, write, end } = {}) {
+  constructor(socket, head, { ping_ms = 20_000, silence_ms = 60_000, close_ms = 1000, max_message, write, end, buffered, drained } = {}) {
+    if (write != null && typeof end !== 'function') throw new TypeError('a WebSocket write hook needs an end hook');
+    if ((buffered != null || drained != null) && (typeof buffered !== 'function' || typeof drained !== 'function')) {
+      throw new TypeError('WebSocket write hook backpressure needs both buffered and drained hooks');
+    }
     this.socket = socket;
     this.ping_ms = ping_ms;
     this.silence_ms = silence_ms;
@@ -293,8 +305,12 @@ export class WsSocket {
     this.reader = new FrameReader({ max_message });
     this.write_fn = write ?? ((sock, bytes) => sock.write(bytes));
     this.end_fn = end ?? ((sock) => sock.end());
+    this.buffered_fn = buffered;
+    this.drained_fn = drained;
     /** @type {(text: string) => void} */
     this.on_message = () => {};
+    this.on_closing = () => {};
+    this.on_control_write = () => {};
     /** @type {(code: number, reason: string) => void} */
     this.on_close = () => {};
     this.closing = false; // a close frame was sent
@@ -312,15 +328,15 @@ export class WsSocket {
     s.setNoDelay?.(true);
     s.on('data', (chunk) => this.#read(chunk));
     s.on('close', () => this.#gone());
-    s.on('error', () => {});
+    s.on('error', () => this.#begin_close(this.code, this.reason));
     s.on('end', () => { if (!this.closed) this.#end(); });
     const beat = setInterval(() => {
       if (Date.now() - this.seen >= this.silence_ms) {
-        if (!this.closing) { this.code = 1006; this.reason = 'silent'; }
+        this.#begin_close(1006, 'silent');
         s.destroy();
         return;
       }
-      this.#frame(PING);
+      if (!this.closing) this.#control(PING);
     }, this.ping_ms);
     beat.unref?.();
     this.timers.push(beat);
@@ -328,32 +344,45 @@ export class WsSocket {
     return this;
   }
 
+  /** Whether the text transport can accept a new message. */
+  get writable() { return !this.closing && !this.closed && !this.ended && !this.socket.destroyed && !this.socket.writableEnded; }
+
   /**
-   * Sends one text message; false when the socket buffers past its mark, as `write` says.
+   * Sends one text message and returns the write hook's result, or false if text I/O has ended.
    * @param {string} text
    */
   send(text) {
-    if (this.closing || this.closed) return false;
+    if (!this.writable) return false;
     return this.#frame(TEXT, text);
   }
 
-  /** Bytes written but not yet handed to the kernel. */
-  get buffered() { return this.socket.writableLength; }
+  /** Bytes held by the write hook or socket. */
+  get buffered() { return this.socket.writableLength + (this.buffered_fn?.(this.socket) ?? 0); }
 
   /**
-   * Resolves once the bytes unsent now have left the socket's buffer, or it closes.
+   * Resolves once the writes queued now have flushed through the hook and socket, or the socket closes.
    * @returns {Promise<void>}
    */
   drained() {
-    if (this.closed || !this.buffered) return Promise.resolve();
-    return new Promise((resolve) => {
-      const done = () => { this.socket.off('drain', done); this.socket.off('close', done); resolve(); };
-      this.socket.once('close', done);
-      // Node emits `drain` only after a `write` returned false. Otherwise the callback of an
-      // empty write, which runs after the writes before it, tells when they are flushed.
-      // An ended socket takes no more writes: `close` resolves it.
-      if (this.socket.writableNeedDrain) this.socket.once('drain', done);
-      else if (!this.socket.writableEnded) this.socket.write(new Uint8Array(0), done);
+    const socket = this.socket;
+    if (this.closed || socket.destroyed || !this.buffered) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const clean = () => { socket.off('drain', done); socket.off('close', done); };
+      const done = () => { clean(); resolve(); };
+      const failed = (/** @type {unknown} */ error) => { clean(); reject(error); };
+      const wait_socket = () => {
+        if (socket.destroyed || !socket.writableLength) { done(); return; }
+        // Node emits `drain` only after a `write` returned false. Otherwise the callback of an
+        // empty write, which runs after the writes before it, tells when they are flushed.
+        // An ended socket takes no more writes: `close` resolves it.
+        if (socket.writableNeedDrain) socket.once('drain', done);
+        else if (!socket.writableEnded) socket.write(new Uint8Array(0), done);
+      };
+      socket.once('close', done);
+      try {
+        if (this.drained_fn && this.buffered_fn?.(socket)) this.drained_fn(socket).then(wait_socket).catch(failed);
+        else wait_socket();
+      } catch (e) { failed(e); }
     });
   }
 
@@ -361,11 +390,18 @@ export class WsSocket {
   close(code = 1000, reason = '') {
     // No close frame follows an end or a destroy, so the recorded code and reason stay.
     if (this.closing || this.closed || this.ended || this.socket.destroyed || this.socket.writableEnded) return;
+    this.#begin_close(code, reason);
+    this.#frame(CLOSE, close_payload(code, reason));
+    this.#destroy_later();
+  }
+
+  /** @param {number} code @param {string} reason */
+  #begin_close(code, reason) {
+    if (this.closing || this.closed) return;
     this.closing = true;
     this.code = code;
     this.reason = reason;
-    this.#frame(CLOSE, close_payload(code, reason));
-    this.#destroy_later();
+    this.on_closing();
   }
 
   #destroy_later() {
@@ -385,8 +421,16 @@ export class WsSocket {
     return this.write_fn(this.socket, encode(op, payload));
   }
 
+  /** @param {number} op @param {Uint8Array} [payload] */
+  #control(op, payload) {
+    this.#frame(op, payload);
+    this.on_control_write();
+  }
+
   #end() {
+    if (this.ended) return;
     this.ended = true;
+    this.#begin_close(this.code, this.reason);
     this.end_fn(this.socket);
     this.#destroy_later(); // a peer that keeps TCP open would hold off the `close` event
   }
@@ -396,12 +440,11 @@ export class WsSocket {
     this.seen = Date.now();
     for (const e of this.reader.push(chunk)) {
       if (this.closed) return;
-      if (e.type === 'text') { if (!this.closing) this.on_message(e.text); } else if (e.type === 'ping') this.#frame(PONG, e.data);
+      if (e.type === 'text') { if (!this.closing) this.on_message(e.text); }
+      else if (e.type === 'ping') { if (!this.closing) this.#control(PONG, e.data); }
       else if (e.type === 'close') {
         if (!this.closing) {
-          this.closing = true;
-          this.code = e.code;
-          this.reason = e.reason;
+          this.#begin_close(e.code, e.reason);
           this.#frame(CLOSE, e.code === 1005 ? new Uint8Array(0) : close_payload(e.code));
         }
         this.#end();

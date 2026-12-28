@@ -10,12 +10,24 @@ import { h } from '../lib/h.mjs';
 /** The element's own per-origin state: a local doc, never subscribed. */
 export class Filter extends Doc { static kind = 'filter'; }
 
+function has_todo(sandbox, todo) {
+  return sandbox?.data?.todos?.includes(todo.key) ?? false;
+}
+
 // What the row shows of a change another agent made: doc_old beside doc_db.
 function was(todo) {
-  const old = todo.doc_old;
-  if (todo.acknowledged || !old || !todo.data) return;
-  const what = old.name !== todo.data.name ? `was "${old.name}"` : old.done !== todo.data.done ? `was ${old.done ? 'done' : 'open'}` : 'changed';
-  return h('span', { class: 'was' }, what, ' ', h('button', { class: 'ack', onclick: () => todo.acknowledge() }, 'Acknowledge'));
+  const { doc_old: old, data } = todo;
+  if (todo.acknowledged || !old || !data) return;
+  const server = todo.store.doc('server', 'main');
+  const sandbox = server.sandbox;
+  const version = todo.version;
+  const what = old.name !== data.name ? `was "${old.name}"` : old.done !== data.done ? `was ${old.done ? 'done' : 'open'}` : 'changed';
+  function acknowledge() {
+    if (server.sandbox !== sandbox || !has_todo(sandbox, todo)) return;
+    // A change can replace the data without supplying a version.
+    if (todo.data === data && todo.version === version) todo.acknowledge();
+  }
+  return h('span', { class: 'was' }, what, ' ', h('button', { class: 'ack', onclick: acknowledge }, 'Acknowledge'));
 }
 
 function editing(todo) {
@@ -29,20 +41,36 @@ class El extends HTMLElement {
     if (this.handle) return this.handle.connect();
     this.filter = this.store.local('filter', this.id || 'todo', { show: 'all' });
     this.input = h('input', { id: 'new_item', placeholder: 'New todo' });
+    const open_only = h('input', { type: 'checkbox', class: 'open-only',
+      onchange: (e) => this.store.apply(this.filter, { data: { show: e.target.checked ? 'open' : 'all' } }) });
     this.view = h('div', { class: 'view' }, h('p', {}, '…'));
     this.append(
       h('form', { onsubmit: (e) => { e.preventDefault(); this.add(); } }, this.input, h('button', {}, 'Add'),
-        h('label', {}, h('input', { type: 'checkbox', class: 'open-only', onchange: (e) => this.store.apply(this.filter, { data: { show: e.target.checked ? 'open' : 'all' } }) }), ' open only')),
+        h('label', {}, open_only, ' open only')),
       this.view);
-    this.handle = track(this, () => this.view.replaceChildren(...this.draw()), { name: `${this.id || 'todo'}:example-todo-der` });
+    this.handle = track(this, () => {
+      open_only.checked = this.filter.data.show === 'open';
+      this.view.replaceChildren(...this.draw());
+    }, { name: `${this.id || 'todo'}:example-todo-der` });
   }
 
   disconnectedCallback() { this.handle.disconnect(); }
 
   draw() {
     const server = this.store.doc('server', 'main');
-    const [sandbox] = need(server.sandbox);
-    return sandbox.todo_groups.map((group) => this.group(group));
+    const sandbox = server.sandbox;
+    if (sandbox === null) return [h('p', {}, 'No sandbox')];
+    if (sandbox === undefined) {
+      // A deleted or unknown server or sandbox never gets data: say so. Otherwise it is on its way.
+      const server_state = server.state;
+      if (server_state === 'deleted' || server_state === 'missing') return [h('p', {}, `The server is ${server_state}`)];
+      const [{ sandbox: key }] = need(server.data);
+      const { state } = this.store.doc('sandbox', key);
+      if (state === 'deleted' || state === 'missing') return [h('p', {}, `The sandbox is ${state}`)];
+    }
+    need(sandbox);
+    // A group without data returns nothing, and replaceChildren would print "undefined".
+    return sandbox.todo_groups.map((group) => this.group(group)).filter(Boolean);
   }
 
   group(group) {
@@ -57,17 +85,37 @@ class El extends HTMLElement {
 
   item(todo) {
     return row(() => h('li', { 'data-key': todo.key, 'data-state': todo.shown_state },
-      h('input', { type: 'checkbox', checked: todo.data.done, onchange: () => this.act(todo, 'set', { done: !todo.data.done }) }),
+      h('input', { type: 'checkbox', checked: todo.data.done, disabled: can_act(todo) !== '',
+        onchange: (e) => this.toggle(todo, e.target) }),
       h('span', { class: 'name', done: todo.data.done }, todo.label),
       was(todo), editing(todo),
       h('button', { class: 'remove', disabled: can_act(this.store.doc('server', 'main').sandbox) !== '',
-        onclick: () => this.act(this.store.doc('server', 'main').sandbox, 'todo_remove', { todo: todo.key }) }, 'Remove')),
+        onclick: () => this.remove(todo) }, 'Remove')),
     (error) => h('li', { 'data-key': todo.key, class: 'failed' }, `${todo.id}: ${error.message}`));
+  }
+
+  // A drawn row may outlast its sandbox: while another loads, the old rows stay.
+  toggle(todo, input) {
+    const data = todo.data;
+    // Undo the native toggle. Only a change to the doc should check the box.
+    input.checked = data?.done ?? false;
+    const sandbox = this.store.doc('server', 'main').sandbox;
+    if (!data || !has_todo(sandbox, todo) || can_act(todo) !== '') {
+      input.disabled = true;
+      return;
+    }
+    this.act(todo, 'set', { done: !data.done });
+  }
+
+  remove(todo) {
+    const sandbox = this.store.doc('server', 'main').sandbox;
+    if (has_todo(sandbox, todo) && can_act(sandbox) === '') this.act(sandbox, 'todo_remove', { todo: todo.key });
   }
 
   add() {
     const sandbox = this.store.doc('server', 'main').sandbox;
-    if (sandbox && this.input.value) this.act(sandbox, 'todo_add', { name: this.input.value });
+    if (!sandbox || !this.input.value || can_act(sandbox) !== '') return;
+    this.act(sandbox, 'todo_add', { name: this.input.value });
     this.input.value = '';
   }
 

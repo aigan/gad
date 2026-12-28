@@ -31,8 +31,12 @@ function split_and_join() {
   const state = new WeakMap();
   const of = (socket) => {
     let st = state.get(socket);
-    if (!st) state.set(socket, st = { pending: [], chain: Promise.resolve(), timer: null });
+    if (!st) state.set(socket, st = { pending: [], bytes: 0, idle: null, chain: Promise.resolve(), timer: null });
     return st;
+  };
+  const forwarded = (st, n) => {
+    st.bytes -= n;
+    if (st.bytes === 0) { st.idle.resolve(); st.idle = null; }
   };
   const flush = (socket, st) => {
     clearTimeout(st.timer);
@@ -45,8 +49,9 @@ function split_and_join() {
         let from = 0;
         for (const to of [...cuts, all.length]) {
           if (to <= from) continue;
-          if (socket.destroyed) return;
+          if (socket.destroyed) { forwarded(st, all.length - from); return; }
           socket.write(all.subarray(from, to));
+          forwarded(st, to - from);
           from = to;
           await new Promise((r) => setTimeout(r, 1));
         }
@@ -55,6 +60,8 @@ function split_and_join() {
   };
   const write = (socket, bytes) => {
     const st = of(socket);
+    st.idle ??= Promise.withResolvers();
+    st.bytes += bytes.length;
     st.pending.push(bytes);
     st.timer ??= setTimeout(() => flush(socket, st), 3);
     return true;
@@ -65,13 +72,17 @@ function split_and_join() {
     flush(socket, st);
     st.chain = st.chain.then(() => socket.end());
   };
-  return { write, end };
+  return {
+    write, end,
+    buffered: (socket) => state.get(socket)?.bytes ?? 0,
+    drained: (socket) => state.get(socket)?.idle?.promise ?? Promise.resolve(),
+  };
 }
 
 /** Two hubs over one source on `server`: `/gad`, the old version, and `/gad-next`. */
 function ws_hubs(server) {
   const held = Promise.withResolvers();
-  let holding = Promise.withResolvers();
+  const holding = Promise.withResolvers();
   const actions = { board: { async hold(params, tx) { holding.resolve(); await held.promise; tx.set(this, { held: true }); return 'done'; } } };
   const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board'], actions, authorize: { board: () => true }, docs: [{ kind: 'board', key: 'b', data: { n: 0 } }] });
   const opts = split_and_join();

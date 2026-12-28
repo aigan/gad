@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # The path a consumer imports the copy by: the directory that holds protocol/ is on the path.
@@ -568,6 +569,18 @@ class HandingOver(unittest.TestCase):
         self.assertEqual([json.loads(line)['type'] for line in conn.take()], ['welcome', 'tx', 'ready', 'tx'])
         self.assertEqual((conn.take(), conn.pending), ([], 0))
 
+    def test_take_and_pending_wait_for_the_lock(self):
+        src, _, _ = make()
+        conn = src.connect()
+        for call in (conn.take, lambda: conn.pending):
+            other = threading.Thread(target=call)
+            with src.lock:
+                other.start()
+                other.join(0.1)
+                self.assertTrue(other.is_alive())
+            other.join(5)
+            self.assertFalse(other.is_alive())
+
     def test_a_hub_nobody_writes_to_holds_up_nothing_and_its_lines_wait_in_order(self):
         src, _, _ = make()
         stalled = src.connect()
@@ -879,7 +892,46 @@ class Wanted(unittest.TestCase):
         self.assertEqual(hub.types(), [], 'another doc, not derived yet')
 
 
+def nearly_too_deep():
+    """Leave room for the caller's frames and a bare value near this runner's JSON limit."""
+    data = []
+    while True:
+        try:
+            json.dumps(data)
+        except RecursionError:
+            break
+        data = [data]
+    for _ in range(12):
+        data = data[0]
+    return data
+
+
 class Commit(unittest.TestCase):
+    def test_refuses_a_transaction_whose_whole_docs_one_line_cannot_hold(self):
+        src, _, _ = make(docs=[{**d, 'data': {}, 'lock': {'why': 'x' * (9 * 1024 * 1024)}} for d in (B1, B2)])
+        hub = Hub(src)
+        hub.say(sub(1))
+        hub.say(sub(2, B2))
+        hub.take()
+        with self.assertRaises(ValueError):
+            src.commit([{**B1, 'data': {'n': 1}}, {**B2, 'data': {'n': 1}}])
+        self.assertEqual((src.ver_g, hub.take(), hub.ended), (4, [], False))
+
+    def test_refuses_a_transaction_that_flux_takes_over_a_line(self):
+        src, _, _ = make(docs=[])
+        docs = [{'kind': 'board', 'key': f'b{n}'} for n in range(3)]
+        for doc in docs:
+            src.commit([{**doc, 'data': 'x' * 5_526_000}])
+        hub = Hub(src)
+        for n, doc in enumerate(docs):
+            hub.say(sub(2 * n + 1, doc))
+            hub.say({'type': 'flux', 'id': 2 * n + 2, **doc, 'field': 'cols', 'value': 'y' * 65000, **ANN})
+        hub.take()
+        ver_g = src.ver_g
+        with self.assertRaises(ValueError):
+            src.commit([{**doc, 'data': 'z' * 5_526_000} for doc in docs])
+        self.assertEqual((src.ver_g, hub.take(), hub.ended), (ver_g, [], False))
+
     def test_refuses_what_the_hop_does_not_carry_and_what_is_the_librarys_to_write(self):
         src, _, _ = make()
         refused = [{**B1, 'data': {}, 'tentative': True}, {**B1, 'append': {'stream': 's', 'at': 0, 'end': 1, 'items': [1]}},
@@ -900,6 +952,24 @@ class Commit(unittest.TestCase):
             src.commit([{**B2, 'data': {}}, {**B1, 'patch': deep}, {**B1, 'patch': {}}])
         self.assertEqual((src.ver_g, list(src.docs), src.docs[('board', 'b1')]['data']), (4, [('board', 'b1')], {'cols': 3}),
                          'a refused transaction changes nothing')
+
+    def test_refuses_an_actor_that_is_no_actor_id_with_nothing_changed(self):
+        src, _, _ = make()
+        hub = Hub(src)
+        hub.say(sub(1))
+        src.commit([{**B1, 'data': {'cols': 4}}])
+        src.commit([{**B1, 'data': {'cols': 5}}], pace=10)
+        hub.take()
+        held = dict(src.paced)
+        for by in (float('nan'), '', 5, object(), ['user:ann']):
+            for pace in (None, 10):
+                with self.subTest(by=str(by)[:20], pace=pace):
+                    with self.assertRaises(ValueError):
+                        src.commit([{**B1, 'data': {'cols': 6}}], by=by, pace=pace)
+                    self.assertEqual((src.ver_g, src.docs[('board', 'b1')]['data'], src.paced, hub.take(), hub.ended),
+                                     (5, {'cols': 4}, held, [], False))
+        src.commit([{**B1, 'data': {'cols': 6}}], by='user:ann')
+        self.assertEqual(hub.take()[0]['changes'][0]['by'], 'user:ann')
 
     def test_sends_a_change_only_to_the_connections_that_have_the_doc(self):
         src, _, _ = make()
@@ -1114,6 +1184,81 @@ class Paced(unittest.TestCase):
 
     def data(self, hub):
         return [(m['ver_g'], [c.get('data', c.get('gone')) for c in m['changes']]) for m in hub.take()]
+
+    def test_a_change_too_deep_to_publish_is_neither_committed_nor_held(self):
+        src, _, hub = self.paced()
+        change = {**B1, 'data': nearly_too_deep()}
+        for pace in (0, 5):
+            with self.subTest(pace=pace), self.assertRaises(ValueError):
+                src.commit([change], pace=pace)
+        self.assertEqual((src.ver_g, len(src.paced), len(hub.take())), (5, 0, 0))
+
+    def test_the_encoded_transaction_envelope_counts_at_commit_and_tick(self):
+        clock = Clock()
+        src = source.Source('雪' * 100_000, build='s', ver_base='雪' * 20_000, clock=clock,
+                            docs=[{**doc, 'data': {}} for doc in (B1, B2)])
+        hub = Hub(src)
+        hub.say(sub(1))
+        hub.say(sub(2, B2))
+        hub.take()
+        changes = [{**doc, 'data': 'x' * 8_100_000} for doc in (B1, B2)]
+
+        with self.assertRaisesRegex(ValueError, 'transaction would not fit'):
+            src.commit(changes)
+        self.assertEqual((src.ver_g, hub.take(), hub.ended), (1, [], False))
+
+        src.commit([{**doc, 'data': {'n': 1}} for doc in (B1, B2)], pace=5)
+        hub.take()
+        clock.now = 1
+        self.assertIsNone(src.commit(changes, pace=5))
+        clock.now = 5
+        src.tick()
+        self.assertEqual([(m['ver_g'], [c['key'] for c in m['changes']]) for m in hub.take()], [(3, ['b1']), (4, ['b2'])])
+        self.assertFalse(hub.ended)
+
+    def test_held_changes_are_split_by_the_size_of_the_docs_as_they_are_sent(self):
+        src, clock, _ = make(docs=[{**d, 'data': {}, 'lock': {'why': 'x' * (9 * 1024 * 1024)}} for d in (B1, B2)])
+        hub = Hub(src)
+        hub.say(sub(1))
+        hub.say(sub(2, B2))
+        for doc in (B1, B2):
+            src.commit([{**doc, 'data': {'n': 1}}], pace=5)
+        clock.now = 1
+        for doc in (B1, B2):
+            src.commit([{**doc, 'data': {'n': 2}}], pace=5)
+        hub.take()
+        clock.now = 5
+        src.tick()
+        self.assertEqual(([m['ver_g'] for m in hub.take()], hub.ended), ([7, 8], False))
+
+    def test_tick_commits_no_held_change_dropped_while_it_publishes_an_earlier_one(self):
+        limit = source.DOC_LIMIT
+        for drop in ('commit', 'forget'):
+            with self.subTest(drop):
+                src, clock, _ = make(docs=[{**B1, 'data': {}}, {**B2, 'data': {}}])
+                source.DOC_LIMIT = 80
+                try:
+                    for now, n in ((0, 1), (1, 2)):
+                        clock.now = now
+                        for doc in (B1, B2):
+                            src.commit([{**doc, 'data': {'n': n}}], pace=5)
+                    publish = src._publish
+
+                    def first(items):
+                        publish(items)
+                        src._publish = publish
+                        if drop == 'commit':
+                            src.commit([{**B2, 'data': {'n': 3}}])
+                        else:
+                            src.forget(**B2)
+
+                    src._publish = first
+                    clock.now = 5
+                    src.tick()
+                    held = src.docs.get(('board', 'b2'))
+                    self.assertEqual(held and held['data'], {'n': 3} if drop == 'commit' else None)
+                finally:
+                    source.DOC_LIMIT = limit
 
     def test_a_burst_is_published_once_per_interval_with_the_newest_value(self):
         src, clock, hub = self.paced()
@@ -1390,6 +1535,39 @@ class Flux(unittest.TestCase):
 class Actions(unittest.TestCase):
     """Wire rules 10, 11 and 16 on this hop: the record is kept per actor and req, with the host's own store behind it."""
 
+    def test_answering_an_action_reads_its_commit_under_the_lock(self):
+        for refuse in (False, True):
+            with self.subTest(refuse=refuse):
+                actions = []
+                src, _, _ = make(on_method=actions.append)
+                hub = Hub(src)
+                hub.say(method(1))
+                hub.take()
+                action = actions[0]
+                entry, entered = src._entry, threading.Event()
+
+                class ObservedEntry:
+                    def __enter__(self):
+                        entered.set()
+                        return entry.__enter__()
+
+                    def __exit__(self, *exc):
+                        return entry.__exit__(*exc)
+
+                src._entry = ObservedEntry()
+                with ThreadPoolExecutor() as worker:
+                    with src.lock:
+                        answering = worker.submit(action.refuse, 'denied') if refuse else worker.submit(action.done)
+                        self.assertTrue(entered.wait(5))
+                        version = action.commit([{**B1, 'patch': {'cols': 5}}])
+                    if refuse:
+                        with self.assertRaisesRegex(RuntimeError, 'committed and cannot be refused'):
+                            answering.result(5)
+                        action.done()
+                    else:
+                        answering.result(5)
+                self.assertEqual(hub.take(), [{'type': 'result', 'id': 1, 'versions': [version]}])
+
     def test_the_tx_of_an_action_reaches_a_subscriber_before_its_result(self):
         def run(action):
             self.assertEqual((action.actor, action.req, action.name, action.kind, action.key, action.params, action.version,
@@ -1549,6 +1727,17 @@ class Actions(unittest.TestCase):
         self.assertEqual(hub.take()[-1], {'type': 'result', 'id': 3, 'versions': []})
         with self.assertRaises(ValueError):
             source.Action(src, None, method(4)).refuse('forbidden')
+
+    def test_a_result_too_deep_to_send_leaves_the_action_open(self):
+        kept = []
+        src, _, _ = make(on_method=kept.append)
+        hub = Hub(src)
+        hub.say(method(1))
+        with self.assertRaises(ValueError):
+            kept[0].done(nearly_too_deep())
+        self.assertFalse(src.record)
+        kept[0].done(1)
+        self.assertEqual(hub.take()[-1]['result'], 1)
 
     def test_a_result_that_is_not_json_or_a_record_that_cannot_be_written_leaves_the_action_to_answer_again(self):
         class Store(dict):
@@ -1894,6 +2083,22 @@ class Reading(unittest.TestCase):
         hub.say(depot(2, {'lock': {'why': 'x'}}, J2, ver_base='nx-b'))
         self.assertEqual((other.doc['version'], other.doc['lock'], hub.replayed()['violation']), (at(7), None, None))
 
+    def test_an_owner_restart_does_not_cache_gone_or_never_sent_docs(self):
+        src, hub, _ = reading()
+        gone = src.read('job', 'j2')
+        unread = src.read('job', 'j3')
+        j3 = {'kind': 'job', 'key': 'j3'}
+        hub.say(depot(7, {'data': {}}, J2))
+        hub.say({'type': 'ready', 'id': 2, 'version': at(7)})
+        hub.say(depot(8, {'gone': True}, J2))
+        hub.say(depot(9, {'not_live': {'why': 'away'}}, j3))
+        hub.say({'type': 'ready', 'id': 3})
+
+        hub.say(depot(1, {'data': {'tries': 0}}, ver_base='nx-b'))
+
+        self.assertEqual((gone.doc['gone'], unread.doc['version'], hub.code()), (True, None, None))
+        self.assertEqual((gone.doc['cached'], unread.doc['cached']), (False, False))
+
     def test_a_late_tx_under_an_owners_old_start_on_another_connection_unconfirms_nothing(self):
         src, hub, read = reading()
         new = Hub(src)
@@ -1937,6 +2142,26 @@ class Reading(unittest.TestCase):
         src.read('job', 'j1')
         src.act('job', 'j1', 'set')
         self.assertEqual((first.types(), second.types(), old.types()), ([], ['sub', 'method'], []))
+
+    def test_a_doc_is_cached_before_an_unwanted_hook_connects_the_next_hub(self):
+        src, hub, read = reading()
+        hub.say(sub(1, B2))
+        hub.say(unsub(2, B2))
+        seen = []
+
+        def reconnect(kind, key):
+            seen.append((read.doc['cached'], Hub(src)))
+
+        src.on_unwanted = reconnect
+        hub.conn.end()
+        [(cached, again)] = seen
+        welcome, resume = again.take()
+        self.assertEqual(welcome['type'], 'welcome')
+        self.assertEqual(resume, {'type': 'sub', 'id': 2, **J1, 'version': at(7)})
+        self.assertTrue(cached)
+        self.assertTrue(read.doc['cached'])
+        again.say({'type': 'ready', 'id': 2, 'version': at(7), 'unchanged': True})
+        self.assertFalse(read.doc['cached'])
 
     def test_a_doc_it_reads_is_unconfirmed_from_the_close_until_its_resume_is_answered(self):
         src, hub, read = reading()
@@ -2792,6 +3017,25 @@ class OwningEdges(unittest.TestCase):
         finally:
             source.MAX_LINE, source.DOC_LIMIT = line, limit
 
+    def test_a_connection_ended_while_publishing_is_withdrawn_after_that_transaction(self):
+        line, limit = source.MAX_LINE, source.DOC_LIMIT
+        source.MAX_LINE, source.DOC_LIMIT = 2000, 1950
+        try:
+            b3 = {'kind': 'board', 'key': 'b3'}
+            src, _, _ = make()
+            src.on_wanted = lambda kind, key: (kind, key) in src.docs or src.absent(kind, key)
+            big, small = Hub(src), Hub(src)
+            big.say(sub(1, B2))
+            big.say(sub(2, b3))
+            big.say({'type': 'viewed', **B2, **ANN})
+            small.say(sub(1, B2))
+            small.take()
+            version = src.commit([{**B2, 'data': 'x' * 900}, {**b3, 'data': 'y' * 900}])
+            self.assertTrue(big.ended)
+            self.assertEqual([m['ver_g'] for m in small.take()], [version['ver_g'], version['ver_g'] + 1])
+        finally:
+            source.MAX_LINE, source.DOC_LIMIT = line, limit
+
     def test_a_hook_called_while_a_violation_closes_the_connection_sees_the_violation(self):
         src, _, _ = make()
         hub = Hub(src)
@@ -2996,6 +3240,28 @@ class ReadingEdges(unittest.TestCase):
         hub.say(depot(7, {'data': {}}))
         self.assertEqual(heard, [at(7), at(7)])
 
+    def test_params_too_deep_to_send_take_no_request_or_action_number(self):
+        src, _, _ = make()
+        hub = Hub(src)
+        before = src.next_req, src.next_act, src.next_id
+        with self.assertRaises(ValueError):
+            src.act('job', 'j1', 'set', {'items': nearly_too_deep()})
+        self.assertEqual((src.next_req, src.next_act, src.next_id), before)
+        self.assertFalse(src.asked or hub.conn.mine or hub.take())
+
+    def test_a_newer_doc_arriving_before_ready_is_still_cached_when_its_reader_hears(self):
+        src, hub, read = reading()
+        heard = []
+        watch = src.read('job', 'j1', lambda hold: heard.append((hold.doc['version'], hold.doc['cached'])))
+        new = Hub(src)
+        hub.conn.end()
+        resume = new.take()[-1]
+        heard.clear()
+        new.say(depot(8, {'data': {'tries': 1}}))
+        new.say({'type': 'ready', 'id': resume['id'], 'version': at(8)})
+        self.assertEqual(heard, [(at(8), True), (at(8), False)])
+        watch.release()
+
     def test_a_cached_doc_stays_cached_until_its_resume_is_answered_though_the_doc_came_whole(self):
         src, hub, read = reading()
         new = Hub(src)
@@ -3005,6 +3271,112 @@ class ReadingEdges(unittest.TestCase):
         self.assertTrue(read.doc['cached'])
         new.say({'type': 'ready', 'id': resume['id'], 'version': at(7)})
         self.assertEqual((read.doc['cached'], new.code()), (False, None))
+
+    def test_a_released_sub_subscribes_until_its_unsub_is_answered_without_notifying_the_new_hold(self):
+        src, _, _ = make()
+        hub = Hub(src)
+        src.read('job', 'j1').release()
+        heard = []
+        again = src.read('job', 'j1', lambda read: heard.append(read.doc['cached']))
+        self.assertEqual(hub.take(), [sub(1, J1), unsub(2, J1), sub(3, J1)])
+        hub.say(depot(8, {'data': {'tries': 1}}))
+        hub.say({'type': 'ready', 'id': 1, 'version': at(8)})
+        self.assertEqual(heard, [False])
+        new = Hub(src)
+        hub.conn.end()
+        self.assertEqual(new.take(), [sub(4, J1, version=at(8))])
+        self.assertEqual((again.doc['cached'], heard), (True, [False, True]))
+        new.say({'type': 'ready', 'id': 4, 'version': at(8), 'unchanged': True})
+        self.assertEqual((again.doc['cached'], heard), (False, [False, True, False]))
+
+    def pushed_after_its_release(self):
+        """A doc answered not_found, released, then pushed before the hub read the unsub, id 2."""
+        src, _, _ = make()
+        hub = Hub(src)
+        read = src.read('job', 'j1')
+        hub.say({'type': 'nosub', 'id': 1, 'error': {'class': 'not_found', 'why': 'no job j1'}})
+        read.release()
+        hub.say(depot(8, {'data': {'tries': 1}, 'pushed': True}))
+        self.assertEqual((src.read_docs, hub.conn.read_subs, hub.code()), ({}, {('job', 'j1')}, None))
+        return src, hub
+
+    def test_a_push_for_a_released_hold_subscribes_until_the_unsub_is_answered(self):
+        src, hub = self.pushed_after_its_release()
+        heard = []
+        again = src.read('job', 'j1', lambda read: heard.append(read.doc['cached']))
+        self.assertEqual(hub.take(), [sub(1, J1), unsub(2, J1), sub(3, J1)])
+        hub.say(depot(9, {'data': {'tries': 2}}))
+        new = Hub(src)
+        hub.conn.end()
+        self.assertEqual(new.take(), [sub(4, J1, version=at(9))])
+        self.assertEqual((again.doc['cached'], heard), (True, [False, True]))
+        new.say({'type': 'ready', 'id': 4, 'version': at(9), 'unchanged': True})
+        self.assertEqual((again.doc['cached'], new.code()), (False, None))
+
+        src, hub = self.pushed_after_its_release()
+        hub.say({'type': 'ready', 'id': 2})
+        self.assertEqual((hub.conn.read_subs, hub.code()), (set(), None))
+
+    def fed_by_two(self):
+        """job/j1 at version 10, subscribed on `hub`, whose resume was refused for now, and on `later`."""
+        src, hub, read = reading()
+        hub.say({'type': 'nosub', 'id': lost(hub), 'error': BUSY})
+        hub.say(depot(10, {'data': {'tries': 9}}))
+        later = Hub(src)
+        resume = later.take()[-1]
+        later.say({'type': 'ready', 'id': resume['id'], 'version': at(10), 'unchanged': True})
+        return src, hub, later, read
+
+    def test_a_doc_another_connection_still_subscribes_stays_confirmed_at_a_close(self):
+        src, hub, later, read = self.fed_by_two()
+        later.conn.end()
+        self.assertEqual((read.doc['cached'], hub.take()), (False, []))
+        hub.say(depot(11, {'patch': {'tries': 10}, 'base': 10}))
+        self.assertEqual((read.doc['data'], read.doc['cached'], hub.code()), ({'tries': 10}, False, None))
+        hub.conn.end()
+        self.assertTrue(read.doc['cached'], 'the last subscription closed')
+
+    def test_a_doc_is_cached_when_its_only_subscription_closes_though_a_resume_is_open_elsewhere(self):
+        src, hub, read = reading()
+        hub.say({'type': 'nosub', 'id': lost(hub), 'error': BUSY})
+        hub.say(depot(10, {'data': {'tries': 9}}))
+        later = Hub(src)
+        resume = later.take()[-1]
+        hub.conn.end()
+        self.assertTrue(read.doc['cached'])
+        later.say({'type': 'ready', 'id': resume['id'], 'version': at(10), 'unchanged': True})
+        self.assertFalse(read.doc['cached'])
+
+    def test_a_doc_known_to_have_lost_a_transaction_is_cached_when_the_connection_resuming_it_closes(self):
+        src, hub, later, read = self.fed_by_two()
+        later.say(depot(12, {'patch': {'tries': 11}, 'base': 11}))
+        later.conn.end()
+        self.assertTrue(read.doc['cached'], 'the other connection applies no patch to it and was refused a resume')
+
+    def test_a_subscription_released_elsewhere_keeps_no_doc_confirmed(self):
+        src, hub, read = reading()
+        later = Hub(src)
+        read.release()
+        again = src.read('job', 'j1')
+        later.say(depot(8, {'data': {}}))
+        later.say({'type': 'ready', 'id': later.take()[-1]['id'], 'version': at(8)})
+        later.conn.end()
+        self.assertEqual((hub.conn.read_subs, again.doc['cached']), ({('job', 'j1')}, True))
+
+    def test_a_gone_with_no_hold_and_no_request_ends_the_subscription(self):
+        src, hub, read = reading()
+        hub.say({'type': 'nosub', 'id': lost(hub), 'error': BUSY})
+        read.release()
+        hub.say(depot(10, {'gone': True}))
+        self.assertEqual((hub.conn.read_subs, hub.code()), (set(), None))
+
+    def test_an_older_gone_ends_a_subscription_whose_request_does_not_stand(self):
+        src, hub, later, read = self.fed_by_two()
+        later.say(depot(12, {'data': {'tries': 1}}))
+        hub.say(depot(11, {'gone': True}))
+        self.assertEqual((hub.conn.read_subs, read.doc['gone'], hub.code()), (set(), False, None))
+        later.conn.end()
+        self.assertTrue(read.doc['cached'])
 
     def released_held_again_and_fed(self):
         """A doc released and held again, sent whole before the unsub is answered: its new sub, id 3, is open."""

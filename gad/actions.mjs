@@ -171,7 +171,7 @@ function send(store, doc, name, params, { id, job, deadline, staged, via, finish
     book.answered.set(id, () => settle(null, true));
     // Ask for the doc's next version, through the source's `read` when it has one.
     store.source?.read?.(doc);
-  }, (thrown) => settle(action_error(thrown), false));
+  }).catch((thrown) => settle(action_error(thrown), false));
 }
 
 // An action's call: by `via` when it has one, else the source's `method`.
