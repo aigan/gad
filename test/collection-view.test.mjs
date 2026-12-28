@@ -374,3 +374,16 @@ it('can adopt its first readable snapshot when the pointer entered before the ra
   assert.equal(view.combined().held, 1);
   view.dispose();
 });
+
+it('shows an addition before any range has loaded, and holds nothing until one has', () => {
+  const { store, page } = fixture();
+  const via = { action() { return new Promise(() => {}); } };
+  const view = collection_view(store, Cards, ['first'], { push_members: false });
+  view.hold();
+  assert.equal(view.combined(), undefined);
+  store.peek(Cards, 'first').add({ kind: 'card', key: 'a' }, 'add', {}, { via });
+  assert.deepEqual(tags(view), ['a:new']);
+  page('first', ['b', 'a'], false);
+  assert.deepEqual(tags(view), ['b:current', 'a:current']);
+  view.dispose();
+});

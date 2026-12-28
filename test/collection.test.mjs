@@ -656,7 +656,7 @@ describe("the reader's own addition", () => {
     const list = s.doc('cards', 'all');
     const viewer = list.viewer();
     viewer.hold();
-    const done = list.add(ref('a'), 'create', {}, { via });
+    list.add(ref('a'), 'create', {}, { via });
     assert.deepEqual(tags(list.combined(viewer)), ['a:new']);
     assert.deepEqual(list.membership().rows.map((r) => r.tag), ['new']);
     assert.equal(list.members, undefined);
@@ -665,8 +665,8 @@ describe("the reader's own addition", () => {
     assert.equal(calls[0].doc, via);
     s.apply(list, { data: {}, members: [ref('b'), ref('a')], version: v(1) });
     assert.deepEqual(tags(list.combined(viewer)), ['b:current', 'a:current'], 'the hold taken while loading dropped no member');
-    calls[0].resolve({ result: 'ok', versions: [{ owner: 'source:r1', ...v(1) }] });
-    await done;
+    calls[0].resolve({ result: 'ok', versions: [] });
+    await turn();
     viewer.dispose();
   });
 
