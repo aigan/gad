@@ -101,6 +101,28 @@ describe('membership', () => {
     assert.equal(s.doc('card', 'b').held, null);
   });
 
+  it('shows an addition of a member a gone list had listed as new', () => {
+    const s = store();
+    const list = board(s, ['a']);
+    s.apply(list, { gone: true, version: v(2), by: 'other' });
+    list.action = () => new Promise(() => {});
+    list.add(ref('a'), 'add');
+    assert.deepEqual(list.membership().rows.map((r) => `${r.key}:${r.tag}`), ['a:new']);
+    assert.deepEqual(tags(list.combined()), ['a:new']);
+  });
+
+  it('confirms an addition of a member that a gone list lists again after a data change', () => {
+    const s = store();
+    const list = board(s, ['a']);
+    s.apply(list, { gone: true, version: v(2), by: 'other' });
+    list.action = () => new Promise(() => {});
+    list.add(ref('a'), 'add');
+    s.apply(list, { data: {}, version: v(3), by: 'me' });
+    assert.deepEqual(list.new_members, []);
+    s.apply(list, { members: [], version: v(4), by: 'me' });
+    assert.deepEqual(list.membership().rows, []);
+  });
+
   it("lets go of a removed member when the list's first data arrives acknowledged without members", () => {
     for (const [by, acknowledged] of [['me', true], ['other', false]]) {
       const s = store();

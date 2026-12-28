@@ -234,6 +234,23 @@ it('releases the ranges already watched when a later range cannot be watched', (
   assert.deepEqual(calls, [['sub', 'cards#first'], ['unsub', 'cards#first']]);
 });
 
+it('releases every range when unwatching one of them fails, and keeps the first error', () => {
+  const calls = [];
+  const source = {
+    sub(doc) { if (doc.id === 'cards#c') throw new Error('no c'); },
+    unsub(doc) {
+      calls.push(doc.id);
+      throw new Error(`no unsub ${doc.id}`);
+    },
+  };
+  const store = new Store({ agent: 'me', source }).register(Cards, Card);
+  const view = collection_view(store, Cards, ['a', 'b']);
+  assert.throws(() => view.dispose(), /no unsub cards#a/);
+  assert.deepEqual(calls.splice(0), ['cards#a', 'cards#b']);
+  assert.throws(() => collection_view(store, Cards, ['a', 'b', 'c']), /no c/);
+  assert.deepEqual(calls, ['cards#a', 'cards#b']);
+});
+
 it('holds the members of a full view for a reader of row ids alone, until it and the view are disposed', async () => {
   const log = [];
   const source = { sub: (doc) => log.push(`sub ${doc.id}`), unsub: (doc) => log.push(`unsub ${doc.id}`) };
@@ -359,6 +376,34 @@ it('counts a gone range as answered, with no rows of its own', () => {
   assert.deepEqual(tags(view), ['a:current']);
   store.apply(store.peek(Cards, 'first'), { gone: true });
   assert.deepEqual(tags(view), []);
+  view.dispose();
+});
+
+it('shows an addition to a gone range, and no longer holds the member it re-adds', () => {
+  const { store, page } = fixture();
+  const via = { action() { return new Promise(() => {}); } };
+  page('first', ['a'], true);
+  const view = collection_view(store, Cards, ['first', 'next']);
+  const a = view.combined().rows[0].doc;
+  store.apply(a, { data: {} });
+  store.set_facts(a, { live: true });
+  store.apply(store.peek(Cards, 'next'), { gone: true });
+  page('first', [], true, 'someone');
+  assert.match(can_act(a), /removed from cards#first/);
+  store.peek(Cards, 'next').add({ kind: 'card', key: 'a' }, 'add', {}, { via });
+  assert.deepEqual(tags(view), ['a:new']);
+  assert.equal(can_act(a), '');
+  view.dispose();
+});
+
+it('shows an addition of a member a gone range had listed', () => {
+  const { store, page } = fixture();
+  const via = { action() { return new Promise(() => {}); } };
+  page('first', ['a'], false);
+  const view = collection_view(store, Cards, ['first'], { push_members: false });
+  store.apply(store.peek(Cards, 'first'), { gone: true });
+  store.peek(Cards, 'first').add({ kind: 'card', key: 'a' }, 'add', {}, { via });
+  assert.deepEqual(tags(view), ['a:new']);
   view.dispose();
 });
 

@@ -13,7 +13,8 @@
 // @tt-about collection
 import { world } from './engine.mjs';
 import { number_action_error, takes_action_error } from './actions.mjs';
-import { ACTION_DEADLINE_MS, MAX_TIMER_MS, Doc, data_changed, doc_id, gad_error, gad_of as book_record, report_change, reserve_names } from './doc.mjs';
+import { ACTION_DEADLINE_MS, Doc, data_changed, doc_id, gad_error, gad_of as book_record, report_change, reserve_names } from './doc.mjs';
+import { MAX_TIMER_MS } from './wire.mjs';
 
 const { observable, transaction, withoutRecording } = world;
 
@@ -101,7 +102,7 @@ export class Collection extends Doc {
     const ref = frozen_ref(member);
     const id = id_of(ref);
     const pending = (gad_of(this).adding ??= new Map());
-    const listed = withoutRecording(() => this.members?.some((m) => id_of(m) === id) ?? false);
+    const listed = withoutRecording(() => listed_members(this)?.some((m) => id_of(m) === id) ?? false);
     // Every add of a member that waits shares one entry: the row goes only when all are refused.
     const entry = pending.get(id) ?? { timer: null, unanswered: 0, deadline: null };
     clearTimeout(entry.timer);
@@ -178,7 +179,8 @@ export class Collection extends Doc {
    * membership, keep the accepted list, and mark the members a surprise
    * removed and the rows still show as `held`. A change without `members`
    * keeps the list: while acknowledged, that list is the accepted one, and one
-   * that acknowledges the list again lets go of the removed members.
+   * that acknowledges the list again lets go of the removed members, and one
+   * that restores a gone list confirms the additions its kept members list.
    * @param {readonly Ref[]|undefined} members
    * @param {{surprise: boolean, was_acknowledged: boolean}} flags
    */
@@ -191,6 +193,7 @@ export class Collection extends Doc {
     }
     if (next === undefined) {
       if (before === undefined) return;
+      this.confirm_new(listed_members(this) ?? NONE);
       // `apply` acknowledged the list with this change, and a surprise takes that back after this call.
       if (!was_acknowledged && this.acknowledged && !surprise) this.write_held(new Set());
       return;
@@ -379,6 +382,12 @@ function adopted_refs(rows) {
   }));
 }
 
+// The members the source lists: a gone list keeps its old members but lists none.
+/** @param {Collection} collection */
+function listed_members(collection) {
+  return collection.gone ? undefined : collection.members;
+}
+
 /** @param {Collection} collection */
 function membership_baseline(collection) {
   return collection.old_members ?? gad_of(collection).initial_members;
@@ -395,7 +404,7 @@ function member_rows(collection) {
   let rows;
   if (collection.acknowledged || accepted === undefined) rows = members.map((ref) => identity_row(ref, 'current'));
   else rows = merged_rows({ accepted, members, current });
-  return with_new(rows, collection.new_members, current);
+  return with_new(rows, collection.new_members, listed_members(collection) === undefined ? new Set() : current);
 }
 
 // The accepted and current lists merged, each ref tagged removed, current or
@@ -502,8 +511,10 @@ function reconcile_held(range) {
   for (const ref of range.new_members) absent.delete(id_of(ref));
   for (const view of views ?? []) {
     for (const neighbour of view) {
-      if (neighbour === range || neighbour.gone) continue;
-      for (const ref of [...neighbour.members ?? [], ...neighbour.new_members]) absent.delete(id_of(ref));
+      if (neighbour === range) continue;
+      // A gone neighbour lists nothing from the source, but the view still draws its additions.
+      const listed = listed_members(neighbour) ?? NONE;
+      for (const ref of [...listed, ...neighbour.new_members]) absent.delete(id_of(ref));
     }
   }
   apply_held(range, absent);
@@ -518,9 +529,9 @@ function range_rows(ranges) {
   const added = /** @type {Map<string, Ref>} */ (new Map());
   let loaded = ranges.length === 0;
   for (const range of ranges) {
-    // A gone range has answered: it is loaded and lists nothing.
-    if (range.gone) { loaded = true; continue; }
-    // An addition shows before its range has loaded, as `reconcile_held` counts it.
+    // A gone range has answered: it is loaded and lists nothing from the source.
+    if (range.gone) loaded = true;
+    // An addition shows also before its range has loaded or once it is gone, as `reconcile_held` counts it.
     for (const ref of range.new_members) added.set(id_of(ref), ref);
     const members = range.members;
     if (members === undefined) continue;
@@ -566,7 +577,7 @@ function identity_row({ kind, key }, tag, held = false) {
 function range_facts(range) {
   return {
     gone: range.gone,
-    members: range.gone ? undefined : range.members,
+    members: listed_members(range),
     baseline: membership_baseline(range),
     acknowledged: range.acknowledged,
     new_members: range.new_members,
@@ -600,7 +611,8 @@ export function collection_view(store, kind, rangeKeys, { push_members = true } 
   try {
     for (const range of ranges) releases.push(withoutRecording(() => store.watch_collection(range, { push_members })));
   } catch (error) {
-    for (const release of releases) release();
+    // The watch error is the one to report, over any a release throws.
+    release_all(releases);
     throw error;
   }
   for (const range of ranges) {
@@ -643,9 +655,25 @@ export function collection_view(store, kind, rangeKeys, { push_members = true } 
         }
       }
       transaction(() => { for (const range of ranges) reconcile_held(range); });
-      for (const release of releases) release();
+      const failed = release_all(releases);
+      if (failed) throw failed.error;
     },
   };
+}
+
+// Call every release, also after one throws, so no range stays held: `disposed`
+// and `active` leave no second try. Returns the first failure, or `undefined`.
+/** @param {readonly (() => void)[]} releases */
+function release_all(releases) {
+  let failed = /** @type {{error: unknown}|undefined} */ (undefined);
+  for (const release of releases) {
+    try {
+      release();
+    } catch (error) {
+      failed ??= { error };
+    }
+  }
+  return failed;
 }
 
 // The refs of `accepted` that `current` no longer lists.
