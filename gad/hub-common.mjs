@@ -106,7 +106,8 @@ export const same = (/** @type {unknown} */ a, /** @type {unknown} */ b) => JSON
 
 /**
  * The change that brings a doc held whole.
- * @param {Pick<DocRecord, 'kind' | 'key' | 'data' | 'members' | 'fields' | 'deriving'>} d
+ * @template D the data as its holder declares it
+ * @param {Pick<DocRecord, 'kind' | 'key' | 'members' | 'fields' | 'deriving'> & {data: D}} d
  */
 export const whole_change = (d) => ({ kind: d.kind, key: d.key, ...(d.data === undefined ? {} : { data: d.data }),
   ...(Array.isArray(d.members) ? { members: d.members } : {}), ...d.fields, ...(d.deriving === true ? { deriving: true } : {}) });

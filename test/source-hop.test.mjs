@@ -9,6 +9,7 @@ import { describe, it } from 'node:test';
 import { compare, load_source_fixtures, replay } from '../protocol/replay.mjs';
 import { Hub, Refusal, Source } from '../gad/hub.mjs';
 import { LINE_MAX, RemoteSource, Violation, decode, encode, line_splitter } from '../gad/hub-source.mjs';
+import { whole_change } from '../gad/hub-common.mjs';
 
 const fixtures = load_source_fixtures();
 
@@ -2538,6 +2539,12 @@ describe('what the hub refuses and repeats on the source hop', () => {
     await tick();
     const sent = w.a.take().filter((m) => m.type === 'result' || m.changes?.some((c) => c.key === 'l'));
     assert.deepEqual(sent.map((m) => m.type), ['tx', 'result']);
+  });
+
+  it('sends a held doc whole with the data it has, and no data key without any', () => {
+    const held = { kind: 'board', key: 'b1', members: undefined, fields: {} };
+    assert.deepEqual(whole_change({ ...held, data: { n: 1 } }), { kind: 'board', key: 'b1', data: { n: 1 } });
+    assert.deepEqual(whole_change({ ...held, data: undefined }), { kind: 'board', key: 'b1' });
   });
 
   it('relays a kept list still being derived as deriving', async () => {
