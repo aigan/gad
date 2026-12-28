@@ -22,13 +22,14 @@ import { id_of, same, split } from './hub-common.mjs';
  * @property {boolean} [moved] whether its tab goes on with it on another hub: it counts for nothing from then on
  * @property {boolean} [settled] whether it is no resend, so a closed connection's edit with its mark is another tab's
  * @property {Edit} [took] the edit on another hub it goes on with, until a request of this one is accepted
+ * @property {number} [request] the `serial` of the flux request whose refusal undoes it. A resend that sends the
+ *   owner nothing keeps that of the edit it copies
  */
 let last_serial = 0; // the last `serial` given to an edit or a request: one count for all hubs of this process
 /**
  * @typedef {object} FluxRequest A flux request its source has not answered.
  * @property {string} f its key of `FluxLedger.#standing_edits`
  * @property {number} serial higher for a later request, also between the hubs of one source
- * @property {HubSource} source the source it was sent to
  * @property {Edit[]} before this hub's edits when it came
  * @property {Edit[]} edits this hub's edits it left. A request `#resend_newest_edit` sends changes none: both lists are empty
  * @property {boolean} left whether `Hub.#left` sent it: a refusal of that one is final
@@ -50,9 +51,8 @@ const standing_newest_first = (/** @type {{own: Edit[], others: Edit[]}} */ { ow
 const mark_shown = (/** @type {Connection} */ conn, /** @type {Edit['mark'] | undefined} */ mark,
   /** @type {{standing: Edit[], requested: Edit[]}} */ { standing, requested }) => {
   if (!mark) return undefined;
-  const written = edit_of(standing, mark);
-  const own = written ? written.conn === conn : requested.some((e) => e.conn === conn && same(e.mark, mark));
-  return own || standing.some((e) => e.conn === conn) ? other_mark(standing, conn) : mark;
+  const wrote_ended = !edit_of(standing, mark) && requested.some((e) => e.conn === conn && same(e.mark, mark));
+  return wrote_ended || standing.some((e) => e.conn === conn) ? other_mark(standing, conn) : mark;
 };
 
 // The edit a request of `conn` replaced: the connection's from before, or the closed connection's
@@ -179,8 +179,19 @@ export class FluxLedger {
     const others_left = others.filter((e) => e !== taken);
     // Withdrawing an edit older than the newest of every hub leaves the owner's mark alone.
     const newest_after = standing_newest_first({ own: edits, others: others_left })[0];
-    const sent = newest_after && newest_after === newest_before ? undefined
-      : source.flux(kind, key, field, { value: newest_after?.mark.value, actor: newest_after?.mark.by ?? conn.actor });
+    const sends = !newest_after || newest_after !== newest_before;
+    // The owner holds a kept mark, not the newest, until it is sent another.
+    const kept = [...this.#ledgers_of(source)].map((l) => l.#kept.get(source)?.get(f)).find(Boolean);
+    const sent = sends
+      ? source.flux(kind, key, field, { value: newest_after?.mark.value, actor: newest_after?.mark.by ?? conn.actor })
+      : undefined;
+    // Now `request.held` names it, or the owner holds it no more.
+    if (sends) for (const l of this.#ledgers_of(source)) l.#kept.get(source)?.delete(f);
+
+    const serial = ++last_serial; // of the request, when `sent`
+    const edit_after = edits.find((e) => e.conn === conn);
+    // An owner given nothing new still decides a resend's copy by the request of the edit it copies.
+    if (edit_after && newest_after !== newest_before) edit_after.request = sent ? serial : undefined;
 
     // Only now, as a source that throws leaves every edit as it was, and before the owner's tx is filtered by them.
     if (taken) taken.moved = true;
@@ -194,11 +205,10 @@ export class FluxLedger {
 
     if (sent) {
       const left = conn.closed; // whether `Hub.#left` sends this: a tab's own request comes while it is open
-      const request = { f, serial: ++last_serial, source, before, edits, left, held: newest_before, latest: newest_after };
+      const request = { f, serial, before, edits, left, held: kept ?? newest_before, latest: newest_after };
       return this.#follow_request(source, conn, request, { sent, on_accepted: update_writers_if_mark_unchanged });
     }
 
-    const edit_after = edits.find((e) => e.conn === conn);
     if (edit_after) edit_after.took = undefined;
     if (!conn.closed) source.commit_pending(); // `Hub.#left` commits the closed tab's fields together
     update_writers_if_mark_unchanged();
@@ -254,7 +264,8 @@ export class FluxLedger {
     const kept = this.#kept.get(source);
     for (const f of kept?.keys() ?? []) if (flux_key_parts(f)[0] === id) kept.delete(f);
     for (const request of this.#unanswered_requests) {
-      if (request.source !== source || flux_key_parts(request.f)[0] !== id) continue;
+      const [edited_id, , source_number] = flux_key_parts(request.f);
+      if (source_number !== source_numbers.get(source) || edited_id !== id) continue;
       request.before.length = 0;
       request.held = undefined;
     }
@@ -281,34 +292,48 @@ export class FluxLedger {
    * @param {Connection} conn
    * @param {FluxRequest} request
    */
-  #take_back_refused_edit(source, conn, { f, before, edits, left }) {
+  #take_back_refused_edit(source, conn, { f, serial, before, edits, left }) {
     const here = this.#edits_of(f);
     const mine = edits.find((e) => e.conn === conn);
     if (!mine && (left || here.some((e) => e.conn === conn))) return;
 
+    const ledgers = this.#ledgers_of(source);
+    // Resends that replaced the edit and sent the owner nothing: they are refused with it.
+    const copies = [...ledgers].flatMap((l) => l.#edits_of(f)).filter((e) => e !== mine && e.request === serial);
     const requested = this.#requested_edits(source, f);
     const view = (/** @type {Edit[]} */ own) =>
       ({ standing: standing_newest_first({ own, others: this.#edits_elsewhere(source, f) }), requested });
 
     // Nothing is put back for an edit replaced or taken back since. A writer can still be shown its mark.
-    const stands = !mine || here.includes(mine);
+    const copied = copies.length > 0;
+    const stands = !mine || copied || here.includes(mine);
     const was = view(stands ? here : [...here, mine]);
-    if (stands) this.#roll_back_edit(conn, f, { before, edits });
+    for (const ledger of ledgers) ledger.#drop_edits(f, copies);
+    if (stands) this.#roll_back_edit(conn, f, { before, edits, copied });
 
     this.#send_flux_where_mark_shown_changed(source, f, { was, now: view(this.#edits_of(f)) });
   }
 
-  // Removes the edit a refused request of `conn` left on this hub, and restores the one it replaced.
-  /** @param {Connection} conn @param {string} f a key of `#standing_edits` @param {{before: Edit[], edits: Edit[]}} request */
-  #roll_back_edit(conn, f, { before, edits }) {
-    const mine = edits.find((e) => e.conn === conn);
-    const current = this.#edits_of(f).filter((e) => e !== mine);
-    if (current.length) this.#standing_edits.set(f, current); else this.#standing_edits.delete(f);
+  /** @param {string} f a key of `#standing_edits` @param {(Edit | undefined)[]} dropped */
+  #drop_edits(f, dropped) {
+    const left = this.#edits_of(f).filter((e) => !dropped.includes(e));
+    if (left.length) this.#standing_edits.set(f, left); else this.#standing_edits.delete(f);
+  }
 
-    // If another hub has taken this edit over, do not restore the earlier edit here.
+  // Removes the edit a refused request of `conn` left on this hub, and restores the one it replaced.
+  /**
+   * @param {Connection} conn
+   * @param {string} f a key of `#standing_edits`
+   * @param {{before: Edit[], edits: Edit[], copied: boolean}} request `copied` when a resend's copy stood for it
+   */
+  #roll_back_edit(conn, f, { before, edits, copied }) {
+    const mine = edits.find((e) => e.conn === conn);
+    this.#drop_edits(f, [mine]);
+
+    // If another hub's request has taken this edit over, do not restore the earlier edit here.
     // `#unmake_edit_in_later_requests` hands it to the edit on that hub, which restores it if its own request
     // is refused.
-    const prior = mine?.moved ? undefined : prior_edit(conn, { before, edits });
+    const prior = mine?.moved && !copied ? undefined : prior_edit(conn, { before, edits });
     if (prior) prior.conn.hub.ledger.#restore_edit(f, prior);
   }
 
@@ -376,21 +401,22 @@ export class FluxLedger {
       const sent = source.flux(kind, key, field, { value: newest?.mark.value, actor: (newest ?? held).mark.by });
       if (sent) {
         /** @type {FluxRequest} */
-        const again = { f, serial: ++last_serial, source, before: [], edits: [], left: false, held, latest: newest };
+        const again = { f, serial: ++last_serial, before: [], edits: [], left: false, held, latest: newest };
         this.#unanswered_requests.add(again);
         // A source that refuses this too keeps what it holds, unless the newest edit has changed since.
         sent.then(() => this.#end_answered_request(source, again, true), (e) => {
           console.error('gad hub: flux resend refused:', e, id, field);
           this.#end_answered_request(source, again, false);
         });
-      }
+      } else kept.delete(f); // taken at once: the owner holds the newest mark
       source.commit_pending();
     } catch (e) { console.error('gad hub: flux resend failed:', e, id, field); }
   }
 
   // Undoes a refused request in the later unanswered requests of its field too, so that refusing one of those
   // restores no mark the owner never accepted: the refused edit is taken out, and the one it replaced or withdrew
-  // is put back. An edit on another hub that took the refused one over has the one before it to put back instead.
+  // is put back. A resend's copy of the refused edit goes with it, also from the requests of the other hubs. An
+  // edit on another hub that took the refused one over has the one before it to put back instead.
   /** @param {HubSource} source @param {Connection} conn @param {FluxRequest} refused */
   #unmake_edit_in_later_requests(source, conn, refused) {
     const { f, before, edits, left } = refused;
@@ -398,12 +424,12 @@ export class FluxLedger {
     if (!mine && left) return; // `#take_back_refused_edit` puts back no edit that `Hub.#left` withdrew
 
     const prior = prior_edit(conn, { before, edits });
-    const all = [...this.#unanswered_requests];
-    for (const request of all.slice(all.indexOf(refused) + 1)) {
-      if (request.f !== f || request.source !== source) continue;
+    // Only a refused edit has copies, and a resend can leave one on another hub. A withdrawal left none.
+    for (const request of mine ? this.#unanswered_requests_of(source, f) : this.#unanswered_requests) {
+      if (request.f !== f || request.serial <= refused.serial) continue;
       for (const list of [request.before, request.edits]) {
         if (mine) {
-          const at = list.indexOf(mine);
+          const at = list.findIndex((e) => e.request === refused.serial);
           if (at < 0) continue;
           list.splice(at, 1);
         }
@@ -432,11 +458,14 @@ export class FluxLedger {
       .filter((e) => !e.moved);
   }
 
+  // The ledgers of every hub of `source`, and this one, also once its hub is detached.
+  /** @param {HubSource} source @returns {Set<FluxLedger>} */
+  #ledgers_of(source) { return new Set([...Array.from(source.hubs, (hub) => hub.ledger), this]); }
+
   // Unanswered flux requests to `source` of a field on every hub of it, in send order.
   /** @param {HubSource} source @param {string} f a key of `#standing_edits` @returns {FluxRequest[]} */
   #unanswered_requests_of(source, f) {
-    const ledgers = new Set([...Array.from(source.hubs, (hub) => hub.ledger), this]); // this one too once its hub is detached
-    return [...ledgers].flatMap((l) => [...l.#unanswered_requests].filter((r) => r.f === f && r.source === source))
+    return [...this.#ledgers_of(source)].flatMap((l) => [...l.#unanswered_requests].filter((r) => r.f === f))
       .sort((a, b) => a.serial - b.serial);
   }
 
@@ -444,8 +473,7 @@ export class FluxLedger {
   // unanswered requests of the field name, and the one it kept.
   /** @param {HubSource} source @param {string} f a key of `#standing_edits` @returns {Edit[]} */
   #requested_edits(source, f) {
-    const ledgers = new Set([...Array.from(source.hubs, (hub) => hub.ledger), this]);
-    const kept = Array.from(ledgers, (l) => l.#kept.get(source)?.get(f));
+    const kept = Array.from(this.#ledgers_of(source),(l) => l.#kept.get(source)?.get(f));
     return [...this.#unanswered_requests_of(source, f).flatMap((r) => [...r.before, r.held, r.latest]), ...kept].filter((e) => e !== undefined);
   }
 }

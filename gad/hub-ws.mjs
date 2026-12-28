@@ -1,6 +1,7 @@
 // @tt-about transport
 // Binds a Gad hub to a node http server's WebSocket upgrades: each socket is
 // one hub connection, each text frame one JSON message.
+import { MAX_TIMER_MS } from './wire.mjs';
 import { refuse_upgrade, upgrade } from './ws.mjs';
 
 // The part of `stop`'s timeout kept for the sockets' close handshakes.
@@ -79,7 +80,7 @@ function connect_socket(hub, ws, identity, on_closed) {
     if (!hub.auto) hub.flush();
   };
   ws.on_closing = () => hub.close(conn);
-  ws.on_control_write = () => conn.check_buffered();
+  ws.on_control_write = () => conn.close_if_slow();
   ws.on_close = () => {
     try { hub.close(conn); }
     finally { on_closed(); }
@@ -151,19 +152,19 @@ export function attach(server, hub, { path = '/gad', actor_of = () => /** @type 
     sockets,
     /**
      * Refuses new upgrades and sets the hub's deadline one second inside the bridge's.
-     * `timeout` is a whole number of milliseconds from 1000 to 2147483647.
+     * `timeout` is a whole number of milliseconds from `CLOSE_HANDSHAKE_MS` to `MAX_TIMER_MS`.
      * Stops listening for upgrades and ends every remaining socket by that deadline.
      * Resolves to the hub's report plus
      * `destroyed`, the sockets that had to be ended, those of upgrades still
      * pending among them.
      */
     async stop({ timeout = 10_000 } = {}) {
-      if (!Number.isInteger(timeout) || timeout < CLOSE_HANDSHAKE_MS || timeout > 0x7fffffff) {
-        throw new RangeError('bridge stop timeout must be an integer from 1000 to 2147483647 ms');
+      if (!Number.isInteger(timeout) || timeout < CLOSE_HANDSHAKE_MS || timeout > MAX_TIMER_MS) {
+        throw new RangeError(`bridge stop timeout must be an integer from ${CLOSE_HANDSHAKE_MS} to ${MAX_TIMER_MS} ms`);
       }
       const deadline = Date.now() + timeout;
       // Own this deadline independently of the hub's report, including on failure.
-      const closed = new Promise((resolve) => {
+      const closed = /** @type {Promise<number>} */ (new Promise((resolve) => {
         const done = () => {
           clearTimeout(t);
           empty.delete(done);
@@ -175,9 +176,9 @@ export function attach(server, hub, { path = '/gad', actor_of = () => /** @type 
         const t = setTimeout(done, deadline - Date.now());
         t.unref();
         empty.add(done);
-      });
+      }));
       try {
-        const report = hub.stop({ at: deadline - CLOSE_HANDSHAKE_MS });
+        const report = hub.stop({ deadline: deadline - CLOSE_HANDSHAKE_MS });
         check_empty();
         return { ...await report, destroyed: await closed };
       } finally {

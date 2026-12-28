@@ -5,7 +5,7 @@
 // @tt-about memory-hub
 import { merge_patch } from './wire.mjs';
 import { deep_freeze } from './engine.mjs';
-import { DOC_FIELDS, field_of, id_of, Refusal, same, stream_end } from './hub-common.mjs';
+import { DOC_FIELDS, field_of, id_of, Refusal, same, stream_end, tx_of, whole_change } from './hub-common.mjs';
 
 /** @typedef {import('./hub-common.mjs').Kind} Kind */
 /** @typedef {import('./hub-common.mjs').Key} Key */
@@ -25,6 +25,7 @@ import { DOC_FIELDS, field_of, id_of, Refusal, same, stream_end } from './hub-co
 /** @typedef {import('./hub-common.mjs').DocRecord} DocRecord */
 /** @typedef {import('./hub-common.mjs').Change} Change */
 /** @typedef {import('./hub-common.mjs').TxChange} TxChange */
+/** @typedef {import('./hub-common.mjs').TxMessage} TxMessage */
 /** @typedef {import('./hub-common.mjs').Reservation} Reservation */
 /** @typedef {import('./hub-common.mjs').TentativeDoc} TentativeDoc */
 /** @typedef {import('./hub-common.mjs').RunAnswer} RunAnswer */
@@ -41,7 +42,7 @@ import { DOC_FIELDS, field_of, id_of, Refusal, same, stream_end } from './hub-co
  */
 /** @typedef {Readonly<Ref & {data: DocData | undefined, members: Ref[] | null, version: Readonly<Version>}>} DocView */
 /** @typedef {(this: DocView, params: ActionParams, tx: Tx) => unknown} Action */
-/** @typedef {(asked: {actor: Actor, kind: Kind, key: Key, name: string, params: ActionParams, doc: DocView}) => unknown} Handler */
+/** @typedef {(asked: {actor: Actor, kind: Kind, key: Key, name: ActionName, params: ActionParams, doc: DocView}) => unknown} Handler */
 /**
  * @typedef {object} SourceOptions
  * @property {string} owner
@@ -338,7 +339,7 @@ export class Source {
   /** @type {Map<DocId, NonNullable<DocFields['flux']>>} */ fluxes;
   /** @type {Set<DocId>} */ pending;
   /** @type {Map<DocId, Reservation>} */ reserved;
-  /** @type {Map<string, Promise<RunAnswer>>} */ running;
+  /** @type {Map<string, {run: Promise<RunAnswer>, client?: Connection}>} */ running;
   /** @type {Map<string, Promise<RunAnswer>>} */ done;
 
   /** @param {SourceOptions} options */
@@ -466,9 +467,9 @@ export class Source {
       this.reserved.delete(id);
     }
     reserve?.();
-    const tx = { type: 'tx', owner: this.owner, ver_base: this.ver_base, ver_g: g, changes: out };
-    this.#relay(tx);
-    return { owner: this.owner, ver_base: this.ver_base, ver_g: g };
+    const version = { owner: this.owner, ver_base: this.ver_base, ver_g: g };
+    this.#relay(tx_of(version, out));
+    return version;
   }
 
   // No hub writes before all have fitted the tx: a write can bring on a commit, whose tx would pass this one on the
@@ -636,8 +637,7 @@ export class Source {
   restart(ver_base) {
     this.ver_base = ver_base;
     this.ver_g = 0;
-    const all = [...this.docs.values()].map((d) => ({ kind: d.kind, key: d.key, ...(d.data === undefined ? {} : { data: d.data }),
-      ...(d.members ? { members: d.members } : {}), ...d.fields, ...(d.deriving ? { deriving: true } : {}),
+    const all = [...this.docs.values()].map((d) => ({ ...whole_change(d),
       ...(this.pending.has(id_of(d.kind, d.key)) ? this.#present(id_of(d.kind, d.key)) : {}) }));
     const version = this.commit(all);
     for (const r of this.reserved.values()) for (const hub of this.hubs) hub.tentative(this, r);
@@ -691,7 +691,7 @@ export class Source {
    * answer lists them as `tentative: [{kind, key, data}]` when it reserved any. A run that reserved
    * and changed nothing keeps no `req` either: sent again, it reserves anew. `result` is what the
    * action returned as JSON carries it, and an action whose result JSON cannot write fails and commits nothing.
-   * @param {string} name
+   * @param {ActionName} name
    * @param {Kind} kind
    * @param {Key} key
    * @param {ActionParams} [params]
@@ -701,14 +701,22 @@ export class Source {
   run(name, kind, key, params = {}, { actor, version = null, req, client }) {
     if (req === undefined || params.dry_run === true) return this.#run(name, kind, key, params, { actor, version, client });
     const k = `${actor}\n${req}`;
-    const had = this.running.get(k) ?? this.done.get(k);
-    if (had) return had;
+    const done = this.done.get(k);
+    if (done) return done;
+    // A run that only reserved keeps no record: sent again, it reserves anew. What it reserves is for its own client, so
+    // a repeat for another client that joined it runs again once it ends.
+    const only_reserved = (/** @type {RunAnswer} */ answer) => Boolean(answer.tentative) && !answer.versions.length;
+    const joined = this.running.get(k);
+    if (joined) {
+      if (joined.client === client) return joined.run;
+      return joined.run.then((answer) => (only_reserved(answer) ? this.run(name, kind, key, params, { actor, version, req, client }) : answer));
+    }
     const run = this.#run(name, kind, key, params, { actor, version, client });
-    this.running.set(k, run);
+    this.running.set(k, { run, client });
+    // Attached before any repeat's `then`, so a repeat that runs again no longer finds this run.
     run.then((answer) => {
       this.running.delete(k);
-      // A run that only reserved keeps no record: sent again, it reserves anew.
-      if (answer.versions.length || !answer.tentative) this.done.set(k, run);
+      if (!only_reserved(answer)) this.done.set(k, run);
     }, () => this.running.delete(k));
     return run;
   }

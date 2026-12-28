@@ -1456,6 +1456,17 @@ describe('links over WebSocket', () => {
     }
   });
 
+  it('refuses an upgrade with 500 and logs the error when the upgrade itself rejects', async (t) => {
+    const logged = t.mock.method(console, 'error', () => {});
+    // A write hook without an end hook, which `WsSocket` refuses.
+    const { link, port } = await serve_hub(t, { ws: { write: (socket, bytes) => socket.write(bytes) } });
+    const { head, closed } = await raw(t, port);
+    assert.match(head, /^HTTP\/1\.1 500 /);
+    await closed;
+    assert.equal(logged.mock.calls.at(-1).arguments[1].message, 'a WebSocket write hook needs an end hook');
+    assert.equal((await link.stop()).destroyed, 0);
+  });
+
   it('logs a throw from the hub\'s connect and closes the socket, which then leaves `sockets`', async (t) => {
     const logged = t.mock.method(console, 'error', () => {});
     const { link, hub, source, port } = await serve_hub(t, { ws: { close_ms: 20 } });

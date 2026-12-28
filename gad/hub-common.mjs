@@ -104,6 +104,23 @@ export const id_of = (/** @type {Kind} */ kind, /** @type {Key} */ key) => /** @
 export const split = /** @type {(id: DocId) => [Kind, Key]} */ (parse_wire_id);
 export const same = (/** @type {unknown} */ a, /** @type {unknown} */ b) => JSON.stringify(a) === JSON.stringify(b);
 
+/**
+ * The change that brings a doc held whole.
+ * @param {Pick<DocRecord, 'kind' | 'key' | 'data' | 'members' | 'fields' | 'deriving'>} d
+ */
+export const whole_change = (d) => ({ kind: d.kind, key: d.key, ...(d.data === undefined ? {} : { data: d.data }),
+  ...(Array.isArray(d.members) ? { members: d.members } : {}), ...d.fields, ...(d.deriving === true ? { deriving: true } : {}) });
+
+/**
+ * A `tx` in the owner's name, at the version `source` has unless another is given.
+ * @template C
+ * @param {OwnerVersion} source one with an owner: nothing is sent in the name of a source that has none yet
+ * @param {C[]} changes
+ * @param {Version} [version]
+ * @returns {OwnerVersion & {type: 'tx', changes: C[]}}
+ */
+export const tx_of = (source, changes, { ver_base, ver_g } = source) => ({ type: 'tx', owner: source.owner, ver_base, ver_g, changes });
+
 /** @param {Stream} st @returns {number} */
 export const stream_end = (st) => st.items.at(-1)?.end ?? st.at;
 
