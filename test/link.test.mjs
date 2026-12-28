@@ -184,19 +184,6 @@ describe('the link rejects an unknown error class', () => {
     assert.deepEqual(b.error, { class: 'internal', why: 'x' });
     assert.deepEqual([b.lock_reason, b.state, can_act(b)], ['', 'unavailable', 'it is not read yet']);
   });
-
-  it('marks held docs unreachable when upstream down omits why', () => {
-    const { link, conn, tx, board } = setup();
-    const b = board('b');
-    link.sub(b);
-    tx(1, [whole({ n: 1 })]);
-    conn().deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } });
-    conn().deliver({ type: 'upstream', owner: 'r1', down: {} });
-    assert.deepEqual(b.unreachable, { why: '' });
-    assert.equal(b.stale_reason, 'source unreachable');
-    conn().deliver({ type: 'upstream', owner: 'r1', down: null });
-    assert.equal(b.unreachable, null);
-  });
 });
 
 describe('the link takes not_live from a doc sent whole at the version held', () => {
@@ -800,6 +787,39 @@ describe('connections come and go', () => {
     welcome(conns[1]);
     conns[1].deliver({ type: 'result', id: conns[1].sent[0].id, error: { class: 'denied', why: 'no' } });
     assert.deepEqual(conns[1].sent.map((m) => m.value), ['c', 'a']);
+  });
+
+  // Flux `b` over an accepted `a` waits to be tried again after a stopping hub refused it unrun; the
+  // successor got `b` at its welcome, refused it, and got `a` again.
+  const refused_while_waiting = () => {
+    const made = setup({ wait: () => null });
+    const { link, conns, board, welcome } = made;
+    const b = board('b');
+    link.flux(b, { field: 'name', value: 'a' }).catch(() => {});
+    conns[0].deliver({ type: 'result', id: 1 });
+    const refused = link.flux(b, { field: 'name', value: 'b' });
+    conns[0].deliver({ type: 'offline' });
+    conns[0].deliver({ type: 'result', id: 2, error: { class: 'transient', why: 'offline' } });
+    welcome(conns[1]);
+    conns[1].deliver({ type: 'result', id: conns[1].sent[0].id, error: { class: 'transient', why: 'busy' } });
+    conns[1].deliver({ type: 'result', id: conns[1].sent[1].id });
+    return { ...made, refused };
+  };
+
+  it('rejects unsent a waiting flux that the next hub refused when it was sent again', async () => {
+    const { link, conns, refused } = refused_while_waiting();
+    link.wake();
+    assert.deepEqual(conns[1].sent.map((m) => m.value), ['b', 'a']);
+    await assert.rejects(refused, { class: 'transient', why: 'busy' });
+  });
+
+  it('sends the restored flux on a new connection while the refused one that replaced it still waits', async () => {
+    const { link, conns, welcome, refused } = refused_while_waiting();
+    link.stop();
+    link.start();
+    welcome(conns[2]);
+    assert.deepEqual(conns[2].sent.map((m) => m.value), ['a']);
+    await assert.rejects(refused, { class: 'transient', why: 'busy' });
   });
 
   it('gives a doc pushed again after a reconnect its whole grace', (t) => {

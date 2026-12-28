@@ -25,18 +25,18 @@ const { transaction } = world;
 /** @typedef {import('./doc.mjs').Doc} BaseDoc */
 /** @typedef {BaseDoc & {members?: readonly Ref[]}} Doc a collection also holds `members`, pointers to its member docs */
 /** @typedef {ReturnType<typeof setTimeout>} Timer */
-/** @typedef {{class: import('./doc.mjs').ErrorClass, why: string}} ErrorInfo */
-/** @typedef {{ver_base: string, ver_g: number}} Version */
-/** @typedef {Version & {owner: string}} OwnerVersion */
-/** @typedef {{kind: string, key: string}} Ref */
-/** @typedef {{stream: string, at: number, end: number, items: unknown[], more?: boolean}} Append */
-/** @typedef {{id: string, at: number, end: number, items: unknown[], more?: boolean}} Stream */
+/** @typedef {import('./hub-common.mjs').WireError} ErrorInfo */
+/** @typedef {import('./doc.mjs').Version} Version */
+/** @typedef {import('./hub-common.mjs').OwnerVersion} OwnerVersion */
+/** @typedef {import('./doc.mjs').Ref} Ref */
+/** @typedef {import('./doc.mjs').Append} Append */
+/** @typedef {import('./doc.mjs').Stream} Stream */
 /** @typedef {{result: unknown, versions: OwnerVersion[]}} MethodAnswer */
 
 // The wire's messages (protocol/wire.md).
 /**
  * @typedef {{type: 'sub'|'unsub'|'method'|'flux'|'unflux', kind: string, key: string, req?: string, name?: string,
- *   params?: object, version?: Version|null, push_members?: boolean, offset?: {stream: string, end: number},
+ *   params?: import('./hub-common.mjs').ActionParams, version?: Version|null, push_members?: boolean, offset?: {stream: string, end: number},
  *   field?: string, value?: unknown}} Request
  */
 /** @typedef {{type: 'viewed'|'leaving', kind: string, key: string}} Presence */
@@ -48,7 +48,7 @@ const { transaction } = world;
  *   tentative?: true, by?: string}} Change
  */
 /** @typedef {{type: 'tx', owner: string, ver_base: string, ver_g: number, changes: Change[]}} TxMessage */
-/** @typedef {{type: 'upstream', owner: string, down: {why?: string}|null}} UpstreamMessage */
+/** @typedef {{type: 'upstream', owner: string, down: {why: string}|null}} UpstreamMessage a `down` always says why (rule 21) */
 /** @typedef {{type: 'ready', id: number, version?: Version, unchanged?: true}} ReadyAnswer */
 /** @typedef {{type: 'nosub', id: number, error: ErrorInfo}} NosubAnswer */
 /** @typedef {{type: 'result', id: number, result?: unknown, error?: ErrorInfo, versions?: OwnerVersion[]}} ResultAnswer */
@@ -84,9 +84,10 @@ const { transaction } = world;
 /**
  * A fluxed value, or with `unflux` the withdrawal of one, which has no value and is never sent
  * again as a flux. `prior` is what stood before it, until the hub accepts it; `conn` is the
- * connection it was last written on; `dropped` is set when the hub never took it.
+ * connection it was last written on; `dropped` is set when the hub never took it, and `refusal` is
+ * the hub's error when it refused it for good.
  * @typedef {{doc: Doc, field: string, value?: unknown, unflux?: true, prior?: Standing, conn?: Conn,
- *   dropped?: boolean}} Standing
+ *   dropped?: boolean, refusal?: ErrorInfo}} Standing
  */
 /**
  * What differs between the request types. `subscribes` feeds a doc, `releases` ends that, and
@@ -110,7 +111,7 @@ const { transaction } = world;
 /**
  * A doc from a local cache (`Link.restore`).
  * @typedef {{kind: string, key: string, owner: string|null, version: Version, data: unknown, members?: Ref[],
- *   stream?: Stream}} Restored
+ *   stream?: Omit<Stream, 'more'> & {more?: boolean}}} Restored
  */
 /**
  * A doc in the reference replayer's shape (`Link.model`).
@@ -233,7 +234,14 @@ export class Link {
   static #FIELD_CHANGE = {
     created: (link, entry) => { entry.nth = link.flux_calls.get(flux_key(entry.doc, /** @type {string} */ (entry.msg.field))); },
     unsent: (link, entry) => {
-      if (!link.#superseded(entry)) return false;
+      if (!link.#superseded(entry)) {
+        // A new connection sends a standing flux again also while its first request waits or is open on
+        // the old one. Once the hub refused it there, that first request would undo what was restored.
+        const refusal = entry.standing?.refusal;
+        if (refusal === undefined) return false;
+        entry.reject(refusal);
+        return true;
+      }
       // An unsent withdrawal is not a refused one: the caller was told it was made.
       if (entry.standing?.unflux) link.#flux_accepted(entry.standing);
       else if (entry.standing && !entry.standing.conn) entry.standing.dropped = true;
@@ -245,8 +253,9 @@ export class Link {
       if (!link.#failed(entry, msg)) {
         if (entry.standing) link.#flux_accepted(entry.standing);
         entry.resolve();
-      } else if (entry.standing && !link.#refused_offline(/** @type {ResultAnswer} */ (msg).error)) {
-        link.#flux_refused(entry.standing);
+      } else {
+        const error = /** @type {ErrorInfo} */ (/** @type {ResultAnswer} */ (msg).error);
+        if (entry.standing && !link.#refused_offline(error)) link.#flux_refused(entry.standing, error);
       }
     },
   };
@@ -472,7 +481,7 @@ export class Link {
    * the signal and settles with its answer.
    * @param {Doc} doc
    * @param {string} name
-   * @param {object} params
+   * @param {import('./hub-common.mjs').ActionParams} params
    * @param {{version?: Version|null, signal?: AbortSignal}} [options]
    * @returns {Promise<MethodAnswer>}
    */
@@ -484,7 +493,7 @@ export class Link {
       const req = `${this.tab}.${++this.reqs}`;
       const entry = this.#request({ type: 'method', req, name, kind: doc.kind, key: doc.key, params, version }, doc, { resolve, reject });
       signal?.addEventListener('abort', () => {
-        if (entry.sent !== undefined && /** @type {{dry_run?: unknown}} */ (params)?.dry_run !== true) return;
+        if (entry.sent !== undefined && params.dry_run !== true) return;
         entry.aborted = true;
         entry.resolve = entry.reject = () => {};
         abort();
@@ -510,9 +519,8 @@ export class Link {
     const f = flux_key(doc, field);
     /** @type {Standing} */
     let standing;
-    try { standing = { doc, field, value: as_wire(value), prior: this.fluxing.get(f) }; } catch (error) { return Promise.reject({ class: 'internal', why: String(error) }); }
-    this.fluxing.set(f, standing);
-    this.flux_calls.set(f, (this.flux_calls.get(f) ?? 0) + 1);
+    try { standing = { doc, field, value: as_wire(value) }; } catch (error) { return Promise.reject({ class: 'internal', why: String(error) }); }
+    this.#stand(f, standing);
     return new Promise((resolve, reject) => this.#request_flux(standing, { resolve: () => resolve(), reject }));
   }
 
@@ -526,10 +534,20 @@ export class Link {
     if (field === undefined) return Promise.reject(new TypeError(`${doc.id}: unflux needs a field`));
     const f = flux_key(doc, field);
     /** @type {Standing} */
-    const standing = { doc, field, unflux: true, prior: this.fluxing.get(f) };
+    const standing = { doc, field, unflux: true };
+    this.#stand(f, standing);
+    return new Promise((resolve, reject) => this.#request({ type: 'unflux', kind: doc.kind, key: doc.key, field }, doc, { resolve: () => resolve(), reject, standing }));
+  }
+
+  /**
+   * Puts a new mark over the one standing on the field and counts the call, which `#superseded` reads.
+   * @param {string} f the `flux_key` of the field
+   * @param {Standing} standing
+   */
+  #stand(f, standing) {
+    standing.prior = this.fluxing.get(f);
     this.fluxing.set(f, standing);
     this.flux_calls.set(f, (this.flux_calls.get(f) ?? 0) + 1);
-    return new Promise((resolve, reject) => this.#request({ type: 'unflux', kind: doc.kind, key: doc.key, field }, doc, { resolve: () => resolve(), reject, standing }));
   }
 
   /**
@@ -795,10 +813,10 @@ export class Link {
   // Sends the `flux` requests that waited, and again each standing flux that none of them carries.
   /** @param {Entry[]} waiting */
   #send_flux(waiting) {
-    const carried = new Set(waiting.filter((e) => !this.#superseded(e)).map((e) => flux_key(e.doc, /** @type {string} */ (e.msg.field))));
+    const carried = new Set(waiting.filter((e) => !this.#superseded(e)).map((e) => e.standing));
     for (const entry of waiting) this.#dispatch(entry);
-    for (const [f, standing] of this.fluxing) {
-      if (!standing.unflux && !carried.has(f)) this.#request_flux(standing);
+    for (const standing of this.fluxing.values()) {
+      if (!standing.unflux && !carried.has(standing)) this.#request_flux(standing);
     }
   }
 
@@ -821,9 +839,13 @@ export class Link {
 
   // The hub refused a flux or an unflux for good. When it is still the standing one, what stood before
   // it stands again, past those the hub never took.
-  /** @param {Standing} standing */
-  #flux_refused(standing) {
+  /**
+   * @param {Standing} standing
+   * @param {ErrorInfo} error
+   */
+  #flux_refused(standing, error) {
     standing.dropped = true;
+    standing.refusal = error;
     const f = flux_key(standing.doc, standing.field);
     if (this.fluxing.get(f) !== standing) return;
     let prior = standing.prior;
@@ -844,7 +866,7 @@ export class Link {
   // pushes only what the connection does not subscribe yet, so a held member or referent resumed
   // first is not sent a second time. An unsub that waits ahead of the sub of its doc goes out with
   // that sub, just before it: sent after it, the unsub would release what the sub had subscribed.
-  // A sub no hold wants is not sent at all (`#dispatch`).
+  // A sub that is not wanted (`#sub_wanted`) is not sent at all (`#dispatch`).
   /**
    * @param {Entry[]} waiting
    * @param {Doc[]} resumes
@@ -861,10 +883,8 @@ export class Link {
       const kind = Link.#REQUESTS[entry.msg.type];
       if (kind.releases) unsubs.set(entry.doc, [...ahead, entry]);
       if (!kind.subscribes) continue;
-      const id = id_of(entry.doc);
-      // A sub nobody holds is not sent, so the unsubs ahead of it stay in their place.
-      const kept = this.wants.get(id) || this.#meta(entry.doc).grace !== null;
-      subs.set(id, { doc: entry.doc, entries: kept ? [...ahead, entry] : [entry] });
+      // A sub that is not wanted is not sent, so the unsubs ahead of it stay in their place.
+      subs.set(id_of(entry.doc), { doc: entry.doc, entries: this.#sub_wanted(entry.doc) ? [...ahead, entry] : [entry] });
     }
     /** @type {Set<Entry>} */
     const sent = new Set();
@@ -894,7 +914,7 @@ export class Link {
     if (!msg.down) { this.#up(conn, msg.owner); return; }
     /** @type {Map<Conn, string>} */
     const said = this.down.get(msg.owner) ?? new Map();
-    this.down.set(msg.owner, said.set(conn, msg.down.why ?? ''));
+    this.down.set(msg.owner, said.set(conn, msg.down.why));
     this.#reach(msg.owner);
   }
 
@@ -1110,14 +1130,21 @@ export class Link {
     return entry.nth !== this.flux_calls.get(flux_key(entry.doc, /** @type {string} */ (entry.msg.field)));
   }
 
+  // Whether a sub of the doc is still to be sent: a hold asks for the doc, or it was pushed and waits
+  // out its grace.
+  /** @param {Doc} doc */
+  #sub_wanted(doc) {
+    return this.#holds(id_of(doc)) > 0 || this.#meta(doc).grace !== null;
+  }
+
   // A sub of a doc no hold asks for and the hub did not push is ended here, unsent: its hold
   // ended while it was open on a connection that died, or waited to be tried again, and its
   // unsub may already be out. Sent now, it would subscribe a doc nobody reads.
   /** @param {Entry} entry */
   #sub_unsent(entry) {
+    if (this.#sub_wanted(entry.doc)) return false;
     const id = id_of(entry.doc);
     const m = this.#meta(entry.doc);
-    if (this.wants.get(id) || m.grace !== null) return false;
     if (m.sub === entry) m.sub = null;
     // While a connection still subscribes the doc, the answer to its unsub writes the release.
     if (!this.#live_has('subs', id)) this.store.released(entry.doc);
@@ -1530,9 +1557,11 @@ export class Link {
    * @param {Change} ch
    */
   #change(conn, tx, ch) {
-    if (conn.dropped.has(`${ch.kind}/${ch.key}`)) return;
     let doc;
-    try { doc = this.store.peek(ch.kind, ch.key); } catch { this.skipped++; return; }
+    try {
+      if (conn.dropped.has(id_of(ch))) return;
+      doc = this.store.peek(ch.kind, ch.key);
+    } catch { this.skipped++; return; }
     const id = id_of(doc);
     const m = this.#meta(doc);
     if (ch.pushed && !ch.gone) {
