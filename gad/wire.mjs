@@ -11,6 +11,9 @@ export const ERROR_CLASSES = Object.freeze(/** @type {const} */ (['not_found', '
 /** How long a load runs before it shows: the one delay. */
 export const UPDATING_AFTER_MS = 1000;
 
+// The longest delay `setTimeout` takes: a longer one fires at once.
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+
 /**
  * The doc fields a source sets, each replaced whole and cleared by `null` (wire § A change).
  * @type {readonly ('flux'|'viewers'|'lock'|'not_live')[]}
@@ -18,11 +21,11 @@ export const UPDATING_AFTER_MS = 1000;
 export const DOC_FIELDS = Object.freeze(['flux', 'viewers', 'lock', 'not_live']);
 
 /**
- * A JSON object, which a merge patch merges rather than replaces.
+ * A JSON object: neither null nor an array. A merge patch merges one rather than replacing it.
  * @param {unknown} value
  * @returns {value is Record<string, unknown>}
  */
-const is_object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+export const is_object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /**
  * RFC 7396 merge patch of `patch` over `target`: objects merge, `null` deletes a
@@ -74,7 +77,7 @@ export function parse_wire_id(id) {
  * names no doc, the `undefined` of an empty slot and the `null` JSON writes for it alike.
  * @param {{many?: boolean}} spec
  * @param {unknown} value
- * @returns {Iterable<string>|null}
+ * @returns {string[]|null}
  */
 export function relation_keys(spec, value) {
   if (!spec.many) return is_key(value) ? [value] : null;

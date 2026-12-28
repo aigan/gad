@@ -4,11 +4,12 @@
 // @tt-about gad-doc
 import { world, deep_freeze, freeze_data } from './engine.mjs';
 import { Trace } from './trace.mjs';
-import { DOC_FIELDS, UPDATING_AFTER_MS, merge_patch } from './wire.mjs';
+import { DOC_FIELDS, MAX_TIMER_MS, UPDATING_AFTER_MS, merge_patch } from './wire.mjs';
 import {
-  EMPTY, MAX_TIMER_MS, Doc, gad_of, book_of, in_use, computed_counts, prepared_counts, doc_id, inspecting, inspect, require_held_doc,
-  has_no_source, waits, report_change, install_kind,
+  EMPTY, Doc, gad_of, book_of, in_use, computed_counts, prepared_counts, doc_id, inspecting, inspect, require_held_doc,
+  has_no_source, waits, report_change,
 } from './doc.mjs';
+import { install_kind } from './kinds.mjs';
 import { run_action } from './actions.mjs';
 
 const { observable, transaction } = world;

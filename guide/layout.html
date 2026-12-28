@@ -63,6 +63,7 @@ copied, as long as it is copied whole. The list is in three parts: the page half
 <dl class="tree">
   <dt>engine.mjs</dt><dd>The one @liquefy/reactive world that every module shares, and a few helpers on top of it.</dd>
   <dt>doc.mjs</dt><dd><code>Doc</code>: the doc, its states, computed and prepared values and relations.</dd>
+  <dt>kinds.mjs</dt><dd>Registers a kind: checks its names and installs its computed, prepared and relation getters.</dd>
   <dt>store.mjs</dt><dd><code>Store</code>: makes and subscribes the docs, applies what arrives.</dd>
   <dt>actions.mjs</dt><dd>Runs a doc's action: its job, the call to the source and the answer.</dd>
   <dt>track.mjs</dt><dd><code>track</code>, <code>need</code> and <code>row</code>: tracked draws, waiting for data, and the state written on the host.</dd>

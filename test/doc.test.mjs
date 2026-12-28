@@ -45,9 +45,9 @@ function live(s, doc) { s.net.link = 'up'; s.set_facts(doc, { subscribed: true, 
 const v = (ver_g, ver_base = 1) => ({ ver_base, ver_g });
 
 describe('required arguments to doc helpers', () => {
-  it('distinguishes a missing name from a value without a recorded cause', () => {
+  it('distinguishes a missing key from a prepared key without a recorded cause', () => {
     const doc = store().doc('session', 'k');
-    assert.equal(prepared_cause(doc, 'title'), undefined);
+    assert.equal(prepared_cause(doc, '$title'), undefined);
     assert.throws(() => prepared_cause(doc, undefined), TypeError);
   });
 });
@@ -1352,6 +1352,22 @@ for (const [via, reader, settle] of [
         assert.equal('job.row:0' in s.stats().prepared, false);
       });
 
+      it('count no teardown for a waiting latch that shares their count name', async () => {
+        const { s } = lifetime_store();
+        const a = answer(s, s.doc('job', 'p7'), { running: true });
+        const b = answer(s, s.doc('job', 'p8'), { running: true });
+        const count = () => s.stats().prepared['job.label']?.teardowns ?? 0;
+        const teardowns = count();
+        const value = reader(() => a.prepared('label:x', () => 'x'));
+        const waiting = reader(() => b.latch('label:y', () => undefined));
+        waiting.dispose();
+        await settle();
+        assert.equal(count(), teardowns, 'the latch is no prepared value');
+        value.dispose();
+        await settle();
+        assert.equal(count(), teardowns + 1);
+      });
+
       it('refuse a name a kind gives twice or that shadows Doc', () => {
         class Twice extends Doc { static kind = 'twice'; static computed = { a() {} }; static prepared = { a() {} }; }
         class Shadow extends Doc { static kind = 'shadow'; static relations = { state: { kind: 'x' } }; }
@@ -1882,6 +1898,10 @@ describe('permitted input at the edges', () => {
     assert.throws(() => wire_id({ kind: 'board' }), TypeError);
   });
 
+  it('refuses a wire id whose kind holds a slash', () => {
+    assert.throws(() => wire_id({ kind: 'a/b', key: 'c' }), { name: 'TypeError', message: /a kind holds no slash/ });
+  });
+
   it('splits a wire id at its first slash only', () => {
     assert.deepEqual(parse_wire_id(wire_id({ kind: 'board', key: 'a/b' })), ['board', 'a/b']);
   });
@@ -2169,6 +2189,18 @@ describe('permitted input at the edges', () => {
     assert.equal(after.hits['job#a'], 1);
     assert.deepEqual(log, ['sub job#a', 'unsub job#a'], 'nothing is subscribed again');
   });
+
+  it('stores no doc that stats() looks up while reading a state', async () => {
+    class Total extends Doc { static kind = 'total'; static computed = { data() { return this.store.doc('job', this.key).data?.n; } }; }
+    const { s, log } = lifetime_store();
+    s.register(Total);
+    s.peek('total', 'absent');
+    s.stats();
+    const out = s.stats();
+    assert.deepEqual([out.docs, Object.keys(out.kinds)], [1, ['total']]);
+    await three_ticks();
+    assert.deepEqual(log, []);
+  });
 });
 
 describe('failures and odd data between methods', () => {
@@ -2299,6 +2331,36 @@ describe('what a kind inherits, and facts that give no why', () => {
     await flush();
     assert.equal(r.value, 'live');
     r.dispose();
+    await three_ticks();
+  });
+
+  it('reruns a fresh reader when latch_set gives a waiting latch the value it holds', async () => {
+    class Waits extends Doc {
+      static kind = 'waits';
+      static computed = {
+        data() {
+          const source = this.store.doc('session', 'src');
+          const tab = source.latch('tab', () => {
+            if (source.data.bad) throw new Error('bad');
+            return this.store.doc('tree', 't').data;
+          });
+          return { tab: tab ?? 'none' };
+        },
+      };
+    }
+    const s = store().register(Waits);
+    s.apply(live(s, s.doc('session', 'src')), { data: { bad: true } });
+    const derived = s.doc('waits', 'k');
+    assert.throws(() => derived.data, /bad/);
+    // The failure is cleared: the latch now holds `undefined`, and waits.
+    s.apply(s.doc('session', 'src'), { data: { bad: false } });
+    let seen;
+    const reader = repeat(() => { seen = fresh(derived); });
+    assert.equal(seen, false, 'the latch reads a doc that is not live');
+    s.doc('session', 'src').latch_set('tab', undefined);
+    await flush();
+    assert.equal(seen, true);
+    world.retractRepeater(reader);
     await three_ticks();
   });
 

@@ -4,7 +4,6 @@
 //
 // @tt-about gad-doc
 import { world, deep_freeze, reads_of, detached, recording } from './engine.mjs';
-import { traced, frame, run_as_reader } from './trace.mjs';
 import { ERROR_CLASSES, UPDATING_AFTER_MS, relation_keys } from './wire.mjs';
 
 const { observable, transaction, untrackedMeta } = world;
@@ -39,7 +38,7 @@ export { ERROR_CLASSES };
 /**
  * @typedef {{handle: ReturnType<typeof detached>|null, checking: boolean, latched: boolean,
  *   follow?: ReturnType<import('./trace.mjs').Trace['follow']>, inputs?: {object: Doc, key: string}[], awaited?: boolean,
- *   rewired: {count: number}}} PreparedEntry
+ *   rewired: {count: number}, counts?: PreparedCounts}} PreparedEntry
  */
 /**
  * @typedef {{store: import('./store.mjs').Store, local: boolean, timer: ReturnType<typeof setTimeout>|null, held: boolean, checking: boolean,
@@ -83,9 +82,6 @@ export const EMPTY = Object.freeze({});
 /** The empty value of a doc's `viewers`. @type {readonly string[]} */
 export const NO_VIEWERS = Object.freeze([]);
 
-// The longest delay `setTimeout` takes: a longer one fires at once.
-export const MAX_TIMER_MS = 2 ** 31 - 1;
-
 // Gad's per-observable bookkeeping, kept in the engine's untracked record so that writing
 // it reruns no reader (gad-doc, Trap). Throws for an object that is not observable.
 /** @type {(object: object) => Partial<Book>} */
@@ -125,11 +121,11 @@ const new_prepared_entry = ({ follow } = {}) => ({ handle: null, checking: false
 // name such a field holds the value of, or null for any other field.
 /** @type {(name: string) => string} */
 const prepared_key = (name) => `$${name}`;
-/** @type {(key: string|symbol|null) => string|null} */
+/** @type {(key: PropertyKey|null) => string|null} */
 const prepared_name = (key) => (typeof key === 'string' && key.startsWith('$') ? key.slice(1) : null);
 // Library base classes whose own names a kind may not take: Doc's, and Collection's.
-/** @type {Set<Doc>} */
-const base_prototypes = new Set();
+/** Internal to Gad's modules. @type {Set<Doc>} */
+export const base_prototypes = new Set();
 
 /**
  * Register a library base class whose prototype's names kinds may not shadow (collection.mjs).
@@ -164,17 +160,18 @@ function rethrow(error) {
 
 // `kind#key.name`, read without recording: forming a value's name inside its reader
 // must not make the doc's `key` an input of that reader.
-/** @type {(doc: Doc, name: string) => string} */
-const label_of = (doc, name) => label_read({ object: doc, key: name });
+/** Internal to Gad's modules. @type {(doc: Doc, name: string) => string} */
+export const label_of =(doc, name) => label_read({ object: doc, key: name });
 
 // What `thrown` is rethrown as: a fresh object that inherits from it, its path with `label` added.
 // `thrown` itself is never written: a function may throw one shared Error time after time.
 /**
+ * Internal to Gad's modules.
  * @param {unknown} thrown
  * @param {{label: string}} at
  * @returns {TracedError}
  */
-function with_provenance(thrown, { label }) {
+export function with_provenance(thrown, { label }) {
   const error = thrown instanceof Error ? thrown : new Error(String(thrown));
   const passed = /** @type {Partial<TracedError>} */ (error).provenance;
   const provenance = Array.isArray(passed) ? [...passed, label] : [label];
@@ -189,8 +186,11 @@ function with_provenance(thrown, { label }) {
 /** @type {(doc: {live: boolean, cached: boolean}) => boolean} */
 const live_uncached = (doc) => doc.live && !doc.cached;
 
-/** @type {(doc: Doc) => DocError|null} */
-const source_error = (doc) => (doc.error?.from === 'action' ? null : doc.error);
+/**
+ * The doc's own error: an action's failure does not count.
+ * @type {(doc: Doc) => DocError|null}
+ */
+export const source_error =(doc) => (doc.error?.from === 'action' ? null : doc.error);
 // What an error is reported with: its class when its `why` is empty.
 /** @type {(error: DocError) => string} */
 const error_reason = (error) => error.why || error.class;
@@ -443,8 +443,9 @@ export class Doc {
     const book = book_of(this);
     if (book === undefined) return fn.call(this);
     const doc = this;
-    return started_value(this, name, ({ label }) => {
+    return started_value(this, name, ({ entry, label }) => {
       const counts = prepared_counts_of({ kind: this.kind, name });
+      entry.counts = counts;
       counts.starts++;
       return () => {
         counts.runs++;
@@ -523,10 +524,15 @@ export class Doc {
     let entry = book.prepared.get(name);
     if (entry === undefined) book.prepared.set(name, entry = new_prepared_entry());
     entry.latched = true;
+    const waited = entry.handle !== null;
     stop(book.store, entry);
     // The cause of the run that latched is not why this value changed.
     entry.follow = undefined;
-    write_latched(this, prepared_key(name), frozen);
+    transaction(() => {
+      write_latched(this, prepared_key(name), frozen);
+      // The waiting run's inputs are gone, also when the value written equals the held one and wakes no reader.
+      if (waited) count_rewired(entry);
+    });
   }
 
   /**
@@ -628,7 +634,7 @@ function check_prepared(doc, name) {
     if (entry.latched || world.hasObservers(doc, key)) return;
     stop(store, entry);
     prepared.delete(name);
-    count_teardown(doc, name);
+    if (entry.counts !== undefined) entry.counts.teardowns++; // a waiting latch has none
     transaction(() => {
       delete doc[key];
       count_rewired(entry);
@@ -691,13 +697,15 @@ function count_rewired(entry) {
 }
 
 /**
- * Internal to Gad's modules. The cause of the last run of prepared or latched value `name` of a traced store's `doc`.
+ * Internal to Gad's modules. The cause of the last run of the prepared or latched value that a traced store's `doc`
+ * holds under `key`, or `undefined` when `key` holds no such value.
  * @param {Doc} doc
- * @param {string} name
+ * @param {PropertyKey} key
  */
-export function prepared_cause(doc, name) {
-  if (name === undefined) throw new TypeError('prepared_cause needs a name');
-  return book_of(doc)?.prepared.get(name)?.follow?.cause;
+export function prepared_cause(doc, key) {
+  if (key === undefined) throw new TypeError('prepared_cause needs a key');
+  const name = prepared_name(key);
+  return name === null ? undefined : book_of(doc)?.prepared.get(name)?.follow?.cause;
 }
 
 /**
@@ -729,11 +737,12 @@ function counts_of_kind(counts, kind) {
 const prepared_count_name = (name) => name.split(':')[0];
 
 /**
+ * Internal to Gad's modules.
  * @param {string} kind
  * @param {string} name
  * @returns {ComputedCounts}
  */
-function computed_counts_of(kind, name) {
+export function computed_counts_of(kind, name) {
   const named = counts_of_kind(computed_counts, kind);
   let counts = named.get(name);
   if (counts === undefined) named.set(name, counts = { reads: 0, errors: 0 });
@@ -762,15 +771,6 @@ function computed_owner(doc, name) {
     if (Object.hasOwn(p, name) && Object.hasOwn(p.constructor.computed, name)) return p;
   }
   throw new Error(`${doc.id}: no computed value ${name}`);
-}
-
-/**
- * @param {Doc} doc
- * @param {string} name
- */
-function count_teardown(doc, name) {
-  const counts = prepared_counts.get(doc.kind)?.get(prepared_count_name(name));
-  if (counts !== undefined) counts.teardowns++;
 }
 
 /**
@@ -1100,7 +1100,7 @@ function ancestor_lock(doc, seen) {
     // and one without data may still have a delete job: so each is taken by its key.
     if (doc[field] === null || doc.data === undefined) continue;
     // A relation that is not `null` over held data names keys.
-    const keys = /** @type {Iterable<string>} */ (relation_keys(spec, /** @type {Record<string, unknown>} */ (doc.data)[field]));
+    const keys = /** @type {string[]} */ (relation_keys(spec, /** @type {Record<string, unknown>} */ (doc.data)[field]));
     for (const key of keys) {
       const up = /** @type {import('./store.mjs').Store} */ (doc.store).peek(spec.kind, key);
       if (seen.has(up)) continue;
@@ -1131,158 +1131,4 @@ export function relations_of(Kind) {
     }
   }
   return Object.freeze(out);
-}
-
-// The two properties an engine observable answers itself, whatever its class
-// defines: a read of the doc never gives what a getter of either name computes
-// (test/engine-facts.test.mjs).
-const ENGINE_NAMES = new Set(['cascadeMetadataObject', 'cascadeTimelinesObject']);
-
-// The static groups of a kind, each with what installs it: `install_kind` installs
-// these, and `declared_names` lists their names for the name checks.
-const INSTALLERS = { computed: install_computed, prepared: install_prepared, relations: install_relations };
-/** @typedef {keyof typeof INSTALLERS} Group */
-
-/**
- * Internal to Gad's modules. Check a kind's names and put its getters on its prototypes.
- * @param {typeof Doc} Kind
- */
-export function install_kind(Kind) {
-  check_names(Kind);
-  // Each class's own statics go on its own prototype, so a subclass inherits and overrides as JavaScript does.
-  for (let level = Kind; level !== Doc; level = Object.getPrototypeOf(level)) {
-    for (const [group, install] of Object.entries(INSTALLERS)) {
-      if (Object.hasOwn(level, group)) install(level, Kind.kind);
-    }
-  }
-}
-
-/**
- * Internal to Gad's modules. The computed, prepared and relation names a kind
- * and its base kinds declare: one list of `[group, name]` for each class below
- * `Doc`, the kind's own first.
- * @param {typeof Doc} Kind
- */
-export function declared_names(Kind) {
-  if (Kind === undefined) throw new TypeError('declared_names needs a kind');
-  /** @type {[Group, string][][]} */
-  const levels = [];
-  for (let level = Kind; level && level !== Doc; level = Object.getPrototypeOf(level)) {
-    /** @type {[Group, string][]} */
-    const names = [];
-    for (const group of /** @type {Group[]} */ (Object.keys(INSTALLERS))) {
-      if (!Object.hasOwn(level, group)) continue;
-      for (const name of Object.keys(level[group])) names.push([group, name]);
-    }
-    levels.push(names);
-  }
-  return levels;
-}
-
-// One name is one value: computed, prepared and relation names may not meet, in one class or
-// along its chain, nor shadow what Doc itself defines or stores, or take a name the engine keeps.
-/** @param {typeof Doc} Kind */
-function check_names(Kind) {
-  /** @type {Map<string, Group>} */
-  const seen = new Map();
-  const bases = [...base_prototypes].filter((base) => base.isPrototypeOf(Kind.prototype));
-  // A library base's stored fields are own properties its constructor sets, on no prototype.
-  const stored = [Doc.prototype, ...bases].map((owner) => [owner, new owner.constructor('')]);
-  for (const [group, name] of declared_names(Kind).flat()) {
-    const other = seen.get(name);
-    if (other !== undefined && other !== group) throw new TypeError(`${Kind.kind}.${name} is both ${other} and ${group}`);
-    if (ENGINE_NAMES.has(name)) throw new TypeError(`${Kind.kind}.${name} is a name the engine keeps for its own bookkeeping`);
-    // Only a computed `data` may replace Doc's getter: it makes a derived doc.
-    if (!(name === 'data' && group === 'computed') && name in Doc.prototype) throw new TypeError(`${Kind.kind}.${name} shadows Doc's own ${name}`);
-    for (const base of bases) {
-      if (Object.hasOwn(base, name)) throw new TypeError(`${Kind.kind}.${name} shadows ${base.constructor.name}'s own ${name}`);
-    }
-    for (const [owner, fields] of stored) {
-      if (Object.hasOwn(fields, name)) throw new TypeError(`${Kind.kind}.${name} shadows ${owner.constructor.name}'s own ${name}`);
-    }
-    seen.set(name, group);
-  }
-}
-
-// A getter on `Kind`'s prototype for each entry of one of its static groups, each a function.
-/**
- * @param {typeof Doc} Kind the class whose own group is installed
- * @param {string} registered the kind being registered, which `Kind` may be a base of
- * @param {Record<string, (this: Doc) => unknown>} group
- * @param {(name: string, fn: (this: Doc) => unknown) => (this: Doc) => unknown} getter
- */
-function install_getters(Kind, registered, group, getter) {
-  for (const [name, fn] of Object.entries(group)) {
-    if (typeof fn !== 'function') throw new TypeError(`${registered}.${name} is not a function`);
-    Object.defineProperty(Kind.prototype, name, { configurable: true, get: getter(name, fn) });
-  }
-}
-
-// A static prepared entry is a getter that asks for the prepared value.
-/**
- * @param {typeof Doc} Kind
- * @param {string} registered
- */
-function install_prepared(Kind, registered) {
-  install_getters(Kind, registered, Kind.prepared,
-    (name, fn) => /** @this {Doc} */ function () { return this.prepared(name, fn); });
-}
-
-// A relation is a lazy computed over the keys in `data[field]`: the referent
-// doc, or a frozen array of them, `undefined` while data or any referent is
-// missing and `null` when loaded data supplies no key or list. It reads every
-// referent before deciding.
-/**
- * @param {typeof Doc} Kind
- * @param {string} registered
- */
-function install_relations(Kind, registered) {
-  for (const [field, spec] of Object.entries(Kind.relations)) {
-    if (typeof spec?.kind !== 'string') throw new TypeError(`${registered}.${field} names no kind`);
-    Object.defineProperty(Kind.prototype, field, {
-      configurable: true,
-      /** @this {Doc} */
-      get() {
-        try {
-          const data = this.data;
-          if (data === undefined) return undefined;
-          const keys = relation_keys(spec, data?.[field]);
-          if (keys === null) return null;
-          const read = () => {
-            if (spec.many) return this.store.gather(spec.kind, keys);
-            const [key] = keys;
-            const doc = this.store.doc(spec.kind, key);
-            return doc.data === undefined ? undefined : doc;
-          };
-          const reader = traced && this.store.trace ? frame() : null;
-          return reader ? run_as_reader({ ...reader, path: [...reader.path, label_of(this, field)] }, read) : read();
-        } catch (thrown) {
-          throw with_provenance(thrown, { label: label_of(this, field) });
-        }
-      },
-    });
-  }
-}
-
-// A getter for each computed value, with read and error counts; how computed values
-// behave is described in gad-doc, Computed values.
-/**
- * @param {typeof Doc} Kind the class whose own `computed` is installed
- * @param {string} registered the kind being registered, which `Kind` may be a base of
- */
-function install_computed(Kind, registered) {
-  install_getters(Kind, registered, Kind.computed, (name, fn) => {
-    computed_counts_of(registered, name);
-    return /** @this {Doc} */ function () {
-      // The counts of the doc's own kind: several kinds may inherit this getter.
-      const counts = computed_counts_of(world.withoutRecording(() => this.kind), name);
-      if (!inspecting) counts.reads++;
-      try {
-        return fn.call(this);
-      } catch (thrown) {
-        if (!inspecting) counts.errors++;
-        throw with_provenance(thrown, { label: label_of(this, name) });
-      }
-    };
-  });
 }
