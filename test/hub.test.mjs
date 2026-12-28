@@ -1833,6 +1833,54 @@ describe('presence, flux and restarts', () => {
     assert.deepEqual([violation, docs['board/b'].deriving, docs['board/b'].flux], [null, true, mark]);
   });
 
+  // Sources A, first in the hub, and B both hold board/x; a job list of B's names it.
+  const two_holders = ({ load } = {}) => {
+    const rename = { board: { rename(_, tx) { tx.set(this, { n: this.data.n + 1 }); } } };
+    const [a, b] = ['A', 'B'].map((ver_base) => new Source({ owner: ver_base, ver_base, ver_g: 1,
+      docs: [board('x', { n: ver_base === 'A' ? 10 : 20 })], actions: rename, authorize: { board: open, job: open },
+      load: ver_base === 'B' ? load : undefined }));
+    b.commit([{ kind: 'job', key: 'l', data: {}, members: [ref('board', 'x')] }]);
+    return { a, b };
+  };
+  const act = (version) => ({ type: 'method', name: 'rename', kind: 'board', key: 'x', version });
+  const answer_of = (messages) => messages.find((m) => m.type === 'result');
+
+  for (const how of ['pushes as a list member', 'relays an update of']) {
+    it(`run an action at the source that ${how} the doc`, async () => {
+      const { a, b } = two_holders();
+      const { ask, heard } = talk([a, b]);
+      let sent = await ask({ type: 'sub', kind: 'job', key: 'l' });
+      if (how === 'relays an update of') {
+        b.commit([{ kind: 'board', key: 'x', data: { n: 30 } }]);
+        sent = heard();
+      }
+      const { ver_base, ver_g } = sent.find((m) => m.type === 'tx' && m.owner === 'B');
+      const n = b.docs.get('board/x').data.n;
+      assert.equal(answer_of(await ask(act({ ver_base, ver_g }))).error, undefined);
+      assert.deepEqual([a.docs.get('board/x').data.n, b.docs.get('board/x').data.n], [10, n + 1]);
+      assert.deepEqual(answer_of(await ask(act({ ver_base, ver_g }))).error, { class: 'denied', why: 'stale version' });
+    });
+  }
+
+  for (const [when, load] of [['holding', undefined], ['loading', async () => {}]]) {
+    it(`resume a doc at the source whose version the tab holds, ${when}`, async () => {
+      const { a, b } = two_holders({ load });
+      const { ask } = talk([a, b]);
+      const version = { ver_base: 'B', ver_g: b.docs.get('board/x').ver_g };
+      const sent = await ask({ type: 'sub', kind: 'board', key: 'x', version });
+      assert.deepEqual(sent.map((m) => [m.type, m.version, m.unchanged]), [['ready', version, true]]);
+    });
+  }
+
+  for (const [what, version] of [['no version', undefined], ['a version of an ended run', { ver_base: 'old', ver_g: 1 }]]) {
+    it(`answer a sub with ${what} from the first holder`, async () => {
+      const { a, b } = two_holders();
+      const { ask } = talk([a, b]);
+      const sent = await ask({ type: 'sub', kind: 'board', key: 'x', version });
+      assert.deepEqual(sent.filter((m) => m.type === 'tx').map((m) => [m.owner, m.changes[0].data]), [['A', { n: 10 }]]);
+    });
+  }
+
   it('move a view to the source that comes to hold the doc, and end it there', async () => {
     const make = (owner) => new Source({ owner, ver_base: owner, kinds: ['board'] });
     const [first, second] = [make('r1'), make('r2')];

@@ -699,7 +699,7 @@ export class Hub {
       if (new_mode && !stands) {
         conn.without_members.delete(list);
         // A list still subscribed pushes its members again. `relay` left out those it came to name meanwhile.
-        const source = conn.subs.has(list) && conn.follows_names ? this.#source_of(msg.kind, msg.key) : undefined;
+        const source = conn.subs.has(list) && conn.follows_names ? this.#source_at(msg.kind, msg.key, msg.version) : undefined;
         const d = source?.docs.get(list);
         if (d) this.#push_standing(conn, [...this.#members(d)], source);
       }
@@ -901,6 +901,14 @@ export class Hub {
     return this.sources.find((s) => s.kinds.has(kind));
   }
 
+  // The source of a request that names a version: the one whose run that version is of, while it holds the
+  // doc, so an action and a resume go where the tab's data came from (wire rules 7 and 11).
+  /** @param {Kind} kind @param {Key} key @param {Version | null | undefined} version @returns {HubSource | undefined} */
+  #source_at(kind, key, version) {
+    const id = id_of(kind, key);
+    return this.sources.find((s) => s.ver_base === version?.ver_base && s.docs.has(id)) ?? this.#source_of(kind, key);
+  }
+
   // A source other than `source` that holds the doc.
   /** @param {HubSource} source @param {DocId} id @returns {HubSource | undefined} */
   #holder_beside(source, id) { return this.sources.find((s) => s !== source && s.docs.has(id)); }
@@ -1032,7 +1040,7 @@ export class Hub {
   #load(conn, msg, downgrade) {
     const { kind, key } = msg;
     const id = id_of(kind, key);
-    const source = this.#source_of(kind, key);
+    const source = this.#source_at(kind, key, msg.version);
     const own = this.#own(conn, source);
     if (own) return this.#refuse(conn, msg, own);
     // `client` lets a source in another process count this connection among the doc's readers.
@@ -1043,7 +1051,7 @@ export class Hub {
     if (typeof loading?.then !== 'function') return this.#sub(conn, msg, downgrade);
     // Nothing is subscribed while it loads; `#serve` has already noted its `push_members: false`. Another source,
     // as one added meanwhile, can serve the doc by the time the load ends, and is then asked.
-    const moved = () => this.#source_of(kind, key) !== source;
+    const moved = () => this.#source_at(kind, key, msg.version) !== source;
     return Promise.resolve(loading).then(
       () => { if (!conn.closed) return moved() ? this.#load(conn, msg, downgrade) : this.#sub(conn, msg, downgrade); },
       (e) => {
@@ -1124,7 +1132,7 @@ export class Hub {
   /** @param {Connection} conn @param {WireMessage} msg a `method` @returns {Promise<void> | void} */
   #method(conn, msg) {
     const { kind, key } = msg;
-    const source = this.#source_of(kind, key);
+    const source = this.#source_at(kind, key, msg.version);
     const own = this.#own(conn, source);
     if (own) return this.#refuse(conn, msg, own);
     if (!source) return this.#refuse(conn, msg, { class: 'not_found', why: `no ${kind} ${key}` });
@@ -1160,7 +1168,7 @@ export class Hub {
   #sub(conn, msg, downgrade) {
     const { kind, key, version } = msg;
     const id = id_of(kind, key);
-    const source = this.#source_of(kind, key);
+    const source = this.#source_at(kind, key, version);
     const own = this.#own(conn, source);
     if (own) {
       this.#unwant(conn, id);
@@ -1241,7 +1249,7 @@ export class Hub {
         const names = pushed && !unchanged ? this.#names(conn, id, d) : this.#members(d);
         for (const named of names) this.#gather_pushed(conn, named, walk, source);
       }
-    } else this.#gather(conn, id, 'sub', walk);
+    } else this.#gather(conn, id, 'sub', walk, source);
     this.#send_groups(conn, walk.groups);
     // Not the source's version now: a send above can bring on a commit that leaves this doc as it was.
     at ??= conn.sent_whole.get(msg.id) ?? { ver_base: source.ver_base, ver_g: source.ver_g };
