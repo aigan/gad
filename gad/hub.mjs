@@ -333,7 +333,6 @@ export class Hub {
   ledger = new FluxLedger({
     send_flux: (source, kind, key, connections) => this.#send_flux(source, kind, key, connections),
     leave_later: (conn, fluxed) => this.#leave_later(conn, fluxed),
-    routes: (source, id) => this.#source_of(...split(id)) === source,
   });
 
   /** @type {ReadonlyMap<string, Takes>} by `msg.type`: a hub takes no other */
@@ -867,8 +866,7 @@ export class Hub {
       if (!this.ledger.has_edit(f, conn)) continue;
       const [id, field] = flux_key_parts(f);
       const [kind, key] = split(id);
-      const source = this.#source_of(kind, key);
-      if (!source) continue;
+      const source = this.ledger.source_of_key(f);
       const log_failure = (/** @type {unknown} */ error) => console.error('gad hub: could not take back flux:', error, kind, key, field);
       try { this.ledger.edit(source, conn, kind, key, { field, value: undefined })?.catch(log_failure); }
       catch (error) { log_failure(error); continue; }
@@ -907,6 +905,23 @@ export class Hub {
   #source_at(kind, key, version) {
     const id = id_of(kind, key);
     return this.sources.find((s) => s.ver_base === version?.ver_base && s.docs.has(id)) ?? this.#source_of(kind, key);
+  }
+
+  // The source whose run the doc was last sent to the connection from, while it holds it.
+  /** @param {Connection} conn @param {DocId} id @returns {HubSource | undefined} */
+  #source_sent(conn, id) {
+    const h = conn.held.get(id);
+    return this.sources.find((s) => s.owner === h?.owner && s.ver_base === h.ver_base && s.docs.has(id));
+  }
+
+  // The source whose copy of the doc a connection's flux marks: the one it was sent. A reconnecting tab sends its
+  // flux before its `sub` (wire rule 22), so that one goes where its closed connection left the mark.
+  /** @param {Connection} conn @param {Kind} kind @param {Key} key @param {{field: Field, value: unknown}} mark */
+  #marked_source(conn, kind, key, mark) {
+    const id = id_of(kind, key);
+    return this.#source_sent(conn, id)
+      ?? this.sources.find((s) => s.docs.has(id) && this.ledger.resends(s, conn, id, mark))
+      ?? this.#source_of(kind, key);
   }
 
   // A source other than `source` that holds the doc.
@@ -1118,11 +1133,18 @@ export class Hub {
    */
   #flux(conn, msg, value) {
     const { kind, key } = msg;
-    const source = this.#source_of(kind, key);
+    const edited = this.ledger.edited_source(conn, id_of(kind, key), msg.field);
+    const source = value === undefined && edited ? edited : this.#marked_source(conn, kind, key, { field: msg.field, value });
     const answer = (/** @type {WireError | undefined} */ error = undefined) => this.#answer(conn, { type: 'result', id: msg.id, ...(error ? { error } : {}) });
     const failed = (/** @type {unknown} */ e) => answer(logged_error_of(e, msg.type, kind, key, msg.id));
     if (!source) return answer({ class: 'not_found', why: `no ${kind} ${key}` });
+    const failed_to_move = (/** @type {unknown} */ e) => console.error('gad hub: could not take back flux:', e, kind, key, msg.field);
     try {
+      // The connection was sent another copy since it made its edit: that one's mark ends first.
+      if (edited && edited !== source) {
+        this.ledger.edit(edited, conn, kind, key, { field: msg.field, value: undefined })?.catch(failed_to_move);
+        edited.commit_pending();
+      }
       const sent = this.ledger.edit(source, conn, kind, key, { field: msg.field, value });
       if (sent) return sent.then(() => answer(), failed);
       return answer();
@@ -1363,8 +1385,7 @@ export class Hub {
     // that holds the doc too can come before it in `sources`.
     const left = () => {
       if (conn.closed || !conn.subs.has(id)) return null;
-      const h = conn.held.get(id);
-      const source = this.sources.find((s) => s.owner === h?.owner && s.ver_base === h.ver_base && s.docs.has(id)) ?? this.#source_of(kind, key);
+      const source = this.#source_sent(conn, id) ?? this.#source_of(kind, key);
       const d = source?.docs.get(id);
       const stream = d?.stream;
       const sent = conn.streams.get(id);
@@ -1671,7 +1692,7 @@ export class Hub {
     // first relayed is one of the doc made again.
     if (!connections) for (const ch of tx.changes) {
       const id = id_of(ch.kind, ch.key);
-      if (ch.gone && !this.#holder_beside(source, id)) this.ledger.forget_edits(id);
+      if (ch.gone) this.ledger.forget_edits(source, id);
     }
     const appends = new Map(tx.changes.filter((c) => c.append).map((c) => [id_of(c.kind, c.key), c.append]));
     tx = { ...tx, changes: this.#one_per_doc(source, tx.changes) };

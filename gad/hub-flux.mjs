@@ -11,13 +11,13 @@ import { id_of, same, split } from './hub-common.mjs';
  *   connections their view of a doc's marks
  * @property {(conn: Connection, fluxed: string[]) => void} leave_later ends a closed connection's edits of
  *   the fields `fluxed` after the hub's delay
- * @property {(source: HubSource, id: DocId) => boolean} routes whether the hub takes the doc to be `source`'s
  */
 
 /**
  * @typedef {object} Edit A connection's standing edit of a field.
  * @property {Connection} conn
  * @property {{by: Actor, value: unknown}} mark
+ * @property {HubSource} source the source of the copy of the doc it is on
  * @property {number} serial higher for a newer edit, also between the hubs of one source
  * @property {boolean} [moved] whether its tab goes on with it on another hub: it counts for nothing from then on
  * @property {boolean} [settled] whether it is no resend, so a closed connection's edit with its mark is another tab's
@@ -73,10 +73,10 @@ const left_by_closed = (/** @type {Edit['mark']} */ mark) => (/** @type {Edit} *
  * edit on another hub that the result takes over. `left_there` is set to that same edit when `conn` had already
  * resent it here, before its connection to the other hub closed.
  * @param {Connection} conn
- * @param {{value: unknown, before: Edit[], others: Edit[]}} change `value` undefined takes the mark back. `before`
- *   holds the standing edits of this hub, `others` those of the other hubs.
+ * @param {{source: HubSource, value: unknown, before: Edit[], others: Edit[]}} change `value` undefined takes the mark
+ *   back. `before` holds the standing edits of this hub, `others` those of the other hubs.
  */
-function build_edits(conn, { value, before, others }) {
+function build_edits(conn, { source, value, before, others }) {
   const edits = before.filter((e) => e.conn !== conn);
   const edit_before = before.find((e) => e.conn === conn);
 
@@ -98,16 +98,22 @@ function build_edits(conn, { value, before, others }) {
       else {
         const settled = edit_before !== undefined
           && (edit_before.settled === true || left_there !== undefined || !same(edit_before.mark, mark));
-        edits.unshift({ conn, mark, serial: ++last_serial, settled });
+        edits.unshift({ conn, mark, source, serial: ++last_serial, settled });
       }
     }
   }
 
   return { edits, edit_before, left_there, taken: left_there ?? elsewhere };
 }
-// Both parts may contain a newline or any other separator.
-const flux_key = (/** @type {DocId} */ id, /** @type {Field} */ field) => JSON.stringify([id, field]);
-export const flux_key_parts = (/** @type {string} */ f) => /** @type {[DocId, Field]} */ (JSON.parse(f));
+// Several sources can hold one doc, each its own copy with its own marks, so a key names the source too.
+/** @type {WeakMap<HubSource, number>} */ const source_numbers = new WeakMap(); // one for all hubs of this process
+let last_source_number = 0;
+const flux_key = (/** @type {HubSource} */ source, /** @type {DocId} */ id, /** @type {Field} */ field) => {
+  if (!source_numbers.has(source)) source_numbers.set(source, ++last_source_number);
+  // The parts may contain a newline or any other separator.
+  return JSON.stringify([id, field, source_numbers.get(source)]);
+};
+export const flux_key_parts = (/** @type {string} */ f) => /** @type {[DocId, Field, number]} */ (JSON.parse(f));
 
 /** One hub's edits and requests. It reads those of the other hubs of a source through each hub's `ledger`. */
 export class FluxLedger {
@@ -115,15 +121,13 @@ export class FluxLedger {
   /** @type {Set<FluxRequest>} */ #unanswered_requests = new Set(); // oldest first
   /** @type {LedgerHost['send_flux']} */ #send_flux;
   /** @type {LedgerHost['leave_later']} */ #leave_later;
-  /** @type {LedgerHost['routes']} */ #routes;
   // The edit whose mark a source kept when it was not brought to the newest standing one: its writer is found here.
   /** @type {Map<HubSource, Map<string, Edit>>} */ #kept = new Map();
 
   /** @param {LedgerHost} host */
-  constructor({ send_flux, leave_later, routes }) {
+  constructor({ send_flux, leave_later }) {
     this.#send_flux = send_flux;
     this.#leave_later = leave_later;
-    this.#routes = routes;
   }
 
   /** The keys of the fields `conn` has a standing edit of. @param {Connection} conn @returns {string[]} */
@@ -134,6 +138,29 @@ export class FluxLedger {
   /** @param {string} f a key from `fields_of` @param {Connection} conn @returns {boolean} */
   has_edit(f, conn) { return this.#edits_of(f).some((e) => e.conn === conn); }
 
+  /** The source of the copy an edit is on. @param {string} f a key from `fields_of` @returns {HubSource} */
+  source_of_key(f) { return this.#edits_of(f)[0].source; }
+
+  // The source of the copy `conn` has a standing edit of the field on.
+  /** @param {Connection} conn @param {DocId} id @param {Field} field @returns {HubSource | undefined} */
+  edited_source(conn, id, field) {
+    for (const [f, edits] of this.#standing_edits) {
+      const [edited_id, edited_field] = flux_key_parts(f);
+      const mine = edited_id === id && edited_field === field && edits.find((e) => e.conn === conn);
+      if (mine) return mine.source;
+    }
+    return undefined;
+  }
+
+  // Whether a tab that sends `value` is going on with an edit of `source`'s copy: a closed connection of its actor
+  // left that mark there, on any hub of the source.
+  /** @param {HubSource} source @param {Connection} conn @param {DocId} id @param {{field: Field, value: unknown}} mark */
+  resends(source, conn, id, { field, value }) {
+    const f = flux_key(source, id, field);
+    const standing = [...this.#edits_of(f), ...this.#edits_elsewhere(source, f)];
+    return standing.some(left_by_closed({ by: conn.actor, value }));
+  }
+
   /**
    * Makes, replaces or takes back a connection's edit, and has the owner hold the newest that is left.
    * @param {HubSource} source
@@ -143,11 +170,11 @@ export class FluxLedger {
    * @param {{field: Field, value: unknown}} mark `value` undefined takes the mark back
    */
   edit(source, conn, kind, key, { field, value }) {
-    const f = flux_key(id_of(kind, key), field);
+    const f = flux_key(source, id_of(kind, key), field);
     const before = this.#edits_of(f);
     const others = this.#edits_elsewhere(source, f);
     const newest_before = standing_newest_first({ own: before, others })[0];
-    const { edits, edit_before, left_there, taken } = build_edits(conn, { value, before, others });
+    const { edits, edit_before, left_there, taken } = build_edits(conn, { source, value, before, others });
 
     const others_left = others.filter((e) => e !== taken);
     // Withdrawing an edit older than the newest of every hub leaves the owner's mark alone.
@@ -217,14 +244,17 @@ export class FluxLedger {
     for (const c of writers) if (!same(other_mark(was, c), other_mark(now, c))) c.hub.ledger.#send_flux(source, kind, key, [c]);
   }
 
-  // Ends the edits of a removed doc. An open request keeps its `latest`, so that `#end_answered_request` can
-  // take that mark back (flux-ledger).
-  /** @param {DocId} id */
-  forget_edits(id) {
-    for (const f of this.#standing_edits.keys()) if (flux_key_parts(f)[0] === id) this.#standing_edits.delete(f);
-    for (const kept of this.#kept.values()) for (const f of kept.keys()) if (flux_key_parts(f)[0] === id) kept.delete(f);
+  // Ends the edits of the copy of a doc that `source` removed. An open request keeps its `latest`, so that
+  // `#end_answered_request` can take that mark back (flux-ledger).
+  /** @param {HubSource} source @param {DocId} id */
+  forget_edits(source, id) {
+    for (const [f, edits] of this.#standing_edits) {
+      if (edits[0].source === source && flux_key_parts(f)[0] === id) this.#standing_edits.delete(f);
+    }
+    const kept = this.#kept.get(source);
+    for (const f of kept?.keys() ?? []) if (flux_key_parts(f)[0] === id) kept.delete(f);
     for (const request of this.#unanswered_requests) {
-      if (flux_key_parts(request.f)[0] !== id) continue;
+      if (request.source !== source || flux_key_parts(request.f)[0] !== id) continue;
       request.before.length = 0;
       request.held = undefined;
     }
@@ -237,7 +267,7 @@ export class FluxLedger {
     const id = id_of(c.kind, c.key);
     const flux = { ...c.flux };
     for (const field of /** @type {Field[]} */ (Object.keys(flux))) {
-      const f = flux_key(id, field);
+      const f = flux_key(source, id, field);
       const standing = standing_newest_first({ own: this.#edits_of(f), others: this.#edits_elsewhere(source, f) });
       const mark = mark_shown(conn, flux[field], { standing, requested: this.#requested_edits(source, f) });
       if (mark) flux[field] = mark; else delete flux[field];
@@ -392,14 +422,13 @@ export class FluxLedger {
   /** @param {string} f a key of `#standing_edits` @returns {Edit[]} */
   #edits_of(f) { return this.#standing_edits.get(f) ?? []; }
 
-  // The standing edits of a field on the other hubs of `source`, as after an upgrade in one process. A hub
-  // that takes the doc to be another source's has none here.
+  // The standing edits of a field on the other hubs of `source`, as after an upgrade in one process.
   // A removed doc has none: its mark can only be taken back.
   /** @param {HubSource} source @param {string} f a key of `#standing_edits` @returns {Edit[]} */
   #edits_elsewhere(source, f) {
     const [id] = flux_key_parts(f);
     if (!source.docs.has(id)) return [];
-    return [...source.hubs].flatMap((hub) => (hub.ledger === this || !hub.ledger.#routes(source, id) ? [] : hub.ledger.#edits_of(f)))
+    return [...source.hubs].flatMap((hub) => (hub.ledger === this ? [] : hub.ledger.#edits_of(f)))
       .filter((e) => !e.moved);
   }
 

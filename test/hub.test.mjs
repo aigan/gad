@@ -1563,6 +1563,68 @@ describe('presence, flux and restarts', () => {
     assert.deepEqual(marks(bo), [null], 'the older mark ended with its tab');
   });
 
+  // Sources `first` before `second`, both holding board/b, and tabs that resume `second`'s copy.
+  async function two_copies() {
+    const [first, second] = ['A', 'B'].map((ver_base) => new Source({ owner: 'r1', ver_base, ver_g: 1, kinds: ['board'], docs: [board('b', {})] }));
+    const hub = new Hub({ ver_base: 'H', sources: [first, second], leaving_ms: 20 });
+    let id = 0;
+    const send = async (conn, msg) => { conn.receive({ id: ++id, kind: 'board', key: 'b', ...msg }); await hub.flush(); };
+    const marks = (conn) => conn.take().flatMap((m) => m.changes ?? []).map((c) => c.flux);
+    const tab = async (actor, ver_base = 'B') => {
+      const conn = hub.connect({ actor });
+      await send(conn, { type: 'sub', version: { ver_base, ver_g: 1 } });
+      conn.take();
+      return conn;
+    };
+    const held = () => [first, second].map((s) => s.docs.get('board/b').fields.flux ?? null);
+    return { hub, send, marks, tab, held };
+  }
+  const name_flux = (value) => ({ type: 'flux', field: 'name', value });
+  const name_unflux = { type: 'unflux', field: 'name' };
+
+  it('mark the copy a tab was served, and take the mark back from it at unflux and at close', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { hub, send, marks, tab, held } = await two_copies();
+    const [ann, bo] = [await tab('ann'), await tab('bo')];
+    const by_ann = { name: { by: 'ann', value: 'Ma' } };
+    await send(ann, name_flux('Ma'));
+    assert.deepEqual([held(), marks(bo)], [[null, by_ann], [by_ann]]);
+    await send(ann, name_unflux);
+    assert.deepEqual([held(), marks(bo)], [[null, null], [null]]);
+    await send(ann, name_flux('Ma'));
+    hub.close(ann);
+    t.mock.timers.tick(20);
+    assert.deepEqual(held(), [null, null]);
+  });
+
+  // A tab reads the copy it was sent last: a commit of the other one brings it that copy whole.
+  it('take each mark back from the copy it is on, and move it with a tab sent the other copy', async () => {
+    const { send, tab, held } = await two_copies();
+    const ann = await tab('ann');
+    await send(ann, name_flux('Ma'));
+    const bo = await tab('bo', 'A');
+    const by = (actor, value) => ({ name: { by: actor, value } });
+    await send(bo, name_flux('Bo'));
+    assert.deepEqual(held(), [by('bo', 'Bo'), by('ann', 'Ma')]);
+    await send(ann, name_flux('May'));
+    assert.deepEqual(held(), [by('ann', 'May'), null], 'ann was sent the copy of bo');
+    await send(ann, name_unflux);
+    await send(bo, name_unflux);
+    assert.deepEqual(held(), [null, null]);
+  });
+
+  it('mark the served copy again when a tab resends its flux before its sub', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { hub, send, tab, held } = await two_copies();
+    const ann = await tab('ann');
+    await send(ann, name_flux('Ma'));
+    hub.close(ann);
+    const again = hub.connect({ actor: 'ann' });
+    await send(again, name_flux('Ma'));
+    t.mock.timers.tick(20);
+    assert.deepEqual(held(), [null, { name: { by: 'ann', value: 'Ma' } }]);
+  });
+
   it('show a tab that moves to another hub of the source no mark of its own', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const { source, hub, other, ann, send, marks } = await two_hubs();
