@@ -369,13 +369,16 @@ it('draws the members of a range whose first list came as a surprise after the d
   view.dispose();
 });
 
-it('counts a gone range as answered, with no rows of its own', () => {
+it('counts a gone range as answered and shows only the member added back', () => {
   const { store, page } = fixture();
   page('first', ['a'], false);
   const view = collection_view(store, Cards, ['first'], { push_members: false });
   assert.deepEqual(tags(view), ['a:current']);
   store.apply(store.peek(Cards, 'first'), { gone: true });
   assert.deepEqual(tags(view), []);
+  const via = { action() { return new Promise(() => {}); } };
+  store.peek(Cards, 'first').add({ kind: 'card', key: 'a' }, 'add', {}, { via });
+  assert.deepEqual(tags(view), ['a:new']);
   view.dispose();
 });
 
@@ -393,17 +396,6 @@ it('shows an addition to a gone range, and no longer holds the member it re-adds
   store.peek(Cards, 'next').add({ kind: 'card', key: 'a' }, 'add', {}, { via });
   assert.deepEqual(tags(view), ['a:new']);
   assert.equal(can_act(a), '');
-  view.dispose();
-});
-
-it('shows an addition of a member a gone range had listed', () => {
-  const { store, page } = fixture();
-  const via = { action() { return new Promise(() => {}); } };
-  page('first', ['a'], false);
-  const view = collection_view(store, Cards, ['first'], { push_members: false });
-  store.apply(store.peek(Cards, 'first'), { gone: true });
-  store.peek(Cards, 'first').add({ kind: 'card', key: 'a' }, 'add', {}, { via });
-  assert.deepEqual(tags(view), ['a:new']);
   view.dispose();
 });
 

@@ -29,8 +29,7 @@ const guarding_checks = new WeakSet();
 /** The one reactive world: observable, repeat, invalidateOnChange, transaction, … */
 export const world = getWorld({
   name: 'gad',
-  // The engine asks before each write to an observable, but for an array method's; a guard
-  // may throw to refuse it.
+  // Array methods bypass this hook and use the array's own checkWrite.
   onWriteGlobal: (handler, target, key) => write_guard === null || write_guard(handler, key),
   // Asked before each read, so also when an array method is looked up to be called.
   onReadGlobal: (handler, target, key) => {

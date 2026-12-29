@@ -211,7 +211,7 @@ function note(handle, reason, { detail, followed = detail } = {}) {
   const draw = handle.draws + 1;
   if (options.diagnostics) append_capped(handle.causes, { reason, draw, ...detail });
   // A disconnected host queues no draw, so it keeps no cause for one: `connect` names the next.
-  if (traced && handle.connected) handle.pending_cause ??=Object.freeze({ reason, draw, ...followed });
+  if (traced && handle.connected) handle.pending_cause ??= Object.freeze({ reason, draw, ...followed });
 }
 
 /**

@@ -796,7 +796,7 @@ export class Hub {
   #say_offline_when_room(conn) {
     if (conn.closed || conn.offline) return;
     const buffered = conn.buffered_fn?.();
-    if (conn.jobs.size && buffered > this.max_buffered - OFFLINE_NOTICE_BYTES) {
+    if (conn.requests.size && buffered > this.max_buffered - OFFLINE_NOTICE_BYTES) {
       this.#say_offline_after_drain(conn, buffered).catch((e) => this.#close_failed_write(conn, e));
     } else this.#say_offline(conn);
   }
@@ -900,7 +900,7 @@ export class Hub {
 
   #drain() {
     for (const c of this.conns) {
-      if (c.jobs.size || this.queue.some(([q]) => q === c)) continue;
+      if (c.requests.size || this.queue.some(([q]) => q === c)) continue;
       if (this.stopping && c.is_tab) this.#say_offline_when_room(c);
       if (c.offline) this.close(c);
     }
@@ -1264,7 +1264,7 @@ export class Hub {
     } else this.#gather(conn, id, 'sub', walk, source);
     this.#deliver(conn, walk);
     // Not the source's version now: a send above can bring on a commit that leaves this doc as it was.
-    at ??= conn.requests.get(msg.id)?.sent_whole ??{ ver_base: source.ver_base, ver_g: source.ver_g };
+    at ??= conn.requests.get(msg.id)?.sent_whole ?? { ver_base: source.ver_base, ver_g: source.ver_g };
     // The answer follows every member another process owes (rule 6) and the last part of the doc's stream (rule 20).
     const { waits } = walk;
     if (conn.part_transfers.has(id)) waits.push(conn.part_transfers.get(id).run);

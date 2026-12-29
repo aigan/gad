@@ -607,7 +607,7 @@ export class RemoteSource {
   #push_owed({ kind, key }) {
     const id = id_of(kind, key);
     const tx = tx_of(/** @type {OwnerVersion} */ (this), [{ kind, key }]); // a doc is asked for only of a known owner
-    for (const hub of this.hubs)hub.relay(this, tx, [...hub.conns].filter((c) => !c.subs.has(id) && this.wanted_by(kind, key, c)));
+    for (const hub of this.hubs) hub.relay(this, tx, [...hub.conns].filter((c) => !c.subs.has(id) && this.wanted_by(kind, key, c)));
   }
 
   // Sends each connection its kept txs once nothing they wait on is still being asked for, then the
@@ -680,7 +680,7 @@ export class RemoteSource {
     const { kind, key } = d;
     const id = id_of(kind, key);
     const tx = tx_of(/** @type {OwnerVersion} */ (this), [{ kind, key }]); // a held doc came from a known owner
-    for (const client of[...this.wants.get(id) ?? []]) {
+    for (const client of [...this.wants.get(id) ?? []]) {
       const h = client.held.get(id);
       if (h && (h.ver_base !== d.ver_base || h.ver_g < d.ver_g || client.marked.has(id))) this.#relay_kept(client, [tx]);
     }

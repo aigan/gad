@@ -460,7 +460,7 @@ export class FluxLedger {
 
   // The ledgers of every hub of `source`, and this one, also once its hub is detached.
   /** @param {HubSource} source @returns {Set<FluxLedger>} */
-  #ledgers_of(source) { return new Set([...Array.from(source.hubs, (hub) => hub.ledger), this]); }
+  #ledgers_of(source) { return new Set(Array.from(source.hubs, (hub) => hub.ledger)).add(this); }
 
   // Unanswered flux requests to `source` of a field on every hub of it, in send order.
   /** @param {HubSource} source @param {string} f a key of `#standing_edits` @returns {FluxRequest[]} */
@@ -473,7 +473,7 @@ export class FluxLedger {
   // unanswered requests of the field name, and the one it kept.
   /** @param {HubSource} source @param {string} f a key of `#standing_edits` @returns {Edit[]} */
   #requested_edits(source, f) {
-    const kept = Array.from(this.#ledgers_of(source),(l) => l.#kept.get(source)?.get(f));
+    const kept = Array.from(this.#ledgers_of(source), (l) => l.#kept.get(source)?.get(f));
     return [...this.#unanswered_requests_of(source, f).flatMap((r) => [...r.before, r.held, r.latest]), ...kept].filter((e) => e !== undefined);
   }
 }

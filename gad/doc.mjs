@@ -161,7 +161,7 @@ function rethrow(error) {
 // `kind#key.name`, read without recording: forming a value's name inside its reader
 // must not make the doc's `key` an input of that reader.
 /** Internal to Gad's modules. @type {(doc: Doc, name: string) => string} */
-export const label_of =(doc, name) => label_read({ object: doc, key: name });
+export const label_of = (doc, name) => label_read({ object: doc, key: name });
 
 // What `thrown` is rethrown as: a fresh object that inherits from it, its path with `label` added.
 // `thrown` itself is never written: a function may throw one shared Error time after time.
@@ -190,7 +190,8 @@ const live_uncached = (doc) => doc.live && !doc.cached;
  * The doc's own error: an action's failure does not count.
  * @type {(doc: Doc) => DocError|null}
  */
-export const source_error = (doc) => (doc.error?.from === 'action' ? null : doc.error);
+export const source_error = ({ error }) => (error?.from === 'action' ? null : error);
+
 // What an error is reported with: its class when its `why` is empty.
 /** @type {(error: DocError) => string} */
 const error_reason = (error) => error.why || error.class;

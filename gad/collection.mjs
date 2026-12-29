@@ -404,7 +404,7 @@ function member_rows(collection) {
   let rows;
   if (collection.acknowledged || accepted === undefined) rows = members.map((ref) => identity_row(ref, 'current'));
   else rows = merged_rows({ accepted, members, current });
-  return with_new(rows, collection.new_members, listed_members(collection) === undefined ? new Set() : current);
+  return with_new(rows, collection.new_members, collection.gone ? new Set() : current);
 }
 
 // The accepted and current lists merged, each ref tagged removed, current or
@@ -611,7 +611,7 @@ export function collection_view(store, kind, rangeKeys, { push_members = true } 
   try {
     for (const range of ranges) releases.push(withoutRecording(() => store.watch_collection(range, { push_members })));
   } catch (error) {
-    // The watch error is the one to report, over any a release throws.
+    // Keep the original watch error even if cleanup fails.
     release_all(releases);
     throw error;
   }
