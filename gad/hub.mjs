@@ -1681,7 +1681,7 @@ export class Hub {
       if ('data' in c && open_sub_doc_ids.has(id)) this.#with_fields(c, d);
       walk.seen.add(id);
       fitted.push(c);
-      // Nothing is left of a change that was only an append its parts will bring.
+      // Skip an empty change when the stream parts carry the entire append.
       if (Object.keys(c).some((f) => f !== 'kind' && f !== 'key' && f !== 'by')) changes.push(c);
     }
     const direct = changes.length;

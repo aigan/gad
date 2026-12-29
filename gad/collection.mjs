@@ -178,9 +178,9 @@ export class Collection extends Doc {
    * Store-internal, called by `store.apply` in its transaction: take the new
    * membership, keep the accepted list, and mark the members a surprise
    * removed and the rows still show as `held`. A change without `members`
-   * keeps the list: while acknowledged, that list is the accepted one, and one
-   * that acknowledges the list again lets go of the removed members, and one
-   * that restores a gone list confirms the additions its kept members list.
+   * keeps the list, which is the accepted list while acknowledged.
+   * Acknowledging it again releases removed members.
+   * Restoring a gone list confirms pending additions already in the kept list.
    * @param {readonly Ref[]|undefined} members
    * @param {{surprise: boolean, was_acknowledged: boolean}} flags
    */
