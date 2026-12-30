@@ -106,6 +106,28 @@ succeeds. It does not stop a retry.</p>
 </gad-demo>
 </section>
 
+<section class="feature" id="work-after-the-answer">
+<h3>A button shows the work it started until the work ends <span class="status built">built</span></h3>
+<p>Work that takes minutes or hours is not held as an unanswered action. The source writes that the work is under
+way into the doc, and then answers. The button reads two facts of that doc: the job, from the press until the answer,
+and the source's own data, from then until the work ends. The change reaches the tab before the answer does, so the
+button never looks idle between the two. Another tab, or the same page after a reload, has no job and shows the same
+from the data.</p>
+<p>The source refuses a second press, since a tab can send one before it hears of the first. The work ends in one
+change, which brings the result and takes "under way" away.</p>
+<p class="api">gad/doc.mjs: doc.jobs, can_act(doc), doc.action(name, params, {label}) · gad/hub.mjs: Refusal(class, why) ·
+<a href="../../protocol/wire.md">protocol/wire.md</a>, rules 10 and 11</p>
+<gad-demo src="../../examples/features/errors/work-after-the-answer.mjs">
+  <p><b>Try</b> Press <em>Publish</em> in the first tab, then <em>Ask again without looking</em>, <em>The worker
+  starts</em>, <em>Reload the second tab</em> and <em>The worker fails</em>. Then press <em>Press in both tabs at
+  once</em>, <em>The worker starts</em> and <em>The worker finishes</em>.</p>
+  <p><b>Expect</b> The list row and the detail read the same in both tabs: <em>Waiting to publish…</em>, then
+  <em>Publishing…</em>, also after the reload, then <em>Publish again</em> with the reason. Asking again is answered
+  <code>denied: it is already being published</code>. Of the two presses at once, the second tab's is answered
+  <code>denied: stale version</code>, and the report is published once.</p>
+</gad-demo>
+</section>
+
 <section class="feature" id="failure-per-value">
 <h3>Failure per value, with provenance <span class="status built">built</span></h3>
 <p>A computed or prepared value that throws fails alone. Its error is thrown on with <code>kind#key.name</code>
