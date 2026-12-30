@@ -4169,7 +4169,75 @@ describe('the hub sends a stream by offset and in parts', () => {
     assert.ok(result > last_part, 'the result follows the last part');
   });
 
-  for (const [when, soon] of [['as the last part is sent', (f) => f()], ['just after the last part', queueMicrotask]]) {
+  for (const [when, move_on] of [
+    ['after a later commit', (source) => source.commit([{ ...LOG, append: lines(60, 62) }])],
+    ['after its owner started again', (source) => source.restart('B')],
+  ]) {
+    it(`answers an action sent again ${when}, after the last part of what it appended`, async () => {
+      const actions = { log: { write(_, tx) { tx.append(this, lines(0, 60)); return 'written'; } } };
+      const { source, hub, conn: before } = logs({ n: 0, actions });
+      const write = { ...method('write', 'l'), ...LOG };
+      before.receive({ ...write, id: 1 });
+      await hub.flush();
+      before.close();
+      move_on(source);
+
+      const conn = hub.connect({ actor: 'ann' });
+      conn.take();
+      conn.receive({ type: 'sub', id: 1, ...LOG, version: { ver_base: 'A', ver_g: 1 }, offset: { stream: 's1', end: 0 } });
+      conn.receive({ ...write, id: 2 });
+      await hub.flush();
+      const out = conn.take();
+      const last_part = out.findLastIndex((m) => m.changes?.some((c) => c.append?.items.length));
+      const result = out.findIndex((m) => m.type === 'result' && m.id === 2);
+      assert.deepEqual(appends(out).flatMap((p) => p?.items ?? []).slice(0, 60), lines(0, 60));
+      assert.deepEqual(out[result].versions, [{ owner: 'r1', ver_base: 'A', ver_g: 2 }]);
+      assert.ok(result > last_part, 'the result follows the last part');
+    });
+  }
+
+  // A connection with a transfer held at its socket, and a `write` that waits for it.
+  async function waiting_write() {
+    const actions = { log: { write(_, tx) { tx.append(this, lines(0, 60)); return 'written'; } } };
+    const { source, hub } = logs({ n: 0, actions });
+    let room = Promise.resolve();
+    const conn = hub.connect({ actor: 'ann', drained: () => room });
+    await ask_log(hub, conn, { id: 1 });
+    const gate = Promise.withResolvers();
+    room = gate.promise;
+    conn.receive({ ...method('write', 'l'), ...LOG, id: 2 });
+    const idle = hub.flush();
+    await tick();
+    const first = conn.take();
+    assert.deepEqual(first.filter((m) => m.type === 'result'), [], 'the action waits for its append');
+    const finish = async () => { gate.resolve(); await idle; return conn.take(); };
+    return { source, hub, conn, finish };
+  }
+  const written = { type: 'result', id: 2, result: 'written', versions: [{ owner: 'r1', ver_base: 'A', ver_g: 2 }] };
+
+  it('answers a waiting action with its result when the tab unsubscribes the doc, and sends no further part', async () => {
+    const { hub, conn, finish } = await waiting_write();
+    conn.receive({ type: 'unsub', id: 3, ...LOG });
+    const idle = hub.flush();
+    assert.deepEqual(conn.take().map((m) => [m.type, m.id]), [['ready', 3]]);
+    const out = await finish();
+    await idle;
+    assert.deepEqual(out, [written]);
+  });
+
+  for (const [what, change] of [
+    ['its stream starts over', { ...LOG, stream: { id: 's2', items: ['fresh'] } }],
+    ['the doc is removed', { ...LOG, gone: true }],
+  ]) {
+    it(`answers a waiting action with its result when ${what}`, async () => {
+      const { source, finish } = await waiting_write();
+      source.commit([change]);
+      const out = await finish();
+      assert.deepEqual(out.filter((m) => m.type === 'result'), [written]);
+    });
+  }
+
+  for (const [when, soon] of[['as the last part is sent', (f) => f()], ['just after the last part', queueMicrotask]]) {
     it(`sends the items appended ${when}, and answers ready after them`, async () => {
       const { hub, source } = logs({ n: 20 });
       const steps = [{ event: 'connect' }];
