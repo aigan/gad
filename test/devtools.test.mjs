@@ -71,7 +71,14 @@ describe('the header names a doc and owns nothing else', () => {
     check_jsonml(formatter_doc.header(doc));
   });
 
-  it('leaves a derived doc\'s state to the body, so the header runs no computed data', () => {
+  it('includes a collection\'s state, which Gad\'s own base class does not hide', () => {
+    const { store } = make();
+    const list = store.doc('list', 'l');
+    store.apply(list, { data: {}, members: [], version: v(1) });
+    assert.deepEqual(formatter_doc.header(list).slice(3), [' ', list.state]);
+  });
+
+  it('leaves a derived doc\'s state to the body,so the header runs no computed data', () => {
     let runs = 0;
     class Sum extends Doc {
       static kind = 'sum';

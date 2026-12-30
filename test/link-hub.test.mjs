@@ -21,6 +21,7 @@ import { detached, world } from '../gad/engine.mjs';
 import { Hub, Source } from '../gad/hub.mjs';
 import { RemoteSource, decode, encode } from '../gad/hub-source.mjs';
 import { attach } from '../gad/hub-ws.mjs';
+import { MAX_TIMER_MS } from '../gad/wire.mjs';
 import { Link, websocket_transport } from '../gad/link.mjs';
 import { track, settled } from '../gad/track.mjs';
 import { replay } from '../protocol/replay.mjs';
@@ -380,7 +381,7 @@ describe('a hub that runs on tells one tab `offline`', () => {
     await until(() => t.moving.link.actor === 'user:cleo', 'the new welcome');
     await t.moved();
     assert.deepEqual(t.seen.filter((s) => s.stale || s.state !== 'normal' || s.link !== 'up'), []);
-    assert.deepEqual([t.moving.link.actor, t.moving.store.agent, t.moving.link.conns.length], ['user:cleo', 'user:cleo', 1]);
+    assert.deepEqual([t.moving.link.actor, t.moving.store.agent, t.first.closed], ['user:cleo', 'user:cleo', true]);
     assert.deepEqual(t.sent, []);
     t.source.commit([{ kind: 'board', key: 'b', patch: { n: 1 } }]);
     await until(() => n_is(t.moving.b, 1)(), 'a later change on the new connection');
@@ -627,6 +628,28 @@ describe('a collection through Store, Link and Hub', () => {
     assert.equal(t.replayed().violation, null);
     page.dispose();
   });
+
+  for (const [answer, away, whole_lists, n] of [
+    ['unchanged', () => {}, 0, undefined],
+    ['with a newer version', (w) => w.office.commit([{ kind: 'cards', key: 'all', patch: { n: 2 } }]), 1, 2],
+  ]) {
+    it(`keeps another agent's addition waiting for acknowledgement when the list's resume is answered ${answer}`, async () => {
+      const w = lists_world([card('a')], { cards: [card('a'), card('b')] });
+      const t = list_tab(w);
+      const list = t.store.peek('cards', 'all');
+      const page = rows_reader(t);
+      const shown = () => [list.acknowledged, list.combined().rows.map((r) => `${r.doc.key}:${r.tag}`)];
+      const waiting = [false, ['a:current', 'b:added']];
+      await until(() => page.last() === 'a=1' && t.link.open.size === 0, 'the list');
+      w.office.commit([{ kind: 'cards', key: 'all', members: [card('a'), card('b')].map(ref), by: 'user:bo' }]);
+      await until(() => page.last() === 'a=1,b=1', 'the added row');
+      assert.deepEqual(shown(), waiting);
+      await reconnect(w, t, () => away(w));
+      assert.deepEqual([list.live, list.cached, list.data.n, t.bodies('cards/all', 2)], [true, false, n, whole_lists], 'the resume was answered so');
+      assert.deepEqual(shown(), waiting);
+      page.dispose();
+    });
+  }
 
   it('subscribes a row whose unsub, left open by a dead connection, released it again on the next one after the hub pushed it there', async () => {
     const w = lists_world([card('a'), job('j')], { cards: [card('a'), card('b')], jobs: [job('j')] });
@@ -1420,11 +1443,13 @@ describe('links over WebSocket', () => {
     await nextTurn(); // an unhandled rejection of the listener would fail the test here
   });
 
-  it('rejects a stop timeout under a second and ends a socket at the supported minimum', async (t) => {
+  it('rejects a stop timeout outside the supported range and ends a socket at the supported minimum', async (t) => {
     const { hub, link, port } = await serve_hub(t, { ws: { close_ms: 5000 } });
     await raw(t, port);
-    await assert.rejects(link.stop({ timeout: 200 }), RangeError);
-    assert.equal(hub.stopping, false);
+    for (const timeout of [200, 1000.5, MAX_TIMER_MS + 1]) {
+      await assert.rejects(link.stop({ timeout }), RangeError);
+      assert.equal(hub.stopping, false);
+    }
     const from = performance.now();
     const report = await link.stop({ timeout: 1000 });
     const took = performance.now() - from;

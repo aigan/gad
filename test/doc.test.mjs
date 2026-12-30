@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 import { detached, reads_of, world } from '../gad/engine.mjs';
 import {
   Doc, STATES, ERROR_CLASSES, UPDATING_AFTER_MS, gad_error, retryable, fresh, relations_of, can_act, gad_of,
-  prepared_cause,
+  prepared_cause, doc_id,
 } from '../gad/doc.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { Store, DOC_CEILING, IDLE_MS } from '../gad/store.mjs';
@@ -702,6 +702,10 @@ describe('derived and local docs', () => {
     const pane = s.local('pane', 'p', { tab: 'x' });
     assert.throws(() => s.apply(pane, { data: { seen: new Set() } }), /only plain objects/);
     assert.throws(() => s.apply(pane, { patch: { rows: [new Map()] } }), /only plain objects/);
+    for (const value of [() => {}, world.observable({})]) {
+      assert.throws(() => s.local('pane', 'q', { at: [{ value }] }), /only plain objects/);
+      assert.throws(() => s.apply(pane, { data: { at: [value] } }), /only plain objects/);
+    }
     assert.deepEqual(pane.data, { tab: 'x' });
     const hidden = Object.defineProperty({}, 'rows', { value: [] });
     for (const data of [hidden, { [Symbol('rows')]: [] }, { get rows() { return []; } }]) {
@@ -1879,6 +1883,22 @@ describe('permitted input at the edges', () => {
       });
     });
   }
+
+  it('refuses a missing why, kind, key, patch, action name, callback and latch name', async () => {
+    const missing = /** @type {any} */ (undefined);
+    const doc = store().doc('session', 'k');
+    const refused = (message) => ({ name: 'TypeError', message });
+    assert.throws(() => gad_error('internal', missing), refused('a internal error needs a why'));
+    assert.throws(() => doc_id({ kind: missing, key: 'k' }), refused('a doc needs a kind'));
+    assert.throws(() => doc_id({ kind: 'card', key: missing }), refused('a card doc needs a key'));
+    assert.throws(() => new Doc(missing), refused('a doc needs a key'));
+    assert.throws(() => doc.stage(missing), refused('session#k: stage needs a patch'));
+    assert.equal(doc.doc_new, undefined);
+    await assert.rejects(doc.action(missing), refused('session#k: action needs a name'));
+    assert.throws(() => doc.latch('x', missing), refused('session#k: latch needs a callback'));
+    assert.throws(() => doc.latch_set(missing, 'x'), refused('session#k: latch_set needs a name'));
+    assert.throws(() => relations_of(missing), refused('relations_of needs a kind'));
+  });
 
   it('installs the statics a registered kind inherits', () => {
     class Base extends Doc { static kind = 'base_of_sum'; static computed = { total() { return 1; } }; }

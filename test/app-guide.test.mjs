@@ -134,9 +134,9 @@ it('the copied app guide reads Python updates and commits only allowed actions',
   assert.equal(counter.data.count, 1, 'denied set changed nothing');
   handle.disconnect();
   await settled();
-  assert.deepEqual([link.wants.size, store.idle.has(counter)], [1, true], 'an unused doc stays subscribed for a while');
+  assert.deepEqual([counter.subscribed, store.idle.has(counter)], [true, true], 'an unused doc stays subscribed for a while');
   store.evict_idle();
-  assert.equal(link.wants.size, 0, 'and is then released');
+  assert.equal(counter.subscribed, false, 'and is then released');
   handle.connect();
   await until(() => counter.live, 'reconnected host resumes its doc');
   assert.equal(host.text, '1 — source update');

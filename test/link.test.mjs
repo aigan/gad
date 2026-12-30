@@ -452,6 +452,21 @@ describe('a tx is one transaction', () => {
     assert.deepEqual(seen, ['1', '3,2'], 'no run saw b2 listed without its data, or b1 half changed');
   });
 
+  it('leaves the changes after one that throws unapplied, shows those before it, and applies the next tx', () => {
+    const { link, tx, board } = setup();
+    const keys = ['before', 'bad', 'after'];
+    for (const key of keys) link.sub(board(key));
+    const seen = [];
+    const r = world.repeat(() => seen.push(keys.map((key) => board(key).data?.n ?? 'none').join()));
+    const sent = (n) => keys.map((key) => ({ kind: 'board', key, data: { n } }));
+    const [before, bad, after] = sent(1);
+    assert.throws(() => tx(1, [before, { ...bad, members: [] }, after]), /members apply only to a collection/);
+    assert.deepEqual(seen, ['none,none,none', '1,none,none']);
+    tx(2, sent(2));
+    world.retractRepeater?.(r);
+    assert.deepEqual(seen.slice(2), ['2,2,2']);
+  });
+
   it('drops an older or equal change and resumes on a patch whose base it does not hold', () => {
     const { link, conn, tx, board } = setup();
     const b = board('b');
@@ -479,6 +494,18 @@ describe('a tx is one transaction', () => {
     tx(6, [whole({ n: 6 })]);
     conn().deliver({ type: 'ready', id: 2, version: { ver_base: 'A', ver_g: 6 } });
     assert.deepEqual([b.data, link.resync, conn().sent.length], [{ n: 6 }, [], 2]);
+  });
+
+  it('resumes a pushed doc nobody reads that lost a tx within its grace, so a reader who takes it then sees it live', () => {
+    const { link, conn, tx, board } = setup();
+    const b = board('b');
+    tx(1, [{ kind: 'board', key: 'b', data: { n: 1 }, pushed: true }]);
+    tx(3, [{ kind: 'board', key: 'b', patch: { n: 3 }, base: 2 }]); // tx 2 was lost
+    assert.deepEqual(conn().sent, [{ type: 'sub', id: 1, kind: 'board', key: 'b', version: { ver_base: 'A', ver_g: 1 } }]);
+    tx(3, [whole({ n: 3 })]);
+    conn().deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 3 } });
+    link.sub(b);
+    assert.deepEqual([b.data, b.live, b.cached, link.resync, conn().sent.length], [{ n: 3 }, true, false, [], 1]);
   });
 
   it('asks for nothing more when the answer to the open sub brings what was lost', () => {
@@ -637,7 +664,34 @@ describe('connections come and go', () => {
     const b = board('b');
     await assert.rejects(link.flux(b, /** @type {any} */ ({ value: 'a' })), { name: 'TypeError', message: 'board#b: flux needs a field' });
     await assert.rejects(link.unflux(b, /** @type {any} */ (undefined)), { name: 'TypeError', message: 'board#b: unflux needs a field' });
-    assert.deepEqual([conns[0].sent, link.fluxing.size, link.flux_calls.size], [[], 0, 0]);
+    assert.deepEqual(conns[0].sent, []);
+    conns[0].close();
+    await until(() => conns.length === 2, 'the reconnect');
+    conns[1].deliver({ type: 'welcome', ver_base: 'H', build: 'b1', actor: 'ann' });
+    assert.deepEqual(conns[1].sent, [], 'no mark is left standing');
+  });
+
+  it('settles with its answer a method aborted after it was written', async () => {
+    const { link, conns, board } = setup();
+    const abort = new AbortController();
+    const answer = link.method(board('b'), 'set', {}, { signal: abort.signal });
+    assert.equal(conns[0].sent.length, 1);
+    abort.abort();
+    conns[0].deliver({ type: 'result', id: 1, result: 'done', versions: [] });
+    assert.deepEqual(await answer, { result: 'done', versions: [] });
+  });
+
+  it('aborts a dry run already written, and does not send it again', async () => {
+    const { link, conns, board, welcome } = setup();
+    const abort = new AbortController();
+    const answer = link.method(board('b'), 'set', { dry_run: true }, { signal: abort.signal });
+    assert.equal(conns[0].sent.length, 1);
+    abort.abort();
+    await assert.rejects(answer, { class: 'transient', why: 'aborted' });
+    conns[0].close();
+    await until(() => conns.length === 2, 'the reconnect');
+    welcome(conns[1]);
+    assert.deepEqual(conns[1].sent, []);
   });
 
   it('rejects a method whose signal is already aborted, and does not send it', async () => {
@@ -1491,6 +1545,24 @@ describe('connections come and go', () => {
     link.leaving(b);
     assert.deepEqual(conns[1].sent, [{ type: 'viewed', kind: 'board', key: 'b' }, { type: 'leaving', kind: 'board', key: 'b' }]);
   });
+
+  it('says viewed again for a doc viewed anew after its last leaving', () => {
+    const { link, conns, board } = setup();
+    const b = board('b');
+    link.viewed(b);
+    link.leaving(b);
+    link.viewed(b);
+    assert.deepEqual(conns[0].sent, ['viewed', 'leaving', 'viewed'].map((type) => ({ type, kind: 'board', key: 'b' })));
+  });
+
+  it('ignores a leaving of a doc it has no viewed for', () => {
+    const { link, conns, board } = setup();
+    const b = board('b');
+    link.leaving(b);
+    assert.deepEqual(conns[0].sent, []);
+    link.viewed(b);
+    assert.deepEqual(conns[0].sent, [{ type: 'viewed', kind: 'board', key: 'b' }], 'the ignored leaving is not counted');
+  });
 });
 
 describe('action jobs settle on the answer\'s versions', () => {
@@ -1892,6 +1964,15 @@ describe('a host decides when the link tries again', () => {
     assert.deepEqual(attempts, [1, 2, 1]);
   });
 
+  for (const [name, wait] of [['is held for wake', on_wake], ['waits its time', () => 40]]) {
+    it(`leaves a link whose reconnect ${name} as it is when started again`, () => {
+      const { link, conns } = setup({ wait });
+      conns[0].close();
+      link.start();
+      assert.equal(conns.length, 1);
+    });
+  }
+
   it('opens one connection however often the host wakes it', async () => {
     const { link, conns, welcome } = setup({ wait: on_wake });
     link.wake();
@@ -2229,6 +2310,62 @@ describe('the link holds a stream by its offset', () => {
     conn().deliver({ type: 'ready', id: 2, version: v });
     assert.deepEqual([log.stream.items, link.resync, conn().sent.length], [['first line', 'second line', 'third line'], [], 2]);
   });
+});
+
+describe('the link names no actor for a doc that keeps an earlier actor\'s contents', () => {
+  const LOG = { kind: 'log', key: 'l' };
+  const LIST = { kind: 'boards', key: 'k' };
+  const part = (at, end, items) => ({ stream: 's1', at, end, items });
+  const sent_whole = (ref, extra = {}) => ({ ...ref, data: {}, flux: null, viewers: null, lock: null, not_live: null, ...extra });
+  const members = [{ kind: 'board', key: 'm' }];
+  const log_whole = sent_whole(LOG, { append: part(0, 20, ['first line']) });
+
+  // The doc `first` fills under ann, then a connection welcomed as bob. `heard` sends a change
+  // there and returns the actor `on_doc` then hears.
+  async function handed_over(first) {
+    const actors = [];
+    const t = setup({ kinds: [kind('log')], on_doc: (_doc, actor) => actors.push(actor) });
+    t.link.sub(t.store.peek(first.kind, first.key));
+    t.tx(1, [first]);
+    assert.equal(actors.at(-1), 'ann');
+    t.conn().deliver({ type: 'offline' });
+    await until(() => t.conns.length === 2, 'the next connection');
+    t.conn().deliver({ type: 'welcome', ver_base: 'H', build: 'b1', actor: 'bob' });
+    return (ver_g, change) => {
+      actors.length = 0;
+      t.tx(ver_g, [change]);
+      return actors.at(-1);
+    };
+  }
+
+  it('for a whole collection doc without members, until one brings them', async () => {
+    const heard = await handed_over(sent_whole(LIST, { members }));
+    assert.equal(heard(2, sent_whole(LIST)), null);
+    assert.equal(heard(3, sent_whole(LIST, { members })), 'bob');
+  });
+
+  it('for a whole doc whose append continues the stream, until one replaces the stream', async () => {
+    const heard = await handed_over(log_whole);
+    assert.equal(heard(2, sent_whole(LOG, { append: part(20, 31, ['second line']) })), null);
+    assert.equal(heard(3, sent_whole(LOG)), 'bob');
+  });
+
+  it('for a bare append that continues the stream at the version held', async () => {
+    const heard = await handed_over(log_whole);
+    assert.equal(heard(1, { ...LOG, append: part(20, 31, ['second line']) }), null);
+  });
+
+  for (const [scope, restored_as, expected] of [['the welcomed actor', ['ann'], 'ann'], ['another actor', ['bob'], null], ['no actor', [], null]]) {
+    it(`unless they are its own: a doc restored under ${scope} and confirmed unchanged reports ${expected}`, () => {
+      const actors = [];
+      const { link, conn, board } = setup({ on_doc: (_doc, actor) => actors.push(actor) });
+      const version = { ver_base: 'A', ver_g: 1 };
+      link.restore([{ kind: 'board', key: 'b', owner: 'r1', version, data: { n: 1 } }], ...restored_as);
+      link.sub(board('b'));
+      conn().deliver({ type: 'ready', id: 1, version, unchanged: true });
+      assert.deepEqual([actors, board('b').cached], [[expected], false]);
+    });
+  }
 });
 
 describe('a doc let go of and asked for again during a handover', () => {

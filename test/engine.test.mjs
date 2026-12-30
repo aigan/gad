@@ -4,7 +4,7 @@
 // suite, and the facts Gad rests on are engine-facts.test.mjs.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { world, detached, until, reads_of, deep_freeze } from '../gad/engine.mjs';
+import { world, detached, until, reads_of, deep_freeze, guard_writes } from '../gad/engine.mjs';
 
 const { observable, repeat, retractRepeater, transaction } = world;
 
@@ -70,6 +70,24 @@ describe('inbound writes', () => {
   });
 });
 
+describe('guard_writes', () => {
+  it('is asked once per array method call, however often the method was looked up', () => {
+    const list = world.observable([]);
+    const own = [];
+    const guarded = [];
+    world.innerMeta(list).checkWrite = (key, value, operation) => { own.push(operation); };
+    guard_writes((handler, key) => { guarded.push(key); return true; });
+    try {
+      list.push(1);
+      list.push(2);
+    } finally {
+      guard_writes(null);
+    }
+    assert.deepEqual(guarded.filter((key) => key === 'push'), ['push', 'push']);
+    assert.deepEqual(own.filter((operation) => operation === 'push'), ['push', 'push']);
+  });
+});
+
 describe('detached', () => {
   it('survives the rerun of the repeater that created it, and stops on dispose()', () => {
     const src = observable({ a: 1 });
@@ -102,6 +120,21 @@ describe('detached', () => {
     src.a = 2;
     assert.equal(runs, 2, 'independent: still reacting after its creator reran');
     handle.dispose();
+  });
+
+  it('takes null or undefined options, unnamed or named', () => {
+    const src = observable({ a: 1 });
+    let runs = 0;
+    const handles = [
+      detached(() => { runs++; src.a; }, null),
+      detached('named', () => { runs++; src.a; }, undefined),
+    ];
+    assert.equal(runs, 2);
+    src.a = 2;
+    assert.equal(runs, 4);
+    for (const handle of handles) handle.dispose();
+    src.a = 3;
+    assert.equal(runs, 4);
   });
 
   it('records what it reads when created with recording paused', () => {
