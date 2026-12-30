@@ -663,8 +663,10 @@ export class RemoteSource {
         if (d) {
           c = whole_change(d);
         } else c = { kind: ch.kind, key: ch.key, gone: true };
-        // Who made an earlier change of the doc still holds when this one names nobody.
-        const named = 'by' in ch ? ch : changes.get(id);
+        // Another actor than the connection's is named before its own (wire § A change). An earlier
+        // one also holds when this change names nobody.
+        const earlier = changes.get(id);
+        const named = 'by' in ch && (ch.by !== client.actor || !earlier || !('by' in earlier)) ? ch : earlier;
         if (named && 'by' in named) c.by = named.by;
         changes.set(id, c);
       }

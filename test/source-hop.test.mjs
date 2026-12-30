@@ -1384,6 +1384,16 @@ describe('what the hub keeps and drops of a source', () => {
     assert.deepEqual(changes_of(w.a, 'l').map((c) => c.by), ['user:bo']);
   });
 
+  it('names another actor when the tab\'s own change is kept after theirs', async () => {
+    const w = await listed();
+    w.add(5, { by: 'user:bo' });
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'l', by: 'user:ann' }] });
+    w.feed(w.doc('m', { name: 'M' }, 6));
+    w.feed({ type: 'ready', id: w.remote.requests.find((e) => e.body.key === 'm').id, version: { ver_base: 'r1-a', ver_g: 6 } });
+    await tick();
+    assert.deepEqual(changes_of(w.a, 'l').map((c) => c.by), ['user:bo']);
+  });
+
   it('says a list has no members when a later kept tx cleared them', async () => {
     const w = await listed();
     w.add(5);
