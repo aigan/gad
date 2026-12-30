@@ -33,8 +33,9 @@ function publish_control(doc) {
 function show_report(host, { store, press, drawn }) {
   const report = () => store.doc('report', 'r1');
   return track(host, () => {
-    const [data] = need(report().data);
-    const { text, reason } = publish_control(report());
+    const doc = report();
+    const [data] = need(doc.data);
+    const { text, reason } = publish_control(doc);
     const outcome = data.failed ? `failed: ${data.failed}` : `times published: ${data.published}`;
     drawn.push(`${text} | ${outcome}`);
     if (!host.firstChild) {
@@ -71,8 +72,11 @@ export default function demo(stage) {
     const section = stage.querySelector(`#${name}`);
     const { store, link } = world.tab(name, { actor: 'user:ann' });
     const answer = (text) => { section.querySelector('output').textContent = text; };
-    const press = () => store.doc('report', 'r1').action('publish', {}, { label: PUBLISH })
-      .then(() => answer('accepted'), (refusal) => answer(`${refusal.class}: ${refusal.why}`));
+    const press = () => {
+      answer('sending…');
+      store.doc('report', 'r1').action('publish', {}, { label: PUBLISH })
+        .then(() => answer('accepted'), (refusal) => answer(`${refusal.class}: ${refusal.why}`));
+    };
     const hosts = [...section.querySelectorAll('.list-row, .detail')];
     const views = hosts.map((host) => show_report(host, { store, press, drawn }));
     return {
@@ -124,6 +128,7 @@ export async function check(stage, { click, text, texts, until }) {
   saw.pressable = stage.querySelector('.tab button[aria-disabled="false"]') !== null;
   click('#ask');
   await answered('second', 'denied: it is already being published');
+  saw.ignored = text('#first output') === 'accepted';
   drawn();
 
   click('#run');
@@ -149,6 +154,7 @@ export async function check(stage, { click, text, texts, until }) {
 
   const ok = saw.accepted === 'Sending… | times published: 0 > Waiting to publish… | times published: 0'
     && !saw.pressable
+    && saw.ignored
     && saw.reloaded === 'Publishing… | times published: 0'
     && saw.failed === 'Publish again | failed: the printer is out of paper'
     && saw.finished === 'Publish | times published: 1';

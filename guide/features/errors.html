@@ -10,6 +10,8 @@
 <style>
   .live .toast { border: 1px solid currentColor; border-radius: 6px; padding: .3rem .6rem; margin: .3rem 0; }
   .live output { font-family: var(--mono); font-size: .9em; }
+  .live button[aria-disabled='true'] { opacity: .5; cursor: default; }
+  .live button[aria-disabled='true']:hover { border-color: var(--line); }
 </style>
 </head>
 <body>
