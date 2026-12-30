@@ -2272,6 +2272,10 @@ describe('the link holds a stream by its offset', () => {
     assert.equal(log.acknowledged, false);
     store.answer_versions([{ ver_base: 'A', ver_g: 2 }]);
     assert.equal(log.acknowledged, true, 'an answer naming the version acknowledges it, as it does the first part');
+    tx(2, [{ ...LOG, append: { ...part(45, 58, ['an older line']), earlier: true }, by: 'bo' }]);
+    assert.equal(log.acknowledged, false, 'appended before the version, which is answered already');
+    store.answer_versions([{ ver_base: 'A', ver_g: 2 }]);
+    assert.equal(log.acknowledged, false);
   });
 
   it('leaves what it holds untouched by an offset it does not hold, and resumes from its own', () => {

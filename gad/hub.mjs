@@ -113,22 +113,24 @@ function may_hold_items_of({ version: last, with_earlier }, version) {
   return version.owner === last.owner && (earlier ? with_earlier : version.ver_g === last.ver_g);
 }
 
-// Who appended the items from `from` of the stream, and up to which offset that holds. Only a range a live commit
-// appended names an actor, and adjoining ranges of one actor count as one. `relay` notes the ranges as the commits
-// come, so they are in the order of their offsets.
-/** @param {Set<PendingAppend>} pending_appends @param {string} stream @param {number} from @returns {{by?: Actor, until: number}} */
+// Who appended the items from `from` of the stream, up to which offset that holds, and the version of the oldest commit
+// among them. Only a range a live commit appended names an actor, and adjoining ranges of one actor count as one.
+// `relay` notes the ranges as the commits come, so they are in the order of their offsets and versions.
+/** @param {Set<PendingAppend>} pending_appends @param {string} stream @param {number} from
+ *   @returns {{by?: Actor, until: number, version?: OwnerVersion}} */
 function actor_of_part(pending_appends, stream, from) {
   let by;
+  let version;
   let until = Infinity;
   for (const a of pending_appends) {
     if (a.stream !== stream || a.by === undefined || a.end <= from) continue;
     if (by === undefined) {
       if (a.at > from) return { until: a.at };
-      by = a.by;
+      ({ by, version } = a);
     } else if (a.by !== by || a.at > until) break;
     until = a.end;
   }
-  return { by, until };
+  return { by, until, version };
 }
 
 /** A delivery still empty; a `source` given has the first group, so its `tx` goes out last. @param {HubSource} [source] @returns {Walk} */
@@ -1419,10 +1421,13 @@ export class Hub {
             const rest = left();
             if (!rest) return;
             const { source, d, stream, from } = rest;
-            const { by, until } = actor_of_part(pending_appends, stream.id, from);
+            const { by, until, version } = actor_of_part(pending_appends, stream.id, from);
             const append = stream_part(stream, from, this, until);
+            const sender = /** @type {OwnerVersion} */ (source);
+            // The `tx` has the source's present version, and an answer naming it covers no older commit (rule 20).
+            if (version && (version.ver_base !== sender.ver_base || version.ver_g !== sender.ver_g)) append.earlier = true;
             // The tab ends `deriving` on a newer version without the mark.
-            this.#send(conn, tx_of(/** @type {OwnerVersion} */ (source),
+            this.#send(conn, tx_of(sender,
               [{ kind, key, append, ...(d.deriving ? { deriving: true } : {}), ...(by === undefined ? {} : { by }) }]));
           } finally { resolve(); }
         }

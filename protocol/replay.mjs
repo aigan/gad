@@ -63,14 +63,15 @@ function check_offset(v) {
   if (!is_obj(v) || !is_str(v.stream) || !is_int(v.end) || Object.keys(v).length !== 2) fail('shape', 'a sub offset is {stream, end}');
 }
 
-// Rule 19: `{stream, at, end, items, more?}`, with `at` at or below `end`.
+// Rule 19: `{stream, at, end, items, more?, earlier?}`, with `at` at or below `end`.
 function check_append(v) {
   if (!is_obj(v)) fail('shape', 'an append is an object');
-  fields({ type: 'append', ...v }, ['stream', 'at', 'end', 'items'], ['more']);
+  fields({ type: 'append', ...v }, ['stream', 'at', 'end', 'items'], ['more', 'earlier']);
   if (!is_str(v.stream)) fail('shape', 'an append names its stream');
   if (!is_int(v.at) || !is_int(v.end) || v.end < v.at) fail('shape', 'an append runs from at to an end at or above it');
   if (!Array.isArray(v.items)) fail('shape', 'append items is an array');
   if ('more' in v && v.more !== true) fail('shape', 'more is true or absent');
+  if ('earlier' in v && v.earlier !== true) fail('shape', 'earlier is true or absent');
 }
 
 function check_reason(v, what) {

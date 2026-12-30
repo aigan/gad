@@ -34,7 +34,7 @@ export { DOC_FIELDS };
  */
 /** @typedef {{id: string, at?: number, items?: unknown[]}} StreamInit */
 /** @typedef {{id: string, at: number, items: {item: unknown, end: number}[]}} Stream Each item with the offset after it. */
-/** @typedef {import('./doc.mjs').Append & {more?: true}} StreamPart */
+/** @typedef {import('./doc.mjs').Append & {more?: true, earlier?: true}} StreamPart */
 /**
  * @typedef {Ref & {data: DocData | undefined, members: Ref[] | null | undefined, fields: DocFields, ver_g: number,
  *   stream: Stream | null, deriving?: boolean, unread?: boolean}} DocRecord A doc as its source holds it. `members` is

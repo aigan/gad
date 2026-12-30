@@ -4199,8 +4199,10 @@ describe('the hub sends a stream by offset and in parts', () => {
     room.resolve();
     await idle;
     const parts = conn.take().flatMap((m) => m.changes ?? []).filter((c) => c.append.items.length);
-    assert.deepEqual(parts.map((c) => [c.append.items, c.by]),
-      [[lines(0, 2), undefined], [['b1', 'b2'], 'bo'], [['c1'], 'cy'], [['n1'], undefined], [['c2'], 'cy'], [['b3'], 'bo']]);
+    assert.deepEqual(parts.map((c) => [c.append.items, c.by, c.append.earlier]),
+      [[lines(0, 2), undefined, undefined], [['b1', 'b2'], 'bo', true], [['c1'], 'cy', true], [['n1'], undefined, undefined],
+        [['c2'], 'cy', undefined], [['b3'], 'bo', undefined]],
+      'every part goes at the last commit, so a named one of an earlier commit says so');
   });
 
   it('names the actor on each part of an append larger than one', async () => {

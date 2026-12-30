@@ -1597,7 +1597,8 @@ export class Link {
     const append_only = () => {
       if (m.actor !== conn.actor) m.actor = null;
       // `by` says who appended these items, so it is taken with them though rule 2 drops the rest. At the held
-      // version it carries that version, so an action answered with it acknowledges the items (collection).
+      // version it carries that version, so an action answered with it acknowledges the items (collection),
+      // unless the append says they are `earlier` than the version.
       const by = 'by' in ch ? { by: ch.by, ...(same_run && tx.ver_g === held.ver_g ? { version: held } : {}) } : {};
       if ('by' in ch) m.by = ch.by;
       this.store.apply(doc, { ...append(), ...by });

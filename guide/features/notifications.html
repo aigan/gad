@@ -91,7 +91,8 @@ change, nothing more.</p>
 carries the actor who ran it as <code>by</code>. Two tabs connected as one actor have the same agent, so your own
 other tab never surprises you.</p>
 <p>A change without <code>by</code>, such as one the source commits by itself, surprises nobody. A change whose
-version one of this store's own actions was answered with is also expected, whoever <code>by</code> names.</p>
+version one of this store's own actions was answered with is also expected, whoever <code>by</code> names. Stream items
+appended before that version are the exception: their part says <code>earlier</code>, and the answer does not cover them.</p>
 <p class="api">gad/store.mjs: new Store({agent}), store.agent, Store.apply (change.by), Store.answer_versions · gad/link.mjs: Link (sets store.agent from the hub's welcome), Link.model(doc).by</p>
 <gad-demo src="../../examples/features/notifications/expected-vs-unexpected-change.mjs">
   <p><b>Try</b> Press <em>Toggle done here</em> in ann's second tab. Press <em>Acknowledge</em> in bo's tab, then

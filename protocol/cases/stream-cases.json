@@ -1909,6 +1909,213 @@
      }
     }
    }
+  },
+  {
+   "name": "a part that says its items are earlier than its version is added as any part",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "source:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "source:r1",
+      "ver_base": "r1-a",
+      "ver_g": 6,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s1",
+         "at": 2,
+         "end": 3,
+         "items": [
+          "c"
+         ],
+         "earlier": true
+        },
+        "by": "user:bo"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+     "log/l1": {
+      "by": "user:bo",
+      "stream": {
+       "id": "s1",
+       "at": 0,
+       "end": 3,
+       "items": [
+        "a",
+        "b",
+        "c"
+       ],
+       "more": false
+      },
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 6
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "refuses earlier that is not true",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "source:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "source:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s1",
+         "at": 2,
+         "end": 3,
+         "items": [
+          "c"
+         ],
+         "earlier": false
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "violation": {
+     "code": "shape",
+     "step": 5
+    }
+   }
   }
  ]
 }

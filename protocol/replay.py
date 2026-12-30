@@ -88,10 +88,10 @@ def check_offset(v):
 
 
 def check_append(v):
-    """Rule 19: `{stream, at, end, items, more?}`, with `at` at or below `end`."""
+    """Rule 19: `{stream, at, end, items, more?, earlier?}`, with `at` at or below `end`."""
     if not is_obj(v):
         fail('shape', 'an append is an object')
-    fields({'type': 'append', **v}, ('stream', 'at', 'end', 'items'), ('more',))
+    fields({'type': 'append', **v}, ('stream', 'at', 'end', 'items'), ('more', 'earlier'))
     if not is_str(v['stream']):
         fail('shape', 'an append names its stream')
     if not is_int(v['at']) or not is_int(v['end']) or v['end'] < v['at']:
@@ -100,6 +100,8 @@ def check_append(v):
         fail('shape', 'append items is an array')
     if 'more' in v and v['more'] is not True:
         fail('shape', 'more is true or absent')
+    if 'earlier' in v and v['earlier'] is not True:
+        fail('shape', 'earlier is true or absent')
 
 
 def check_reason(v, what):

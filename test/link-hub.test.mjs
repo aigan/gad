@@ -1609,6 +1609,42 @@ describe('a log through Store, Link and Hub', () => {
     return { source, hub: () => hub, swap: (ver_base) => (hub = make(ver_base)), store, link, log, sent, got, held, all, caught_up };
   }
 
+  // The part with bo's line waits for the socket, so it goes at the version of ann's own commit. An action that
+  // appends is answered after the parts, and one that appends nothing before them.
+  for (const [answered, append] of [['after', ['of ann']], ['before', []]]) {
+    it(`keeps another actor's items unacknowledged when the tab's action is answered ${answered} their part`, async () => {
+      const actions = { board: { note(params, tx) {
+        tx.set(this, { n: 1 });
+        if (params.append.length) tx.append(LOG, params.append);
+      } } };
+      const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, actions, authorize: { board: open },
+        docs: [{ ...LOG, data: { name: 'build' }, stream: { id: 's1', items: ['first'] } }, { kind: 'board', key: 'b', data: { n: 0 } }] });
+      const hub = new Hub({ ver_base: 'H', sources: [source], auto: true });
+      let room = Promise.resolve();
+      const inner = in_memory(() => hub, { buffered: () => 0, drained: () => room }).transport;
+      const got = [];
+      const transport = ({ on_message, on_close }) => inner({ on_message: (m) => { got.push(m); on_message(m); }, on_close });
+      const store = new Store().register(Log, Board);
+      const link = new Link({ store, transport }).start();
+      links.push(link);
+      const [log, board] = [store.peek('log', 'l'), store.peek('board', 'b')];
+      link.sub(log);
+      link.sub(board);
+      await until(() => live(log) && live(board), 'the log and the board');
+      const socket = Promise.withResolvers();
+      room = socket.promise;
+      source.commit([{ ...LOG, append: ['of bo'], by: 'user:bo' }]);
+      const done = board.action('note', { append });
+      await until(() => board.data.n === 1, 'the action\'s own tx');
+      socket.resolve();
+      await done;
+      await until(() => log.stream.items.length === 2 + append.length, 'the parts');
+      const of_bo = got.findIndex((m) => m.changes?.[0].append?.items[0] === 'of bo');
+      assert.equal(of_bo < got.findIndex((m) => m.type === 'result') ? 'after' : 'before', answered);
+      assert.equal(log.acknowledged, false);
+    });
+  }
+
   it('holds a log through its offset, loses its connection while the source appends, and goes on from that offset', async () => {
     const w = log_world();
     await until(w.caught_up, 'the log');

@@ -153,12 +153,13 @@ Each entry of `tx.changes` is `{kind, key, …}` with at most one body of `data`
 
 Alongside `data`, or without a body, a change may carry items for the doc's stream:
 
-- `append: {stream, at, end, items, more?}` — `items`, a list of JSON values in order, are the
-  doc's stream from offset `at` to offset `end`. `stream` is a non-empty string naming the stream;
-  `at` and `end` are integers of 0 or more, `end` at or above `at`; `more: true` says more of the
-  stream follows on this connection (rule 20). Rule 19 says when a tab adds the items. A doc sent
-  whole carries its stream, and a whole doc with no `append` has none: the tab drops any it held.
-  An `append` never comes with `patch` or `gone`.
+- `append: {stream, at, end, items, more?, earlier?}` — `items`, a list of JSON values in order,
+  are the doc's stream from offset `at` to offset `end`. `stream` is a non-empty string naming the
+  stream; `at` and `end` are integers of 0 or more, `end` at or above `at`; `more: true` says more
+  of the stream follows on this connection (rule 20), and `earlier: true` that some of the items
+  were appended before the version of this `tx` (rule 20). Rule 19 says when a tab adds the items.
+  A doc sent whole carries its stream, and a whole doc with no `append` has none: the tab drops any
+  it held. An `append` never comes with `patch` or `gone`.
 
 A change without a body changes only the doc's stream and the fields below. Each optional field
 replaces its previous value in full:
@@ -633,6 +634,10 @@ replaces its previous value in full:
     - A part in a `tx` of its own names in `by` who appended its items, when the source named an
       actor, so a hub ends such a part where the actor changes. Items appended before the
       connection was sent the doc have no `by` there.
+    - Such a `tx` can have a later version than the commit that appended the items. A part with
+      `by` whose items were not all appended at the `tx`'s version says `earlier: true`, and an
+      answer that names that version does not cover them: by another actor than the tab's, they
+      stay a change the tab has not accepted, also when the answer came first.
 
 ### An owner the hub cannot reach
 

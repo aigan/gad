@@ -568,7 +568,8 @@ export class Store {
    * it continues what the doc holds, and makes them the stream otherwise; the
    * link decides which appends reach here (wire rule 19), and gives `rewind`, a
    * number of items, when the append answers a resume sent from that many.
-   * `stream: null` says the doc has no stream.
+   * `stream: null` says the doc has no stream. `append.earlier` says items were
+   * appended before `version`, so no answered version makes them expected.
    * For how a change moves `doc_old` and `acknowledged`, see [[gad-doc]] § Three
    * versions; for `old_members` and what counts as a surprise, see [[collection]]
    * § Acknowledgement of the list and § Expected or a surprise.
@@ -585,7 +586,8 @@ export class Store {
       throw new TypeError(`${doc.id}: a change needs data, patch, gone, members, a stream or a version`);
     }
 
-    const key = change.version === undefined ? null : version_key(change.version);
+    // The version whose answer covers this change: none when it brings items appended before it.
+    const key = change.version === undefined || change.append?.earlier ? null : version_key(change.version);
     const surprise = change.by !== undefined && change.by !== this.agent && !(key !== null && this.answered.has(key));
     transaction(() => {
       const was_acknowledged = doc.acknowledged;

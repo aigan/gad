@@ -28,7 +28,7 @@ export { ERROR_CLASSES };
 /** @typedef {{readonly ver_base: string, readonly ver_g: number}} Version */
 /** @typedef {{kind: 'delete'|'update', label: string, deadline: number|null, late?: boolean}} Job */
 /** @typedef {{readonly id: string, readonly at: number, readonly end: number, readonly items: readonly unknown[], readonly more: boolean}} Stream */
-/** @typedef {{stream: string, at: number, end: number, items: unknown[], more?: boolean}} Append */
+/** @typedef {{stream: string, at: number, end: number, items: unknown[], more?: boolean, earlier?: boolean}} Append */
 /** @typedef {Error & {provenance: string[]}} TracedError */
 /** @typedef {(typeof STATES)[number]} DocState */
 /** @typedef {{kind: string, key: string}} Ref */
