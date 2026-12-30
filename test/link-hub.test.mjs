@@ -1645,6 +1645,19 @@ describe('a log through Store, Link and Hub', () => {
     });
   }
 
+  it("keeps another actor's part unacknowledged when one commit changes a doc as them, then as the tab's actor", async () => {
+    const w = log_world({ n: 1 });
+    await until(w.caught_up, 'the log');
+    w.source.commit([{ ...LOG, append: ['of bo'], by: 'user:bo' }, { ...LOG, append: ['of ann'], by: 'user:ann' }]);
+    await until(() => w.held().length === 3, 'both appends');
+    assert.deepEqual(w.held(), [line(0), 'of bo', 'of ann']);
+    assert.equal(w.log.acknowledged, false);
+    w.log.acknowledge();
+    w.source.commit([{ ...LOG, data: { name: 'of bo' }, by: 'user:bo' }, { ...LOG, append: ['of ann 2'], by: 'user:ann' }]);
+    await until(() => w.held().length === 4, 'the data and the append');
+    assert.equal(w.log.acknowledged, false);
+  });
+
   it('holds a log through its offset, loses its connection while the source appends, and goes on from that offset', async () => {
     const w = log_world();
     await until(w.caught_up, 'the log');

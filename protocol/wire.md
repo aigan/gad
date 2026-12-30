@@ -205,7 +205,9 @@ replaces its previous value in full:
   connection is answered `gone` (rule 7), in a `tx` above the version the doc was sent at so
   rule 2 applies it; the page then asks for another. On its own connection a `sub` of it is
   answered with the doc again, marked;
-- `by` — the actor whose action made this change;
+- `by` — the actor whose action made this change. A change can carry what several actors did to the
+  doc, as when one commit of the owner changed it twice. It then names one that is not the
+  connection's actor, if there is one, so the tab takes none of it for its own;
 - `pushed: true` — the hub sent this doc unasked, whole, because a doc the connection
   subscribes, or one being sent to it, names it: as a member of a collection (rule 6), or
   through a relation that is pushed. Membership is pushed by default (rule 6). For a relation pushing is the

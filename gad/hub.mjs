@@ -1683,10 +1683,10 @@ export class Hub {
   }
 
   // What a committed `tx` of `source` brings one connection: its changes fitted to what the connection holds, the
-  // holders' copies of docs removed here, and the docs it now names or the tab asked for. The `by` parameter maps
-  // each doc id in the tx to that change's `by`.
-  /** @param {Connection} conn @param {HubSource} source @param {TxMessage} tx @param {Map<DocId, TxChange['by']>} by */
-  #gather_tx_delivery(conn, source, tx, by) {
+  // holders' copies of docs removed here, and the docs it now names or the tab asked for. `actors` is what
+  // `actors_by_doc` read in the tx before its changes of one doc were merged.
+  /** @param {Connection} conn @param {HubSource} source @param {TxMessage} tx @param {Map<DocId, Actor[]>} actors */
+  #gather_tx_delivery(conn, source, tx, actors) {
     const walk = new_walk(source);
     const changes = walk.groups.get(source);
     /** @type {TxChange[]} those of `changes`, and those left wholly to a stream's parts */
@@ -1695,6 +1695,12 @@ export class Hub {
     /** @type {TxChange[]} the changes of docs with no data, which are not sent */
     const withheld = [];
     const { open_sub_doc_ids } = conn;
+    // A change can merge what several actors did to a doc. It names one other than this connection's actor when
+    // there is one, so the tab takes none of it for its own (wire § A change).
+    const name_actor = (/** @type {TxChange} */ c) => {
+      const named = actors.get(id_of(c.kind, c.key));
+      if (named) c.by = named.findLast((actor) => actor !== conn.actor) ?? conn.actor;
+    };
     for (const ch of tx.changes) {
       const id = id_of(ch.kind, ch.key);
       if (!conn.subs.has(id)) continue;
@@ -1702,6 +1708,7 @@ export class Hub {
       const d = source.docs.get(id);
       // A doc that gained a stream leaves a reading source (source.md, *Left out*).
       const c = !conn.serves(d) ? { kind: ch.kind, key: ch.key, gone: true, ...('by' in ch ? { by: ch.by } : {}) } : { ...ch };
+      name_actor(c);
       if (is_bodyless(c) && unreadable(d)) {
         if (c.not_live) walk.unread.push([source, c]);
         withheld.push(c);
@@ -1738,7 +1745,7 @@ export class Hub {
       for (const member of this.#members(c)) this.#gather_pushed(conn, member, walk, source);
     }
     // A gathered doc keeps the tx's `by` when the tx made or changed that doc too.
-    for (const c of changes.slice(tx_change_count)) if (by.has(id_of(c.kind, c.key))) c.by = by.get(id_of(c.kind, c.key));
+    for (const c of changes.slice(tx_change_count)) name_actor(c);
     return walk;
   }
 
@@ -1753,17 +1760,17 @@ export class Hub {
     // Before `#one_per_doc` drops the `gone` of a doc made anew. Only for a new tx: an edit made since a removal was
     // first relayed is one of the doc made again.
     if (!connections) for (const ch of tx.changes) if (ch.gone) this.ledger.forget_edits(source, id_of(ch.kind, ch.key));
-    // Every append with its own `by`, also two of one doc, which `#one_per_doc` merges.
+    // Every append with its own `by`, and every actor of a doc, also two of one doc, which `#one_per_doc` merges.
     const appends = tx.changes.filter((c) => c.append);
+    const actors = actors_by_doc(tx.changes);
     tx = { ...tx, changes: this.#one_per_doc(source, tx.changes) };
-    const by = new Map(tx.changes.filter((ch) => 'by' in ch).map((ch) => [id_of(ch.kind, ch.key), ch.by]));
     /** @type {[Connection, Walk][]} */
     const deliveries = [];
     for (const conn of connections ?? [...this.conns]) {
       if (conn.closed || conn.quiet || conn.own(source)) continue;
       // A connection waiting for an earlier tx receives later changes in that same delivery.
       if (source.defer?.(conn, tx)) continue;
-      const walk = this.#gather_tx_delivery(conn, source, tx, by);
+      const walk = this.#gather_tx_delivery(conn, source, tx, actors);
       if (walk.waits.length && source.defer?.(conn, tx, walk.waits)) continue;
       deliveries.push([conn, walk]);
     }
@@ -1797,6 +1804,20 @@ export class Hub {
  * @param {DocRecord} d
  */
 function unreadable(d) { return d.data === undefined || d.unread === true; }
+
+/** The actors each doc's changes name, in the order of the changes. @param {TxChange[]} changes @returns {Map<DocId, Actor[]>} */
+function actors_by_doc(changes) {
+  /** @type {Map<DocId, Actor[]>} */
+  const actors = new Map();
+  for (const { kind, key, by } of changes) {
+    if (!by) continue;
+    const id = id_of(kind, key);
+    const named = actors.get(id);
+    if (named) named.push(by);
+    else actors.set(id, [by]);
+  }
+  return actors;
+}
 
 /** Whether a change brings fields alone. @param {TxChange} c */
 function is_bodyless(c) { return !('data' in c) && !('patch' in c) && !c.gone; }
