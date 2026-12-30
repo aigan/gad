@@ -2756,6 +2756,19 @@ describe('what the hub refuses and repeats on the source hop', () => {
     }
   });
 
+  it('refuses a tab as internal, with a string why, for a nosub whose class is unknown or whose why is no string', async (ctx) => {
+    ctx.mock.method(console, 'error', () => {});
+    for (const [error, why] of [[{ class: 'bogus', why: 'odd' }, 'odd'], [{ class: 'denied', why: 5 }, '5']]) {
+      const w = world();
+      w.open();
+      const a = w.hub.connect({ actor: 'user:ann' });
+      tab_sub(a, 1, 'b1');
+      w.feed({ type: 'nosub', id: w.take('sub')[0].id, error });
+      await tick();
+      assert.deepEqual(a.take().filter((m) => m.type === 'nosub'), [{ type: 'nosub', id: 1, error: { class: 'internal', why } }]);
+    }
+  });
+
   it('refuses an action and a flux with an empty why for a result that gives no reason', async () => {
     for (const [type, extra] of [['method', { name: 'set', params: {} }], ['flux', { field: 'name', value: 'x' }]]) {
       const w = world();
