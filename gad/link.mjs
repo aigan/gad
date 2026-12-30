@@ -1596,10 +1596,10 @@ export class Link {
     const repeats = !!a && s !== null && s.id === a.stream && a.end <= s.end && !continues;
     const append_only = () => {
       if (m.actor !== conn.actor) m.actor = null;
-      // `by` says who appended these items, so it is taken with them though rule 2 drops the rest. At the held
-      // version it carries that version, so an action answered with it acknowledges the items (collection),
-      // unless the append says they are `earlier` than the version.
-      const by = 'by' in ch ? { by: ch.by, ...(same_run && tx.ver_g === held.ver_g ? { version: held } : {}) } : {};
+      // `by` says who appended these items, so it is taken with them though rule 2 drops the rest. It carries the
+      // `tx` version as `answer_version`, which leaves the held version, so an action answered with it acknowledges
+      // the items (collection), unless the append says they are `earlier` than the version.
+      const by = 'by' in ch ? { by: ch.by, answer_version: { ver_base: tx.ver_base, ver_g: tx.ver_g } } : {};
       if ('by' in ch) m.by = ch.by;
       this.store.apply(doc, { ...append(), ...by });
       this.#report_doc(m, conn);

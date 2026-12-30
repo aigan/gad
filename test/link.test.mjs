@@ -430,7 +430,9 @@ describe('changes of member demand before the page is subscribed', () => {
     conn().deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } });
     link.sub(list, { push_members: false });
     link.unsub(list, { push_members: false });
-    assert.deepEqual([conn().sent.length, link.holding(list).holds], [1, 1]);
+    assert.equal(conn().sent.length, 1);
+    link.unsub(list);
+    assert.deepEqual(conn().sent.slice(1).map((m) => [m.type, m.key]), [['unsub', 'l']], 'the full hold was left');
   });
 });
 
@@ -883,12 +885,13 @@ describe('connections come and go', () => {
     const pushed = { kind: 'board', key: 'u', data: {}, pushed: true };
     tx(1, [{ kind: 'board', key: 'b', data: {} }, pushed]);
     conns[0].close();
-    assert.equal(link.holding(board('u')).grace, false);
     t.mock.timers.tick(120);
     welcome(conns[1]);
     tx(2, [pushed], conns[1]);
     t.mock.timers.tick(120);
     assert.equal(conns[1].sent.some((m) => m.type === 'unsub'), false);
+    t.mock.timers.tick(80);
+    assert.deepEqual(conns[1].sent.filter((m) => m.type === 'unsub').map((m) => m.key), ['u']);
   });
 
   it('resends every open request when a connection dies, an action under its own req', async () => {
@@ -1679,7 +1682,7 @@ describe('action jobs settle on the answer\'s versions', () => {
     const done = b.action('set', { n: 5 });
     await tick();
     conns[0].close();
-    assert.deepEqual([link.holding(b).holds, link.resync], [1, ['board/b']]);
+    assert.deepEqual(link.resync, ['board/b']);
     link.unsub(b);
     assert.deepEqual(link.resync, []);
     await until(() => conns.length === 2, 'the reconnect');
@@ -2278,6 +2281,19 @@ describe('the link holds a stream by its offset', () => {
     assert.equal(log.acknowledged, false);
   });
 
+  it('keys the items added to a doc owed a resume by the tx version, though the doc keeps its own', () => {
+    const { tx, log, store, link } = held();
+    tx(3, [{ ...LOG, patch: { name: 'x' }, base: 2 }]); // a lost tx shows: the doc is owed a resume
+    assert.deepEqual(link.resync, ['log/l']);
+    store.answer_versions([{ ver_base: 'A', ver_g: 7 }]);
+    tx(7, [{ ...LOG, append: part(20, 31, ['an answered line']), by: 'bo' }]);
+    assert.deepEqual([log.stream.end, log.version.ver_g, log.acknowledged], [31, 1, true]);
+    tx(8, [{ ...LOG, append: part(31, 45, ['another line']), by: 'bo' }]);
+    assert.equal(log.acknowledged, false);
+    store.answer_versions([{ ver_base: 'A', ver_g: 8 }]);
+    assert.equal(log.acknowledged, true);
+  });
+
   it('leaves what it holds untouched by an offset it does not hold, and resumes from its own', () => {
     const { tx, conn, log, link } = held();
     const before = log.stream;
@@ -2644,7 +2660,7 @@ describe('idle cached subscriptions on reconnect and handover', () => {
     assert.equal(store.idle.size, 1);
     const release = store.watch_collection(list);
     conns[0].close();
-    assert.deepEqual([store.idle.size, link.holding(list).holds], [0, 1], 'the view\'s hold is left');
+    assert.equal(store.idle.size, 0);
     link.wake();
     assert.deepEqual(conns[1].sent.map((m) => [m.type, m.key, m.id]), [['sub', 'l', 1], ['sub', 'l', 2]], 'tried again for the view');
     release();

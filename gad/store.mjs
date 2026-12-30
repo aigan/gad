@@ -97,7 +97,7 @@ function stream_after(held, append, rewind) {
 /**
  * What a source sends for a doc (`Store.apply`).
  * @typedef {{data?: unknown, patch?: unknown, gone?: boolean, version?: Version, by?: string, cached?: boolean,
- *   members?: Ref[], append?: Append, rewind?: number, stream?: null}} Change
+ *   members?: Ref[], append?: Append, rewind?: number, stream?: null, answer_version?: Version}} Change
  */
 
 /**
@@ -570,6 +570,8 @@ export class Store {
    * number of items, when the append answers a resume sent from that many.
    * `stream: null` says the doc has no stream. `append.earlier` says items were
    * appended before `version`, so no answered version makes them expected.
+   * `answer_version` names the version whose answer covers a change that leaves
+   * the doc's version as it is.
    * For how a change moves `doc_old` and `acknowledged`, see [[gad-doc]] § Three
    * versions; for `old_members` and what counts as a surprise, see [[collection]]
    * § Acknowledgement of the list and § Expected or a surprise.
@@ -587,7 +589,8 @@ export class Store {
     }
 
     // The version whose answer covers this change: none when it brings items appended before it.
-    const key = change.version === undefined || change.append?.earlier ? null : version_key(change.version);
+    const covered = change.answer_version ?? change.version;
+    const key = covered === undefined || change.append?.earlier ? null : version_key(covered);
     const surprise = change.by !== undefined && change.by !== this.agent && !(key !== null && this.answered.has(key));
     transaction(() => {
       const was_acknowledged = doc.acknowledged;
