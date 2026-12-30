@@ -1325,6 +1325,15 @@ describe('connections come and go', () => {
     assert.deepEqual(link.resync, ['board/b']);
   });
 
+  it('asks again for a doc it holds no data of when a versioned ready answers the sub', () => {
+    const { link, conn, board } = setup();
+    const b = board('b');
+    link.sub(b);
+    conn().deliver({ type: 'ready', id: 1, version: { ver_base: 'A', ver_g: 1 } });
+    assert.deepEqual(conn().sent.map((m) => [m.type, m.key, m.id]), [['sub', 'b', 1], ['sub', 'b', 2]]);
+    assert.deepEqual([link.resync, b.live], [['board/b'], false]);
+  });
+
   it('sends again a request a stopping hub refused unrun, on the new connection', async () => {
     const { link, conns, board, welcome } = setup();
     const b = board('b');
@@ -2642,6 +2651,21 @@ describe('idle cached subscriptions on reconnect and handover', () => {
     assert.deepEqual([idle_doc.subscribed, idle_doc.live], [false, false]);
     conns[0].close({ code: 1001 });
     assert.deepEqual([idle_doc.subscribed, conns[1].sent.length], [false, 0]);
+  });
+
+  it('ignores a tx from the draining connection for a dropped idle doc', async () => {
+    const { store, conns, welcome, tx } = setup();
+    const hb = track(stand_in('b'), () => store.doc('board', 'b').data);
+    hb.disconnect();
+    await settled();
+
+    conns[0].deliver({ type: 'offline' });
+    await until(() => conns.length === 2, 'handover connection');
+    welcome(conns[1]);
+    tx(1, [{ kind: 'board', key: 'b', data: { n: 1 }, pushed: true }], conns[0]);
+    const doc = store.peek('board', 'b');
+    assert.deepEqual([doc.data, doc.version, doc.subscribed], [undefined, null, false]);
+    assert.deepEqual(conns[1].sent, []);
   });
 
   it('drops an unsent backlog sub if its doc went idle before welcome', async () => {
