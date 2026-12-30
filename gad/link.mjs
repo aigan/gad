@@ -47,7 +47,7 @@ const { transaction } = world;
  *   viewers?: string[]|null, lock?: {why?: string}|null, not_live?: {why?: string}|null, deriving?: true,
  *   tentative?: true, by?: string}} Change
  */
-/** @typedef {{type: 'tx', owner: string, ver_base: string, ver_g: number, changes: Change[]}} TxMessage */
+/** @typedef {import('./hub-common.mjs').TxMessage<Change>} TxMessage */
 /** @typedef {{type: 'upstream', owner: string, down: {why: string}|null}} UpstreamMessage a `down` always says why (rule 21) */
 /** @typedef {{type: 'ready', id: number, version?: Version, unchanged?: true}} ReadyAnswer */
 /** @typedef {{type: 'nosub', id: number, error: ErrorInfo}} NosubAnswer */

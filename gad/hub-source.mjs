@@ -39,7 +39,7 @@ export const LINE_MAX = 16 * 1024 * 1024;
  * A change as `#tx` takes it: a list its source cleared with `null` has `members: []`.
  * @typedef {Omit<Change, 'members'> & {members?: {kind: Kind, key: Key}[]}} TakenChange
  */
-/** @typedef {OwnerVersion & {type: 'tx', changes: Change[]}} SourceTx */
+/** @typedef {import('./hub-common.mjs').TxMessage<Change>} SourceTx */
 /** @typedef {{type: 'welcome', ver_base: string, owner: string, proto: number}} Welcome */
 /**
  * The answer to a request: `ready`, `nosub` or `result`.
@@ -1006,13 +1006,14 @@ export class RemoteSource {
   }
 
   /**
+   * The `Refusal` of a source that gave no reason has `''` as its `why`.
    * @param {RequestEntry} e an action or flux
    * @param {Answer} msg
    */
   #settle_request(e, msg) {
     // An answer follows the tx of its effect, which may be kept (`defer`).
     const answer = () => {
-      if (msg.error) e.reject(new Refusal(msg.error.class, msg.error.why));
+      if (msg.error) e.reject(new Refusal(msg.error.class, msg.error.why ?? ''));
       else e.resolve({ result: msg.result, versions: msg.versions ?? [] });
     };
     this.#answer_after_tx({ client: e.client, answer });

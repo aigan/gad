@@ -107,8 +107,8 @@ export function attach(server, hub, { path = '/gad', actor_of = () => /** @type 
   const sockets = /** @type {Set<WsSocket>} */ (new Set());
   // Upgrades not (yet) in `sockets`, such as one waiting for `actor_of`: `stop` ends these too.
   const pending = /** @type {Set<import('./ws.mjs').Socket>} */ (new Set());
-  const empty = /** @type {Set<() => void>} */ (new Set());
-  const check_empty = () => { if (!sockets.size && !pending.size) for (const done of empty) done(); };
+  const on_no_sockets_left = /** @type {Set<() => void>} */ (new Set());
+  const notify_if_no_sockets_left = () => { if (!sockets.size && !pending.size) for (const done of on_no_sockets_left) done(); };
 
   /**
    * @param {Request} req
@@ -123,7 +123,7 @@ export function attach(server, hub, { path = '/gad', actor_of = () => /** @type 
     if (hub.stopping) return refuse_upgrade(socket, 503, 'Service Unavailable');
 
     pending.add(socket);
-    socket.once('close', () => { pending.delete(socket); check_empty(); });
+    socket.once('close', () => { pending.delete(socket); notify_if_no_sockets_left(); });
 
     let identity, ws;
     try {
@@ -143,7 +143,7 @@ export function attach(server, hub, { path = '/gad', actor_of = () => /** @type 
 
     connect_socket(hub, ws, identity, () => {
       sockets.delete(ws);
-      check_empty();
+      notify_if_no_sockets_left();
     });
   };
   server.on('upgrade', on_upgrade);
@@ -167,7 +167,7 @@ export function attach(server, hub, { path = '/gad', actor_of = () => /** @type 
       const closed = /** @type {Promise<number>} */ (new Promise((resolve) => {
         const done = () => {
           clearTimeout(t);
-          empty.delete(done);
+          on_no_sockets_left.delete(done);
           server.off('upgrade', on_upgrade);
           const open = [...pending, ...[...sockets].map((ws) => ws.socket)].filter((socket) => !socket.destroyed);
           for (const socket of open) socket.destroy();
@@ -175,14 +175,14 @@ export function attach(server, hub, { path = '/gad', actor_of = () => /** @type 
         };
         const t = setTimeout(done, deadline - Date.now());
         t.unref();
-        empty.add(done);
+        on_no_sockets_left.add(done);
       }));
       try {
         const report = hub.stop({ deadline: deadline - CLOSE_HANDSHAKE_MS });
-        check_empty();
+        notify_if_no_sockets_left();
         return { ...await report, destroyed: await closed };
       } finally {
-        check_empty();
+        notify_if_no_sockets_left();
         await closed;
       }
     },

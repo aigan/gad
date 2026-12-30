@@ -270,8 +270,8 @@ export class Tx {
       // A doc removed while the action ran is not made anew.
       const now = d || w.created ? this.get(w) : undefined;
       if (!now) throw new Refusal('not_found', `no ${w.kind} ${w.key}`);
-      // A patch over no data would be committed as the whole doc.
-      if (!w.created && w.patches.length && d.data === undefined) throw new Refusal('transient', d.fields.not_live?.why || 'not read');
+      // A patch over no data would be committed as the whole doc, and `#apply` takes no append to it.
+      if (!w.created && (w.patches.length || w.appended?.length) && d.data === undefined)throw new Refusal('transient', d.fields.not_live?.why || 'not read');
       if (d && w.created) {
         // Removed and created anew: a new doc, which keeps no field, member or stream of the one it replaces.
         out.push({ kind: w.kind, key: w.key, gone: true, by }, { kind: w.kind, key: w.key, data: now.data,
@@ -536,7 +536,7 @@ export class Source {
       // Deriving is no kept field: the doc is deriving while its last change said so.
       d.deriving = ch.deriving === true;
       // The first data of a doc made without any goes whole: a reader told only its `not_live` holds no field and no list.
-      if (unread && 'data' in ch) complete_change(c, d, fields_of(d));
+      if (unread && 'data' in ch) complete_change(c, { doc: d, fields: fields_of(d) });
       else if (d.deriving) c.deriving = true;
       d.ver_g = g;
       // Presence and flux say what other tabs do, not what the doc is: they leave an action's version current.

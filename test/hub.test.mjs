@@ -447,7 +447,10 @@ describe('actions run in the source', () => {
     }
     assert.throws(() => source.flux('board', 'b', /** @type {any} */ (undefined), { value: 'x', actor: 'ann' }),
       { name: 'TypeError', message: 'board/b: flux needs a field' });
-    assert.equal(source.fluxes.size, 0);
+    assert.equal(source.commit_pending(), null, 'the refused mark left nothing to commit');
+    source.flux('board', 'b', 'name', { value: 'x', actor: 'ann' });
+    source.commit_pending();
+    assert.deepEqual(source.docs.get('board/b').fields.flux, { name: { by: 'ann', value: 'x' } });
   });
 
   it('refuse a flux, an unflux and a method of a kind no source has', async () => {
@@ -510,6 +513,22 @@ describe('actions run in the source', () => {
     assert.deepEqual(source.docs.get('board/b').data, { tags: ['a'] });
   });
 
+  it('refuse to make a source without an owner or a ver_base', () => {
+    const no = { name: 'TypeError', message: 'a source needs an owner and a ver_base' };
+    for (const options of [{ ver_base: 'A' }, { owner: 'r1' }]) assert.throws(() => new Source(/** @type {any} */ (options)), no);
+  });
+
+  it('refuse an inherited object name as an action, of a kind with actions and of one without', async () => {
+    for (const actions of [{ board: {} }, {}]) {
+      const { source, ask } = setup({ docs: [board('b', {})], actions });
+      for (const name of ['constructor', 'toString']) {
+        const [answer] = await ask({ type: 'method', name, kind: 'board', key: 'b', params: {}, version: null });
+        assert.deepEqual(answer.error, { class: 'not_found', why: `no action board.${name}` });
+      }
+      assert.equal(source.ver_g, 1, 'nothing was committed');
+    }
+  });
+
   it('refuse a stale version, what authorize refuses, a missing doc or action, and pass a Refusal on', async () => {
     const actions = { board: { close() { throw new Refusal('transient', 'source busy'); }, boom() { throw new Error('bug'); } } };
     const authorize = { board: ({ actor, name }) => (name === 'paid' ? `${actor} may not` : true) };
@@ -555,7 +574,10 @@ describe('actions run in the source', () => {
     const d = source.docs.get('log/l');
     assert.deepEqual([d.data, d.stream.items, source.ver_g, source.reserved.size, conn.take()], [{}, [], 1, 0, []]);
     assert.throws(() => source.flux('log', 'l', 'n', { value: 1n, actor: 'ann' }), TypeError);
-    assert.equal(source.pending.size, 0, 'a mark no commit could carry is not kept for the next one');
+    assert.deepEqual([source.commit_pending(), conn.take()], [null, []], 'a mark no commit could carry is not kept for the next one');
+    source.flux('log', 'l', 'name', { value: 'x', actor: 'ann' });
+    source.commit_pending();
+    assert.deepEqual(conn.take().flatMap((m) => m.changes.map((c) => c.flux)), [{ name: { by: 'ann', value: 'x' } }]);
   });
 
   it('refuse every action of a source given no handlers, the built-in set too', async () => {
@@ -624,6 +646,15 @@ describe('actions run in the source', () => {
     await assert.rejects(source.run('set', 'board', 'x', { n: 1 }, { actor: 'ann' }), { class: 'transient', why: 'down' });
     await assert.rejects(source.run('set', 'board', 'y', { n: 1 }, { actor: 'ann' }), { class: 'transient', why: 'not read' });
     assert.deepEqual([source.ver_g, source.view('board', 'x').data], [2, undefined]);
+  });
+
+  it('refuse an append to another doc with no data as they refuse a set of it', async () => {
+    const card = { kind: 'card', key: 'c' };
+    const actions = { board: { log(_, tx) { tx.append(card, ['a']); } } };
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [board('b', {})], actions, authorize: { board: () => true } });
+    source.commit([{ ...card, not_live: { why: 'down' } }]);
+    await assert.rejects(source.run('log', 'board', 'b', {}, { actor: 'ann' }), { class: 'transient', why: 'down' });
+    assert.equal(source.ver_g, 2);
   });
 
   it('append each item as it was when it was appended', async () => {
@@ -1601,21 +1632,37 @@ describe('presence, flux and restarts', () => {
     assert.deepEqual(marks(bo), [null], 'the older mark ended with its tab');
   });
 
+  it('close only the tab whose write of a changed mark fails, and answer the flux that changed it', async (t) => {
+    t.mock.method(console, 'error', () => {});
+    const { other, ann, send } = await two_hubs();
+    let broken = false;
+    const closes = [];
+    const cat = other.connect({ actor: 'cat', send: () => { if (broken) throw new Error('write failed'); }, on_close: (code) => closes.push(code) });
+    await send(cat, { type: 'sub' });
+    await send(ann, { type: 'flux', field: 'name', value: 'Ma' });
+    await send(cat, { type: 'flux', field: 'name', value: 'Ca' });
+    ann.take();
+    broken = true;
+    await send(ann, { type: 'unflux', field: 'name' });
+    const results = ann.take().filter((m) => m.type === 'result');
+    assert.deepEqual([results.map((m) => m.error), cat.closed, closes], [[undefined], true, [1011]]);
+  });
+
   // Sources `first` before `second`, both holding board/b, and tabs that resume `second`'s copy.
   async function two_copies() {
     const [first, second] = ['A', 'B'].map((ver_base) => new Source({ owner: 'r1', ver_base, ver_g: 1, kinds: ['board'], docs: [board('b', {})] }));
     const hub = new Hub({ ver_base: 'H', sources: [first, second], leaving_ms: 20 });
     let id = 0;
-    const send = async (conn, msg) => { conn.receive({ id: ++id, kind: 'board', key: 'b', ...msg }); await hub.flush(); };
+    const send = async (conn, msg) => { conn.receive({ id: ++id, kind: 'board', key: 'b', ...msg }); await conn.hub.flush(); };
     const marks = (conn) => conn.take().flatMap((m) => m.changes ?? []).map((c) => c.flux);
-    const tab = async (actor, ver_base = 'B') => {
+    const tab =async (actor, ver_base = 'B') => {
       const conn = hub.connect({ actor });
       await send(conn, { type: 'sub', version: { ver_base, ver_g: 1 } });
       conn.take();
       return conn;
     };
     const held = () => [first, second].map((s) => s.docs.get('board/b').fields.flux ?? null);
-    return { hub, send, marks, tab, held };
+    return { first, second, hub, send, marks, tab, held };
   }
   const name_flux = (value) => ({ type: 'flux', field: 'name', value });
   const name_unflux = { type: 'unflux', field: 'name' };
@@ -1651,6 +1698,38 @@ describe('presence, flux and restarts', () => {
     assert.deepEqual(held(), [null, null]);
   });
 
+  it('keep the mark on one copy when the other source removes the doc, and take it back at close', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { first, second, hub, send, tab } = await two_copies();
+    const ann = await tab('ann');
+    await send(ann, name_flux('Ma'));
+    first.commit([{ kind: 'board', key: 'b', gone: true }]);
+    await hub.flush();
+    hub.close(ann);
+    t.mock.timers.tick(20);
+    assert.equal(second.docs.get('board/b').fields.flux ?? null, null);
+  });
+
+  it('restore a refused unflux on one copy when the other source removed the doc meanwhile', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { first, second, hub, send, tab, held } = await two_copies();
+    const ann = await tab('ann');
+    await send(ann, name_flux('Ma'));
+    const flux = second.flux;
+    const requests = answer_later(second);
+    send(ann, name_unflux);
+    await turn();
+    first.commit([{ kind: 'board', key: 'b', gone: true }]);
+    await turn();
+    requests[0].refuse();
+    await turn();
+    second.flux = flux;
+    assert.deepEqual(second.docs.get('board/b').fields.flux, { name: { by: 'ann', value: 'Ma' } });
+    hub.close(ann);
+    t.mock.timers.tick(20);
+    assert.equal(second.docs.get('board/b').fields.flux ?? null, null);
+  });
+
   it('mark the served copy again when a tab resends its flux before its sub', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const { hub, send, tab, held } = await two_copies();
@@ -1658,6 +1737,19 @@ describe('presence, flux and restarts', () => {
     await send(ann, name_flux('Ma'));
     hub.close(ann);
     const again = hub.connect({ actor: 'ann' });
+    await send(again, name_flux('Ma'));
+    t.mock.timers.tick(20);
+    assert.deepEqual(held(), [null, { name: { by: 'ann', value: 'Ma' } }]);
+  });
+
+  it('mark the served copy again when a tab resends its flux on another hub of the sources', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { first, second, hub, send, tab, held } = await two_copies();
+    const other = new Hub({ ver_base: 'H2', sources: [first, second], leaving_ms: 20 });
+    const ann = await tab('ann');
+    await send(ann, name_flux('Ma'));
+    hub.close(ann);
+    const again = other.connect({ actor: 'ann' });
     await send(again, name_flux('Ma'));
     t.mock.timers.tick(20);
     assert.deepEqual(held(), [null, { name: { by: 'ann', value: 'Ma' } }]);
@@ -2226,6 +2318,22 @@ describe('presence, flux and restarts', () => {
     assert.deepEqual(marks(ann).at(-1), { note: { by: 'cat', value: 'x' } });
   });
 
+  it('show a writer below the newest that newest mark, not the one the owner holds, while both are unanswered', async () => {
+    const { source, hub, ann, bo, send, marks } = await two_hubs();
+    await send(ann, { type: 'flux', field: 'name', value: 'Ma' });
+    const requests = answer_later(source);
+    send(bo, { type: 'flux', field: 'name', value: 'Bo' });
+    await turn();
+    send(hub.connect({ actor: 'cy' }), { type: 'flux', field: 'name', value: 'Cy' });
+    await turn();
+    assert.equal(requests.length, 2);
+    marks(bo);
+    send(bo, { type: 'sub' });
+    await turn();
+    assert.deepEqual(source.docs.get('board/b').fields.flux, { name: { by: 'ann', value: 'Ma' } });
+    assert.deepEqual(marks(bo), [{ name: { by: 'cy', value: 'Cy' } }]);
+  });
+
   for (const [what, wait, resends] of [
     ['before its delay ends', 0, 1],
     ['after its delay ends', 20, 1],
@@ -2337,6 +2445,28 @@ describe('presence, flux and restarts', () => {
       assert.equal(source.docs.get('board/b').fields.flux, null);
     });
   }
+
+  it('restore the accepted mark when a refused flux was resent on another hub below a newer one', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { source, hub, other, ann, bo, send } = await two_hubs();
+    await send(ann, { type: 'flux', field: 'name', value: 'Ma' });
+    const flux = source.flux.bind(source);
+    const requests = answer_later(source);
+    send(ann, { type: 'flux', field: 'name', value: 'Max' });
+    send(bo, { type: 'flux', field: 'name', value: 'Bo' });
+    await turn();
+    hub.close(ann);
+    send(other.connect({ actor: 'ann' }), { type: 'flux', field: 'name', value: 'Max' });
+    await turn();
+    assert.equal(requests.length, 2, 'the resend is below the newer mark, so the source is not told');
+    requests[0].refuse();
+    await turn();
+    requests[1].accept();
+    await turn();
+    source.flux = flux;
+    await send(bo, { type: 'unflux', field: 'name' });
+    assert.deepEqual(source.docs.get('board/b').fields.flux, { name: { by: 'ann', value: 'Ma' } });
+  });
 
   it('keep no copy of a refused mark in a later request on another hub', async () => {
     const { source, hub, other, ann, bo, send } = await two_hubs();
@@ -4000,6 +4130,35 @@ describe('the hub sends a stream by offset and in parts', () => {
     });
   }
 
+  it('sends an empty append that ends deriving when the tab holds the whole stream and its socket reports drains', async () => {
+    const { hub, source } = logs({ n: 3, part_bytes: 1e6 });
+    source.commit([{ ...LOG, deriving: true }]);
+    const conn = hub.connect({ actor: 'bo', drained: () => Promise.resolve(), buffered: () => 0 });
+    await ask_log(hub, conn, { id: 1 });
+    source.commit([{ ...LOG, append: [] }]);
+    await hub.flush();
+    const end = 3 * (line(0).length + 1);
+    assert.deepEqual(conn.take().map((m) => [m.ver_g, m.changes]), [[3, [{ ...LOG, append: { stream: 's1', at: end, end, items: [] } }]]]);
+  });
+
+  it('sends an empty append that ends deriving as the last part of a transfer is sent', async () => {
+    const { hub, source } = logs({ n: 20 });
+    source.commit([{ ...LOG, deriving: true }]);
+    const got = [];
+    let ended = false;
+    const conn = hub.connect({ actor: 'bo', send: (msg) => {
+      got.push(msg);
+      const append = msg.changes?.[0].append;
+      if (!append || append.more || ended) return;
+      ended = true;
+      source.commit([{ ...LOG, append: [] }]);
+    } });
+    conn.receive({ type: 'sub', id: 1, ...LOG });
+    await hub.flush();
+    const last = got.findLast((m) => m.type === 'tx');
+    assert.deepEqual([last.ver_g, last.changes[0].append.items, 'deriving' in last.changes[0]], [3, [], false]);
+  });
+
   it('sends a stream that starts over whole under its new id, and a doc sent again by a restarted owner with no item', async () => {
     const { hub, conn, source } = logs({ n: 3, part_bytes: 1e6 });
     conn.receive({ type: 'sub', id: 1, ...LOG });
@@ -4211,6 +4370,20 @@ describe('a tentative doc is reserved for one connection', () => {
     await assert.rejects(reserved, { class: 'denied', message: 'todo todo-1 exists' });
     assert.equal(source.reserved.size, 0);
     assert.deepEqual(source.docs.get('todos/all').data, {}, 'nothing of the refused action is committed');
+  });
+
+  it('refuse a reservation whose key a source beside stored a doc under while the action waited', async () => {
+    let resume;
+    const { source, run } = racing({
+      async reserve(_, tx) { tx.tentative('todo'); await new Promise((r) => { resume = r; }); },
+    });
+    const beside = new Source({ owner: 'r2', ver_base: 'B', kinds: ['todo'] });
+    new Hub({ ver_base: 'H', sources: [source, beside] });
+    const reserved = run('reserve', 'ann');
+    beside.commit([{ kind: 'todo', key: 'todo-1', data: {} }]);
+    resume();
+    await assert.rejects(reserved, { class: 'denied', message: 'todo todo-1 exists' });
+    assert.equal(source.reserved.size, 0);
   });
 
   it('drop a tentative doc nobody added when its connection closes, and answer its resume on a new one gone above the version it was sent at', async () => {

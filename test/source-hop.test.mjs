@@ -682,6 +682,16 @@ describe('the connection to a source', () => {
     assert.deepEqual(states, ['up', 'down']);
   });
 
+  it('says alive also on a connection that said offline', async () => {
+    const w = world({ alive_ms: 20, dead_ms: 120 });
+    w.open();
+    w.feed({ type: 'offline' });
+    w.take();
+    await new Promise((r) => setTimeout(r, 70));
+    assert.ok(w.take('alive').length >= 1);
+    w.link.handle.closed();
+  });
+
   it('holds the hello of a successor until the connection that said offline has closed', () => {
     const w = world();
     const states = [];
@@ -749,6 +759,80 @@ describe('the connection to a source', () => {
       assert.deepEqual(states, ['down']);
     });
   }
+
+  it('refuses a proto it does not speak, and a connection it cannot use', () => {
+    for (const proto of [0, 1.5, 3]) assert.throws(() => new RemoteSource({ actor: 'hub', proto }), TypeError, `proto ${proto}`);
+    assert.throws(() => new RemoteSource().connect({ send() {} }), /add the source to a hub/);
+    assert.throws(() => world().remote.connect({}), TypeError);
+  });
+
+  it('sends every waiting action once when send() answers each before it returns', async () => {
+    const w = world();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    for (const id of [1, 2, 3]) a.receive({ type: 'method', id, req: `t.${id}`, name: 'set', kind: 'board', key: 'b1', params: {} });
+    w.hub.flush();
+    a.take();
+    const sent = [];
+    const handle = w.remote.connect({ send: (line) => {
+      const msg = decode(line);
+      if (msg.type !== 'method') return;
+      sent.push(msg.req);
+      handle.receive(encode({ type: 'result', id: msg.id }));
+    } });
+    handle.receive(encode({ type: 'welcome', ver_base: 'r1-a', build: 's', actor: 'hub', proto: 2, owner: 'source:r1' }));
+    await tick();
+    assert.deepEqual(sent, ['t.1', 't.2', 't.3']);
+    assert.deepEqual(a.take().filter((m) => m.type === 'result').map((m) => m.id), [1, 2, 3]);
+  });
+
+  it('asks for four pushed members at a time, and at once for one a tab subscribes', async () => {
+    const at = (ver_g) => ({ ver_base: 'r1-a', ver_g });
+    const w = world();
+    w.open();
+    const a = w.hub.connect({ actor: 'user:ann' });
+    tab_sub(a, 1, 'l');
+    const [list] = w.take('sub');
+    const members = [1, 2, 3, 4, 5, 6].map((n) => ({ kind: 'board', key: `m${n}` }));
+    w.feed(w.doc('l', { name: 'All' }, 4, { members }));
+    w.feed({ type: 'ready', id: list.id, version: at(4) });
+    await tick();
+    const first = w.take('sub');
+    assert.deepEqual(first.map((m) => m.key), ['m1', 'm2', 'm3', 'm4']);
+    const answer = async (request, ver_g) => {
+      w.feed(w.doc(request.key, {}, ver_g));
+      w.feed({ type: 'ready', id: request.id, version: at(ver_g) });
+      await tick();
+    };
+    await answer(first[0], 5);
+    assert.deepEqual(w.take('sub').map((m) => m.key), ['m5']);
+    tab_sub(a, 2, 'm6');
+    assert.deepEqual(w.take('sub').map((m) => m.key), ['m6']);
+    // The turn of `m6` comes: it is not asked for again.
+    await answer(first[1], 6);
+    assert.deepEqual(w.take('sub'), []);
+  });
+
+  it('holds a queued member\'s turn across a closed connection', async () => {
+    const w = world();
+    w.open();
+    tab_sub(w.hub.connect({ actor: 'user:ann' }), 1, 'l');
+    const [list] = w.take('sub');
+    const members = [1, 2, 3, 4, 5, 6].map((n) => ({ kind: 'board', key: `m${n}` }));
+    w.feed(w.doc('l', { name: 'All' }, 4, { members }));
+    w.feed({ type: 'ready', id: list.id, version: { ver_base: 'r1-a', ver_g: 4 } });
+    await tick();
+    w.link.handle.closed();
+    w.take();
+    w.open();
+    const again = w.take('sub');
+    assert.deepEqual(again.map((m) => m.key), ['l', 'm1', 'm2', 'm3', 'm4']);
+    for (const [n, key] of [[1, 'm5'], [2, 'm6']]) {
+      w.feed(w.doc(again[n].key, {}, 4 + n));
+      w.feed({ type: 'ready', id: again[n].id, version: { ver_base: 'r1-a', ver_g: 4 + n } });
+      await tick();
+      assert.deepEqual(w.take('sub').map((m) => m.key), [key]);
+    }
+  });
 
   it('greets no waiting successor while the hub closes every connection', async () => {
     const w = world();
@@ -1646,6 +1730,55 @@ describe('what the hub keeps and drops of a source', () => {
     assert.deepEqual(w.remote.docs.get('board/l').fields.viewers, ['user:cy']);
   });
 
+  it('says an unreadable doc is deriving only while the last change before the ready says so', async () => {
+    for (const last of [true, false]) {
+      const w = await listed();
+      w.link.handle.closed();
+      w.open();
+      const [resume] = w.take('sub');
+      w.a.take();
+      const change = (ver_g, fields) => w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g,
+        changes: [{ kind: 'board', key: 'l', ...fields }] });
+      const not_live = { why: 'gone dark' };
+      change(7, { not_live, deriving: true });
+      change(8, { viewers: ['user:cy'], ...(last ? { deriving: true } : {}) });
+      w.feed({ type: 'ready', id: resume.id });
+      await tick();
+      // A tab that held the doc is told its `not_live` alone; a later reader is sent all that is said of it.
+      assert.deepEqual(changes_of(w.a, 'l').map((c) => c.not_live), [not_live]);
+      const b = w.hub.connect({ actor: 'user:bo' });
+      tab_sub(b, 1, 'l');
+      await tick();
+      assert.deepEqual(changes_of(b, 'l').map((c) => [c.not_live, c.deriving === true]), [[not_live, last]]);
+    }
+  });
+
+  it('keeps a list waiting for its own member when another kept list stops asking for members', async () => {
+    const w = await listed();
+    tab_sub(w.a, 2, 'k');
+    w.feed(w.doc('k', { name: 'Other' }, 4, { members: [] }));
+    w.feed({ type: 'ready', id: w.take('sub')[0].id, version: { ver_base: 'r1-a', ver_g: 4 } });
+    // Bo keeps `m` asked for, so only the switch of Ann's list ends her wait for it.
+    const b = w.hub.connect({ actor: 'user:bo' });
+    tab_sub(b, 1, 'l');
+    await tick();
+    w.a.take();
+    w.add(5);
+    w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'k', members: [{ kind: 'board', key: 'n' }] }] });
+    tab_sub(w.a, 3, 'l', { version: { ver_base: 'r1-a', ver_g: 4 }, push_members: false });
+    await tick();
+    // The switch is answered with its own list, and the other one still waits for `n`.
+    assert.deepEqual(w.a.take().flatMap((m) => m.changes ?? []).map((c) => c.key), ['l']);
+    const asked = w.take('sub');
+    assert.deepEqual(asked.map((m) => m.key), ['m', 'n']);
+
+    w.feed(w.doc('n', { name: 'N' }, 7));
+    w.feed({ type: 'ready', id: asked[1].id, version: { ver_base: 'r1-a', ver_g: 7 } });
+    await tick();
+    const with_list = w.a.take().filter((m) => m.changes?.some((c) => c.key === 'k'));
+    assert.deepEqual(with_list.map((m) => m.changes.some((c) => c.key === 'n')), [true]);
+  });
+
   it('takes the doc whole that answers a resume behind a live not_live and a change of fields', async () => {
     const w = await listed();
     const change = (ver_g, fields) => w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g,
@@ -2474,8 +2607,49 @@ describe('what the hub refuses and repeats on the source hop', () => {
     assert.deepEqual(w.take('sub').map((m) => m.key), ['b1']);
   });
 
+  it('refuses an answer with the id null, and settles no action still to be sent by it', async () => {
+    const w = await holding();
+    w.feed({ type: 'offline' });
+    w.a.receive({ type: 'method', id: 2, req: 'ann.set', kind: 'board', key: 'b1', name: 'set', params: {}, version: null });
+    w.hub.flush();
+    assert.deepEqual(w.take('method'), []);
+    w.feed({ type: 'result', id: null });
+    await tick();
+    assert.equal(w.link.ended?.code, 'unknown_id');
+    assert.deepEqual(w.a.take().filter((m) => m.type === 'result'), []);
+    w.open();
+    assert.deepEqual(w.take('method').map((m) => m.req), ['ann.set']);
+  });
+
+  it('takes a ready for a doc released before it came', async () => {
+    // A tab's `unsub` waits for its open `sub`, so a first `sub` is released by the tab's close.
+    const first = world();
+    first.open();
+    const a = first.hub.connect({ actor: 'user:ann' });
+    tab_sub(a, 1, 'b1');
+    const [sub] = first.take('sub');
+    a.close();
+    assert.deepEqual(first.take().map((m) => [m.type, m.key]), [['unsub', 'b1']]);
+    first.feed(first.doc('b1', { n: 1 }, 5));
+    first.feed({ type: 'ready', id: sub.id, version: at(5) });
+    await tick();
+    assert.equal(first.link.ended, null);
+
+    const w = await holding();
+    w.link.handle.closed();
+    w.open();
+    const [resume] = w.take('sub');
+    assert.deepEqual(resume.version, at(5));
+    w.a.receive({ type: 'unsub', id: 2, kind: 'board', key: 'b1' });
+    w.hub.flush();
+    w.feed({ type: 'ready', id: resume.id, version: at(5), unchanged: true });
+    await tick();
+    assert.equal(w.link.ended, null);
+    assert.deepEqual(changes_of(w.a, 'b1'), []);
+  });
+
   it('refuses a tx out of shape and relays nothing of it', async () => {
-    for (const [note, bad] of [['ver_base', { ver_base: 'r1-b' }], ['ver_g', { ver_g: undefined }], ['changes', { changes: undefined }],
+    for (const [note, bad] of [['owner', { owner: 'source:r2' }], ['ver_base', { ver_base: 'r1-b' }], ['ver_g', { ver_g: undefined }], ['changes', { changes: undefined }],
       ['append', { changes: [{ kind: 'board', key: 'b1', append: { text: 'x' } }] }]]) {
       const w = await holding();
       w.feed({ ...w.doc('b1', { n: 2 }, 6), ...bad });
@@ -2567,6 +2741,19 @@ describe('what the hub refuses and repeats on the source hop', () => {
       await tick();
       assert.deepEqual(a.take().filter((m) => m.type === 'nosub'), [{ type: 'nosub', id: 1, error: refusal }]);
       assert.equal(w.link.ended, null);
+    }
+  });
+
+  it('refuses an action and a flux with an empty why for a result that gives no reason', async () => {
+    for (const [type, extra] of [['method', { name: 'set', params: {} }], ['flux', { field: 'name', value: 'x' }]]) {
+      const w = world();
+      w.open();
+      const a = w.hub.connect({ actor: 'user:ann' });
+      a.receive({ type, id: 1, kind: 'board', key: 'b1', ...extra });
+      w.hub.flush();
+      w.feed({ type: 'result', id: w.take(type)[0].id, error: { class: 'denied' } });
+      await tick();
+      assert.deepEqual(a.take().filter((m) => m.type === 'result'), [{ type: 'result', id: 1, error: { class: 'denied', why: '' } }], type);
     }
   });
 

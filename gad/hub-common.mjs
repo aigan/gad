@@ -50,7 +50,10 @@ export { DOC_FIELDS };
  * @typedef {Omit<Change, 'append' | 'members' | 'stream'> & {members?: Ref[], append?: StreamPart, stream?: never}} TxChange
  *   A change as a `tx` carries it: a cleared list is `[]`, and stream items, a new stream's too, are a part in `append`.
  */
-/** @typedef {OwnerVersion & {type: 'tx', changes: TxChange[]}} TxMessage */
+/**
+ * @template [C=TxChange]
+ * @typedef {OwnerVersion & {type: 'tx', changes: C[]}} TxMessage
+ */
 /**
  * @typedef {Record<string, unknown> & {type: string, id?: RequestId, kind?: Kind, key?: Key, version?: Version | null,
  *   push_members?: boolean, offset?: {stream: string, end: number}, field?: Field, value?: unknown, name?: ActionName,
@@ -111,14 +114,13 @@ export const same = (/** @type {unknown} */ a, /** @type {unknown} */ b) => JSON
 /**
  * Completes a change that brings a doc whole, for a reader that may hold nothing of it: adds the doc's members, `[]`
  * once cleared, `fields`, and whether it is deriving. The hub and its sources build every such change here.
- * @template {object} C
- * @param {C} c
- * @param {Pick<DocRecord, 'members' | 'deriving'>} d
- * @param {DocFields} fields the doc's fields to add
+ * @template {Ref} C
+ * @param {C} c the change, written into
+ * @param {{doc: Pick<DocRecord, 'members' | 'deriving'>, fields: DocFields}} from the doc and its fields to add
  * @returns {C & Pick<TxChange, 'members' | 'deriving' | keyof DocFields>}
  */
-export const complete_change = (c, d, fields) => Object.assign(c, Array.isArray(d.members) ? { members: d.members } : {}, fields,
-  d.deriving === true ? { deriving: true } : {});
+export const complete_change = (c, { doc, fields }) => Object.assign(c, Array.isArray(doc.members) ? { members: doc.members } : {},
+  fields, doc.deriving === true ? { deriving: true } : {});
 
 /**
  * The change that brings a doc held whole, with the fields it has.
@@ -126,7 +128,7 @@ export const complete_change = (c, d, fields) => Object.assign(c, Array.isArray(
  * @param {Pick<DocRecord, 'kind' | 'key' | 'members' | 'fields' | 'deriving'> & {data: D}} d
  */
 export const whole_change = (d) =>
-  complete_change({ kind: d.kind, key: d.key, ...(d.data === undefined ? {} : { data: d.data }) }, d, d.fields);
+  complete_change({ kind: d.kind, key: d.key, ...(d.data === undefined ? {} : { data: d.data }) }, { doc: d, fields: d.fields });
 
 /**
  * A `tx` in the owner's name, at the version `source` has unless another is given.
@@ -134,7 +136,7 @@ export const whole_change = (d) =>
  * @param {OwnerVersion} source one with an owner: nothing is sent in the name of a source that has none yet
  * @param {C[]} changes
  * @param {Version} [version]
- * @returns {OwnerVersion & {type: 'tx', changes: C[]}}
+ * @returns {TxMessage<C>}
  */
 export const tx_of = (source, changes, { ver_base, ver_g } = source) => ({ type: 'tx', owner: source.owner, ver_base, ver_g, changes });
 
