@@ -80,7 +80,7 @@ describe('the header names a doc and owns nothing else', () => {
     assert.deepEqual(formatter_doc.header(list).slice(3), [' ', list.state]);
   });
 
-  it('leaves a derived doc\'s state to the body,so the header runs no computed data', () => {
+  it('leaves a derived doc\'s state to the body, so the header runs no computed data', () => {
     let runs = 0;
     class Sum extends Doc {
       static kind = 'sum';

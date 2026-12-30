@@ -1499,13 +1499,9 @@ export class Hub {
     const out = new Map();
     for (const ch of changes) {
       const id = id_of(ch.kind, ch.key);
-      const before = out.get(id);
-      if (!before) { out.set(id, ch); continue; }
+      if (!out.has(id)) { out.set(id, ch); continue; }
       const d = source.docs.get(id);
-      /** @type {TxChange} */
-      const c = d ? this.#whole_doc_change(d) : { kind: ch.kind, key: ch.key, gone: true };
-      const by = ch.by ?? before.by;
-      out.set(id, by === undefined ? c : { ...c, by });
+      out.set(id, d ? this.#whole_doc_change(d) : { kind: ch.kind, key: ch.key, gone: true });
     }
     return [...out.values()];
   }
@@ -1552,7 +1548,7 @@ export class Hub {
       if (ch.gone && this.#stays(conn, source, id)) { held_elsewhere.push(id); continue; }
       const d = source.docs.get(id);
       // A doc that gained a stream leaves a reading source (source.md, *Left out*).
-      const c = !conn.serves(d) ? { kind: ch.kind, key: ch.key, gone: true, ...('by' in ch ? { by: ch.by } : {}) } : { ...ch };
+      const c = !conn.serves(d) ? { kind: ch.kind, key: ch.key, gone: true } : { ...ch };
       name_actor(c);
       if (is_bodyless(c) && unreadable(d)) {
         if (c.not_live) walk.unread.push([source, c]);
@@ -1610,14 +1606,14 @@ export class Hub {
     // Every append with its own `by`, and every actor of a doc, also two of one doc, which `#one_per_doc` merges.
     const appends = tx.changes.filter((c) => c.append);
     const actors = actors_by_doc(tx.changes);
-    tx = { ...tx, changes: this.#one_per_doc(source, tx.changes) };
+    const merged = { ...tx, changes: this.#one_per_doc(source, tx.changes) };
     /** @type {[Connection, Walk][]} */
     const deliveries = [];
     for (const conn of connections ?? [...this.conns]) {
       if (conn.closed || conn.quiet || conn.own(source)) continue;
       // A connection waiting for an earlier tx receives later changes in that same delivery.
       if (source.defer?.(conn, tx)) continue;
-      const walk = this.#gather_tx_delivery(conn, source, tx, actors);
+      const walk = this.#gather_tx_delivery(conn, source, merged, actors);
       if (walk.waits.length && source.defer?.(conn, tx, walk.waits)) continue;
       deliveries.push([conn, walk]);
     }
@@ -1662,7 +1658,7 @@ function actors_by_doc(changes) {
   /** @type {Map<DocId, Actor[]>} */
   const actors = new Map();
   for (const { kind, key, by } of changes) {
-    if (!by) continue;
+    if (by === undefined) continue;
     const id = id_of(kind, key);
     const named = actors.get(id);
     if (named) named.push(by);

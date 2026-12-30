@@ -1558,22 +1558,16 @@ describe('connections come and go', () => {
     assert.deepEqual(conns[1].sent, [{ type: 'viewed', kind: 'board', key: 'b' }, { type: 'leaving', kind: 'board', key: 'b' }]);
   });
 
-  it('says viewed again for a doc viewed anew after its last leaving', () => {
-    const { link, conns, board } = setup();
-    const b = board('b');
-    link.viewed(b);
-    link.leaving(b);
-    link.viewed(b);
-    assert.deepEqual(conns[0].sent, ['viewed', 'leaving', 'viewed'].map((type) => ({ type, kind: 'board', key: 'b' })));
-  });
-
-  it('ignores a leaving of a doc it has no viewed for', () => {
+  it('ignores a leaving with no viewed, and says viewed again after the last leaving', () => {
     const { link, conns, board } = setup();
     const b = board('b');
     link.leaving(b);
     assert.deepEqual(conns[0].sent, []);
     link.viewed(b);
-    assert.deepEqual(conns[0].sent, [{ type: 'viewed', kind: 'board', key: 'b' }], 'the ignored leaving is not counted');
+    link.leaving(b);
+    link.viewed(b);
+    assert.deepEqual(conns[0].sent, ['viewed', 'leaving', 'viewed'].map((type) => ({ type, kind: 'board', key: 'b' })),
+      'the ignored leaving is not counted');
   });
 });
 
@@ -1976,14 +1970,14 @@ describe('a host decides when the link tries again', () => {
     assert.deepEqual(attempts, [1, 2, 1]);
   });
 
-  for (const [name, wait] of [['is held for wake', on_wake], ['waits its time', () => 40]]) {
-    it(`leaves a link whose reconnect ${name} as it is when started again`, () => {
+  it('leaves a link whose reconnect is held for wake or waits its time as it is when started again', () => {
+    for (const [name, wait] of [['held for wake', on_wake], ['waiting its time', () => 40]]) {
       const { link, conns } = setup({ wait });
       conns[0].close();
       link.start();
-      assert.equal(conns.length, 1);
-    });
-  }
+      assert.equal(conns.length, 1, name);
+    }
+  });
 
   it('opens one connection however often the host wakes it', async () => {
     const { link, conns, welcome } = setup({ wait: on_wake });
@@ -2383,28 +2377,24 @@ describe('the link names no actor for a doc that keeps an earlier actor\'s conte
     assert.equal(heard(3, sent_whole(LIST, { members })), 'bob');
   });
 
-  it('for a whole doc whose append continues the stream, until one replaces the stream', async () => {
+  it('for a bare or whole-doc append that continues the stream, until one replaces the stream', async () => {
     const heard = await handed_over(log_whole);
-    assert.equal(heard(2, sent_whole(LOG, { append: part(20, 31, ['second line']) })), null);
+    assert.equal(heard(1, { ...LOG, append: part(20, 31, ['second line']) }), null);
+    assert.equal(heard(2, sent_whole(LOG, { append: part(31, 41, ['third line']) })), null);
     assert.equal(heard(3, sent_whole(LOG)), 'bob');
   });
 
-  it('for a bare append that continues the stream at the version held', async () => {
-    const heard = await handed_over(log_whole);
-    assert.equal(heard(1, { ...LOG, append: part(20, 31, ['second line']) }), null);
-  });
-
-  for (const [scope, restored_as, expected] of [['the welcomed actor', ['ann'], 'ann'], ['another actor', ['bob'], null], ['no actor', [], null]]) {
-    it(`unless they are its own: a doc restored under ${scope} and confirmed unchanged reports ${expected}`, () => {
+  it('unless they are its own: a restored doc confirmed unchanged reports the actor only when it matches', () => {
+    for (const [scope, restored_as, expected] of [['the welcomed actor', ['ann'], 'ann'], ['another actor', ['bob'], null], ['no actor', [], null]]) {
       const actors = [];
       const { link, conn, board } = setup({ on_doc: (_doc, actor) => actors.push(actor) });
       const version = { ver_base: 'A', ver_g: 1 };
       link.restore([{ kind: 'board', key: 'b', owner: 'r1', version, data: { n: 1 } }], ...restored_as);
       link.sub(board('b'));
       conn().deliver({ type: 'ready', id: 1, version, unchanged: true });
-      assert.deepEqual([actors, board('b').cached], [[expected], false]);
-    });
-  }
+      assert.deepEqual([actors, board('b').cached], [[expected], false], scope);
+    }
+  });
 });
 
 describe('a doc let go of and asked for again during a handover', () => {

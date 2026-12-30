@@ -137,10 +137,9 @@ export class PartTransfers {
   // rest waits for the socket.
   /** @param {TxChange} c @param {DocRecord} d */
   with_stream(c, d) {
-    const conn = this.#conn;
-    const id = id_of(d.kind, d.key);
     if (!d.stream) return;
-    const sent = conn.streams.get(id);
+    const id = id_of(d.kind, d.key);
+    const sent = this.#conn.streams.get(id);
     const same_stream = holds_place(d.stream, sent);
     const from = same_stream ? sent.end : d.stream.at;
     const left_to_parts = same_stream && from < stream_end(d.stream) && this.#can_send_in_parts(id);
@@ -155,9 +154,9 @@ export class PartTransfers {
   // append.
   /** @param {TxChange} c @param {DocRecord | undefined} d @param {() => void} make_change_whole */
   fit_stream(c, d, make_change_whole) {
-    const conn = this.#conn;
+    if (!c.append && !('data' in c)) return false;
     const id = id_of(c.kind, c.key);
-    const sent = conn.streams.get(id);
+    const sent = this.#conn.streams.get(id);
     let left_to_parts = false;
     if (c.append && !('data' in c)) {
       // With no transfer under way, parts take over only from a place the tab holds.

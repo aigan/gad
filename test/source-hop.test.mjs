@@ -684,12 +684,13 @@ describe('the connection to a source', () => {
     assert.deepEqual(states, ['up', 'down']);
   });
 
-  it('says alive also on a connection that said offline', async () => {
+  it('says alive also on a connection that said offline', (t) => {
+    t.mock.timers.enable({ apis: ['setInterval', 'Date'] });
     const w = world({ alive_ms: 20, dead_ms: 120 });
     w.open();
     w.feed({ type: 'offline' });
     w.take();
-    await new Promise((r) => setTimeout(r, 70));
+    t.mock.timers.tick(25);
     assert.ok(w.take('alive').length >= 1);
     w.link.handle.closed();
   });
@@ -1390,6 +1391,21 @@ describe('what the hub keeps and drops of a source', () => {
     w.feed({ type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 6, changes: [{ kind: 'board', key: 'l', by: 'user:ann' }] });
     w.feed(w.doc('m', { name: 'M' }, 6));
     w.feed({ type: 'ready', id: w.remote.requests.find((e) => e.body.key === 'm').id, version: { ver_base: 'r1-a', ver_g: 6 } });
+    await tick();
+    assert.deepEqual(changes_of(w.a, 'l').map((c) => c.by), ['user:bo']);
+  });
+
+  it('names another actor when one deferred tx replaces a doc as them, then as the tab\'s actor', async () => {
+    const w = await listed();
+    w.feed({
+      type: 'tx', owner: 'source:r1', ver_base: 'r1-a', ver_g: 5,
+      changes: [
+        { kind: 'board', key: 'l', gone: true, by: 'user:bo' },
+        { kind: 'board', key: 'l', data: { name: 'All' }, members: [{ kind: 'board', key: 'm' }], by: 'user:ann' },
+      ],
+    });
+    w.feed(w.doc('m', { name: 'M' }, 5));
+    w.feed({ type: 'ready', id: w.remote.requests.find((e) => e.body.key === 'm').id, version: { ver_base: 'r1-a', ver_g: 5 } });
     await tick();
     assert.deepEqual(changes_of(w.a, 'l').map((c) => c.by), ['user:bo']);
   });
