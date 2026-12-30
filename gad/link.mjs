@@ -1,15 +1,7 @@
-// The link client: a tab's half of the wire protocol (protocol/wire.md) over
-// one connection at a time, a Store's source. It counts the store's holds per
-// doc and subscribes each doc once, applies each `tx` in one engine
-// transaction, resumes what it holds on every new connection, sends again
-// every request a dead connection left open (an action under its own `req`,
-// so it runs once; a `sub` nobody holds any more is ended instead), and
-// settles action jobs on the answer's versions. A doc's append stream is taken
-// by offset: an append that continues what the doc holds is added, a repeat
-// is dropped, and any other is left out and the doc resumed from the offset
-// held, so no held item is ever rewritten. When it opens a connection
-// again and when it tries a refused request again is the host's to decide
-// (`wait`, `wake`); the default is a backoff.
+// The link client: a tab's half of the wire protocol (protocol/wire.md), a Store's source. It
+// subscribes each held doc once, applies each `tx` in one engine transaction, resumes what it
+// holds on every new connection, sends again what a dead one left open and settles action jobs.
+// When it tries again is the host's to decide (`wait`, `wake`); the default is a backoff.
 // guide/03-source-hub-link.html shows the link running, and
 // guide/14-reconnect-and-upgrade.html shows a reconnect and a hub upgrade.
 //
@@ -152,12 +144,9 @@ export function backoff({ retry_ms = RETRY_MS, retry_max_ms = RETRY_MAX_MS } = {
 
 /**
  * A `wait` for a host that tries again on its own events: the link holds every
- * reconnect and every refused request until the host calls `link.wake()`. One
- * request goes at once: the one a stopping hub refused unrun (wire rule 13).
- * The link has opened the next connection by then, and the request waits for
- * that connection's `welcome`. The first connection after an `offline` is the
- * link's own and asks no policy; a later one, after that one was refused or
- * said `offline` itself, is held like any reconnect.
+ * reconnect and every refused request until the host calls `link.wake()`. Only
+ * a request a stopping hub refused unrun goes at once (wire rule 13), after the
+ * next connection's `welcome`.
  * @type {Wait}
  */
 export const on_wake = ({ what, error }) => (what === 'request' && error?.why === 'offline' ? 0 : null);
@@ -211,20 +200,14 @@ export function websocket_transport(url, { WebSocket: WS = globalThis.WebSocket 
  * that actor, and is null otherwise. For a refusal, it names the answering connection's actor.
  * The link becomes `store.source`.
  *
- * `wait({what, attempt, error})` is the host's retry policy. The link calls it
- * when it has no connection left (`what: 'reconnect'`, `attempt` 1 for the
- * first) and when a request was refused `transient` (`what: 'request'`,
- * `error` the refusal). A number is how many ms the link waits before it
- * tries; `null` makes it wait for `wake()`. The default is `backoff` over
- * `retry_ms` and `retry_max_ms`; `on_wake` leaves every attempt to the host.
- * On a hub's `offline` the link opens the next connection at once, as attempt
- * 1, without asking. When that connection is refused, or is welcomed and says
- * `offline` before anything else, the next is asked of `wait` as attempt 2,
- * with `error` `{class: 'transient', why: 'offline'}`, and so on until a
- * connection delivers something after its `welcome`.
- * `welcome_ms`, `silence_ms` and `ack_min_ms` are the protocol's deadlines
- * for a connection that is open: each closes a dead one, none opens the next,
- * and no `wait` changes them.
+ * `wait({what, attempt, error})` is the host's retry policy, asked when no
+ * connection is left (`what: 'reconnect'`, `attempt` 1 for the first) and when
+ * a request was refused `transient` (`what: 'request'`, `error` the refusal).
+ * A number is how many ms the link waits before it tries; `null` makes it wait
+ * for `wake()`. The first connection after a hub's `offline` is opened without
+ * asking; a failed one is asked of `wait` as attempt 2, with `error`
+ * `{class: 'transient', why: 'offline'}`. `welcome_ms`, `silence_ms` and
+ * `ack_min_ms` close a dead connection; none opens the next.
  */
 export class Link {
   #sets_agent = false;
@@ -414,7 +397,7 @@ export class Link {
     this.#end_grace(m);
     if (this.#on_wire(id)) { this.#update_member_delivery(doc); return; }
     // Rule 6: a doc with no data that a sub still open names comes pushed before that sub's
-    // answer, which asks for it then if it did not (`#answer`). Meanwhile it is loading, as a doc
+    // answer, which asks for it then if it did not (`#sub_answer`). Meanwhile it is loading, as a doc
     // on the wire. A doc with data is resumed at once, by its version.
     if (push_members && world.withoutRecording(() => doc.data) === undefined && this.#owed(id)) {
       this.deferred.add(id);
@@ -501,7 +484,6 @@ export class Link {
     });
   }
 
-  /** Another field change from this actor is coming (`flux`); `unflux` takes it back. */
   /**
    * Says another change of `field` is about to come from this actor, with `value`. It stands
    * until `unflux`, and is sent again on every new connection, as presence is: a hub ends a
@@ -574,14 +556,10 @@ export class Link {
   /**
    * Whether an action's answered `versions` show on `doc` (the store's settling
    * rule): `undefined` for a doc the link does not feed; `true` when the doc's
-   * owner is not among them, or no resume of the doc is owed (rule 10: the
-   * answer follows every `tx` it caused on this connection), or the doc holds
+   * owner is not among them, or no resume of the doc is owed, or the doc holds
    * that version or one of a newer `ver_base`; `false` until its resume lands.
-   * A `sub` of the doc that is open or waiting is an owed resume too: the hub
-   * subscribes the doc only when it answers, so the answer may precede the `tx`.
-   * An answer that came `outside` this connection (an action sent by
-   * `doc.action`'s `via`) has no such order, so only the version held counts:
-   * `false` until the `tx` or a resume brings it.
+   * An answer that came `outside` this connection (`doc.action`'s `via`) has no
+   * order with its `tx`, so only the version held counts.
    * @param {Doc} doc
    * @param {OwnerVersion[]} versions
    * @param {{outside?: boolean}} [options]
@@ -861,12 +839,8 @@ export class Link {
   }
 
   // The order of subs, in one place. Sends a resume of each doc in `resumes` and each sub among
-  // `waiting` as the entry it is, and returns the rest of `waiting` in its order. A sub goes out
-  // after those of the docs its doc names (`names`), depth first: an answer that brings a doc whole
-  // pushes only what the connection does not subscribe yet, so a held member or referent resumed
-  // first is not sent a second time. An unsub that waits ahead of the sub of its doc goes out with
-  // that sub, just before it: sent after it, the unsub would release what the sub had subscribed.
-  // A sub that is not wanted (`#sub_wanted`) is not sent at all (`#dispatch`).
+  // `waiting`, each after those of the docs it names (`names`), depth first, and returns the rest of
+  // `waiting` in its order. An unsub that waits ahead of the sub of its doc goes out just before it.
   /**
    * @param {Entry[]} waiting
    * @param {Doc[]} resumes
@@ -1021,13 +995,8 @@ export class Link {
     }
   }
 
-  // The heartbeat a page can see: while requests are open, a connection that
-  // delivers no message for `silence_ms` is closed as dead, and rule 14 sends
-  // its open ids again. Every message starts the wait anew (`#receive`), a
-  // send does not, and a hub says
-  // `working` for each request it has not answered yet (rule 18), so a slow
-  // request keeps its connection and only a silent one loses it. The wait is
-  // the connection's: no request has a clock of its own.
+  // While requests are open, a connection that delivers no message for `silence_ms` is closed as
+  // dead. The wait is the connection's and every message starts it anew: no request has a clock.
   /** @param {Conn} conn */
   #watch(conn) {
     if (conn.closed || !this.#has_open(conn)) {
@@ -1065,11 +1034,8 @@ export class Link {
     return false;
   }
 
-  // Rule 9: an ack measures the round trip; a method not acked within
-  // max(ack_min_ms, 2 × that) shows a half-open connection, closed as dead so
-  // rule 14 sends its open ids again. A link slower than that wait never gets
-  // an ack in time to measure, so each such close doubles the wait for the next
-  // connection, up to the silence limit, until an ack arrives.
+  // Rule 9: an ack measures the round trip, and a method not acked in time closes its connection.
+  // Each such close doubles the least wait, up to `silence_ms`, until an ack arrives.
   /**
    * @param {Conn} conn
    * @param {number} id
