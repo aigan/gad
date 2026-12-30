@@ -123,6 +123,17 @@ describe('the session docs of a hub that tells devices apart', () => {
     assert.deepEqual(keys(b.session), [b.link.tab_key]);
   });
 
+  // story: sessions-users-capabilities#login-logout-and-synchronised-login-state
+  it('a login after a logout reads logged in under a new device value', async () => {
+    const w = world_of();
+    const before = await tab(w);
+    await before.session.logout();
+    const after = await tab(w, { device: 'cookie-2' });
+    assert.notEqual(after.link.session_key, before.link.session_key);
+    assert.equal(after.session.data.logged_out, false);
+    assert.equal(before.session.data.logged_out, true, 'the tab still connected keeps the old session');
+  });
+
   it('refuses another actor\'s logout and every other action', async () => {
     const w = world_of();
     const a = await tab(w);

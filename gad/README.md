@@ -407,7 +407,10 @@ checkout to read them beside their running demos.
   connection, and names a tab's two in `welcome`. A page registers `Session` and `Tab` of
   `session.mjs`, reads `store.doc('session', link.session_key)`, and calls its `logout()`, which
   every tab of the device sees as `logged_out`. The cookie, who the actor is, and what a logout
-  ends, in `on_logout({device, actor})`, are yours. A hub given no device has no session docs.
+  ends, in `on_logout({device, actor})`, are yours. Nothing sets `logged_out` back, so at a login
+  after a logout, give the device a new value in your login's response, such as a new cookie. A
+  tab still connected keeps the old session doc until it connects again, as after a reload. A hub
+  given no device has no session docs.
 - `hub-source.mjs` is the hub's end of the hop to a source in another process
   (`protocol/source.md`): add a `RemoteSource` to the hub for each owner, call its
   `connect({send, close})` for each connection to that owner, and hand it the lines you read.

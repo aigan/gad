@@ -9,6 +9,11 @@
 // reads from the upgrade request (a cookie's), who the actor is, and
 // `on_logout`, where it ends that device's login.
 //
+// Nothing sets `logged_out` back: a device value keeps its session doc for as
+// long as the hub's process lives. At a login after a logout, give the device a
+// new value in your login's response. A tab still connected keeps the old doc
+// until it connects again, as after a reload.
+//
 // @tt-about ses
 import { Source } from './hub.mjs';
 
