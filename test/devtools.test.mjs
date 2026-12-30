@@ -11,6 +11,8 @@ import { Collection } from '../gad/collection.mjs';
 import { formatter_doc } from '../gad/devtools.mjs';
 import { Sandbox } from '../examples/todo/model/sandbox.mjs';
 
+// @tt-exercises gad/inspect.mjs
+
 class Session extends Doc {
   static kind = 'session';
   static relations = { tree: { kind: 'tree' }, steps: { kind: 'step', many: true } };
