@@ -186,7 +186,7 @@ export class FrameReader {
     const next = at + head + 4 + len;
     if (op === PING || op === PONG) return { next, event: { type: op === PING ? 'ping' : 'pong', data } };
     if (op === CLOSE) return this.#read_close(data, next);
-    return this.#add_fragment(op, fin, data, next);
+    return this.#add_fragment(fin, data, next);
   }
 
   /**
@@ -246,16 +246,15 @@ export class FrameReader {
   }
 
   /**
-   * Adds a text or continuation frame's payload to the message; the final one completes it.
-   * @param {number} op
+   * Adds a data frame's payload to the message; the final one completes it. `#check_data_frame`
+   * has accepted the frame, so one that finds no message in progress starts it.
    * @param {boolean} fin
    * @param {Uint8Array} data
    * @param {number} next
    * @returns {{ next: number, event?: WsEvent }}
    */
-  #add_fragment(op, fin, data, next) {
-    if (op === TEXT) this.message_fragments = [];
-    const fragments = /** @type {Uint8Array[]} */ (this.message_fragments);
+  #add_fragment(fin, data, next) {
+    const fragments = (this.message_fragments ??= []);
     fragments.push(data);
     this.fragment_bytes += data.length;
     if (!fin) return { next };
