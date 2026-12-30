@@ -38,6 +38,10 @@ export const wait_for_buffer_recheck = () => new Promise((resolve) => setTimeout
 /** Whether `offset` is an item boundary, the only place a tab can hold. @param {Stream} st @param {number} offset */
 const is_item_boundary = (st, offset) => offset === st.at || st.items.some((x) => x.end === offset);
 
+// Whether `st` can go on from the offset `held`: it is of this stream, at an item boundary.
+/** @param {Stream} st @param {{stream: string, end: number} | undefined} held @returns {held is {stream: string, end: number}} */
+const holds_place = (st, held) => held?.stream === st.id && is_item_boundary(st, held.end);
+
 // One part of a stream from `from` (wire rule 20), always with one item when any is left. It ends before an item that
 // passes `until`, an item boundary above `from`.
 /** @param {Stream} st @param {number} from @param {{part_bytes: number, part_items: number}} limits @param {number} [until] @returns {StreamPart} */
@@ -117,9 +121,16 @@ export class PartTransfers {
   // Rule 19: the stream goes on from the offset the tab holds, when that is a place in it, else from its start.
   /** @param {DocId} id @param {Stream | undefined} stream @param {{stream: string, end: number} | undefined} offset */
   resume_at(id, stream, offset) {
-    if (stream && offset && offset.stream === stream.id && is_item_boundary(stream, offset.end)) {
+    if (stream && holds_place(stream, offset)) {
       this.#conn.streams.set(id, { stream: offset.stream, end: offset.end });
     } else this.#conn.streams.delete(id);
+  }
+
+  // Whether the rest of the doc's stream can be left to `send_parts`: a transfer of it is under way, or the
+  // connection tells when its socket has drained.
+  /** @param {DocId} id */
+  #can_send_in_parts(id) {
+    return this.#transfers.has(id) || Boolean(this.#conn.drained_fn && this.#conn.buffered_fn);
   }
 
   // A doc sent whole carries one part of its stream (rule 19). An empty append keeps what the tab holds while the
@@ -130,10 +141,9 @@ export class PartTransfers {
     const id = id_of(d.kind, d.key);
     if (!d.stream) return;
     const sent = conn.streams.get(id);
-    const same_stream = sent?.stream === d.stream.id && is_item_boundary(d.stream, sent.end);
+    const same_stream = holds_place(d.stream, sent);
     const from = same_stream ? sent.end : d.stream.at;
-    const left_to_parts = same_stream && from < stream_end(d.stream)
-      && (this.#transfers.has(id) || (conn.drained_fn && conn.buffered_fn));
+    const left_to_parts = same_stream && from < stream_end(d.stream) && this.#can_send_in_parts(id);
     c.append = left_to_parts
       ? { stream: d.stream.id, at: from, end: from, items: [], more: true }
       : stream_part(d.stream, from, this.#host.limits);
@@ -150,8 +160,9 @@ export class PartTransfers {
     const sent = conn.streams.get(id);
     let left_to_parts = false;
     if (c.append && !('data' in c)) {
-      if (sent?.end !== stream_end(d.stream) && (this.#transfers.has(id)
-        || (conn.drained_fn && conn.buffered_fn && sent?.stream === c.append.stream && is_item_boundary(d.stream, sent.end)))) {
+      // With no transfer under way, parts take over only from a place the tab holds.
+      if (sent?.end !== stream_end(d.stream) && this.#can_send_in_parts(id)
+        && (this.#transfers.has(id) || (sent?.stream === c.append.stream && holds_place(d.stream, sent)))) {
         left_to_parts = true;
         delete c.append;
       } else if (sent?.stream !== c.append.stream || sent.end !== c.append.at) make_change_whole();
