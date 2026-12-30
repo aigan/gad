@@ -215,16 +215,17 @@ describe('the body is a table of what the doc holds', () => {
 });
 
 describe('a formatter only reads', () => {
-  it('records nothing, subscribes no doc, counts no hit and starts no prepared value', () => {
+  it('records nothing, subscribes no doc, counts no hit or computed read and starts no prepared value', () => {
     const { store, subs } = make();
     const doc = store.doc('session', 's1');
     store.apply(doc, { data: { title: 'One', tree: 't', steps: ['a', 'b'] }, version: v(1) });
-    const before = { subs: [...subs], hits: { ...store.stats().hits }, prepared: store.stats().prepared };
+    const before = { subs: [...subs], hits: { ...store.stats().hits }, computed: store.stats().computed, prepared: store.stats().prepared };
     const { reads, error } = reads_of(() => { formatter_doc.header(doc); formatter_doc.body(doc); });
     assert.equal(error, undefined);
     assert.deepEqual(reads, []);
     assert.deepEqual(subs, before.subs);
     assert.deepEqual(store.stats().hits, before.hits);
+    assert.deepEqual(store.stats().computed, before.computed);
     assert.deepEqual(store.stats().prepared, before.prepared);
   });
 
@@ -252,6 +253,21 @@ describe('a formatter only reads', () => {
     const short = store.peek('todo_group', 's/short');
     assert.deepEqual(rows_of(formatter_doc.body(sandbox)).todo_groups, ['object', { object: [long, short] }]);
     assert.equal(made, 2);
+  });
+
+  it('shows a value as ... when the kind catches the lookup of an absent doc', () => {
+    class Guarded extends Doc {
+      static kind = 'guarded';
+      static computed = {
+        tree_name() {
+          try { return this.store.doc('tree', 'absent').data?.name; } catch { return 'fallback'; }
+        },
+      };
+    }
+    const store = new Store({ source: { sub() {}, unsub() {} } }).register(Guarded, Tree);
+    const doc = store.doc('guarded', 'g');
+    assert.equal(rows_of(formatter_doc.body(doc)).tree_name, '...');
+    assert.deepEqual([...store.docs.keys()], ['guarded#g']);
   });
 
   it('leaves the doc as it was', () => {
