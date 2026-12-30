@@ -9,6 +9,8 @@ import { Refusal } from '../gad/hub.mjs';
 import { until, within } from './support/link.mjs';
 import { client, close_frame, raw, serve_hub } from './support/ws.mjs';
 
+// @tt-exercises gad/memory-source.mjs
+
 const ms = (n) => new Promise((r) => setTimeout(r, n));
 
 function holding() {

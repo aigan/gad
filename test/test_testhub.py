@@ -19,6 +19,8 @@ COPY = Path(os.environ.get('GAD_EXPORT') or Path(__file__).parent.parent)
 sys.path.insert(0, str(COPY))
 from protocol import source, testhub  # noqa: E402
 
+# @tt-exercises gad/memory-source.mjs
+
 
 def node_runs():
     node = shutil.which('node')

@@ -13,6 +13,8 @@ import { track, settled, configure } from '../gad/track.mjs';
 import { in_memory, subscribed_of, until } from './support/link.mjs';
 import { stand_in } from './support/host.mjs';
 
+// @tt-exercises gad/memory-source.mjs
+
 /**
  * A page on a hub of its own: a source that holds `docs`, and a store of
  * `kinds` with its link, started. `sent(type)` lists the docs the link sent

@@ -11,6 +11,8 @@ import { Hub, Refusal, Source } from '../gad/hub.mjs';
 import { LINE_MAX, RemoteSource, Violation, decode, encode, line_splitter } from '../gad/hub-source.mjs';
 import { whole_change } from '../gad/hub-common.mjs';
 
+// @tt-exercises gad/memory-source.mjs
+
 const fixtures = load_source_fixtures();
 
 // Canonical JSON, so messages compare whatever their key order.

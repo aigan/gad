@@ -13,6 +13,8 @@ import { replay } from '../protocol/replay.mjs';
 import { in_memory, until } from './support/link.mjs';
 import { client, serve_hub } from './support/ws.mjs';
 
+// @tt-exercises gad/memory-source.mjs
+
 const links = [];
 afterEach(() => { for (const l of links.splice(0)) l.stop(); });
 

@@ -10,6 +10,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '../gad/test-hub.mjs';
 
+// @tt-exercises gad/memory-source.mjs
+
 const PROGRAM = fileURLToPath(new URL('../gad/test-hub.mjs', import.meta.url));
 
 // The longest Unix socket path `serve` takes, in bytes.

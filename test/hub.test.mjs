@@ -13,7 +13,7 @@ import { Hub, Refusal, Source, WORKING_MS } from '../gad/hub.mjs';
 import { RemoteSource } from '../gad/hub-source.mjs';
 import { demand_of, subscribed_of } from './support/link.mjs';
 
-// @tt-exercises gad/hub.mjs, gad/hub-flux.mjs
+// @tt-exercises gad/hub.mjs, gad/hub-flux.mjs, gad/memory-source.mjs
 
 const fixtures = load_fixtures();
 
@@ -1712,7 +1712,7 @@ describe('presence, flux and restarts', () => {
 
   it('restore a refused unflux on one copy when the other source removed the doc meanwhile', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    const { first, second, hub, send, tab, held } = await two_copies();
+    const { first, second, hub, send, tab } = await two_copies();
     const ann = await tab('ann');
     await send(ann, name_flux('Ma'));
     const flux = second.flux;

@@ -118,6 +118,7 @@ const bytes = (messages) => messages.reduce((n, m) => n + Buffer.byteLength(JSON
 const ids = (view) => view.combined()?.rows.map((r) => r.id);
 
 it('derives an uncached final range in the in-process Source.load hook on its first subscription', async (t) => {
+  // @tt-exercises gad/memory-source.mjs
   const index = file_index();
   for (let n = 1; n <= 1008; n++) index.insert(`file-${n}.js`);
   const key = 'js:1000:8';

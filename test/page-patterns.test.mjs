@@ -150,6 +150,7 @@ describe('combined() against member_docs', () => {
 
 describe('a host that draws hosts', () => {
   it('through Store, Link and Hub: a card that leaves releases the link\'s holds of its docs, and the rest stay', async () => {
+    // @tt-exercises gad/memory-source.mjs
     class Column extends Doc { static kind = 'column'; }
     class Person extends Doc { static kind = 'person'; }
     const open = () => true;
