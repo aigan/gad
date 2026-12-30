@@ -6,9 +6,10 @@ import { world, deep_freeze, freeze_data } from './engine.mjs';
 import { Trace } from './trace.mjs';
 import { DOC_FIELDS, MAX_TIMER_MS, UPDATING_AFTER_MS, merge_patch } from './wire.mjs';
 import {
-  EMPTY, Doc, gad_of, book_of, in_use, computed_counts, prepared_counts, doc_id, inspecting, inspect, require_held_doc,
+  EMPTY, Doc, gad_of, book_of, in_use, computed_counts, prepared_counts, doc_id,
   has_no_source, waits, report_change, source_error,
 } from './doc.mjs';
+import { inspecting, inspect, require_held_doc } from './inspect.mjs';
 import { install_kind } from './kinds.mjs';
 import { run_action } from './actions.mjs';
 

@@ -8,7 +8,8 @@
 // nothing, subscribes no doc and starts no prepared value.
 //
 // @tt-about devtools-formatters
-import { Doc, inspect, inspect_held_value, state_uses_kind } from './doc.mjs';
+import { Doc, state_uses_kind } from './doc.mjs';
+import { inspect, inspect_held_value } from './inspect.mjs';
 import { declared_names } from './kinds.mjs';
 
 // Re-exported so that imports of print_subscriptions from this module keep working.

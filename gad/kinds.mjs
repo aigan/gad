@@ -5,7 +5,8 @@
 import { world } from './engine.mjs';
 import { traced, frame, run_as_reader } from './trace.mjs';
 import { relation_keys } from './wire.mjs';
-import { Doc, base_prototypes, computed_counts_of, inspecting, label_of, with_provenance } from './doc.mjs';
+import { Doc, base_prototypes, computed_counts_of, label_of, with_provenance } from './doc.mjs';
+import { inspecting } from './inspect.mjs';
 
 // The two properties an engine observable answers itself, whatever its class
 // defines: a read of the doc never gives what a getter of either name computes
@@ -41,7 +42,7 @@ export function declared_names(Kind) {
   if (Kind === undefined) throw new TypeError('declared_names needs a kind');
   /** @type {[Group, string][][]} */
   const levels = [];
-  for (let level = Kind; level && level !== Doc; level = Object.getPrototypeOf(level)) {
+  for (let level = Kind; level !== Doc; level = Object.getPrototypeOf(level)) {
     /** @type {[Group, string][]} */
     const names = [];
     for (const group of /** @type {Group[]} */ (Object.keys(INSTALLERS))) {
@@ -82,13 +83,13 @@ function check_names(Kind) {
 /**
  * @param {typeof Doc} Kind the class whose own group is installed
  * @param {string} registered the kind being registered, which `Kind` may be a base of
- * @param {Record<string, (this: Doc) => unknown>} group
+ * @param {Record<string, unknown>} group
  * @param {(name: string, fn: (this: Doc) => unknown) => (this: Doc) => unknown} getter
  */
 function install_getters(Kind, registered, group, getter) {
   for (const [name, fn] of Object.entries(group)) {
     if (typeof fn !== 'function') throw new TypeError(`${registered}.${name} is not a function`);
-    Object.defineProperty(Kind.prototype, name, { configurable: true, get: getter(name, fn) });
+    Object.defineProperty(Kind.prototype, name, { configurable: true, get: getter(name, /** @type {(this: Doc) => unknown} */ (fn)) });
   }
 }
 
