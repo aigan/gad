@@ -649,8 +649,10 @@ def new_model(key, conns, rules, strict):
             continues = bool(a) and bool(s) and s['id'] == a['stream'] and a['at'] == s['end']
             repeats = bool(a) and bool(s) and s['id'] == a['stream'] and a['end'] <= s['end'] and not continues
 
-            def extend(d=d, s=s, a=a):
+            def extend(d=d, s=s, a=a, ch=ch):
                 d['stream'] = {**s, 'end': a['end'], 'items': s['items'] + a['items'], 'more': a.get('more') is True}
+                if 'by' in ch:
+                    d['by'] = ch['by']  # taken with the items, whatever rule 2 makes of the change
 
             # source.md rule 7: a source pushes only a doc whose request stands, or whose unsub it has not answered yet.
             # The same holds for what a hub pushes a source that reads.

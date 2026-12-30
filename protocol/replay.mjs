@@ -467,7 +467,10 @@ function apply_tx(m, c, tx) {
     }
     const continues = !!a && !!s && s.id === a.stream && a.at === s.end;
     const repeats = !!a && !!s && s.id === a.stream && a.end <= s.end && !continues;
-    const extend = () => { d.stream = { ...s, end: a.end, items: [...s.items, ...a.items], more: a.more === true }; };
+    const extend = () => {
+      d.stream = { ...s, end: a.end, items: [...s.items, ...a.items], more: a.more === true };
+      if ('by' in ch) d.by = ch.by; // taken with the items, whatever rule 2 makes of the change
+    };
     // source.md rule 7: a source pushes only a doc whose request stands, or whose unsub it has not answered yet.
     // The same holds for what a hub pushes a source that reads.
     if (m.source && ch.pushed && !part.standing.has(id) && ![...open.values()].some((o) => o.type === 'unsub' && o.doc === id && o.conn === c)) {

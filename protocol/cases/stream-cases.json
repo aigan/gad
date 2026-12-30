@@ -1772,6 +1772,143 @@
      "step": 5
     }
    }
+  },
+  {
+   "name": "an append at the held version brings its actor",
+   "steps": [
+    {
+     "event": "connect"
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "welcome",
+      "ver_base": "hub-1",
+      "build": "b1",
+      "actor": "user:ann"
+     }
+    },
+    {
+     "from": "client",
+     "msg": {
+      "type": "sub",
+      "id": 1,
+      "kind": "log",
+      "key": "l1"
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "source:r1",
+      "ver_base": "r1-a",
+      "ver_g": 4,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "data": {
+         "name": "build"
+        },
+        "append": {
+         "stream": "s1",
+         "at": 0,
+         "end": 2,
+         "items": [
+          "a",
+          "b"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "ready",
+      "id": 1,
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 4
+      }
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "source:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s1",
+         "at": 2,
+         "end": 3,
+         "items": [
+          "c"
+         ]
+        },
+        "by": "user:bo"
+       }
+      ]
+     }
+    },
+    {
+     "from": "server",
+     "msg": {
+      "type": "tx",
+      "owner": "source:r1",
+      "ver_base": "r1-a",
+      "ver_g": 5,
+      "changes": [
+       {
+        "kind": "log",
+        "key": "l1",
+        "append": {
+         "stream": "s1",
+         "at": 3,
+         "end": 4,
+         "items": [
+          "d"
+         ]
+        },
+        "by": "user:cy"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "open": [],
+    "resync": [],
+    "docs": {
+     "log/l1": {
+      "by": "user:cy",
+      "stream": {
+       "id": "s1",
+       "at": 0,
+       "end": 4,
+       "items": [
+        "a",
+        "b",
+        "c",
+        "d"
+       ],
+       "more": false
+      },
+      "version": {
+       "ver_base": "r1-a",
+       "ver_g": 5
+      }
+     }
+    }
+   }
   }
  ]
 }

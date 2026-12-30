@@ -1596,7 +1596,11 @@ export class Link {
     const repeats = !!a && s !== null && s.id === a.stream && a.end <= s.end && !continues;
     const append_only = () => {
       if (m.actor !== conn.actor) m.actor = null;
-      this.store.apply(doc, append());
+      // `by` says who appended these items, so it is taken with them though rule 2 drops the rest. At the held
+      // version it carries that version, so an action answered with it acknowledges the items (collection).
+      const by = 'by' in ch ? { by: ch.by, ...(same_run && tx.ver_g === held.ver_g ? { version: held } : {}) } : {};
+      if ('by' in ch) m.by = ch.by;
+      this.store.apply(doc, { ...append(), ...by });
       this.#report_doc(m, conn);
     };
     const bodyless = !('data' in ch) && !('patch' in ch) && !ch.gone;

@@ -578,7 +578,8 @@ replaces its previous value in full:
       `ver_g` (rule 20), and an offset says exactly what the items are. For an `append` of the
       doc's stream:
       1. `at` is the tab's `end` of the same `stream`: the items are added, and its `end` becomes
-         the append's. This holds whatever the `tx`'s `ver_g`.
+         the append's. This holds whatever the `tx`'s `ver_g`, and the tab takes the change's
+         `by`, when it has one, with the items.
       2. If the `stream` is the same, its `end` is at or below the tab's `end`, and the change
          has no `data`, the append is a repeat. The tab drops its items and applies rule 2
          to the rest of the change.
@@ -629,6 +630,9 @@ replaces its previous value in full:
     - Rule 10 holds for parts: a method's `result` follows the last part of what the action
       appended.
     - Items appended while parts are going out come in those parts, in their place.
+    - A part in a `tx` of its own names in `by` who appended its items, when the source named an
+      actor, so a hub ends such a part where the actor changes. Items appended before the
+      connection was sent the doc have no `by` there.
 
 ### An owner the hub cannot reach
 

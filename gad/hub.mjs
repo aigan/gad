@@ -61,9 +61,10 @@ const as_wire = (/** @type {WireMessage} */ msg) => /** @type {WireMessage} */ (
 /** Whether `offset` is an item boundary, the only place a tab can hold. @param {Stream} st @param {number} offset */
 const is_item_boundary =(st, offset) => offset === st.at || st.items.some((x) => x.end === offset);
 
-// One part of a stream from `from` (wire rule 20), always with one item when any is left.
-/** @param {Stream} st @param {number} from @param {{part_bytes: number, part_items: number}} limits @returns {StreamPart} */
-function stream_part(st, from, { part_bytes, part_items }) {
+// One part of a stream from `from` (wire rule 20), always with one item when any is left. It ends before an item that
+// passes `until`, an item boundary above `from`.
+/** @param {Stream} st @param {number} from @param {{part_bytes: number, part_items: number}} limits @param {number} [until] @returns {StreamPart} */
+function stream_part(st, from, { part_bytes, part_items }, until = Infinity) {
   let i = from === st.at ? 0 : st.items.findIndex((x) => x.end === from) + 1;
   /** @type {unknown[]} */
   const items = [];
@@ -71,7 +72,7 @@ function stream_part(st, from, { part_bytes, part_items }) {
   let end = from;
   for (; i < st.items.length; i++) {
     const size = utf8.encode(JSON.stringify(st.items[i].item)).length + 1;
-    if (items.length && (items.length >= part_items || bytes + size > part_bytes)) break;
+    if (items.length && (items.length >= part_items || bytes + size > part_bytes || st.items[i].end > until)) break;
     items.push(st.items[i].item);
     bytes += size;
     end = st.items[i].end;
@@ -112,6 +113,24 @@ function may_hold_items_of({ version: last, with_earlier }, version) {
   return version.owner === last.owner && (earlier ? with_earlier : version.ver_g === last.ver_g);
 }
 
+// Who appended the items from `from` of the stream, and up to which offset that holds. Only a range a live commit
+// appended names an actor, and adjoining ranges of one actor count as one. `relay` notes the ranges as the commits
+// come, so they are in the order of their offsets.
+/** @param {Set<PendingAppend>} pending_appends @param {string} stream @param {number} from @returns {{by?: Actor, until: number}} */
+function actor_of_part(pending_appends, stream, from) {
+  let by;
+  let until = Infinity;
+  for (const a of pending_appends) {
+    if (a.stream !== stream || a.by === undefined || a.end <= from) continue;
+    if (by === undefined) {
+      if (a.at > from) return { until: a.at };
+      by = a.by;
+    } else if (a.by !== by || a.at > until) break;
+    until = a.end;
+  }
+  return { by, until };
+}
+
 /** A delivery still empty; a `source` given has the first group, so its `tx` goes out last. @param {HubSource} [source] @returns {Walk} */
 const new_walk = (source) => ({ groups: new Map(source ? [[source, []]] : []), seen: new Set(), waits: [], push_batch: [], unread: [], streams_to_continue: new Set() });
 
@@ -127,8 +146,10 @@ const new_walk = (source) => ({ groups: new Map(source ? [[source, []]] : []), s
  */
 /**
  * Items a transfer has still to send, up to the offset `end`: those the commit at `version` appended and, when
- * `with_earlier`, those of any commit before it. `failed` resolves to whether they will not be sent.
- * @typedef {{stream: string, end: number, version: OwnerVersion, with_earlier: boolean, failed: Promise<boolean>, resolve: (failed: boolean) => void}} PendingAppend
+ * `with_earlier`, those of any commit before it. `failed` resolves to whether they will not be sent. `at` and `by` are
+ * the offset the commit appended from and who appended, when it named an actor.
+ * @typedef {{stream: string, at?: number, end: number, by?: Actor, version: OwnerVersion, with_earlier: boolean,
+ *   failed: Promise<boolean>, resolve: (failed: boolean) => void}} PendingAppend
  */
 /** @typedef {{run: Promise<void>, pending_appends: Set<PendingAppend>}} PartsTransfer */
 /** @typedef {{n: number, source: HubSource | undefined}} View A connection's views of a doc, and the source that counts them. */
@@ -1398,10 +1419,11 @@ export class Hub {
             const rest = left();
             if (!rest) return;
             const { source, d, stream, from } = rest;
+            const { by, until } = actor_of_part(pending_appends, stream.id, from);
+            const append = stream_part(stream, from, this, until);
             // The tab ends `deriving` on a newer version without the mark.
-            const append = stream_part(stream, from, this);
             this.#send(conn, tx_of(/** @type {OwnerVersion} */ (source),
-              [{ kind, key, append, ...(d.deriving ? { deriving: true } : {}) }]));
+              [{ kind, key, append, ...(d.deriving ? { deriving: true } : {}), ...(by === undefined ? {} : { by }) }]));
           } finally { resolve(); }
         }
       } catch (e) {
@@ -1726,7 +1748,8 @@ export class Hub {
     // Before `#one_per_doc` drops the `gone` of a doc made anew. Only for a new tx: an edit made since a removal was
     // first relayed is one of the doc made again.
     if (!connections) for (const ch of tx.changes) if (ch.gone) this.ledger.forget_edits(source, id_of(ch.kind, ch.key));
-    const appends = new Map(tx.changes.filter((c) => c.append).map((c) => [id_of(c.kind, c.key), c.append]));
+    // Every append with its own `by`, also two of one doc, which `#one_per_doc` merges.
+    const appends = tx.changes.filter((c) => c.append);
     tx = { ...tx, changes: this.#one_per_doc(source, tx.changes) };
     const by = new Map(tx.changes.filter((ch) => 'by' in ch).map((ch) => [id_of(ch.kind, ch.key), ch.by]));
     /** @type {[Connection, Walk][]} */
@@ -1745,12 +1768,14 @@ export class Hub {
       this.hold_writes(() => {
         for (const [conn, walk] of deliveries) {
           this.#deliver(conn, walk);
-          for (const [id, append] of appends) {
+          for (const { kind, key, append, by: actor } of appends) {
+            const id = id_of(kind, key);
             if (!conn.subs.has(id)) continue;
             const transfer = conn.part_transfers.get(id);
             const sent = conn.streams.get(id);
             if (!transfer || sent?.stream !== append.stream || sent.end >= append.end) continue;
-            transfer.pending_appends.add(new_pending_append({ stream: append.stream, end: append.end, version: held_at(tx.owner, tx), with_earlier: false }));
+            transfer.pending_appends.add(new_pending_append({ stream: append.stream, at: append.at, end: append.end, by: actor,
+              version: held_at(tx.owner, tx), with_earlier: false }));
           }
         }
       });

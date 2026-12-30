@@ -2264,6 +2264,16 @@ describe('the link holds a stream by its offset', () => {
     assert.ok(Object.isFrozen(log.stream) && Object.isFrozen(log.stream.items));
   });
 
+  it('takes who appended the items of a part at the version held', () => {
+    const { tx, log, store } = held();
+    tx(2, [{ ...LOG, append: part(20, 31, ['its own line']), by: 'ann' }]);
+    assert.equal(log.acknowledged, true, 'its own items are no surprise');
+    tx(2, [{ ...LOG, append: part(31, 45, ['another line']), by: 'bo' }]);
+    assert.equal(log.acknowledged, false);
+    store.answer_versions([{ ver_base: 'A', ver_g: 2 }]);
+    assert.equal(log.acknowledged, true, 'an answer naming the version acknowledges it, as it does the first part');
+  });
+
   it('leaves what it holds untouched by an offset it does not hold, and resumes from its own', () => {
     const { tx, conn, log, link } = held();
     const before = log.stream;

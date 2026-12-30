@@ -3960,7 +3960,7 @@ describe('the hub sends a stream by offset and in parts', () => {
     }
   });
 
-  it('cuts a large live append into parts, leaves later appends to them, and answers the action after the last', async () => {
+  it('cuts a large live append into parts, leaves later appends to them, and answers the action after its last', async () => {
     const actions = { log: { write(params, tx) { tx.append(this, lines(params.from, params.to)); return 'written'; } } };
     const { hub, conn, source } = logs({ n: 2, part_bytes: 512, actions });
     conn.receive({ type: 'sub', id: 1, ...LOG });
@@ -3972,10 +3972,13 @@ describe('the hub sends a stream by offset and in parts', () => {
     source.commit([{ ...LOG, append: lines(60, 62) }]); // while the parts of the action's append go out
     await hub.flush();
     const out = conn.take().filter((m) => m.type !== 'ack');
-    const parts = appends(out.slice(0, -1));
-    assert.deepEqual(out.at(-1), { type: 'result', id: 2, result: 'written', versions: [{ owner: 'r1', ver_base: 'A', ver_g: 2 }] });
+    const result = out.findIndex((m) => m.type === 'result');
+    const parts = appends(out);
+    assert.deepEqual(out[result], { type: 'result', id: 2, result: 'written', versions: [{ owner: 'r1', ver_base: 'A', ver_g: 2 }] });
     assert.ok(parts.length > 5);
     assert.deepEqual(parts.flatMap((p) => p.items), lines(2, 62), 'the action\'s items and the later ones, each once, in order');
+    assert.deepEqual(appends(out.slice(0, result)).flatMap((p) => p.items).slice(0, 58), lines(2, 60),
+      'the result follows the last part of what the action appended');
     for (const p of parts) assert.ok(bytes(p.items) <= 512);
   });
 
@@ -4173,6 +4176,42 @@ describe('the hub sends a stream by offset and in parts', () => {
     assert.deepEqual([over.changes[0].append, over.changes[0].data], [{ stream: 's2', at: 0, end: 6, items: ['fresh'] }, { name: 'build' }]);
     assert.throws(() => source.commit([{ kind: 'board', key: 'b', append: ['x'] }]), /has no stream/);
     assert.throws(() => source.commit([{ ...LOG, patch: { name: 'x' }, append: ['x'] }]), /beside a patch/);
+  });
+
+  it('names who appended the items of an append it held back for a socket that reports drains', async () => {
+    const { hub, source } = logs({ n: 2 });
+    const conn = hub.connect({ actor: 'ann', drained: () => Promise.resolve(), buffered: () => 0 });
+    await ask_log(hub, conn, { id: 1 });
+    source.commit([{ ...LOG, append: ['new'], by: 'bo' }]);
+    await hub.flush();
+    const at = 2 * (line(0).length + 1);
+    assert.deepEqual(conn.take().map((m) => m.changes), [[{ ...LOG, append: { stream: 's1', at, end: at + 4, items: ['new'] }, by: 'bo' }]]);
+  });
+
+  it('cuts what it held back where the actor changes, and names none for history or an append without one', async () => {
+    const { hub, source } = logs({ n: 2, part_bytes: 1e6 });
+    const room = Promise.withResolvers();
+    const conn = hub.connect({ actor: 'ann', drained: () => room.promise, buffered: () => 0 });
+    conn.receive({ type: 'sub', id: 1, ...LOG, version: { ver_base: 'A', ver_g: 1 }, offset: { stream: 's1', end: 0 } });
+    const idle = hub.flush();
+    const add = (item, by) => ({ ...LOG, append: [item], ...(by ? { by } : {}) });
+    for (const batch of [[add('b1', 'bo')], [add('b2', 'bo')], [add('c1', 'cy')], [add('n1')], [add('c2', 'cy'), add('b3', 'bo')]]) source.commit(batch);
+    room.resolve();
+    await idle;
+    const parts = conn.take().flatMap((m) => m.changes ?? []).filter((c) => c.append.items.length);
+    assert.deepEqual(parts.map((c) => [c.append.items, c.by]),
+      [[lines(0, 2), undefined], [['b1', 'b2'], 'bo'], [['c1'], 'cy'], [['n1'], undefined], [['c2'], 'cy'], [['b3'], 'bo']]);
+  });
+
+  it('names the actor on each part of an append larger than one', async () => {
+    const { hub, source } = logs({ n: 0 });
+    const conn = hub.connect({ actor: 'ann' });
+    await ask_log(hub, conn, { id: 1 });
+    source.commit([{ ...LOG, append: lines(0, 30), by: 'bo' }]);
+    await hub.flush();
+    const parts = conn.take().flatMap((m) => m.changes);
+    assert.ok(parts.length > 1);
+    assert.deepEqual(parts.map((c) => c.by), parts.map(() => 'bo'));
   });
 
   it('refuses a stream without an id, and sends one that starts at an offset from there', async () => {
