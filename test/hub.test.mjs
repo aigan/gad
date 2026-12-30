@@ -13,7 +13,7 @@ import { Hub, Refusal, Source, WORKING_MS } from '../gad/hub.mjs';
 import { RemoteSource } from '../gad/hub-source.mjs';
 import { demand_of, subscribed_of } from './support/link.mjs';
 
-// @tt-exercises gad/hub.mjs, gad/hub-flux.mjs, gad/memory-source.mjs
+// @tt-exercises gad/hub.mjs, gad/hub-flux.mjs, gad/hub-stream.mjs, gad/memory-source.mjs
 
 const fixtures = load_fixtures();
 
@@ -3006,6 +3006,7 @@ describe('request accounting, faults and the drain', () => {
     conn.receive({ ...method('set', 'b', { n: 1 }), id: 1 });
     unsent = 1015;
     const stopped = hub.stop({ timeout: 1000 });
+    hub.offline(conn); // the stop says it, when there is room
     assert.deepEqual([got, [...conn.jobs], conn.closed], [['welcome', 'ack'], [1], false]);
     unsent = 0;
     room.resolve();
@@ -3079,6 +3080,90 @@ describe('request accounting, faults and the drain', () => {
     });
   }
 
+  it('tell every tab down before a send that takes it back tells them up again', async () => {
+    const { hub, source } = setup({ docs: [board('b', {})] });
+    const told = [];
+    const conns = ['bo', 'cy'].map((actor, i) => hub.connect({ actor, send: (msg) => {
+      if (msg.type !== 'upstream') return;
+      (told[i] ??= []).push(msg.down);
+      if (i === 0 && msg.down) hub.reach(source, null);
+    } }));
+    for (const conn of conns) conn.receive({ type: 'sub', id: 1, kind: 'board', key: 'b' });
+    await hub.flush();
+    hub.reach(source, { why: 'away' });
+    assert.deepEqual(told, [[{ why: 'away' }, null], [{ why: 'away' }, null]]);
+  });
+
+  it('close with 1008 a connection that sends an id already open', () => {
+    const { hub } = setup({ docs: [board('b', {})] });
+    const closes = [];
+    const conn = hub.connect({ actor: 'bo', on_close: (code, why) => closes.push([code, why]) });
+    for (let i = 0; i < 2; i++) conn.receive({ type: 'sub', id: 1, kind: 'board', key: 'b' });
+    assert.deepEqual([closes, conn.closed], [[[1008, 'id 1 is already open']], true]);
+  });
+
+  it('closes a tab that `unread` cannot write to, and tells the next one', async (t) => {
+    t.mock.method(console, 'error', () => {});
+    const { hub, source } = setup({ docs: [board('b', {})] });
+    let broken = false;
+    const closes = [];
+    const bad = hub.connect({ actor: 'bo', send: () => { if (broken) throw new Error('write failed'); },
+      on_close: (code) => closes.push(code) });
+    const other = hub.connect({ actor: 'cy' });
+    for (const conn of [bad, other]) conn.receive({ type: 'sub', id: 1, kind: 'board', key: 'b' });
+    await hub.flush();
+    other.take();
+    broken = true;
+    for (const conn of [bad, other]) hub.unread(source, { kind: 'board', key: 'b', not_live: { why: 'busy' } }, conn);
+    assert.deepEqual([bad.closed, closes], [true, [1011]]);
+    assert.deepEqual(other.take().map((m) => m.changes[0].not_live), [{ why: 'busy' }]);
+  });
+
+  it('closes a resuming tab that cannot be written the not_live that follows ready', async (t) => {
+    t.mock.method(console, 'error', () => {});
+    const { hub, source } = setup({ docs: [board('b', {})] });
+    source.commit([{ kind: 'board', key: 'b', not_live: { why: 'down' } }]);
+    const closes = [];
+    const conn = hub.connect({ actor: 'bo', send: (msg) => { if (msg.type === 'tx') throw new Error('write failed'); },
+      on_close: (code) => closes.push(code) });
+    const { ver_base, ver_g } = source;
+    conn.receive({ type: 'sub', id: 1, kind: 'board', key: 'b', version: { ver_base, ver_g } });
+    await hub.flush();
+    assert.deepEqual([conn.closed, closes], [true, [1011]]);
+  });
+
+  for (const [name, type, version] of [
+    ['an unchanged resume', 'upstream', ({ ver_base, ver_g }) => ({ ver_base, ver_g })],
+    ['a resume of a removed doc', 'tx', ({ ver_base }) => ({ ver_base, ver_g: 1 })],
+  ]) {
+    it(`closes a tab that cannot be written the ${type} of ${name}`, async (t) => {
+      t.mock.method(console, 'error', () => {});
+      const { hub, source } = setup({ docs: [board('b', {})] });
+      const resumed = version(source);
+      if (type === 'tx') source.commit([{ kind: 'board', key: 'b', gone: true }]);
+      else hub.reach(source, { why: 'away' });
+      const closes = [];
+      const conn = hub.connect({ actor: 'bo', send: (msg) => { if (msg.type === type) throw new Error('write failed'); },
+        on_close: (code) => closes.push(code) });
+      conn.receive({ type: 'sub', id: 1, kind: 'board', key: 'b', version: resumed });
+      await hub.flush();
+      assert.deepEqual([conn.closed, closes], [true, [1011]]);
+    });
+  }
+
+  it('closes every tab at the stop deadline, though a close hook throws',async (t) => {
+    t.mock.method(console, 'error', () => {});
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const { hub } = setup({ docs: [board('b', {})], actions: { board: { hold: () => new Promise(() => {}) } } });
+    const conns = ['bo', 'cy'].map((actor) => hub.connect({ actor, on_close: () => { throw new Error('close failed'); } }));
+    for (const conn of conns) conn.receive({ type: 'method', id: 1, name: 'hold', kind: 'board', key: 'b', params: {}, version: null });
+    hub.flush();
+    const stopped = hub.stop({ timeout: 10 });
+    t.mock.timers.tick(10);
+    assert.deepEqual(conns.map((conn) => conn.closed), [true, true]);
+    assert.deepEqual((await stopped).forced.map((f) => f.actor), ['bo', 'cy']);
+  });
+
   it('answers a request with an invalid ordering key and serves the next request', async () => {
     const { hub, conn } = setup({ docs: [board('b', {})] });
     conn.receive({ type: 'unsub', id: 1, kind: 'board' });
@@ -3089,6 +3174,41 @@ describe('request accounting, faults and the drain', () => {
       { type: 'ready', id: 2 },
     ]);
     assert.equal(conn.jobs.size, 0);
+  });
+
+  it('refuses a sub with no key and serves the next request', async (t) => {
+    t.mock.method(console, 'error', () => {});
+    const { hub, conn } = setup({ docs: [board('b', {})] });
+    conn.receive({ type: 'sub', id: 1, kind: 'board' });
+    conn.receive({ type: 'unsub', id: 2, kind: 'board', key: 'b' });
+    await hub.flush();
+    assert.deepEqual(conn.take(), [
+      { type: 'nosub', id: 1, error: { class: 'internal', why: 'a board doc needs a key' } },
+      { type: 'ready', id: 2 },
+    ]);
+    assert.deepEqual([conn.closed, conn.jobs.size], [false, 0]);
+  });
+
+  it('logs and drops a viewed with no key, and serves the next request', async (t) => {
+    const logged = t.mock.method(console, 'error', () => {});
+    const { hub, conn } = setup({ docs: [board('b', {})] });
+    conn.receive({ type: 'viewed', kind: 'board' });
+    conn.receive({ type: 'unsub', id: 1, kind: 'board', key: 'b' });
+    await hub.flush();
+    assert.deepEqual(conn.take(), [{ type: 'ready', id: 1 }]);
+    assert.deepEqual([conn.closed, logged.mock.callCount()], [false, 1]);
+  });
+
+  it('does not abandon a method whose result the transport closes on', async () => {
+    const { hub } = setup({ docs: [board('b', { n: 0 })] });
+    const got = [];
+    const conn = hub.connect({ actor: 'bo', send: (msg) => {
+      got.push(msg.type);
+      if (msg.type === 'result') hub.close(conn);
+    } });
+    conn.receive({ ...method('set', 'b', { n: 1 }), id: 1 });
+    await hub.flush();
+    assert.deepEqual([conn.closed, conn.abandoned, conn.jobs.size, got.at(-1)], [true, [], 0, 'result']);
   });
 
   for (const type of ['ack', 'result']) {
@@ -3500,6 +3620,22 @@ describe('requests are served as they arrive', () => {
     assert.deepEqual(t.hub.demand('board', 'b'), []);
     source.commit([{ kind: 'board', key: 'b', data: { n: 2 } }]);
     assert.deepEqual(t.heard(), [], 'nothing is pushed to the connection it was denied');
+    assert.equal(t.replayed().violation, null);
+  });
+
+  it('keep a released doc released when a later sub of it is denied', async () => {
+    let error = null;
+    const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, kinds: ['board', 'list'], docs: [board('b', {})],
+      load: ({ key }) => (key === 'b' && error ? Promise.reject(error) : undefined) });
+    const t = talk([source]);
+    await t.ask({ type: 'sub', kind: 'board', key: 'b' });
+    await t.ask({ type: 'unsub', kind: 'board', key: 'b' });
+    error = new Refusal('denied', 'not yours');
+    assert.equal((await t.ask({ type: 'sub', kind: 'board', key: 'b' }))[0].error.class, 'denied');
+    const top = ref('list', 'top');
+    source.commit([{ ...top, data: {}, members: [ref('board', 'b')] }]);
+    const pushed = (await t.ask({ type: 'sub', ...top })).flatMap((m) => m.changes ?? []).map((c) => c.key);
+    assert.deepEqual(pushed, ['top']);
     assert.equal(t.replayed().violation, null);
   });
 
@@ -4595,6 +4731,25 @@ describe('a tentative doc beside other docs and sources', () => {
     }
   });
 
+  it('answer the sub of a tentative doc only after the referent another process owes for it', async () => {
+    const row = Promise.withResolvers();
+    const depot = new Source({ owner: 'depot', ver_base: 'N', ver_g: 1, kinds: ['user'] });
+    depot.want = () => row.promise;
+    const t = talk([source_of('all', 'A'), depot], { relations: { todo: { owner: { kind: 'user' } } } });
+    const [{ ver_g }] = await t.ask(reserve);
+    const id = t.send({ type: 'sub', kind: 'todo', key: 'todo-1' });
+    const idle = t.hub.flush();
+    await tick();
+    assert.deepEqual(t.heard().map((m) => [m.type, m.changes?.[0].kind]), [['tx', 'todo']], 'no ready while the referent is owed');
+    depot.commit([{ kind: 'user', key: 'bo', data: { n: 1 } }]);
+    row.resolve();
+    await idle;
+    const [pushed, ...answers] = t.heard();
+    assert.deepEqual(pushed.changes.map((c) => [c.kind, c.pushed]), [['user', true]]);
+    assert.deepEqual(answers, [{ type: 'ready', id, version: { ver_base: 'A', ver_g } }]);
+    assert.equal(t.replayed().violation, null);
+  });
+
   it('name in ready the version a tentative doc was sent at, though its send brings on a commit of another doc', async () => {
     const source = source_of('all', 'A');
     const hub = new Hub({ ver_base: 'H', sources: [source] });
@@ -4798,6 +4953,22 @@ describe('two sources that hold one doc, and an answer that waited', () => {
     assert.deepEqual(later.heard().map(pushed), [[['r2', 'job', 3]]], 'also when it changes');
   });
 
+  // The tab has not been sent the job: the first source's record of it is stale, and the holding list's source makes it later.
+  for (const [order, keys] of [['the holding list first', ['held', 'named']], ['the holding list last', ['named', 'held']]]) {
+    it(`push a job two lists name from the list source that holds it, ${order}`, async () => {
+      const one = (n) => job('one', { n });
+      const list = (key) => ({ ...ref('list', key), data: {}, members: [ref('job', 'one')] });
+      const [old, holder, namer] = [['old', [one(1)]], ['holder', [list('held')]], ['namer', [list('named')]]]
+        .map(([owner, docs]) => new Source({ owner, ver_base: owner, ver_g: 1, kinds: ['job'], docs }));
+      old.stale = (id) => id === 'job/one';
+      const t = talk([old, holder, namer]);
+      for (const key of keys) await t.ask({ type: 'sub', ...ref('list', key) });
+      holder.commit([one(2)]);
+      assert.deepEqual(t.heard().flatMap((m) => m.changes.map((c) => [m.owner, c.key, c.data.n])), [['holder', 'one', 2]]);
+      assert.equal(t.replayed().violation, null);
+    });
+  }
+
   it('push a doc made later that only the copy the tab was sent names, though another source with the list comes first', async () => {
     const list = (members) => ({ ...ref('list', 'all'), data: {}, members });
     const first = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs: [list([])] });
@@ -4913,6 +5084,17 @@ describe('a tab that reads slower than its docs change', () => {
     assert.deepEqual([conn.take().at(-1).type, conn.closed, [...conn.jobs], conn.abandoned], ['ack', true, [], [1]]);
     await hub.flush();
     assert.equal(ran, 0);
+  });
+
+  it('close with 1013 when the answer itself passes the bound, abandoning no id', async () => {
+    const { hub } = setup({ docs: [board('b', {})] });
+    let unsent = 0;
+    const closes = [];
+    const conn = hub.connect({ actor: 'ann', buffered: () => unsent, on_close: (code, why) => closes.push([code, why]),
+      send: (m) => { if (m.type === 'result') unsent = hub.max_buffered + 1; } });
+    conn.receive({ id: 1, ...method('set', 'b', { n: 1 }) });
+    await hub.flush();
+    assert.deepEqual([closes, conn.abandoned], [[[1013, 'slow reader']], []]);
   });
 
   it('answer the resume of a tab closed as a slow reader with the current doc, on no patch base', async () => {
@@ -5170,6 +5352,27 @@ describe('a source added while the hub runs serves what its connections already 
       assert.deepEqual(t.hub.demand('item', '1').map((h) => [h.subscribed, h.upstream]), [[true, false]]);
     } finally { t.conn.close(); remote.close(); }
   });
+
+  for (const [how, end, expected] of [
+    ['both load, one after the other', () => {}, ['1', '2']],
+    ['the waiting doc is released', (t) => t.send({ type: 'unsub', kind: 'item', key: '2' }), ['1']],
+    ['the connection closes', (t) => t.hub.close(t.conn), ['1']],
+  ]) {
+    it(`load standing docs one at a time: ${how}`, async () => {
+      const t = talk([]);
+      for (const key of ['1', '2']) await t.ask({ type: 'sub', kind: 'item', key });
+      const gate = Promise.withResolvers();
+      const loaded = [];
+      t.hub.add(new Source({ owner: 'depot', ver_base: 'N', docs: [item('1', {}), item('2', {})],
+        load: ({ key }) => { loaded.push(key); return gate.promise; } }));
+      assert.deepEqual(loaded, ['1'], 'the second waits for the first');
+      end(t);
+      const flushed = t.hub.flush(); // ends only with the gated loads
+      gate.resolve();
+      await flushed;
+      assert.deepEqual(loaded, expected);
+    });
+  }
 
   it('count the views of a doc it holds', async () => {
     const t = talk([]);

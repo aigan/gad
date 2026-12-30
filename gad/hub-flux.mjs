@@ -113,7 +113,9 @@ const flux_key = (/** @type {HubSource} */ source, /** @type {DocId} */ id, /** 
   // The parts may contain a newline or any other separator.
   return JSON.stringify([id, field, source_numbers.get(source)]);
 };
-export const flux_key_parts = (/** @type {string} */ f) => /** @type {[DocId, Field, number]} */ (JSON.parse(f));
+const flux_key_parts = (/** @type {string} */ f) => /** @type {[DocId, Field, number]} */ (JSON.parse(f));
+const log_take_back_failure = (/** @type {unknown} */ error, /** @type {Kind} */ kind, /** @type {Key} */ key, /** @type {Field} */ field) =>
+  console.error('gad hub: could not take back flux:', error, kind, key, field);
 
 /** One hub's edits and requests. It reads those of the other hubs of a source through each hub's `ledger`. */
 export class FluxLedger {
@@ -132,14 +134,47 @@ export class FluxLedger {
 
   /** The keys of the fields `conn` has a standing edit of. @param {Connection} conn @returns {string[]} */
   fields_of(conn) {
-    return [...this.#standing_edits.keys()].filter((f) => this.has_edit(f, conn));
+    return [...this.#standing_edits.keys()].filter((f) => this.#has_edit(f, conn));
   }
 
-  /** @param {string} f a key from `fields_of` @param {Connection} conn @returns {boolean} */
-  has_edit(f, conn) { return this.#edits_of(f).some((e) => e.conn === conn); }
+  /** @param {string} f a key of `#standing_edits` @param {Connection} conn @returns {boolean} */
+  #has_edit(f, conn) { return this.#edits_of(f).some((e) => e.conn === conn); }
 
-  /** The source of the copy an edit is on. @param {string} f a key from `fields_of` @returns {HubSource} */
-  source_of_key(f) { return this.#edits_of(f)[0].source; }
+  /**
+   * Takes back the edits `conn` still has of the fields `fluxed`. A failure is logged and the rest go on.
+   * @param {Connection} conn
+   * @param {string[]} fluxed keys from `fields_of`
+   * @returns {Set<HubSource>} those whose `edit` did not throw, for the caller to commit
+   */
+  end_edits(conn, fluxed) {
+    /** @type {Set<HubSource>} */
+    const sources = new Set();
+    for (const f of fluxed) {
+      if (!this.#has_edit(f, conn)) continue;
+      const [id, field] = flux_key_parts(f);
+      const [kind, key] = split(id);
+      const { source } = this.#edits_of(f)[0];
+      try {
+        this.take_back(source, conn, kind, key, field);
+        sources.add(source);
+      } catch (error) { log_take_back_failure(error, kind, key, field); }
+    }
+    return sources;
+  }
+
+  /**
+   * Takes back a connection's edit through `edit`. A refusal by the source is logged; what `edit` throws is the
+   * caller's to handle.
+   * @param {HubSource} source
+   * @param {Connection} conn
+   * @param {Kind} kind
+   * @param {Key} key
+   * @param {Field} field
+   */
+  take_back(source, conn, kind, key, field) {
+    this.edit(source, conn, kind, key, { field, value: undefined })
+      ?.catch((error) => log_take_back_failure(error, kind, key, field));
+  }
 
   // The source of the copy `conn` has a standing edit of the field on.
   /** @param {Connection} conn @param {DocId} id @param {Field} field @returns {HubSource | undefined} */

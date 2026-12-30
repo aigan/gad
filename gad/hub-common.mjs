@@ -34,7 +34,7 @@ export { DOC_FIELDS };
  */
 /** @typedef {{id: string, at?: number, items?: unknown[]}} StreamInit */
 /** @typedef {{id: string, at: number, items: {item: unknown, end: number}[]}} Stream Each item with the offset after it. */
-/** @typedef {import('./doc.mjs').Append & {more?: true, earlier?: true}} StreamPart */
+/** @typedef {import('./doc.mjs').Append & {more?: true}} StreamPart */
 /**
  * @typedef {Ref & {data: DocData | undefined, members: Ref[] | null | undefined, fields: DocFields, ver_g: number,
  *   stream: Stream | null, deriving?: boolean, unread?: boolean}} DocRecord A doc as its source holds it. `members` is
@@ -129,6 +129,14 @@ export const complete_change = (c, { doc, fields }) => Object.assign(c, Array.is
  */
 export const whole_change = (d) =>
   complete_change({ kind: d.kind, key: d.key, ...(d.data === undefined ? {} : { data: d.data }) }, { doc: d, fields: d.fields });
+
+/**
+ * The actor a change names when it merges what several did to a doc: the last one other than the connection's own, if
+ * there is one, so the tab takes none of it for its own (wire § A change).
+ * @param {Actor[]} actors those who made the merged changes, in order, at least one
+ * @param {Actor} own the connection's actor
+ */
+export const actor_to_name = (actors, own) => actors.findLast((actor) => actor !== own) ?? own;
 
 /**
  * A `tx` in the owner's name, at the version `source` has unless another is given.

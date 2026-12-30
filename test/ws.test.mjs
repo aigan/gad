@@ -12,7 +12,7 @@ import { FrameReader, WsSocket, accept_key, close_payload, encode_frame, upgrade
 import { until, within } from './support/link.mjs';
 import { client, client_frame, close_frame, raw, serve_hub } from './support/ws.mjs';
 
-// @tt-exercises gad/memory-source.mjs
+// @tt-exercises gad/memory-source.mjs, gad/hub-stream.mjs
 
 // The events of a reader fed `chunks`, with byte payloads as strings.
 function read(chunks, opts) {

@@ -29,7 +29,7 @@ import { stand_in } from './support/host.mjs';
 import { listen, raw, serve_hub } from './support/ws.mjs';
 import { in_memory, subscribed_of, until, within } from './support/link.mjs';
 
-// @tt-exercises gad/memory-source.mjs
+// @tt-exercises gad/memory-source.mjs, gad/hub-stream.mjs
 
 class Board extends Doc { static kind = 'board'; }
 class Card extends Doc { static kind = 'card'; static relations = { job: { kind: 'job' } }; }

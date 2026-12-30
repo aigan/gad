@@ -1,7 +1,7 @@
 // The hub's end of the source hop (protocol/source.md): a source in another process.
 // @tt-about remote-source
 import { is_object, merge_patch } from './wire.mjs';
-import { DOC_FIELDS, id_of, Refusal, split, tx_of, whole_change } from './hub-common.mjs';
+import { actor_to_name, DOC_FIELDS, id_of, Refusal, split, tx_of, whole_change } from './hub-common.mjs';
 
 /** The version of protocol/source.md this hub speaks, and every one below it (source rule 1). */
 export const PROTO = 2;
@@ -663,11 +663,9 @@ export class RemoteSource {
         if (d) {
           c = whole_change(d);
         } else c = { kind: ch.kind, key: ch.key, gone: true };
-        // Another actor than the connection's is named before its own (wire § A change). An earlier
-        // one also holds when this change names nobody.
-        const earlier = changes.get(id);
-        const named = 'by' in ch && (ch.by !== client.actor || !earlier || !('by' in earlier)) ? ch : earlier;
-        if (named && 'by' in named) c.by = named.by;
+        // An actor an earlier change named also holds when this one names nobody.
+        const actors = [changes.get(id), ch].flatMap((change) => (change && 'by' in change ? [change.by] : []));
+        if (actors.length) c.by = actor_to_name(actors, client.actor);
         changes.set(id, c);
       }
     }
