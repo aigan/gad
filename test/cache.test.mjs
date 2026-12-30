@@ -437,8 +437,8 @@ test('a written collection and its member restore with members, data and owners,
   assert.deepEqual(list.members.map(({ kind, key }) => ({ kind, key })), members);
   assert.deepEqual(card.data, { n: 1 });
   assert.equal(card.cached, true);
-  assert.equal(after.link.owner_of(card), 'o1');
-  assert.equal(after.link.owner_of(list), 'o2');
+  assert.equal(after.link.model(card).owner, 'o1');
+  assert.equal(after.link.model(list).owner, 'o2');
 });
 
 test('restore applies the valid entries of its own scope and deletes the invalid ones', async () => {

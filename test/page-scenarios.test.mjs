@@ -19,8 +19,7 @@ import { stand_in } from './support/host.mjs';
  * A page on a hub of its own: a source that holds `docs`, and a store of
  * `kinds` with its link, started. `sent(type)` lists the docs the link sent
  * that request for, as `kind/key` in the order sent. `hub_subs()` lists the
- * docs the hub subscribes for the page's connection, and `wanted()` the docs
- * the store holds on the link, both sorted.
+ * docs the hub subscribes for the page's newest connection, sorted.
  */
 function page(kinds, docs, { store: store_opts = { max_idle: 0 } } = {}) {
   const source = new Source({ owner: 'r1', ver_base: 'A', ver_g: 1, docs });
@@ -37,8 +36,7 @@ function page(kinds, docs, { store: store_opts = { max_idle: 0 } } = {}) {
   return {
     source, hub, store, link, conns,
     sent: (type) => messages.filter((m) => m.type === type).map((m) => `${m.kind}/${m.key}`),
-    hub_subs: () => subscribed_of(conns[0], docs.map((d) => `${d.kind}/${d.key}`)).sort(),
-    wanted: () => docs.filter((d) => link.holding(store.peek(d.kind, d.key)).holds).map((d) => `${d.kind}/${d.key}`).sort(),
+    hub_subs: () => subscribed_of(conns.at(-1), docs.map((d) => `${d.kind}/${d.key}`)).sort(),
   };
 }
 
@@ -87,7 +85,7 @@ describe('values named causality and timelines', () => {
       assert.equal(t.host.computed, 'because rain', 'the getter named causality is the kind\'s computed value');
       await until(() => t.host.plan === 'p1: budget, 2 steps', 'the plan that the relation named timelines gives');
       await settled();
-      assert.deepEqual(p.wanted(), ['note/n1', 'plan/p1']);
+      assert.deepEqual(p.hub_subs(), ['note/n1', 'plan/p1']);
 
       p.source.commit([{ kind: 'note', key: 'n1', patch: { causality: 'snow' } }]);
       await until(() => t.host.computed === 'because snow', 'the computed value drawn again for the note\'s commit');
@@ -100,13 +98,17 @@ describe('values named causality and timelines', () => {
       await until(() => t.host.plan === 'p2: scope, 1 steps', 'the relation following the data field of its name to another plan');
       assert.equal(t.host.fields, 'snow p2');
       await settled();
-      assert.deepEqual(p.wanted(), ['note/n1', 'plan/p2'], 'the plan the note no longer names is released');
+      await until(() => p.link.open.size === 0, 'the requests answered');
+      assert.deepEqual([p.hub_subs(), p.sent('unsub')], [['note/n1', 'plan/p2'], ['plan/p1']], 'the plan the note no longer names is released');
+
+      t.disconnect();
+      await settled();
+      await until(() => p.hub_subs().length === 0, 'the host gone, the hub to end every subscription');
     } finally {
       t.disconnect();
       await settled();
       p.link.stop();
     }
-    assert.deepEqual(p.wanted(), [], 'the host gone, nothing is wanted');
   });
 });
 
@@ -142,27 +144,27 @@ describe('a sole reader and its subscription', () => {
       const p = page([Card], cards());
       const local = world.observable({ n: 0 });
       const reader = read(() => `${local.n}: ${p.store.doc('card', 'a').label}`);
-      const on_the_wire = () => [p.sent('sub'), p.sent('unsub'), p.hub_subs(), p.wanted()];
+      const on_the_wire = () => [p.sent('sub'), p.sent('unsub'), p.hub_subs()];
       try {
         await until(() => reader.out() === '0: A', 'the card read with its data');
         await settled();
-        assert.deepEqual(on_the_wire(), [['card/a'], [], ['card/a'], ['card/a']],
+        assert.deepEqual(on_the_wire(), [['card/a'], [], ['card/a']],
           'the link sent one sub for the card and no unsub while its data arrived');
 
         const before = reader.runs();
         for (let n = 1; n <= 6; n++) { local.n = n; await settled(); }
         assert.deepEqual([reader.runs(), reader.out()], [before + 6, '6: A'], 'one run for each write to the local observable');
-        assert.deepEqual(on_the_wire(), [['card/a'], [], ['card/a'], ['card/a']],
+        assert.deepEqual(on_the_wire(), [['card/a'], [], ['card/a']],
           'the link sent nothing more: each run left the doc subscribed, with no unsub and no second sub');
 
         p.source.commit([{ kind: 'card', key: 'a', patch: { title: 'a2' } }]);
         await until(() => reader.out() === '6: A2', 'the hub still sending the doc\'s changes');
         await settled();
-        assert.deepEqual(on_the_wire(), [['card/a'], [], ['card/a'], ['card/a']], 'the run for the doc\'s own change sent nothing either');
+        assert.deepEqual(on_the_wire(), [['card/a'], [], ['card/a']], 'the run for the doc\'s own change sent nothing either');
 
         reader.stop();
         await settled();
-        assert.deepEqual([p.sent('sub'), p.sent('unsub'), p.wanted()], [['card/a'], ['card/a'], []],
+        assert.deepEqual([p.sent('sub'), p.sent('unsub')], [['card/a'], ['card/a']],
           'the reader gone, the link sent the one unsub');
         await until(() => p.hub_subs().length === 0, 'the hub to end the subscription');
       } finally {
@@ -186,7 +188,7 @@ describe('a sole reader and its subscription', () => {
       assert.deepEqual(named, ['card#b']);
       await until(() => reader.host.out === 'A', 'the computed value drawn');
       await settled();
-      assert.deepEqual([p.wanted(), p.sent('unsub')], [['card/a'], ['card/b']],
+      assert.deepEqual(p.sent('unsub'), ['card/b'],
         'reading doc.id observes none of the doc\'s data: the store released card b and kept card a');
       await until(() => p.link.open.size === 0, 'the unsub answered');
       assert.deepEqual(p.hub_subs(), ['card/a']);
@@ -196,13 +198,17 @@ describe('a sole reader and its subscription', () => {
       await until(() => reader.host.out === 'A2', 'the subscribed card drawn again');
       assert.deepEqual([named, s.peek('card', 'b').data], [['card#b'], { title: 'b' }],
         'the reader of doc.id did not run again, and the released card keeps the data it had');
+
+      reader.disconnect();
+      namer.dispose();
+      await settled();
+      await until(() => p.hub_subs().length === 0, 'both readers gone, the hub to end every subscription');
     } finally {
       reader.disconnect();
       namer.dispose();
       await settled();
       p.link.stop();
     }
-    assert.deepEqual(p.wanted(), [], 'both readers gone, nothing is wanted');
   });
 });
 
@@ -249,11 +255,14 @@ describe('explain and data-gad-state through the link', () => {
 
       t.disconnect();
       await settled();
-      assert.deepEqual(p.wanted(), [], 'both docs released with their only reader');
+      await until(() => p.link.open.size === 0, 'the requests answered');
+      assert.deepEqual([p.sent('unsub').sort(), p.hub_subs()], [['session/s1', 'tree/t1'], []], 'both docs released with their only reader');
       // With no reader left, explain() itself reaches the tree through the relation, which subscribes it.
       assert.deepEqual(session.explain('heading').inputs, INPUTS);
       await settled();
-      assert.deepEqual(p.wanted(), [], 'explain() observed nothing, so the store released the tree again');
+      await until(() => p.link.open.size === 0, 'the requests answered');
+      assert.deepEqual([p.sent('sub').filter((id) => id === 'tree/t1').length, p.sent('unsub').filter((id) => id === 'tree/t1').length, p.hub_subs()], [2, 2, []],
+        'explain() observed nothing, so the store released the tree again');
     } finally {
       t.disconnect();
       await settled();
@@ -273,7 +282,8 @@ describe('explain and data-gad-state through the link', () => {
       await until(() => first.host.out === 'Fix on MAIN', 'the heading drawn once');
       first.disconnect();
       await settled();
-      assert.deepEqual(p.wanted(), ['session/s1'], 'the tree is released with its only reader, and keeps its data');
+      await until(() => p.link.open.size === 0, 'the requests answered');
+      assert.deepEqual([p.sent('unsub'), p.hub_subs()], [['tree/t1'], ['session/s1']], 'the tree is released with its only reader, and keeps its data');
 
       // The source's `load` for the tree stays pending until `loaded` resolves. The hub answers the
       // page's request for the tree only then, so until then the tree stays unconfirmed.
@@ -293,13 +303,16 @@ describe('explain and data-gad-state through the link', () => {
 
       p.source.commit([{ kind: 'tree', key: 't1', patch: { name: 'trunk' } }]);
       await until(() => t.host.out === 'Fix on TRUNK', 'the heading drawn again for the related doc\'s commit');
+
+      for (const host of [sidebar, first, t]) host.disconnect();
+      await settled();
+      await until(() => p.hub_subs().length === 0, 'every host gone, the hub to end every subscription');
     } finally {
       loaded.resolve();
       for (const host of [sidebar, first, t]) host?.disconnect();
       await settled();
       p.link.stop();
     }
-    assert.deepEqual(p.wanted(), [], 'every host gone, nothing is wanted');
   });
 });
 
@@ -317,15 +330,15 @@ describe('inactive hosts and unused subscriptions', () => {
     try {
       await until(() => ha.host.out === 1, 'active repo drawn');
       await settled();
-      assert.deepEqual([hb.draws, p.wanted()], [1, ['repo/alpha']], 'inactive repo panel never subscribes');
+      assert.deepEqual([hb.draws, p.sent('sub'), p.hub_subs()], [1, ['repo/alpha'], ['repo/alpha']], 'inactive repo panel never subscribes');
 
       shown.beta = true;
       await until(() => hb.host.out === 10, 'beta drawn on show');
-      assert.deepEqual(p.wanted(), ['repo/alpha', 'repo/beta']);
+      assert.deepEqual(p.hub_subs(), ['repo/alpha', 'repo/beta']);
 
       shown.beta = false;
       await settled();
-      assert.deepEqual(p.wanted(), ['repo/alpha', 'repo/beta'], 'beta stays warm in default cache');
+      assert.deepEqual([p.sent('unsub'), p.hub_subs()], [[], ['repo/alpha', 'repo/beta']], 'beta stays warm in default cache');
       const beta_draws = hb.draws;
       p.source.commit([{ kind: 'repo', key: 'beta', data: { rev: 11 } }]);
       await until(() => p.store.peek('repo', 'beta').data?.rev === 11, 'beta updated quietly');
@@ -340,7 +353,7 @@ describe('inactive hosts and unused subscriptions', () => {
       await settled();
       for (const c of [...p.hub.conns]) p.hub.close(c, { code: 1006 });
       await until(() => p.conns.length === 2 && p.link.current?.welcomed && p.link.open.size === 0, 'reconnected');
-      assert.deepEqual(p.wanted(), ['repo/alpha'], 'reconnect drops idle beta');
+      assert.deepEqual(p.hub_subs(), ['repo/alpha'], 'reconnect drops idle beta');
       assert.deepEqual([p.store.peek('repo', 'beta').live, p.store.peek('repo', 'beta').cached], [false, true]);
     } finally {
       ha.disconnect();

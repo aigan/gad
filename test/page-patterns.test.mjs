@@ -5,14 +5,13 @@ import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import { world } from '../gad/engine.mjs';
 import { Doc, can_act } from '../gad/doc.mjs';
-import { parse_wire_id } from '../gad/wire.mjs';
 import { Store } from '../gad/store.mjs';
 import { Collection } from '../gad/collection.mjs';
 import { Cache } from '../gad/cache.mjs';
 import { Hub, Source } from '../gad/hub.mjs';
 import { Link } from '../gad/link.mjs';
 import { track, settled, configure } from '../gad/track.mjs';
-import { in_memory, until } from './support/link.mjs';
+import { in_memory, subscribed_of, until } from './support/link.mjs';
 import { stand_in } from './support/host.mjs';
 
 const { transaction } = world;
@@ -149,7 +148,7 @@ describe('combined() against member_docs', () => {
 });
 
 describe('a host that draws hosts', () => {
-  it('through Store, Link and Hub: a card that leaves releases the link\'s holds of its docs, and the rest stay', async () => {
+  it('through Store, Link and Hub: a card that leaves releases the link\'s subscriptions of its docs, and the rest stay', async () => {
     // @tt-exercises gad/memory-source.mjs
     class Column extends Doc { static kind = 'column'; }
     class Person extends Doc { static kind = 'person'; }
@@ -166,10 +165,15 @@ describe('a host that draws hosts', () => {
     });
     const hub = new Hub({ ver_base: 'H1', sources: [source], auto: true });
     const s = new Store({ max_idle: 0 }).register(Column, Card, Person);
-    const link = new Link({ store: s, transport: in_memory(() => hub).transport, retry_ms: 1 });
+    const { transport, conns } = in_memory(() => hub);
+    const unsubs = [];
+    const recorded = (handlers) => {
+      const t = transport(handlers);
+      return { ...t, send: (msg) => { if (msg.type === 'unsub') unsubs.push(`${msg.kind}/${msg.key}`); t.send(msg); } };
+    };
+    const link = new Link({ store: s, transport: recorded, retry_ms: 1 });
     link.start();
-    const wanted = () => ['card/a', 'card/b', 'column/todo', 'person/ann', 'person/bo']
-      .filter((id) => link.holding(s.peek(...parse_wire_id(id))).holds);
+    const hub_subs = () => subscribed_of(conns[0], ['card/a', 'card/b', 'column/todo', 'person/ann', 'person/bo']);
 
     // The card host: its own docs, read in its own draw.
     const cards = new Map();
@@ -187,7 +191,7 @@ describe('a host that draws hosts', () => {
     try {
       await until(() => cards.get('a')?.host.out === 'A Ann' && cards.get('b')?.host.out === 'B Bo', 'both cards drawn');
       await settled();
-      assert.deepEqual(wanted(), ['card/a', 'card/b', 'column/todo', 'person/ann', 'person/bo']);
+      assert.deepEqual(hub_subs(), ['card/a', 'card/b', 'column/todo', 'person/ann', 'person/bo']);
 
       const b = cards.get('b');
       const drawn = [column.draws, b.draws];
@@ -198,18 +202,23 @@ describe('a host that draws hosts', () => {
       source.commit([{ kind: 'column', key: 'todo', patch: { cards: ['b'] } }]);
       await until(() => column.host.out === 'b', 'card a left');
       await settled();
-      assert.deepEqual(wanted(), ['card/b', 'column/todo', 'person/bo'],
-        'card a and the person only it read are no longer wanted; the column, card b and its person are');
+      await until(() => link.open.size === 0, 'the unsubs answered');
+      assert.deepEqual([unsubs.toSorted(), hub_subs()], [['card/a', 'person/ann'], ['card/b', 'column/todo', 'person/bo']],
+        'card a and the person only it read are unsubscribed; the column, card b and its person are not');
 
       source.commit([{ kind: 'person', key: 'bo', patch: { name: 'Bodil' } }]);
       await until(() => b.host.out === 'B2 Bodil', 'the remaining card still answers its docs');
+
+      for (const t of cards.values()) t.disconnect();
+      column.disconnect();
+      await settled();
+      await until(() => hub_subs().length === 0, 'every host gone, the hub to end every subscription');
     } finally {
       for (const t of cards.values()) t.disconnect();
       column.disconnect();
       await settled();
       link.stop();
     }
-    assert.deepEqual(wanted(), [], 'every host gone, nothing is wanted');
   });
 });
 
